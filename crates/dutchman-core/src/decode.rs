@@ -235,7 +235,28 @@ pub(crate) fn decode_with_progress(
     });
     let result = finish_recovered(recovered.as_ref(), result, report);
     let result = explain_cut_short(format, original, result);
-    explain_missing_geometry(format, bytes, result)
+    let result = explain_missing_geometry(format, bytes, result);
+    dump_ir(&result);
+    result
+}
+
+/// Development aid: with `DUTCHMAN_DUMP_IR=<file>` set, write the decoded model as CADIR wire
+/// JSON, the form the writers read, so a mapping problem can be looked at directly.
+fn dump_ir(result: &Result<Model, Error>) {
+    let (Some(target), Ok(model)) = (std::env::var_os("DUTCHMAN_DUMP_IR"), result) else {
+        return;
+    };
+    match crate::ir_wire::to_value(&model.ir)
+        .map_err(|error| error.to_string())
+        .and_then(|wire| serde_json::to_vec(&wire).map_err(|error| error.to_string()))
+        .and_then(|bytes| std::fs::write(&target, bytes).map_err(|error| error.to_string()))
+    {
+        Ok(()) => eprintln!(
+            "dutchman: wrote the decoded model to {}",
+            target.to_string_lossy()
+        ),
+        Err(error) => eprintln!("dutchman: could not write the decoded model: {error}"),
+    }
 }
 
 /// A whole Fusion archive that cadmpeg refuses as malformed because its geometry part is missing
