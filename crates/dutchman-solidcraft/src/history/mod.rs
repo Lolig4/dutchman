@@ -3339,10 +3339,22 @@ fn is_assembly_feature(feature: &Value) -> bool {
         Some("insert_component" | "component_transfer" | "assembly_joint") => true,
         // cadmpeg retains unresolved As-built joints as native operations with a stable
         // source tag. Display names may be edited and must never identify an operation.
-        Some("native") => matches!(
-            feature.get("source_tag").and_then(Value::as_str),
-            Some("As-built" | "As-built Joint")
-        ),
+        // A Fusion Capture Position stores occurrence poses and a Motion Link couples joint
+        // motions: both act on the assembly only, and the occurrence tree places the parts.
+        Some("native") => {
+            matches!(
+                feature.get("source_tag").and_then(Value::as_str),
+                Some("As-built" | "As-built Joint")
+            ) || operation(feature)
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| {
+                    matches!(
+                        kind.strip_prefix("f3d:").unwrap_or(kind),
+                        "Position" | "MotionLink"
+                    )
+                })
+        }
         _ => false,
     }
 }

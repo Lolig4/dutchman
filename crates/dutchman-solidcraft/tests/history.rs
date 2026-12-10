@@ -2008,7 +2008,8 @@ fn target_050_keeps_the_previous_compatible_history_document() {
 
 #[test]
 fn as_built_joints_between_features_do_not_stop_history() {
-    for source_tag in ["As-built", "As-built Joint"] {
+    // Fusion Capture Position and Motion Link rows act on the assembly only, like joints.
+    for source_tag in ["As-built", "As-built Joint", "Position", "MotionLink"] {
         let model = cube_with_history(10.0, first_profile(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["ordinal"] = json!(2);
