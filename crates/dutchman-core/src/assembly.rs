@@ -6116,6 +6116,87 @@ mod tests {
     }
 
     #[test]
+    fn a_component_slice_keeps_its_sketches_entities_constraints_and_parameters() {
+        let model = with_history(true);
+        let sketch_id = model.ir.model.sketches[0].id.as_str();
+        let expected_entities: BTreeSet<&str> = model
+            .ir
+            .model
+            .sketch_entities
+            .iter()
+            .filter(|e| e.sketch.as_str() == sketch_id)
+            .map(|e| e.id().as_str())
+            .collect();
+        let expected_constraints: BTreeSet<&str> = model
+            .ir
+            .model
+            .sketch_constraints
+            .iter()
+            .filter(|c| c.sketch.as_str() == sketch_id)
+            .map(|c| c.id.as_str())
+            .collect();
+        assert!(!expected_entities.is_empty());
+        assert!(!expected_constraints.is_empty());
+
+        let check = |part: &Model| {
+            let entities: BTreeSet<&str> = part
+                .ir
+                .model
+                .sketch_entities
+                .iter()
+                .map(|e| e.id().as_str())
+                .collect();
+            let constraints: BTreeSet<&str> = part
+                .ir
+                .model
+                .sketch_constraints
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect();
+            assert_eq!(entities, expected_entities);
+            assert_eq!(constraints, expected_constraints);
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+            let kept_params: BTreeSet<&str> = part
+                .ir
+                .model
+                .parameters
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect();
+            for row in wire["model"]["sketch_constraints"].as_array().unwrap() {
+                if let Some(param) = row.pointer("/definition/parameter").and_then(Value::as_str) {
+                    assert!(
+                        kept_params.contains(param),
+                        "parameter {param} referenced by sketch constraint missing from slice"
+                    );
+                }
+            }
+        };
+
+        // Exercises Index::packed through local_assembly.
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        check(block);
+
+        // Exercises Index::value through only().
+        let wire = placed_document(&model);
+        let body = model.ir.geometry.bodies[0].id.as_str();
+        let direct = only(
+            &model,
+            &wire,
+            &[body],
+            HistoryOwner::Definition("f3d:model:component#block"),
+            "Block".to_owned(),
+        )
+        .unwrap();
+        check(&direct);
+    }
+
+    #[test]
     fn an_empty_current_component_resolves_its_last_exact_historical_output() {
         let mut model = with_history(true);
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();

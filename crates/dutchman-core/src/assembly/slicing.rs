@@ -233,6 +233,7 @@ impl<'a> Index<'a> {
             id: Option<String>,
             body: Option<String>,
             shell: Option<String>,
+            sketch: Option<String>,
             produced_by: Option<String>,
             consumed_by: Option<String>,
             input_of: Option<String>,
@@ -257,6 +258,10 @@ impl<'a> Index<'a> {
                         "faces" => identity.shell,
                         "feature_input_topologies" => identity.input_of,
                         "feature_result_topologies" => identity.output_of,
+                        "sketch_entities"
+                        | "sketch_constraints"
+                        | "spatial_sketch_entities"
+                        | "spatial_sketch_constraints" => identity.sketch,
                         _ => None,
                     };
                     if let Some(parent) = parent {
@@ -321,6 +326,10 @@ impl<'a> Index<'a> {
                         "faces" => row.get("shell"),
                         "feature_input_topologies" => row.get("input_of"),
                         "feature_result_topologies" => row.get("output_of"),
+                        "sketch_entities"
+                        | "sketch_constraints"
+                        | "spatial_sketch_entities"
+                        | "spatial_sketch_constraints" => row.get("sketch"),
                         _ => None,
                     };
                     if let Some(parent) = parent.and_then(Value::as_str) {
