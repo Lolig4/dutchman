@@ -431,15 +431,26 @@ fn points_on(
     let mut points = Vec::new();
     for id in ids {
         let one = json!({"state": state, "faces": [id]});
-        let faces = boundaries(feature, &one, ctx)?;
-        let [face] = faces.as_slice() else {
-            return Err(BAD.to_owned());
-        };
-        points.push(point_in(
-            face,
-            planar_only,
-            planar_only && ctx.target_version >= crate::SolidCraftVersion::V0_45_0,
-        )?);
+        let sampled = boundaries(feature, &one, ctx).and_then(|faces| {
+            let [face] = faces.as_slice() else {
+                return Err(BAD.to_owned());
+            };
+            point_in(
+                face,
+                planar_only,
+                planar_only && ctx.target_version >= crate::SolidCraftVersion::V0_45_0,
+            )
+        });
+        match sampled {
+            Ok(point) => points.push(point),
+            // A curved face, or one bounded by curves the sampled reading does not take
+            // (ellipses where cylinders meet, splines): find the point in the face's own
+            // surface parameters from its edges' carriers.
+            Err(reason) if !planar_only => points.push(
+                super::curved_face::interior_point(feature, &one, ctx).map_err(|_| reason)?,
+            ),
+            Err(reason) => return Err(reason),
+        }
     }
     Ok(points)
 }

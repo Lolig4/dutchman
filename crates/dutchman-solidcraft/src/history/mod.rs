@@ -20,6 +20,7 @@ mod dof;
 mod draft;
 mod edge_path;
 mod extrude;
+mod curved_face;
 mod face_profile;
 pub(crate) mod faces;
 mod helix;
