@@ -1349,7 +1349,11 @@ impl Builder<'_> {
                     json!([angle]),
                     json!([limits.map(|(min, max)| [min, max])]),
                 ),
-                Motion::Slider { distance } => ("slider", json!([distance]), json!([null])),
+                Motion::Slider { distance, limits } => (
+                    "slider",
+                    json!([distance]),
+                    json!([limits.map(|(min, max)| [min, max])]),
+                ),
             };
             let (a_frame, b_frame) = (joint.frame_a, joint.frame_b);
             let id = self.id();

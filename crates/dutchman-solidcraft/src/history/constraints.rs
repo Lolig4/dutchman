@@ -1134,8 +1134,16 @@ impl Mapper<'_, '_> {
         }
         let measured = number(constraint.get("value"))?;
         // CADIR lengths and solved sketch coordinates are both mm, regardless of
-        // the expression's display unit. Use the sketch point coincidence tolerance.
-        if (expected - measured).abs() <= super::sketch::COINCIDENT {
+        // the expression's display unit. Respect the IR's linear tolerance (capped
+        // at 1e-4 mm) so source solver residuals within it keep their parameter link.
+        let tolerance = self
+            .ctx
+            .source
+            .map(|model| model.ir.tolerances.linear.get())
+            .filter(|t| *t > 0.0 && *t <= 1e-4)
+            .unwrap_or(super::sketch::COINCIDENT)
+            .max(super::sketch::COINCIDENT);
+        if (expected - measured).abs() <= tolerance {
             return None;
         }
         let name = parameter.get("name").and_then(Value::as_str).unwrap_or(id);

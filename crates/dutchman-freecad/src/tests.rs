@@ -638,7 +638,10 @@ fn raw_joint_model(definition: Value) -> Model {
             angle: 0.0,
             limits: None,
         }),
-        "slider" => Some(dutchman_core::Motion::Slider { distance: 0.0 }),
+        "slider" => Some(dutchman_core::Motion::Slider {
+            distance: 0.0,
+            limits: None,
+        }),
         _ => None,
     };
     let assembly = model.assembly.as_mut().unwrap();
@@ -705,7 +708,13 @@ fn converted_joint_families_flip_limits_ground_and_suppression_are_kept() {
     use dutchman_core::{placement::IDENTITY, Motion};
     for (motion, kind) in [
         (Motion::Rigid, "Fixed"),
-        (Motion::Slider { distance: 3.0 }, "Slider"),
+        (
+            Motion::Slider {
+                distance: 3.0,
+                limits: None,
+            },
+            "Slider",
+        ),
         (
             Motion::Revolute {
                 angle: 0.3,

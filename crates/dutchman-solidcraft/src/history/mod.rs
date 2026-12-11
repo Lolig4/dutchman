@@ -2316,6 +2316,7 @@ pub(crate) fn sketches_where(
     let mut param_notes = Report::default();
     let (params, param_names) = params::map(model, &mut param_notes);
     let mut ctx = Context::new(wire);
+    ctx.source = Some(model);
     ctx.reading_only = Some(wire::SKETCH_ARENAS);
     ctx.params = param_names;
     let mut left_out = 0;
@@ -2608,6 +2609,7 @@ pub(crate) fn prove_blends(
     let mut step = 0usize;
     let mut first = None;
     let mut inserted = 0usize;
+    let mut base_face_results: Vec<(usize, String)> = Vec::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
         let proven = match (marker, &replayed) {
             (None, _) => Err(if pending.path {
@@ -2871,43 +2873,54 @@ pub(crate) fn prove_blends(
             .and_then(|fields| fields.remove(extrude::BASE_FACE_RESULT))
             .and_then(|value| value.as_bool());
         if admitted && result_proof.is_some() {
-            // Matching the selected face on the imported base proves its boundary and
-            // outward side, but not that the base and the feature share the source's
-            // result frame. Never guess a translation or choose the opposite end face.
-            // When later features follow it and none of them stops the history, the whole
-            // replay is compared with the source's final body: a match proves this extrude
-            // with the rest, and a mismatch refuses it here.
-            let final_state = result_proof.is_some() && history.stop.is_none();
-            let fit = if final_state {
-                measure(history, infer::MEASURE_BUDGET)
-            } else {
-                infer::Fit::Unknown
-            };
-            let refusal = match fit {
-                infer::Fit::Matches(measure)
-                    if measure.deviation.is_some_and(|deviation| deviation.within()) => None,
-                infer::Fit::Matches(measure) if measure.deviation.is_some() => {
-                    measure.deviation.map(|deviation| format!(
+            base_face_results.push((pending.outcome, pending.subject.clone()));
+        }
+    }
+    if !base_face_results.is_empty() {
+        // Matching the selected face on the imported base proves its boundary and
+        // outward side, but not that the base and the feature share the source's
+        // result frame. Never guess a translation or choose the opposite end face.
+        // Run this check only after every pending face profile and blend in the
+        // timeline has been proven, so later sketches are oriented and later blends
+        // carry their bodies and edges before comparing the full replay with the
+        // source's final body.
+        let final_state = history.stop.is_none() && first.is_none();
+        let fit = if final_state {
+            measure(history, infer::MEASURE_BUDGET)
+        } else {
+            infer::Fit::Unknown
+        };
+        let refusal = match fit {
+            infer::Fit::Matches(measure)
+                if measure.deviation.is_some_and(|deviation| deviation.within()) =>
+            {
+                None
+            }
+            infer::Fit::Matches(measure) if measure.deviation.is_some() => {
+                measure.deviation.map(|deviation| {
+                    format!(
                         "a face extrude on an imported base is not supported yet without a matching source result check: surfaces differ by {:.6} mm",
                         deviation.max
-                    ))
-                }
-                infer::Fit::Exhausted(why) => Some(why),
-                infer::Fit::Differs(why) => Some(format!(
-                    "a face extrude on an imported base is not supported yet without a matching source result check: {why}"
-                )),
-                infer::Fit::Unknown | infer::Fit::Matches(_) => Some(
-                    "a face extrude on an imported base is not supported yet without a matching source result check".to_owned()
-                ),
-            };
-            if let Some(reason) = refusal {
-                if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                    )
+                })
+            }
+            infer::Fit::Exhausted(why) => Some(why),
+            infer::Fit::Differs(why) => Some(format!(
+                "a face extrude on an imported base is not supported yet without a matching source result check: {why}"
+            )),
+            infer::Fit::Unknown | infer::Fit::Matches(_) => Some(
+                "a face extrude on an imported base is not supported yet without a matching source result check".to_owned(),
+            ),
+        };
+        if let Some(reason) = refusal {
+            for (outcome_index, subject) in base_face_results {
+                if let Some(outcome) = mapping.features.get_mut(outcome_index) {
                     outcome.status = FeatureStatus::Blocked;
                     outcome.reason = Some(reason.clone());
                 }
-                first.get_or_insert_with(|| {
-                    (pending.outcome, format!("{}: {reason}", pending.subject))
-                });
+                if first.as_ref().is_none_or(|(at, _)| outcome_index < *at) {
+                    first = Some((outcome_index, format!("{subject}: {reason}")));
+                }
             }
         }
     }

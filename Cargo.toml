@@ -64,3 +64,6 @@ indexing_slicing = "deny"
 lto = "thin"
 codegen-units = 16
 strip = true
+
+[patch."https://github.com/raykholo/cadmpeg"]
+cadmpeg-codec-f3d = { path = "../cadmpeg-codec-f3d-patch" }

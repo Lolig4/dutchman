@@ -255,8 +255,12 @@ pub enum Motion {
         angle: f64,
         limits: Option<(f64, f64)>,
     },
-    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet.
-    Slider { distance: f64 },
+    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet,
+    /// within `limits` (mm), when it has them.
+    Slider {
+        distance: f64,
+        limits: Option<(f64, f64)>,
+    },
 }
 
 impl Motion {
@@ -265,7 +269,7 @@ impl Motion {
         match *self {
             Motion::Rigid => IDENTITY,
             Motion::Revolute { angle, .. } => turn(angle),
-            Motion::Slider { distance } => {
+            Motion::Slider { distance, .. } => {
                 let mut out = IDENTITY;
                 out[2][3] = distance;
                 out
@@ -2760,7 +2764,20 @@ fn as_built(
             };
             Motion::Revolute { angle, limits }
         }
-        Motion::Slider { .. } => Motion::Slider { distance: z },
+        Motion::Slider { limits, .. } => {
+            let limits = match limits {
+                Some((min, max)) if z < min - 1e-3 || z > max + 1e-3 => {
+                    note =
+                        Some("its limits are left out: its distance lies outside them".to_owned());
+                    None
+                }
+                limits => limits,
+            };
+            Motion::Slider {
+                distance: z,
+                limits,
+            }
+        }
     };
     let meeting = compose(&motion.transform(), &facing(joint.flip));
     let frame_b = compose(&inverse(b), &compose(&wa, &meeting));
@@ -3364,18 +3381,39 @@ fn joint(
                 compose(&frame_b, &turn(number("angle"))),
             )
         }
-        "slider" => (
-            Motion::Slider {
-                // C0 = C1 * Tz(d) * facing. Express B's motion along A's z:
-                // the half turn reverses z for opposed frames, but aligned frames do not.
-                distance: if flip {
-                    -number("distance")
-                } else {
-                    number("distance")
+        "slider" => {
+            let limits = match kind.get("linear_limits") {
+                None | Some(Value::Null) => None,
+                Some(limits) => match limits.get("kind").and_then(Value::as_str) {
+                    Some("range") => {
+                        let bound = |key: &str| limits.get(key).and_then(Value::as_f64);
+                        match (bound("minimum"), bound("maximum")) {
+                            (Some(min), Some(max)) => {
+                                Some(if flip { (-max, -min) } else { (min, max) })
+                            }
+                            _ => return Err("its limits are malformed".to_owned()),
+                        }
+                    }
+                    _ => {
+                        note = Some("its limit on one side only is left out".to_owned());
+                        None
+                    }
                 },
-            },
-            offset(0.0),
-        ),
+            };
+            (
+                Motion::Slider {
+                    // C0 = C1 * Tz(d) * facing. Express B's motion along A's z:
+                    // the half turn reverses z for opposed frames, but aligned frames do not.
+                    distance: if flip {
+                        -number("distance")
+                    } else {
+                        number("distance")
+                    },
+                    limits,
+                },
+                offset(0.0),
+            )
+        }
         other => return Err(format!("{other} joints are not converted yet")),
     };
     Ok((
@@ -9602,7 +9640,7 @@ mod tests {
     fn a_slider_whose_parts_lie_on_its_axis_holds_them_as_built() {
         let (world, joint, notes) = on_its_axis(json!({"kind": "slider", "distance": 2.0}));
         assert!(near(&world, &at([100.0, 0.0, 10.0], 0.3)), "{world:?}");
-        let Motion::Slider { distance } = joint.motion else {
+        let Motion::Slider { distance, .. } = joint.motion else {
             panic!("{:?}", joint.motion);
         };
         assert!((distance - 10.0).abs() < 1e-9, "{distance}");
