@@ -2874,7 +2874,10 @@ pub(crate) fn prove_blends(
             // Matching the selected face on the imported base proves its boundary and
             // outward side, but not that the base and the feature share the source's
             // result frame. Never guess a translation or choose the opposite end face.
-            let final_state = result_proof == Some(true) && history.stop.is_none();
+            // When later features follow it and none of them stops the history, the whole
+            // replay is compared with the source's final body: a match proves this extrude
+            // with the rest, and a mismatch refuses it here.
+            let final_state = result_proof.is_some() && history.stop.is_none();
             let fit = if final_state {
                 measure(history, infer::MEASURE_BUDGET)
             } else {
