@@ -554,9 +554,8 @@ pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 /// The newest minor known at build time. Patch releases need no constant update.
 pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 64];
 
-/// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
-/// minor while that release's evaluation is too slow for routine verification.
-pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 52];
+/// The minor targeted when no CLI or explicit target says otherwise.
+pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
@@ -733,18 +732,38 @@ pub fn solidcraft_status(target: SolidCraftVersion, found: Option<&str>) -> &'st
     let Some(found) = found.and_then(parse_version) else {
         return "none_found";
     };
-    let [major, minor, _] = found;
+    let release = found;
+    let [major, minor, patch] = found;
     let found = [major, minor];
-    let [old_major, old_minor, _] = OLDEST_SOLIDCRAFT;
+    // The release parser refuses anything below the opens-in floor, patch included.
+    let below_floor = format!("{major}.{minor}.{patch}")
+        .parse::<SolidCraftVersion>()
+        .is_err();
     if found > NEWEST_SOLIDCRAFT {
         "newer"
-    } else if found < [old_major, old_minor] {
+    } else if below_floor {
         "too_old"
+    } else if release < target.0 {
+        "older_than_target"
     } else if found < NEWEST_SOLIDCRAFT && target_loses_history(target) {
         "older_loses_history"
     } else {
         "current"
     }
+}
+
+/// Explain why an installed release cannot open the selected target.
+pub fn target_version_notice(target: SolidCraftVersion, found: &str) -> Option<String> {
+    if solidcraft_status(target, Some(found)) != "older_than_target" {
+        return None;
+    }
+    let installed = solidcraft_minor(found)?;
+    let context = if target == SolidCraftVersion::default() {
+        "which Dutchman writes for by default"
+    } else {
+        "which Dutchman is writing for"
+    };
+    Some(format!("SolidCraft {installed} is older than {}, {context}; update SolidCraft, or choose a target no newer than {found} to write for it.", target.minor()))
 }
 
 /// A discovered version's minor, including releases below the writer's target floor.
@@ -5074,6 +5093,7 @@ mod cli_tests {
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
         assert!(DEFAULT_SOLIDCRAFT <= NEWEST_SOLIDCRAFT);
+        assert_eq!(SolidCraftVersion::default().to_string(), "0.60.0");
         let [major, minor] = DEFAULT_SOLIDCRAFT;
         assert_eq!(
             SolidCraftVersion::default(),
@@ -5366,6 +5386,23 @@ mod cli_tests {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn selected_targets_warn_without_changing_supported_release_checks() {
+        let target = SolidCraftVersion::default();
+        for found in ["0.18.2", "0.52.0", "0.59.9"] {
+            assert!(target_version_notice(target, found)
+                .unwrap()
+                .contains("older than 0.60"));
+        }
+        assert!(target_version_notice(target, "0.60.0").is_none());
+        assert!(target_version_notice(target, "0.61.0").is_none());
+        assert!(target_version_notice(target, "0.62.0").is_none());
+        assert!(target_version_notice(target, "0.18.1").is_none());
+        assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
+            .unwrap()
+            .contains("older than 0.61"));
+    }
 
     #[test]
     fn new_history_paths_flatten_below_the_release_window() {
@@ -5972,51 +6009,51 @@ mod version_tests {
     #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
-            ("0.27.0", "current"),
-            ("0.27.9", "current"),
-            ("0.40.0", "current"),
-            ("0.41.0", "current"),
-            ("0.42.0", "current"),
-            ("0.43.0", "current"),
-            ("0.44.0", "current"),
-            ("0.44.9", "current"),
-            ("0.45.0", "current"),
-            ("0.45.9", "current"),
-            ("0.46.0", "current"),
-            ("0.46.9", "current"),
-            ("0.47.0", "current"),
-            ("0.47.9", "current"),
-            ("0.48.0", "current"),
-            ("0.48.9", "current"),
-            ("0.49.0", "current"),
-            ("0.49.9", "current"),
-            ("0.50.0", "current"),
-            ("0.50.9", "current"),
-            ("0.51.0", "current"),
-            ("0.51.2", "current"),
-            ("0.51.9", "current"),
-            ("0.52.0", "current"),
-            ("0.52.9", "current"),
-            ("0.53.0", "current"),
-            ("0.53.9", "current"),
-            ("0.54.0", "current"),
-            ("0.54.1", "current"),
-            ("0.54.9", "current"),
-            ("0.55.0", "current"),
-            ("0.55.1", "current"),
-            ("0.55.9", "current"),
-            ("0.56.0", "current"),
-            ("0.56.1", "current"),
-            ("0.56.9", "current"),
-            ("0.57.0", "current"),
-            ("0.57.1", "current"),
-            ("0.57.9", "current"),
-            ("0.58.0", "current"),
-            ("0.58.1", "current"),
-            ("0.58.9", "current"),
-            ("0.59.0", "current"),
-            ("0.59.1", "current"),
-            ("0.59.9", "current"),
+            ("0.27.0", "older_than_target"),
+            ("0.27.9", "older_than_target"),
+            ("0.40.0", "older_than_target"),
+            ("0.41.0", "older_than_target"),
+            ("0.42.0", "older_than_target"),
+            ("0.43.0", "older_than_target"),
+            ("0.44.0", "older_than_target"),
+            ("0.44.9", "older_than_target"),
+            ("0.45.0", "older_than_target"),
+            ("0.45.9", "older_than_target"),
+            ("0.46.0", "older_than_target"),
+            ("0.46.9", "older_than_target"),
+            ("0.47.0", "older_than_target"),
+            ("0.47.9", "older_than_target"),
+            ("0.48.0", "older_than_target"),
+            ("0.48.9", "older_than_target"),
+            ("0.49.0", "older_than_target"),
+            ("0.49.9", "older_than_target"),
+            ("0.50.0", "older_than_target"),
+            ("0.50.9", "older_than_target"),
+            ("0.51.0", "older_than_target"),
+            ("0.51.2", "older_than_target"),
+            ("0.51.9", "older_than_target"),
+            ("0.52.0", "older_than_target"),
+            ("0.52.9", "older_than_target"),
+            ("0.53.0", "older_than_target"),
+            ("0.53.9", "older_than_target"),
+            ("0.54.0", "older_than_target"),
+            ("0.54.1", "older_than_target"),
+            ("0.54.9", "older_than_target"),
+            ("0.55.0", "older_than_target"),
+            ("0.55.1", "older_than_target"),
+            ("0.55.9", "older_than_target"),
+            ("0.56.0", "older_than_target"),
+            ("0.56.1", "older_than_target"),
+            ("0.56.9", "older_than_target"),
+            ("0.57.0", "older_than_target"),
+            ("0.57.1", "older_than_target"),
+            ("0.57.9", "older_than_target"),
+            ("0.58.0", "older_than_target"),
+            ("0.58.1", "older_than_target"),
+            ("0.58.9", "older_than_target"),
+            ("0.59.0", "older_than_target"),
+            ("0.59.1", "older_than_target"),
+            ("0.59.9", "older_than_target"),
             ("0.60.0", "current"),
             ("0.60.1", "current"),
             ("0.60.9", "current"),
@@ -6068,7 +6105,7 @@ mod version_tests {
         assert!(VersionGate::ClosedCircleBlend.supported(SolidCraftVersion::V0_44_1));
         assert!("0.18.1".parse::<SolidCraftVersion>().is_err());
         assert!("0.18.2".parse::<SolidCraftVersion>().is_ok());
-        assert_ne!(
+        assert_eq!(
             solidcraft_status(SolidCraftVersion::default(), Some("0.18.1")),
             "too_old"
         );

@@ -525,7 +525,8 @@ fn summarize(
             "completeness": completeness,
             "check_status": result.get("check_error").cloned().unwrap_or_else(|| diagnose.get("status").cloned().unwrap_or(json!("unavailable"))),
             "step_comparison": diagnose.get("step_comparison"), "target_part": diagnose.get("target_part"),
-            "placement_checks": diagnose.get("placement_checks"), "geometry_checks": diagnose.get("geometry_checks"), "history_replay": conversion.pointer("/verification/status")}));
+            "placement_checks": diagnose.get("placement_checks"), "geometry_checks": diagnose.get("geometry_checks"), "solidcraft_notice": crate::json::solidcraft_notice(conversion),
+            "history_replay": conversion.pointer("/verification/status")}));
     }
     json!({"schema": SCHEMA, "ok": planning_failed == 0 && reports.values().all(|r| r.get("ok") == Some(&json!(true))),
         "advisory": true, "files": files, "planning_failed": planning_failed,
@@ -545,6 +546,18 @@ fn own_folder_only(jobs: &mut [batch::Job], out: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_explains_an_installed_release_older_than_the_target() {
+        let conversion = json!({"ok": true, "solidcraft": crate::json::solidcraft_values(
+            Some(Default::default()), Some("0.52.0".into()))});
+        let result = json!({"ok": true, "conversion": conversion});
+        let report = summarize(&BTreeMap::from([(0, result)]), 0, 1, 1 << 30);
+        assert!(report["files"][0]["solidcraft_notice"]
+            .as_str()
+            .unwrap()
+            .contains("older than 0.60"));
+    }
 
     #[test]
     fn a_rerun_replaces_only_inside_its_own_folder() {

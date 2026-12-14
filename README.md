@@ -67,6 +67,11 @@ The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon)
 
 ## What's new in v0.5.3
 
+- **SolidCraft 0.60 is the default target; older targets down to 0.18.2 remain selectable.** Pick a newer target with `--solidcraft-version`. On Linux, Dutchman finds a Flatpak install of SolidCraft by itself.
+- **Electronics module 0.3.0:** Plain Gerber sets open by their file names, drill plating comes from KiCad's `-PTH`/`-NPTH` names, and Altium flex and rigid-flex boards open as flat boards.
+- **Larger Onshape assemblies fetch:** Parts used many times count once toward Onshape's limit, and parts from other documents, standard fasteners included, come with their geometry.
+- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes, Alibre parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
+- **Clearer progress and reports:** The SolidCraft plugin shows which feature it is mapping, and a design that can't be rebuilt is reported as flattened with the reason.
 - **Onshape Part Studio links fetch again:** Dutchman 0.5.1 and 0.5.2 stopped Part Studio fetches with a privacy error, because a table of feature creation IDs in the fetched snapshot was mistaken for account data.
 
 [v0.5.3 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.3) · [Changelog](CHANGELOG.md)
@@ -154,7 +159,9 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Convert v0.5.2 bundles Electronics v0.3.0 with the app and CLI packages. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar, or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
 
-v0.5.2 targets SolidCraft 0.52 by default and supports 0.53 to 0.60. Support for newer releases through 0.64 is in development. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.60 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+
+The released v0.5.3 targets SolidCraft 0.52 by default and supports 0.53 to 0.60. Older targets support SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
@@ -293,3 +300,5 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.

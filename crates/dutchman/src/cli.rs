@@ -462,6 +462,37 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     }
 }
 
+// Keep CLI paths accepted by --solidcraft, and accept a release as a target shortcut.
+fn solidcraft_version_alias(args: &mut [OsString]) {
+    for index in 0..args.len() {
+        if !args.get(index).is_some_and(|arg| arg == "--solidcraft") {
+            continue;
+        }
+        let Some(next) = index.checked_add(1) else {
+            continue;
+        };
+        let Some(value) = args.get(next).and_then(|arg| arg.to_str()) else {
+            continue;
+        };
+        let normalized = if value.split('.').count() == 2 {
+            format!("{value}.0")
+        } else {
+            value.to_owned()
+        };
+        if normalized
+            .parse::<dutchman_solidcraft::SolidCraftVersion>()
+            .is_ok()
+        {
+            if let Some(arg) = args.get_mut(index) {
+                *arg = "--solidcraft-version".into();
+            }
+            if let Some(arg) = args.get_mut(next) {
+                *arg = normalized.into();
+            }
+        }
+    }
+}
+
 fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     if let Err(error) = share_scratch::install_handler() {
         eprintln!("{error}");
@@ -472,6 +503,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     }
     quiet_when_stdout_closes();
     let cli_args = args.clone();
+    solidcraft_version_alias(&mut args);
     json_after_command(&mut args);
     if let Some((index, arg)) = args
         .iter()
@@ -2757,6 +2789,25 @@ mod layers_output_tests {
         ));
         let cli = Cli::try_parse_from(["dutchman", "layers", "board.PcbDoc"]).unwrap();
         assert!(matches!(cli.command, Command::Layers { json: false, .. }));
+    }
+}
+
+#[cfg(test)]
+mod target_alias_tests {
+    #[test]
+    fn release_shortcut_preserves_cli_paths() {
+        for (value, option) in [
+            ("0.52", "--solidcraft-version"),
+            ("0.60.1", "--solidcraft-version"),
+            ("/bin/solidcraft-cli", "--solidcraft"),
+        ] {
+            let mut args = vec!["dutchman".into(), "--solidcraft".into(), value.into()];
+            super::solidcraft_version_alias(&mut args);
+            assert_eq!(args.get(1).unwrap(), option);
+            if value == "0.52" {
+                assert_eq!(args.get(2).unwrap(), "0.52.0");
+            }
+        }
     }
 }
 

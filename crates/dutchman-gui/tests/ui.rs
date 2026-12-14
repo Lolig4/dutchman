@@ -1428,7 +1428,7 @@ fn screenshots() {
             "A newer release is available: the Update pill in the header.",
         );
         for (found, case, update, width) in [
-            (Some("0.50.9"), "current", false, 1120.0),
+            (Some("0.60.0"), "current", false, 1120.0),
             (Some("0.65.0"), "newer", false, 1120.0),
             (Some("0.65.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
@@ -1478,7 +1478,7 @@ fn screenshots() {
                     "too-old" => "is too old to open Dutchman's designs",
                     "older-history" => "A newer SolidCraft keeps more of their history.",
                     "none-found" => "SolidCraft not found. Install SolidCraft",
-                    _ => "SolidCraft 0.50 is installed.",
+                    _ => "SolidCraft 0.60 is installed.",
                 })
                 .is_some());
             let file = format!("00-solidcraft-{case}-{name}.png");
@@ -4953,6 +4953,189 @@ fn first_start_window_screenshots() {
     std::fs::write(dir.join("index.md"), index).unwrap();
 }
 
+/// Render the real target selector in both locale settings. These SolidCraft strings are
+/// translated through the real catalogs in both locales.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn solidcraft_target_default_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_TARGET_SHOT_LANGUAGE") else {
+        for language in ["en", "de"] {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "solidcraft_target_default_screenshots",
+                ])
+                .env("DUTCHMAN_TARGET_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .env("HOME", home.path())
+                .env("LOCALAPPDATA", home.path().join("local"))
+                .env("APPDATA", home.path().join("roaming"))
+                .env("DUTCHMAN_USER_DIR", home.path().join("user"))
+                .env("XDG_CONFIG_HOME", home.path().join("config"))
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("XDG_DATA_HOME", home.path().join("data"))
+                .env("XDG_STATE_HOME", home.path().join("state"))
+                .status()
+                .unwrap();
+            assert!(
+                status.success(),
+                "{language} screenshot child failed: {status}"
+            );
+        }
+        let mut index = String::from(
+            "# SolidCraft target at 1280×800\n\nThe version panel uses the selected language.\n\n| State | English | German locale |\n|---|---|---|\n",
+        );
+        for theme in ["day", "night"] {
+            for state in ["warning", "choices"] {
+                index.push_str(&format!(
+                    "| {state}, {theme} | ![English](solidcraft-target-{state}-en-{theme}.png) | ![German locale](solidcraft-target-{state}-de-{theme}.png) |\n"
+                ));
+            }
+        }
+        std::fs::write(dir.join("solidcraft-target.md"), index).unwrap();
+        return;
+    };
+    let language = language.to_string_lossy();
+    let de = language == "de";
+    let title = if de {
+        "SolidCraft-Version"
+    } else {
+        "SolidCraft version"
+    };
+    let target = if de {
+        "SolidCraft-Zielversion 0.60"
+    } else {
+        "Target SolidCraft 0.60"
+    };
+    let missing = if de {
+        "SolidCraft wurde nicht gefunden. Installieren Sie SolidCraft, um den Konstruktionsverlauf zu prüfen und Modelle zu öffnen."
+    } else {
+        "SolidCraft not found. Install SolidCraft to check feature history and open designs."
+    };
+    let download = if de {
+        "SolidCraft herunterladen"
+    } else {
+        "Download SolidCraft"
+    };
+    let automatic = if de {
+        "Installierter SolidCraft-Version folgen (0.60, falls keine gefunden wird)"
+    } else {
+        "Match installed SolidCraft (0.60 if none is found)"
+    };
+    let newest = if de {
+        "SolidCraft 0.62 (neueste)"
+    } else {
+        "SolidCraft 0.62 (newest)"
+    };
+    let default = "SolidCraft 0.60";
+    let legacy = if de {
+        "Öffnet in SolidCraft 0.25 und neuer"
+    } else {
+        "Opens in SolidCraft 0.25 and newer"
+    };
+    let places = if de { "Gesucht in:" } else { "Looked in:" };
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let mut index = String::new();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut h = Harness::builder()
+            .with_size(viewport.size())
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(theme);
+        h.state_mut().preview_solidcraft(None);
+        h.state_mut().preview_search_for_test(&[]);
+        h.run_steps(8);
+        h.get_by_label("SolidCraft not found").click_accesskit();
+        h.run_steps(8);
+        assert!(h.query_by_label_contains(places).is_none());
+        let choose = if de {
+            "solidcraft-cli wählen…"
+        } else {
+            "Choose solidcraft-cli…"
+        };
+        for label in [title, target, missing, download, choose] {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                viewport.contains_rect(rect),
+                "{language}: {label}: {rect:?}"
+            );
+        }
+        let window = h
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::new("SolidCraft version")))
+            .unwrap();
+        assert!(viewport.contains_rect(window), "{language}: {window:?}");
+        shot(
+            &mut h,
+            &dir,
+            &mut index,
+            &format!("solidcraft-target-warning-{language}"),
+            name,
+            "Default target 0.60 and the installation warning at 1280×800.",
+        );
+        h.get_by_label(target).click_accesskit();
+        h.run_steps(8);
+        for label in [automatic, newest, default, legacy] {
+            assert!(
+                viewport.contains_rect(h.get_by_label(label).rect()),
+                "{language}: {label}"
+            );
+        }
+        for (above, below) in [(automatic, newest), (newest, default), (default, legacy)] {
+            assert!(
+                h.get_by_label(above).rect().center().y < h.get_by_label(below).rect().center().y,
+                "{language}: {above} must precede {below}"
+            );
+        }
+        // egui does not report menu selection through AccessKit (is_selected() is None for every
+        // entry), so the single highlighted entry is checked in the screenshot; here, no entry
+        // other than the automatic one may claim to be selected.
+        for label in [newest, default, legacy] {
+            use egui_kittest::kittest::NodeT;
+            assert_ne!(
+                h.get_by_label(label).accesskit_node().is_selected(),
+                Some(true),
+                "{language}: {label}"
+            );
+        }
+        shot(
+            &mut h,
+            &dir,
+            &mut index,
+            &format!("solidcraft-target-choices-{language}"),
+            name,
+            "Translated target choices with only the installation-following choice selected.",
+        );
+        // Choose the default entry, then close the menu if the harness left it open; egui
+        // reports no selection through AccessKit, so the button is what remains to check.
+        h.get_by_label(default).click_accesskit();
+        h.run_steps(4);
+        if h.query_by_label(automatic).is_some() {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+        }
+        h.get_by_label(target);
+        h.state_mut()
+            .preview_search_for_test(&[("/test/solidcraft/bin/solidcraft-cli", "not_found")]);
+        h.run_steps(4);
+        let search = h.get_by_label_contains(places).rect();
+        assert!(viewport.contains_rect(search), "{language}: {search:?}");
+        assert!(h
+            .query_by_label_contains("/test/solidcraft/bin/solidcraft-cli")
+            .is_some());
+    }
+    std::fs::write(dir.join(format!("solidcraft-target-{language}.md")), index).unwrap();
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders the SolidCraft version window with a GPU; set DUTCHMAN_GUI_SCREENSHOTS"]
@@ -5014,7 +5197,7 @@ fn solidcraft_window_screenshots() {
             "{window:?} outside {viewport:?}"
         );
         let texts: &[&str] = if found {
-            &["SolidCraft 0.50 is installed."]
+            &["Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history."]
         } else {
             &[
                 "SolidCraft not found.",

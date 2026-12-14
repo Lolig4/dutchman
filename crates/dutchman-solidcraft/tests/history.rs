@@ -6302,17 +6302,20 @@ fn a_hole_touching_its_square_from_inside_is_named_by_a_point_between_them() {
 
 #[test]
 fn a_hole_touching_its_square_keeps_the_refusal_before_solidcraft_054() {
-    // The default target (0.52, capped there whatever CLI is installed) keeps it too.
-    for writer in [
-        pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_53_0),
-        SolidCraftWriter::new().verification(Verification::Off),
-    ] {
-        let (_, report) = convert(&tangent_hole_history(), &writer);
-        assert!(
-            format!("{report:?}").contains("does not close unambiguously"),
-            "{report:?}"
-        );
-    }
+    let writer = pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_53_0);
+    let (_, report) = convert(&tangent_hole_history(), &writer);
+    assert!(
+        format!("{report:?}").contains("does not close unambiguously"),
+        "{report:?}"
+    );
+    // The fallback default target, 0.60, is past 0.54, so it rebuilds the pinched region
+    // instead of refusing it. Name it explicitly: an installed CLI can change the default.
+    let writer = pinched_region_writer("0.60.0".parse().unwrap());
+    let (_, report) = convert(&tangent_hole_history(), &writer);
+    assert!(
+        !format!("{report:?}").contains("does not close unambiguously"),
+        "{report:?}"
+    );
 }
 
 #[test]

@@ -124,7 +124,7 @@ CAD extension selects conversion.
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
 | `--yes` | Never prompt to switch presets; refuse an over-budget conversion with exit 2. |
 | `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry; on Linux, a Flatpak install of SolidCraft as the last resort). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
-| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow; 0.53 stays supported). |
+| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.60). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
@@ -590,7 +590,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.46–0.64.
+default minor (currently 0.60). The current window is 0.46–0.64.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -615,10 +615,10 @@ than falling back to the writer's older pinned `WINDOW_OLDEST` value.
 
 
 SolidCraft conversion reports include the selected target and the discovered CLI version,
-even with verification off. Text output includes `Target SolidCraft 0.52 (found 0.53.2)`,
+even with verification off. Text output includes `Target SolidCraft 0.53 (found 0.53.2)`,
 or `(none found)` when no version can be read. `--solidcraft-version` overrides the target;
-otherwise the found supported version is used, capped at the default (0.52, because 0.53's evaluation is slow), falling
-back to 0.52. Successful conversions print the same installed-version notice beside the
+otherwise the found supported version is used, capped at the default (0.60), falling
+back to 0.60. Successful conversions print the same installed-version notice beside the
 target line, with the SolidCraft download URL for too-old releases. The CLI never checks
 for Dutchman updates over the network. Failed or refused files print neither line.
 No installed release means no notice. Other output
@@ -699,6 +699,8 @@ folder to keep all of them under that folder instead, as `config`, `cache`, `dia
 `modules` and `home` subfolders. Scripts and tests use it so a run never reads or changes the
 machine's own Dutchman settings. Folders that belong to other programs, such as Fusion's add-ins,
 are not moved.
+
+A release value such as `--solidcraft 0.52` is a shortcut for `--solidcraft-version 0.52`; a path still selects the CLI executable.
 
 ## Calling Dutchman from another application
 

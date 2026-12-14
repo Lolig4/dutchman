@@ -590,7 +590,7 @@ When a partial history is checked against the source's stored bodies, each kept 
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.52 by default (0.53 is supported, but its evaluation is slow) with the writer capabilities available in 0.50 and
+Dutchman targets SolidCraft 0.60 by default with the writer capabilities available for that target and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -774,8 +774,7 @@ format 14. Dutchman still writes design format 23; drawings are created through
 SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
 0.54.1 fixes 0.54.0's failure to reopen Custom threads from 0.53. The new
 Certify Geometry setting defaults off, including for older designs; STEP export
-and explicit validation prove unchecked faces on demand. The default Dutchman
-target remains 0.52.
+and explicit validation prove unchecked faces on demand.
 
 SolidCraft 0.55.0 saves design format 78 and drawing format 15. Dutchman still
 writes design format 23; drawings are created through SolidCraft's drawing
@@ -783,27 +782,22 @@ commands, so SolidCraft writes its own drawing format. None of Dutchman's writte
 features change shape in this release. Its STEP import merges a revolved face
 split into thirds back into one face and names rational B-spline cones as cones,
 so face counts in Dutchman's reports can be lower on 0.55 for the same design.
-The default Dutchman target remains 0.52 pending performance measurements on
-representative designs.
 
 SolidCraft 0.56.0 saves design format 79 and drawing format 16. Older SolidCraft
 versions warn on a design saved in 0.56.0 and open what they can. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
-commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52.
+commands, so SolidCraft writes its own drawing format.
 
 SolidCraft 0.57.0 saves design format 80 and drawing format 17. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
-commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52.
+commands, so SolidCraft writes its own drawing format.
 The app ID is now `io.tangencylabs.solidcraft`; Dutchman already recognizes both
 app IDs. SolidCraft 0.57 removes `solvecraft-cli` and the `SOLVECRAFT_*` variables;
 use `solidcraft-cli` and `SOLIDCRAFT_*` instead. Older `.solvecraft` files still open.
 
 SolidCraft 0.58.0 saves design format 81 and drawing format 18. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
-commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52.
+commands, so SolidCraft writes its own drawing format.
 The release notes announce new Fillet and Loft continuity choices and New
 Component operations, without announcing changed defaults. Dutchman's writer
 settings stay unchanged. Sweep and Split Body now keep spline and
@@ -812,7 +806,7 @@ ellipse profiles whole, which can change replay face counts.
 SolidCraft 0.60.0 saves design format 85 and drawing format 22 (0.59.0 is
 supported as well). Dutchman still writes design format 23; drawings are created
 through SolidCraft's drawing commands, so SolidCraft writes its own drawing
-format. The default Dutchman target remains 0.52. The release notes announce
+format. Dutchman targets SolidCraft 0.60 by default. The release notes announce
 Joints capturing position on their own, STEP import fixes, and Thin Extrude
 following a picked area's outline, without changing the commands Dutchman calls,
 so writer settings stay unchanged. Designs saved by 0.59 rebuild
@@ -821,24 +815,24 @@ their fillets, booleans, shells, lofts, splits, and imports once on first open i
 
 SolidCraft 0.61.0 saves design format 88; drawings stay at format 23. Dutchman
 still writes design format 23, and SolidCraft writes drawings through its own
-drawing commands. The default Dutchman target remains 0.52. No command or CLI
+drawing commands. The default Dutchman target is 0.60. No command or CLI
 changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
 
 SolidCraft 0.62.0 saves design format 89 and drawings format 24. Dutchman
 still writes design format 23; SolidCraft writes drawings through its own drawing
-commands. The default target remains 0.52. Joint origins use explicit coordinate
+commands. The default target is 0.60. Joint origins use explicit coordinate
 frames, so the new refusal of ambiguous plane names does not affect Dutchman.
 Existing writer settings and version gates stay unchanged. Designs saved by 0.61
 rebuild features whose kernel results changed once on first open in 0.62.
 
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
-format 23, keeps the default target at 0.52, and preserves all existing writer
+format 23, keeps the default target at 0.60, and preserves all existing writer
 settings and version gates.
 
 SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23,
-the default target at 0.52, and all existing writer settings and version gates.
+the default target at 0.60, and all existing writer settings and version gates.
 STEP import now places Onshape assembly parts where the file puts them and keeps
 part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
 operations. These fixes do not relax Dutchman's existing history refusals.

@@ -223,6 +223,82 @@
     "source": "1 minute",
     "text": "1 Minute"
   },
+  "solidcraft_panel.title": {
+    "source": "SolidCraft version",
+    "text": "SolidCraft-Version"
+  },
+  "solidcraft_panel.missing": {
+    "source": "SolidCraft not found. Install SolidCraft to check feature history and open designs.",
+    "text": "SolidCraft wurde nicht gefunden. Installieren Sie SolidCraft, um den Konstruktionsverlauf zu prüfen und Modelle zu öffnen."
+  },
+  "solidcraft_panel.places": {
+    "source": "Looked in:",
+    "text": "Gesucht in:"
+  },
+  "solidcraft_panel.help": {
+    "source": "To use another copy, choose it below or set the SOLIDCRAFT_CLI environment variable to its full path.",
+    "text": "Um eine andere Installation zu verwenden, wählen Sie sie unten aus oder setzen Sie die Umgebungsvariable SOLIDCRAFT_CLI auf den vollständigen Pfad."
+  },
+  "solidcraft_panel.unset": {
+    "source": "not set",
+    "text": "nicht gesetzt"
+  },
+  "solidcraft_panel.missing_file": {
+    "source": "set, but the file is missing",
+    "text": "gesetzt, aber die Datei fehlt"
+  },
+  "solidcraft_panel.not_found": {
+    "source": "not found",
+    "text": "nicht gefunden"
+  },
+  "solidcraft_panel.found": {
+    "source": "found",
+    "text": "gefunden"
+  },
+  "solidcraft_panel.target": {
+    "source": "Target SolidCraft {version}",
+    "text": "SolidCraft-Zielversion {version}"
+  },
+  "solidcraft_panel.automatic": {
+    "source": "Match installed SolidCraft ({version} if none is found)",
+    "text": "Installierter SolidCraft-Version folgen ({version}, falls keine gefunden wird)"
+  },
+  "solidcraft_panel.default": {
+    "source": "SolidCraft {version}",
+    "text": "SolidCraft {version}"
+  },
+  "solidcraft_panel.newest": {
+    "source": "SolidCraft {version} (newest)",
+    "text": "SolidCraft {version} (neueste)"
+  },
+  "solidcraft_panel.legacy": {
+    "source": "Opens in SolidCraft 0.25 and newer",
+    "text": "Öffnet in SolidCraft 0.25 und neuer"
+  },
+  "solidcraft_panel.choose": {
+    "source": "Choose solidcraft-cli…",
+    "text": "solidcraft-cli wählen…"
+  },
+  "solidcraft_panel.download": {
+    "source": "Download SolidCraft",
+    "text": "SolidCraft herunterladen"
+  },
+  "solidcraft_panel.find": {
+    "source": "Find automatically",
+    "text": "Automatisch suchen"
+  },
+  "solidcraft_panel.installed": {
+    "source": "SolidCraft {version} is installed.",
+    "text": "SolidCraft {version} ist installiert."
+  },
+  "solidcraft_panel.app_only": {
+    "source": "Found the SolidCraft app, but not solidcraft-cli, which checks feature history. On Windows, the single-file SolidCraft download leaves it out; the portable ZIP and the MSI installer include it.",
+    "text": "Die SolidCraft-App wurde gefunden, aber solidcraft-cli zum Prüfen des Konstruktionsverlaufs fehlt. Unter Windows fehlt es im Download als einzelne Datei; das portable ZIP und das MSI-Installationsprogramm enthalten es."
+  },
+  "solidcraft_panel.update": {
+    "source": "Update Dutchman",
+    "text": "Dutchman aktualisieren"
+  },
   "result.losses": {
     "source": "Losses",
     "text": "Verluste"
