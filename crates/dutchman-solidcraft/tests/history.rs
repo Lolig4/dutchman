@@ -7094,6 +7094,7 @@ fn assembly_of_histories() -> Model {
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),

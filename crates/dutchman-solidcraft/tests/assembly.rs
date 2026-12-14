@@ -40,6 +40,7 @@ fn placed_twice() -> Model {
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -673,6 +674,7 @@ fn nested() -> Model {
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -2846,6 +2848,7 @@ fn composed_written_placements_equal_the_assemblys_world_placements() {
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -2906,6 +2909,7 @@ fn frame_with_cube_at(name: &str, y: f64) -> Model {
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -2950,6 +2954,7 @@ fn layout_variants_and_a_mirrored_instance_write_at_their_world_placements() {
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -3040,6 +3045,7 @@ fn holder(
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),

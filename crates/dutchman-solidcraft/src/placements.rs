@@ -182,14 +182,36 @@ impl Copies<'_> {
             }
         }
         let mut joints = Vec::new();
+        let mut remap = Vec::with_capacity(source.joints.len());
         for joint in &source.joints {
             if reflected
                 || changed_path(source, &joint.a, self.joints)
                 || changed_path(source, &joint.b, self.joints)
             {
                 self.report.push(Severity::Dropped, "joints", "A joint touching a mirrored component is left out; its stored placement is retained");
+                remap.push(None);
             } else {
+                remap.push(Some(joints.len()));
                 joints.push(joint.clone());
+            }
+        }
+        let mut links = Vec::new();
+        for link in &source.links {
+            match (
+                remap.get(link.a).copied().flatten(),
+                remap.get(link.b).copied().flatten(),
+            ) {
+                (Some(a), Some(b)) => links.push(dutchman_core::MotionLink {
+                    a,
+                    b,
+                    ratio: link.ratio,
+                    offset: link.offset,
+                }),
+                _ => self.report.push(
+                    Severity::Dropped,
+                    "joints",
+                    "A motion link touching a left-out joint is left out",
+                ),
             }
         }
         Ok(Assembly {
@@ -199,6 +221,7 @@ impl Copies<'_> {
             parts,
             placements,
             joints,
+            links,
             left_out: source.left_out.clone(),
             held: source.held.clone(),
             joint_notes: source.joint_notes.clone(),

@@ -351,6 +351,7 @@ pub fn with_neighbours(
         identities,
         placements,
         joints: Vec::new(),
+        links: Vec::new(),
         left_out: Vec::new(),
         held: Vec::new(),
         joint_notes: Vec::new(),

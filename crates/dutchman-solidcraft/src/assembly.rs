@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_HIDDEN_PATHS: usize = 4096;
 
 use dutchman_core::placement::{compose, rigid, IDENTITY};
-use dutchman_core::{Assembly, Joint, Motion};
+use dutchman_core::{Assembly, Joint, Motion, MotionLink};
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, PartHistory, Report,
     Severity, Stage,
@@ -240,10 +240,10 @@ pub(crate) fn write(
     };
     let top = builder.assembly(assembly, 0)?;
     builder.hold(&assembly.held, &top);
-    let joints = if writer.joints {
-        builder.joints(&assembly.joints, &top)
+    let (joints, links) = if writer.joints {
+        builder.joints(&assembly.joints, &assembly.links, &top)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     if builder.features.is_empty() && !crate::geometry_free_assembly(model) {
         return Err(Error::Encode(
@@ -303,7 +303,11 @@ pub(crate) fn write(
         );
     }
     if let (false, Some(fields)) = (joints.is_empty(), doc.as_object_mut()) {
-        fields.insert("assembly".to_owned(), json!({"joints": joints}));
+        let mut assembly = json!({"joints": joints});
+        if let (false, Some(asm_fields)) = (links.is_empty(), assembly.as_object_mut()) {
+            asm_fields.insert("links".to_owned(), json!(links));
+        }
+        fields.insert("assembly".to_owned(), assembly);
     }
     let (hidden_occurrences, left_shown) = hidden_paths(
         &builder.occurrences,
@@ -1326,9 +1330,15 @@ impl Builder<'_> {
     /// Joints in the frames the core places their parts by. Source offsets are already
     /// folded into those frames; write both snaps and the frame sense unchanged so the
     /// SolidCraft solver closes A * motion * facing = B at those placements.
-    fn joints(&mut self, joints: &[Joint], top: &[Option<u64>]) -> Vec<Value> {
+    fn joints(
+        &mut self,
+        joints: &[Joint],
+        links: &[MotionLink],
+        top: &[Option<u64>],
+    ) -> (Vec<Value>, Vec<Value>) {
         let mut out = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut written: Vec<Option<(u64, f64)>> = Vec::with_capacity(joints.len());
         for joint in joints {
             let (Some((a, _)), Some((b, _))) =
                 (self.resolve(&joint.a, top), self.resolve(&joint.b, top))
@@ -1338,21 +1348,24 @@ impl Builder<'_> {
                     "joints",
                     "a joint is left out: a part it joins was left out".to_owned(),
                 );
+                written.push(None);
                 continue;
             };
             // Each frame is in its own part, and the parts are placed where the joint puts
             // them (B's frame facing A's, moved by the joint's value), so solving moves nothing.
-            let (kind, values, limits) = match &joint.motion {
-                Motion::Rigid => ("rigid", json!([]), json!([])),
+            let (kind, values, limits, value) = match &joint.motion {
+                Motion::Rigid => ("rigid", json!([]), json!([]), 0.0),
                 Motion::Revolute { angle, limits } => (
                     "revolute",
                     json!([angle]),
                     json!([limits.map(|(min, max)| [min, max])]),
+                    *angle,
                 ),
                 Motion::Slider { distance, limits } => (
                     "slider",
                     json!([distance]),
                     json!([limits.map(|(min, max)| [min, max])]),
+                    *distance,
                 ),
             };
             let (a_frame, b_frame) = (joint.frame_a, joint.frame_b);
@@ -1373,7 +1386,34 @@ impl Builder<'_> {
             if let (true, Some(fields)) = (joint.suppressed, row.as_object_mut()) {
                 fields.insert("suppressed".to_owned(), json!(true));
             }
+            written.push(Some((id, value)));
             out.push(row);
+        }
+        let mut out_links = Vec::new();
+        for link in links {
+            match (
+                written.get(link.a).copied().flatten(),
+                written.get(link.b).copied().flatten(),
+            ) {
+                (Some((id_a, val_a)), Some((id_b, val_b))) => {
+                    let offset = val_b - link.ratio * val_a;
+                    out_links.push(json!({
+                        "a": id_a,
+                        "ia": 0,
+                        "b": id_b,
+                        "ib": 0,
+                        "ratio": link.ratio,
+                        "offset": offset,
+                    }));
+                }
+                _ => {
+                    self.report.push(
+                        Severity::Dropped,
+                        "joints",
+                        "a motion link is left out: a joint it couples was left out".to_owned(),
+                    );
+                }
+            }
         }
         self.report.set_joints(
             counts
@@ -1398,7 +1438,14 @@ impl Builder<'_> {
                 ),
             );
         }
-        out
+        if !out_links.is_empty() {
+            self.report.push(
+                Severity::Info,
+                "joints",
+                format!("{} motion link(s) written", out_links.len()),
+            );
+        }
+        (out, out_links)
     }
 
     /// Grounds each held placement: held where it is in what holds it, as a design's root
@@ -2422,6 +2469,7 @@ mod prepare_tests {
             ],
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -2516,6 +2564,7 @@ mod prepare_tests {
             ],
             own_part: None,
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),

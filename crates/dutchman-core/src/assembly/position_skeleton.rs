@@ -72,7 +72,7 @@ impl<'a> Skeleton<'a> {
                 .map_or(&[][..], Vec::as_slice)
         };
         let ordered = joints_in_timeline_order(arena("assembly_joints"), arena("features"));
-        let (joints, _) = joints(&ordered, &paths, &worlds, &inserted_designs(&occurrences));
+        let (joints, _, _) = joints(&ordered, &paths, &worlds, &inserted_designs(&occurrences));
         assembly.joints = joints;
         assembly.held = rows
             .iter()
@@ -141,6 +141,7 @@ fn level<'a>(
         identities: Vec::new(),
         placements: Vec::new(),
         joints: Vec::new(),
+        links: Vec::new(),
         left_out: Vec::new(),
         held: Vec::new(),
         joint_notes: Vec::new(),

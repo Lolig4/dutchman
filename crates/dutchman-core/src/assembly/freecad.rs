@@ -173,6 +173,7 @@ pub(super) fn resolve(
                         transform: placement,
                     }],
                     joints: Vec::new(),
+                    links: Vec::new(),
                     left_out: Vec::new(),
                     held: Vec::new(),
                     joint_notes: Vec::new(),
