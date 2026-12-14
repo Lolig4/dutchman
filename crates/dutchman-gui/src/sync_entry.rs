@@ -68,6 +68,8 @@ Usage: dutchman-sync [OPTIONS]
 
 Options:
       --window       Open only the window where a folder is chosen
+      --add SOURCE OUTPUT
+                     Keep SOURCE converted into OUTPUT, then open the window
       --background   Started at login: open no window
   -h, --help         Print help and exit
   -V, --version      Print version and exit
@@ -91,6 +93,25 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some(app::WINDOW_ARG) => window::run(),
+        Some(app::ADD_ARG) => {
+            let Some((source, output)) = app::parse_add(&args) else {
+                eprintln!(
+                    "dutchman-sync: --add takes a source folder and an output folder. Run dutchman-sync --help for usage."
+                );
+                return ExitCode::from(2);
+            };
+            let added = dutchman::sync_state::path()
+                .ok_or_else(|| "cannot find the per-user config folder".to_owned())
+                .and_then(|state_file| app::add_folders(&state_file, &source, &output));
+            if let Err(why) = added {
+                // The window still opens, so the folders can be chosen by hand.
+                eprintln!(
+                    "dutchman-sync: cannot keep {} up to date: {why}",
+                    source.display()
+                );
+            }
+            app::run_tray_showing_window()
+        }
         Some(login::BACKGROUND_ARG) => app::run_tray(true),
         None => app::run_tray(false),
         Some(other) => {

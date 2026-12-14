@@ -826,7 +826,12 @@ SolidCraft can open a converted design's actions directly in Dutchman:
 
 When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
 when switched on, including when it was stopped. Switching off saves the folder
-setting. Quitting Sync turns the switch off within a second.
+setting. Quitting Sync turns the switch off within a second. **About Dutchman Sync**, beside
+the switch, opens the [Dutchman Sync](keep-up-to-date.md#dutchman-sync) page of the guide in
+your browser.
+After one file converts to a design, its card offers **Keep it up to date** (with the line "Will
+you keep editing this file? Dutchman Sync converts it again whenever it changes."), which opens
+Dutchman Sync with that file's folder and the output folder already added.
 Sync's first-run source/output picker closes after **Start** and shows a notification.
 Open its status window from the tray or launcher. At startup, Auto-update off leaves
 sources alone; Auto-update on prepares only sources without an output.
@@ -857,5 +862,9 @@ includes FreeCAD documents containing TechDraw pages.
 Update failure cards state what happened, with recovery actions on their buttons. The
 release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
 buttons provide the next step. Standalone errors and logs retain recovery instructions.
+
+The GUI screenshot workflow covers the Dutchman Sync first-screen explanation and the
+post-conversion offer in English and German at 1280×800, in Day and Night themes.
+Its artifacts include side-by-side language comparisons for checking text fit.
 
 Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.

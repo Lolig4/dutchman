@@ -8022,6 +8022,142 @@ fn the_keep_up_to_date_switch_writes_the_shared_state_file() {
     assert!(!harness.state().keep_up_to_date());
 }
 
+#[cfg(feature = "test-support")]
+const SYNC_OFFER_NOTE: &str =
+    "Will you keep editing this file? Dutchman Sync converts it again whenever it changes.";
+
+/// The folders the "Keep it up to date" button handed to Dutchman Sync.
+#[cfg(feature = "test-support")]
+static SYNC_ADDED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
+/// Converts `inputs` (the unit cube under each name, or text that is not a design) with Dutchman
+/// Sync pretended to be installed.
+#[cfg(feature = "test-support")]
+fn sync_offer_run(inputs: &[&str], valid: bool) -> (Harness<'static, App>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("in");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in inputs {
+        if valid {
+            std::fs::copy(fixture("generated_unit_cube.f3d"), folder.join(name)).unwrap();
+        } else {
+            std::fs::write(folder.join(name), vec![b'x'; 64]).unwrap();
+        }
+    }
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .build_eframe(|cc| test_app(cc));
+    harness.state_mut().offer_sync_for_test(|source, output| {
+        SYNC_ADDED
+            .lock()
+            .unwrap()
+            .push((source.to_path_buf(), output.to_path_buf()));
+        Ok(())
+    });
+    harness
+        .state_mut()
+        .add_inputs(inputs.iter().map(|name| folder.join(name)));
+    harness.state_mut().set_out_dir(dir.path().join("out"));
+    harness.state_mut().set_verify(false);
+    convert(&mut harness);
+    (harness, dir)
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_converted_file_offers_dutchman_sync_with_its_folders() {
+    let (mut harness, dir) = sync_offer_run(&["bracket.f3d"], true);
+    assert_eq!(harness.state().rows()[0].status, Status::Converted);
+    harness.get_by_label(SYNC_OFFER_NOTE);
+    SYNC_ADDED.lock().unwrap().clear();
+    harness.get_by_label("Keep it up to date").click_accesskit();
+    harness.run_steps(4);
+    assert_eq!(
+        *SYNC_ADDED.lock().unwrap(),
+        [(dir.path().join("in"), dir.path().join("out"))]
+    );
+    // What the app starts is `dutchman-sync --add <source> <output>`.
+    assert_eq!(
+        dutchman_gui::sync_helper::app::add_arguments(
+            &dir.path().join("in"),
+            &dir.path().join("out")
+        ),
+        [
+            std::ffi::OsString::from("--add"),
+            dir.path().join("in").into_os_string(),
+            dir.path().join("out").into_os_string(),
+        ]
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_failed_conversion_does_not_offer_dutchman_sync() {
+    let (harness, _dir) = sync_offer_run(&["broken.f3d"], false);
+    assert_eq!(harness.state().rows()[0].status, Status::Failed);
+    assert!(harness.query_by_label(SYNC_OFFER_NOTE).is_none());
+    assert!(harness.query_by_label("Keep it up to date").is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn several_files_do_not_offer_dutchman_sync() {
+    let (harness, _dir) = sync_offer_run(&["bracket.f3d", "plate.f3d"], true);
+    assert!(harness.query_by_label(SYNC_OFFER_NOTE).is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn no_offer_without_an_installed_dutchman_sync() {
+    let (mut harness, _dir) = sync_offer_run(&["bracket.f3d"], true);
+    harness.get_by_label(SYNC_OFFER_NOTE);
+    harness.state_mut().hide_keep_switch_for_test();
+    harness.run_steps(4);
+    assert!(harness.query_by_label(SYNC_OFFER_NOTE).is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn the_about_dutchman_sync_link_opens_the_guide() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("in");
+    std::fs::create_dir_all(&inputs).unwrap();
+    std::fs::copy(
+        fixture("generated_unit_cube.f3d"),
+        inputs.join("bracket.f3d"),
+    )
+    .unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .build_eframe(|cc| test_app(cc));
+    harness
+        .state_mut()
+        .show_keep_switch_for_test(dir.path().join("config/dutchman/sync-state.json"));
+    harness.state_mut().add_inputs([inputs.join("bracket.f3d")]);
+    harness.state_mut().set_out_dir(dir.path().join("out"));
+    harness.state_mut().set_verify(false);
+    convert(&mut harness);
+    wait_for_sync_list(&mut harness);
+    harness
+        .get_by_label("About Dutchman Sync")
+        .click_accesskit();
+    harness.step();
+    let opened: Vec<_> = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        ["https://github.com/dutchman-cad/dutchman/blob/main/docs/keep-up-to-date.md"]
+    );
+}
+
 #[test]
 #[ignore = "renders real GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn sync_list_screenshots() {
@@ -9057,29 +9193,155 @@ fn helper_discovery_finds_the_packaged_macos_sibling() {
     assert!(dutchman_gui::app::sync_helper_installed(&app, None));
 }
 
-/// The installed helper exposes the folder switch at the default desktop size.
+/// The post-conversion offer in both actual catalog languages at the default desktop size.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders GPU screenshot; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn installed_sync_switch_screenshot() {
+fn sync_conversion_offer_screenshots() {
+    sync_explanation_shots("sync_conversion_offer_screenshots", true);
+}
+
+/// The Sync first screen and the app's About link, including the German explanation.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn sync_explanation_screenshots() {
+    sync_explanation_shots("sync_explanation_screenshots", false);
+}
+
+#[cfg(feature = "test-support")]
+fn sync_explanation_shots(test: &str, offer: bool) {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    let (mut h, work) =
-        converted_pair_named(["bracket.f3d", "plate.f3d"], egui::vec2(1280.0, 800.0));
-    h.ctx.set_theme(ThemePreference::Light);
-    h.state_mut()
-        .show_keep_switch_for_test(work.path().join("sync-state.json"));
-    h.run_steps(8);
-    let switch = h.get_by_label("Keep this folder up to date").rect();
-    assert!(switch.bottom() < h.get_by_label("Convert").rect().top());
-    shot(
-        &mut h,
-        &dir,
-        &mut String::new(),
-        "installed-sync-en",
-        "Day",
-        "Installed Dutchman Sync folder switch at 1280x800, English.",
-    );
+    if std::env::var_os("DUTCHMAN_SYNC_SHOTS_CHILD").is_none() {
+        for language in ["en", "de"] {
+            let state = screenshot_state::State::new();
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", test])
+                .envs(state.env())
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("DUTCHMAN_SYNC_SHOTS_CHILD", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        // Keep the individual 1280x800 frames and a direct English/German comparison.
+        for theme in ["Day", "Night"] {
+            let prefix = if offer {
+                "sync-offer"
+            } else {
+                "sync-first-screen"
+            };
+            let en = image::open(dir.join(format!("{prefix}-en-{theme}.png")))
+                .unwrap()
+                .to_rgba8();
+            let de = image::open(dir.join(format!("{prefix}-de-{theme}.png")))
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(en.dimensions(), (1280, 800));
+            assert_eq!(de.dimensions(), (1280, 800));
+            let mut pair = image::RgbaImage::new(2560, 800);
+            image::imageops::overlay(&mut pair, &en, 0, 0);
+            image::imageops::overlay(&mut pair, &de, 1280, 0);
+            pair.save(dir.join(format!("{prefix}-en-de-{theme}.png")))
+                .unwrap();
+        }
+        return;
+    }
+    let language = std::env::var("DUTCHMAN_SYNC_SHOTS_CHILD").unwrap();
+    let catalog: serde_json::Value = serde_json::from_str(if language == "de" {
+        include_str!("../locales/de.json")
+    } else {
+        include_str!("../locales/en.json")
+    })
+    .unwrap();
+    let text = |id: &str| {
+        if language == "de" {
+            catalog[id]["text"].as_str().unwrap()
+        } else {
+            catalog[id].as_str().unwrap()
+        }
+    };
+    let demo = screenshot_state::demo();
+    let input = demo.join("in/bracket.f3d");
+    std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    for (theme, label, shared) in [
+        (ThemePreference::Light, "Day", "light"),
+        (ThemePreference::Dark, "Night", "dark"),
+    ] {
+        let output = demo.join(shared);
+        let mut h = screenshot_harness(theme);
+        h.set_size(egui::vec2(1280.0, 800.0));
+        h.state_mut().offer_sync_for_test(|_, _| Ok(()));
+        h.state_mut().add_inputs([input.clone()]);
+        h.state_mut().set_out_dir(output);
+        h.state_mut().set_verify(false);
+        convert(&mut h);
+        assert_eq!(h.state().rows()[0].status, Status::Converted);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        if offer {
+            let note = h.get_by_label(text("sync_offer.note")).rect();
+            let button = h.get_by_label(text("sync_offer.button")).rect();
+            assert!(
+                window.contains_rect(note),
+                "{language}: offer text outside window: {note:?}"
+            );
+            assert!(
+                window.contains_rect(button),
+                "{language}: offer button outside window: {button:?}"
+            );
+            assert!(
+                !note.intersects(button),
+                "{language}: offer text overlaps button"
+            );
+            shot(
+                &mut h,
+                &dir,
+                &mut String::new(),
+                &format!("sync-offer-{language}"),
+                label,
+                "After converting one synthetic file: offer to keep it up to date.",
+            );
+
+            continue;
+        }
+
+        let state_file = demo.join(format!("sync-{shared}.json"));
+        h.state_mut().show_keep_switch_for_test(state_file.clone());
+        h.run_steps(8);
+        assert!(window.contains_rect(h.get_by_label(text("help_menu.about_sync")).rect()));
+        let switch = h.get_by_label("Keep this folder up to date").rect();
+        assert!(switch.bottom() < h.get_by_label("Convert").rect().top());
+        shot(
+            &mut h,
+            &dir,
+            &mut String::new(),
+            &format!("installed-sync-{language}"),
+            label,
+            "About Dutchman Sync beside the installed helper's folder switch.",
+        );
+
+        dutchman::sync_state::update_at(&state_file, |state| state.theme = shared.to_owned())
+            .unwrap();
+        let mut helper = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| dutchman_gui::sync_helper::window::for_screenshot(cc, state_file));
+        helper.run_steps(8);
+        let explanation = helper.get_by_label(text("sync_window.explain")).rect();
+        assert!(
+            window.contains_rect(explanation),
+            "{language}: explanation outside window: {explanation:?}"
+        );
+        let image = helper.render().unwrap();
+        assert_eq!(image.dimensions(), (1280, 800));
+        image
+            .save(dir.join(format!("sync-first-screen-{language}-{label}.png")))
+            .unwrap();
+    }
 }
 
 /// Same connected Onshape panel in English and German, at 1280x800.

@@ -223,6 +223,26 @@
     "source": "1 minute",
     "text": "1 Minute"
   },
+  "sync_window.explain": {
+    "source": "Sync watches a folder. When a CAD file in it changes, it converts it again, and SolidCraft's Update Links picks up the new design with your placements and joints kept.",
+    "text": "Sync überwacht einen Ordner. Wenn sich darin eine CAD-Datei ändert, wird sie erneut konvertiert. Mit „Update Links“ in SolidCraft wird die neue Konstruktion übernommen; Platzierungen und Gelenke bleiben erhalten."
+  },
+  "sync_offer.note": {
+    "source": "Will you keep editing this file? Dutchman Sync converts it again whenever it changes.",
+    "text": "Werden Sie diese Datei weiter bearbeiten? Dutchman Sync konvertiert sie erneut, sobald sie sich ändert."
+  },
+  "sync_offer.button": {
+    "source": "Keep it up to date",
+    "text": "Aktuell halten"
+  },
+  "sync_offer.cannot_open": {
+    "source": "Cannot open Dutchman Sync: {reason}",
+    "text": "Dutchman Sync kann nicht geöffnet werden: {reason}"
+  },
+  "help_menu.about_sync": {
+    "source": "About Dutchman Sync",
+    "text": "Über Dutchman Sync"
+  },
   "solidcraft_panel.title": {
     "source": "SolidCraft version",
     "text": "SolidCraft-Version"

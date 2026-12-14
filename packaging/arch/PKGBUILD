@@ -42,7 +42,7 @@ package() {
 Type=Application
 Name=Dutchman Sync
 GenericName=Keeps converted designs up to date
-Comment=Converts designs again when their source CAD files change
+Comment=Keep converted designs up to date when the CAD file changes
 Exec=dutchman-sync
 Icon=dutchman-sync
 Terminal=false

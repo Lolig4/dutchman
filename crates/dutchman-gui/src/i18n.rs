@@ -898,6 +898,16 @@ texts! {
     SendToAppConvertAgain => "send_to_app.convert_again",
     SendToAppReport => "send_to_app.report",
     SendToAppClose => "send_to_app.close",
+    /// One sentence under the heading of Dutchman Sync's first screen.
+    SyncWindowExplain => "sync_window.explain",
+    /// The line under a finished conversion offering Dutchman Sync.
+    SyncOfferNote => "sync_offer.note",
+    /// The button beside that line; it opens Dutchman Sync with the folders filled in.
+    SyncOfferButton => "sync_offer.button",
+    /// `{reason}` is the system's message, in English.
+    SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
+    /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
+    HelpMenuAboutSync => "help_menu.about_sync",
 }
 
 /// A language the app has a catalog for.
