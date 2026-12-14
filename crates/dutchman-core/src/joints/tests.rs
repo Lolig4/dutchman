@@ -947,3 +947,13 @@ fn a_joint_with_no_facing_stated_says_that_one_is_assumed() {
         assert!(row(Some(stated)).get("facing_assumed").is_none());
     }
 }
+
+#[test]
+fn a_coupling_names_the_two_joints_it_picks_by_feature() {
+    let pick = |id: &str| json!({"target": {"kind": "feature", "value": id}});
+    let coupling = |picks: Value| json!({"joints": {"picks": {"kind": "named", "value": picks}}});
+    let pair = coupling(json!([pick("first"), pick("second")]));
+    assert_eq!(coupled_joints(&pair), Some(["first", "second"]));
+    assert_eq!(coupled_joints(&coupling(json!([pick("first")]))), None);
+    assert_eq!(coupled_joints(&json!({})), None);
+}

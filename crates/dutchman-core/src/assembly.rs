@@ -65,6 +65,8 @@ pub struct Assembly {
     pub placements: Vec<Placement>,
     /// Joints between its placements.
     pub joints: Vec<Joint>,
+    /// Linear motion links coupling pairs of joints in `joints`.
+    pub links: Vec<MotionLink>,
     /// The placements its file records that are not placed, and why.
     pub left_out: Vec<LeftOut>,
     /// The placements (paths, as [`Joint::a`]) held where they are in what holds them: a
@@ -76,6 +78,19 @@ pub struct Assembly {
     pub joint_notes: Vec<JointNote>,
     /// Selected source placements before joint solving; empty when not captured.
     pub stored_placements: Vec<Placement3x4>,
+}
+
+/// A linear coupling between two joints in [`Assembly::joints`]: `b = ratio * a + offset`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionLink {
+    /// Index of the driving joint in [`Assembly::joints`].
+    pub a: usize,
+    /// Index of the following joint in [`Assembly::joints`].
+    pub b: usize,
+    /// Rate of change of `b`'s value per unit of `a`'s value (rad/rad, mm/rad, or rad/mm).
+    pub ratio: f64,
+    /// Offset in `b`'s units (computed from as-built joint values by the writer).
+    pub offset: f64,
 }
 
 /// Why a joint was left out or changed in [`Assembly::joints`].
@@ -909,6 +924,7 @@ pub(crate) fn resolve(
         parts,
         placements,
         joints: Vec::new(),
+        links: Vec::new(),
         left_out,
         held: Vec::new(),
         joint_notes: Vec::new(),
@@ -1490,7 +1506,7 @@ fn local_components_in_document(
     ordered.sort_by_key(|row| {
         row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
     });
-    let (joints, facing_assumed, mut left_out) =
+    let (joints, links, facing_assumed, mut left_out) =
         joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
@@ -1562,6 +1578,7 @@ fn local_components_in_document(
         parts,
         placements,
         joints,
+        links,
         left_out: tree.left_out,
         held,
         joint_notes: Vec::new(),
@@ -3453,16 +3470,33 @@ fn joints(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
-) -> (Vec<Joint>, AssumedFacings, Vec<JointNote>) {
+) -> (Vec<Joint>, Vec<MotionLink>, AssumedFacings, Vec<JointNote>) {
     let mut joints: Vec<Joint> = Vec::new();
     let mut facing_assumed = Vec::new();
+    let mut links: Vec<MotionLink> = Vec::new();
+    let mut id_to_index: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut link_rows: Vec<(usize, &Value)> = Vec::new();
     // Whether each joint is in a copy of a component placed more than once, other than the
     // first.
     let mut copied: Vec<bool> = Vec::new();
     let mut notes = Vec::new();
+    let is_motion_link = |row: &Value| {
+        row.pointer("/operands/kind").and_then(Value::as_str) == Some("pair")
+            && matches!(
+                row.pointer("/operands/value/kind/kind")
+                    .and_then(Value::as_str),
+                Some("gears" | "rack_pinion")
+            )
+    };
     let resolved: Vec<_> = rows
         .iter()
-        .map(|row| joint(row, paths, worlds, inserted))
+        .map(|row| {
+            if is_motion_link(row) {
+                Err(String::new())
+            } else {
+                joint(row, paths, worlds, inserted)
+            }
+        })
         .collect();
     let lifted = |changed: &Option<String>| {
         changed
@@ -3491,6 +3525,10 @@ fn joints(
             .map(|(index, _)| *index)
     };
     for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
+        if is_motion_link(row) {
+            link_rows.push((index, *row));
+            continue;
+        }
         let family = family(row);
         let mut note = |text: String| {
             notes.push(JointNote {
@@ -3538,13 +3576,82 @@ fn joints(
                     let name = name.map(str::trim).filter(|name| !name.is_empty());
                     facing_assumed.push((joints.len(), name.map(str::to_owned)));
                 }
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    id_to_index.entry(id).or_insert(joints.len());
+                }
                 joints.push(joint.clone());
                 copied.push(*copy);
             }
             Err(reason) => note(reason.clone()),
         }
     }
-    (joints, facing_assumed, notes)
+    for (index, row) in link_rows {
+        let family = family(row);
+        let kind_obj = row.pointer("/operands/value/kind").unwrap_or(&Value::Null);
+        let kind_name = kind_obj.get("kind").and_then(Value::as_str);
+        let ratio = kind_obj
+            .get("ratio")
+            .and_then(Value::as_f64)
+            .filter(|r| r.is_finite() && r.abs() > 1e-12);
+        let coupled: Option<[&str; 2]> = kind_obj
+            .get("coupled_joints")
+            .and_then(Value::as_array)
+            .and_then(|arr| match arr.as_slice() {
+                [first, second] => Some([first.as_str()?, second.as_str()?]),
+                _ => None,
+            });
+        let resolved_link = (|| {
+            let [id0, id1] = coupled?;
+            let &i0 = id_to_index.get(id0)?;
+            let &i1 = id_to_index.get(id1)?;
+            let r = ratio?;
+            if i0 == i1 {
+                return None;
+            }
+            match (kind_name?, &joints.get(i0)?.motion, &joints.get(i1)?.motion) {
+                ("gears", Motion::Revolute { .. }, Motion::Revolute { .. }) => Some(MotionLink {
+                    a: i0,
+                    b: i1,
+                    ratio: r,
+                    offset: 0.0,
+                }),
+                ("rack_pinion", Motion::Revolute { .. }, Motion::Slider { limits, .. }) => {
+                    let flip = joints.get(i1)?.flip;
+                    let sign = if flip { -1.0 } else { 1.0 };
+                    // CADIR ratio is pinion radians per mm of rack travel.
+                    // When the slider has limits, drive the pinion from the slider so the
+                    // slider's travel limits stop the whole coupled chain cleanly.
+                    if limits.is_some() {
+                        Some(MotionLink {
+                            a: i1,
+                            b: i0,
+                            ratio: sign * r,
+                            offset: 0.0,
+                        })
+                    } else {
+                        Some(MotionLink {
+                            a: i0,
+                            b: i1,
+                            ratio: sign / r,
+                            offset: 0.0,
+                        })
+                    }
+                }
+                _ => None,
+            }
+        })();
+        match resolved_link {
+            Some(link) => links.push(link),
+            None => notes.push(JointNote {
+                text: format!(
+                    "joint {}: motion link is left out: a joint it couples was left out or has no valid ratio",
+                    index + 1
+                ),
+                family,
+            }),
+        }
+    }
+    (joints, links, facing_assumed, notes)
 }
 
 /// cadmpeg states the joints of a member document once, naming the occurrence that inserts the
@@ -4585,6 +4692,7 @@ impl<'a> Tree<'a> {
                 parts,
                 placements,
                 joints: Vec::new(),
+                links: Vec::new(),
                 left_out: std::mem::replace(&mut self.left_out, outer_left_out),
                 held: Vec::new(),
                 joint_notes: Vec::new(),
@@ -5531,7 +5639,7 @@ mod tests {
             let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
             assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
             // The joint then moves the whole holder, so the report names it.
-            let (kept, _, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
+            let (kept, _, _, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
             assert_eq!(kept.len(), 1, "{notes:?}");
             assert_eq!(kept[0].a, if written { vec![1, 0] } else { vec![1] });
             let notes: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
@@ -5832,6 +5940,7 @@ mod tests {
             parts: assembly.parts.clone(),
             placements: assembly.placements.clone(),
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: assembly.left_out.clone(),
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -10740,7 +10849,7 @@ mod tests {
         // codec's drive-law representation. Missing connectors deliberately refuse joints.
         let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
             {"name": "Travel"}]});
-        let (kept, _, notes) = joints(
+        let (kept, _, _, notes) = joints(
             &[&row],
             &BTreeMap::new(),
             &BTreeMap::new(),

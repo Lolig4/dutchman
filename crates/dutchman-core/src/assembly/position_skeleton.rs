@@ -96,7 +96,7 @@ impl<'a> Skeleton<'a> {
             .cloned()
             .collect();
         let ordered = joints_in_timeline_order(&framed, arena("features"));
-        let (joints, _, _) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
+        let (joints, _, _, _) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
         assembly.joints = joints;
         assembly.held = rows
             .iter()
@@ -166,6 +166,7 @@ fn level<'a>(
         identities: Vec::new(),
         placements: Vec::new(),
         joints: Vec::new(),
+        links: Vec::new(),
         left_out: Vec::new(),
         held: Vec::new(),
         joint_notes: Vec::new(),

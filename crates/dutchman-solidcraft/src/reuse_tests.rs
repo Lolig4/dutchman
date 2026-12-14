@@ -145,6 +145,7 @@ fn assembly() -> Model {
             transform: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
         }],
         joints: Vec::new(),
+        links: Vec::new(),
         left_out: Vec::new(),
         held: Vec::new(),
         joint_notes: Vec::new(),
