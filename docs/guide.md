@@ -1,7 +1,12 @@
 # Getting started
 
-Large-design conversion avoids temporary copies of STEP text and streams container
-JSON while writing. Decoder memory limits still apply; output is unchanged.
+Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
+`product-<n>` ids in file order), keeping product names unchanged. Partial history
+imports are labeled **Rest of the design**. Source names and hashes in
+`dutchman.json`, and parameter names, remain unchanged.
+
+Large-design conversion streams container JSON while writing. Decoder memory
+limits still apply.
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 

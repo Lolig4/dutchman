@@ -79,6 +79,8 @@ impl Container {
 
     /// Adds another STEP payload, stored once by its content, and returns its blob path.
     pub(crate) fn add_step(&mut self, step: &[u8]) -> Result<String, Error> {
+        let neutral = neutral_product_ids(step);
+        let step = neutral.as_slice();
         validate_step_numbers(step)?;
         let name = format!("blobs/{}.step", hex(&Sha256::digest(step)));
         if !self.blobs.contains(&name) {
@@ -166,6 +168,131 @@ impl Container {
             .compression_level(level);
         self.zip.start_file(name, options).map_err(encode)?;
         self.zip.write_all(bytes).map_err(encode)
+    }
+}
+
+/// Rewrite only PRODUCT's id string, leaving every other byte intact. The source root
+/// marker wins over file order; writers without that marker use the first product.
+fn neutral_product_ids(step: &[u8]) -> Vec<u8> {
+    let mut cursor = 0;
+    let mut ids = Vec::new();
+    while let Some(token) = step_token(step, &mut cursor) {
+        if token != b"#" {
+            continue;
+        }
+        let mut probe = cursor;
+        let Some(number) = step_token(step, &mut probe) else {
+            continue;
+        };
+        if number.is_empty()
+            || !number.iter().all(u8::is_ascii_digit)
+            || step_token(step, &mut probe) != Some(b"=")
+            || step_token(step, &mut probe) != Some(b"PRODUCT")
+            || step_token(step, &mut probe) != Some(b"(")
+        {
+            continue;
+        }
+        let Some(id) = step_token(step, &mut probe) else {
+            continue;
+        };
+        if !id.starts_with(b"'")
+            || !id.ends_with(b"'")
+            || step_token(step, &mut probe) != Some(b",")
+        {
+            continue;
+        }
+        // Tokens borrow the original buffer, so their offsets locate exactly the id.
+        let start = id.as_ptr() as usize - step.as_ptr() as usize;
+        ids.push((
+            start,
+            start + id.len(),
+            id.ends_with(b"#root'") || id == b"'root'",
+        ));
+        cursor = probe;
+    }
+    let root = ids
+        .iter()
+        .position(|(_, _, root)| *root)
+        .unwrap_or_default();
+    let mut output = Vec::with_capacity(step.len());
+    let mut copied = 0;
+    for (index, (start, end, _)) in ids.into_iter().enumerate() {
+        if let Some(bytes) = step.get(copied..start) {
+            output.extend_from_slice(bytes);
+        }
+        if index == root {
+            output.extend_from_slice(b"'root'");
+        } else {
+            output.extend_from_slice(format!("'product-{index}'").as_bytes());
+        }
+        copied = end;
+    }
+    if let Some(bytes) = step.get(copied..) {
+        output.extend_from_slice(bytes);
+    }
+    output
+}
+
+/// STEP tokens, respecting quoted strings (including doubled quotes) and comments.
+fn step_token<'a>(bytes: &'a [u8], cursor: &mut usize) -> Option<&'a [u8]> {
+    loop {
+        let byte = *bytes.get(*cursor)?;
+        if byte.is_ascii_whitespace() {
+            *cursor += 1;
+        } else if bytes.get(*cursor..)?.starts_with(b"/*") {
+            *cursor += 2;
+            while !bytes.get(*cursor..)?.starts_with(b"*/") {
+                *cursor += 1;
+            }
+            *cursor += 2;
+        } else {
+            break;
+        }
+    }
+    let start = *cursor;
+    let first = *bytes.get(start)?;
+    *cursor += 1;
+    if first == b'\'' {
+        loop {
+            let byte = *bytes.get(*cursor)?;
+            *cursor += 1;
+            if byte == b'\'' {
+                if bytes.get(*cursor) == Some(&b'\'') {
+                    *cursor += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+    } else if first.is_ascii_alphanumeric() || first == b'_' {
+        while bytes
+            .get(*cursor)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            *cursor += 1;
+        }
+    }
+    bytes.get(start..*cursor)
+}
+
+#[cfg(test)]
+mod neutral_tests {
+    use super::neutral_product_ids;
+
+    #[test]
+    fn unmarked_products_use_file_order_and_unique_ids() {
+        assert_eq!(
+            neutral_product_ids(b"#1=PRODUCT('same','A','',());#2=PRODUCT('same','B','',());"),
+            b"#1=PRODUCT('root','A','',());#2=PRODUCT('product-1','B','',());"
+        );
+    }
+
+    #[test]
+    fn product_ids_are_neutral_and_other_bytes_are_unchanged() {
+        let input = b"DATA;\n#1=PRODUCT('f3d:child','Child''s name','',());\n#2 = PRODUCT ( 'f3d:model:product-definition#root', 'Root', '', ());\n#3=PRODUCT_DEFINITION('f3d:child',#1);\n/* #4=PRODUCT('fake','comment','',()); */\n#5=OTHER('PRODUCT(''fake'')');\nENDSEC;";
+        let expected = b"DATA;\n#1=PRODUCT('product-0','Child''s name','',());\n#2 = PRODUCT ( 'root', 'Root', '', ());\n#3=PRODUCT_DEFINITION('f3d:child',#1);\n/* #4=PRODUCT('fake','comment','',()); */\n#5=OTHER('PRODUCT(''fake'')');\nENDSEC;";
+        assert_eq!(neutral_product_ids(input), expected);
+        assert_eq!(neutral_product_ids(expected), expected);
     }
 }
 

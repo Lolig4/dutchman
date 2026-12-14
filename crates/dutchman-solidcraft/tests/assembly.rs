@@ -3272,7 +3272,7 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .unwrap()
             .read_to_string(&mut step)
             .unwrap();
-        assert!(step.contains(&format!("PRODUCT('{expected}','{expected}'")));
+        assert!(step.contains(&format!("PRODUCT('root','{expected}'")));
     }
 }
 

@@ -1,5 +1,9 @@
 # Machine-readable reports
 
+Embedded STEP PRODUCT ids use neutral identifiers, and partial-history imports
+are labeled "Rest of the design". These output labels do not change `source.name`
+or source hashes in `dutchman.json`, parameter names, or the report schema.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression

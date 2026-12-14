@@ -146,7 +146,11 @@ impl SolidCraftEvaluator for Measurements {
                 if entry.name().unwrap().ends_with(".step") {
                     let mut data = String::new();
                     entry.read_to_string(&mut data).unwrap();
-                    assert_eq!(data, self.step);
+                    // Only the PRODUCT id changes; names and geometry remain byte-identical.
+                    assert_eq!(
+                        data,
+                        self.step.replace("PRODUCT('export',", "PRODUCT('root',")
+                    );
                     found = true;
                 }
             }
@@ -368,7 +372,13 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
         if member.name().unwrap().ends_with(".step") {
             let mut step = String::new();
             member.read_to_string(&mut step).unwrap();
-            assert_eq!(Some(step), source.source_step);
+            assert_eq!(
+                Some(step),
+                source
+                    .source_step
+                    .as_ref()
+                    .map(|step| step.replace("PRODUCT('export',", "PRODUCT('root',"))
+            );
             found_step = true;
         }
     }

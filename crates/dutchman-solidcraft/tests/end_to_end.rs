@@ -249,7 +249,7 @@ fn interchange_codecs_convert_generated_geometry_through_step() {
 }
 
 #[test]
-fn a_step_input_is_stored_as_it_is() {
+fn a_step_input_keeps_every_byte_except_its_product_id() {
     use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
     use cadmpeg_registry::{build_encoder, Format};
     use sha2::Digest;
@@ -288,8 +288,13 @@ fn a_step_input_is_stored_as_it_is() {
         .as_deref()
         .is_some_and(|code| code.starts_with("step/") && !code.starts_with("step/decode."))));
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
-    // Payloads are named by the SHA-256 of their bytes: the input's own name proves it is unchanged.
-    let digest = sha2::Sha256::digest(text.as_bytes());
+    // This synthetic cube has one product. Neutralize only its id: the comparison
+    // still protects comments, product names, whitespace and all geometry bytes.
+    assert_eq!(text.matches("PRODUCT('").count(), 1);
+    let (prefix, product) = text.split_once("PRODUCT('").unwrap();
+    let (_, remainder) = product.split_once("',").unwrap();
+    let expected = format!("{prefix}PRODUCT('root',{remainder}");
+    let digest = sha2::Sha256::digest(expected.as_bytes());
     let name = format!(
         "blobs/{}.step",
         digest
@@ -303,7 +308,7 @@ fn a_step_input_is_stored_as_it_is() {
         .unwrap()
         .read_to_string(&mut stored)
         .unwrap();
-    assert_eq!(stored, text);
+    assert_eq!(stored, expected);
 }
 
 const IDENTITY: [[f64; 4]; 4] = [

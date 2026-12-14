@@ -23,11 +23,8 @@ pub(crate) const REMOVE: &str = "Remove converted bodies";
 
 /// The name of the Import holding what a partial history does not convert: the source's
 /// final shape, from the first feature the timeline does not hold.
-pub(crate) fn rest_name(from: Option<&str>) -> String {
-    match from.filter(|from| !from.trim().is_empty()) {
-        Some(from) => format!("Rest of the design (from {from})"),
-        None => "Rest of the design".to_owned(),
-    }
+pub(crate) fn rest_name(_from: Option<&str>) -> String {
+    "Rest of the design".to_owned()
 }
 
 /// Whether an Import feature of that name holds the source's final shape.
@@ -1041,7 +1038,7 @@ mod history_tests {
         let rest = &features[3];
         assert_eq!(rest["id"], 4);
         assert_eq!(rest["type"], "import");
-        assert_eq!(rest["name"], "Rest of the design (from Hole 1)");
+        assert_eq!(rest["name"], "Rest of the design");
         assert_eq!(rest["step_blob"], "blobs/x.step");
         assert_eq!(doc["next_id"], 5);
         // Nothing is hidden and no component stands in for the history.
@@ -1091,6 +1088,6 @@ mod history_tests {
         let features = doc["features"].as_array().unwrap();
         assert_eq!(features.len(), 3);
         assert!(features.iter().all(|f| f["type"] != "remove"));
-        assert_eq!(features[2]["name"], "Rest of the design (from Hole 1)");
+        assert_eq!(features[2]["name"], "Rest of the design");
     }
 }

@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(features.len(), 2);
         assert_eq!(features[0]["name"], "Stored base");
         assert_eq!(features[0]["suppressed"], true);
-        assert_eq!(features[1]["name"], "Rest of the design (from Hole 1)");
+        assert_eq!(features[1]["name"], "Rest of the design");
         assert_eq!(features[1]["suppressed"], false);
     }
 

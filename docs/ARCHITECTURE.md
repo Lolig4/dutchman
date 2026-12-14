@@ -287,7 +287,7 @@ too; ordinary histories retain their existing verification behavior.
 At the first blocking feature, the editable timeline stops. Earlier features and
 independently resolved sketches stay live in the part's own component, followed by a Remove
 of the bodies they make and the original final geometry as one visible Import named
-"Rest of the design (from <first feature not converted>)". Without SolidCraft's names for
+"Rest of the design". Without SolidCraft's names for
 those bodies (no CLI), they stay in a hidden component beside the Import instead. The original is a separate result, not an
 intermediate body on which later features could safely continue: CADIR supplies final
 geometry only. The report names the blocker and counts retained source features. If no
