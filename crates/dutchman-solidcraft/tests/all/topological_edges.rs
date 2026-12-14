@@ -739,6 +739,7 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                         ],
                     }],
                     joints: Vec::new(),
+                    links: Vec::new(),
                     left_out: Vec::new(),
                     held: Vec::new(),
                     joint_notes: Vec::new(),

@@ -720,6 +720,7 @@ mod tests {
             identities: vec![],
             placements: vec![],
             joints: vec![],
+            links: Vec::new(),
             left_out: vec![],
             held: vec![],
             joint_notes: vec![],

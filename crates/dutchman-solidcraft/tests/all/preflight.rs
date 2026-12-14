@@ -75,6 +75,7 @@ fn components_without_exportable_geometry_have_no_planned_history() {
                 })
                 .collect(),
             joints: Vec::new(),
+            links: Vec::new(),
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),

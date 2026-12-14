@@ -1070,6 +1070,9 @@ fn export_joint(
         _ => return Err("joint relation is not supported yet".into()),
     }
     if family == "coupling" {
+        if let Some(coupled) = coupled_joints(value) {
+            *slot(&mut legacy, "coupled_joints")? = json!(coupled);
+        }
         if let Some(parameters) = value.pointer("/coupling/value") {
             for key in ["ratio", "pitch", "pitch_radius"] {
                 if let Some(number) = parameters.get(key) {
@@ -1150,6 +1153,27 @@ fn export_joint(
         *slot(&mut row, "written_notes")? = json!(written_notes);
     }
     Ok(row)
+}
+
+/// The ids of the two joints a coupling acts on, gear or pinion first, when it picks each
+/// by its design feature.
+fn coupled_joints(coupling: &Value) -> Option<[&str; 2]> {
+    let [a, b] = coupling
+        .pointer("/joints/picks/value")?
+        .as_array()?
+        .as_slice()
+    else {
+        return None;
+    };
+    Some([picked_feature(a)?, picked_feature(b)?])
+}
+
+fn picked_feature(pick: &Value) -> Option<&str> {
+    let target = pick.get("target")?;
+    if target.get("kind")?.as_str()? != "feature" {
+        return None;
+    }
+    target.get("value")?.as_str()
 }
 
 /// The name of a Fusion joint option, and whether it is about one freedom of several: cadmpeg
