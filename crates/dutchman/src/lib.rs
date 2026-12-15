@@ -189,15 +189,19 @@ pub struct ConvertOptions {
     pub telemetry_fusion_inputs: Vec<PathBuf>,
     /// Part positions: smart, last-shown, or first-placed.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
+    #[arg(verbatim_doc_comment)]
     pub part_positions: dutchman_core::PartPositions,
     /// Maximum assembly part workers (0: automatic, at most two; 1: serial), capped by free memory.
     #[arg(long, value_name = "N", default_value_t = 0)]
+    #[arg(verbatim_doc_comment)]
     pub threads: usize,
     /// Append an anonymous live diagnostic log, including progress while a conversion runs.
     #[arg(long, value_name = "PATH")]
+    #[arg(verbatim_doc_comment)]
     pub diagnostics: Option<PathBuf>,
     /// Save a diagnostic log in the platform's default folder, keeping the newest 50.
     #[arg(long, conflicts_with = "diagnostics")]
+    #[arg(verbatim_doc_comment)]
     pub diagnostics_default: bool,
     /// Private salt shared with an anonymous report when one is requested.
     #[arg(skip)]
@@ -208,106 +212,133 @@ pub struct ConvertOptions {
     /// Output format: SolidCraft (default), a FreeCAD macro/document (experimental),
     /// or partial TechDraw DXF pages (convert command only).
     #[arg(long, value_enum, default_value = "solidcraft")]
+    #[arg(verbatim_doc_comment)]
     pub to: OutputFormat,
     /// What to keep: fast (the shape only), standard (history, sketches and joints, with
     /// history left out when it would not fit in free memory) or full.
     #[arg(long, value_enum, default_value = "standard")]
+    #[arg(verbatim_doc_comment)]
     pub preset: choices::Preset,
     /// Leave feature history out; keep geometry and the preset's reference sketches.
     #[arg(long, visible_alias = "no-history")]
+    #[arg(verbatim_doc_comment)]
     pub import_only: bool,
     /// Leave sketches out.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub no_sketches: bool,
     /// Leave assembly joints out.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub no_joints: bool,
-    /// Place parts where they were first placed, ignoring later moves
+    /// Place parts where they were first placed, ignoring later moves.
     #[arg(long, conflicts_with = "part_positions")]
+    #[arg(verbatim_doc_comment)]
     pub stored_placements: bool,
     /// Convert and check history even when their estimates exceed free memory.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub no_memory_check: bool,
     /// The SolidCraft CLI that checks a written history against the original geometry
     /// (default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH`, beside this program, or inside an
     /// installed SolidCraft app).
     #[arg(long, value_name = "PATH", conflicts_with = "no_verify")]
+    #[arg(verbatim_doc_comment)]
     pub solidcraft: Option<PathBuf>,
     /// Made for the current SolidCraft (any release from the last two weeks); older
     /// versions get simplified features, or pass --solidcraft-version x.y.z (at least
     /// 0.18.2). Defaults to the found CLI's version, else the newest known at build time,
     /// even with --no-verify. Default output uses .sc from 0.25.1, else .solidcraft.
     #[arg(long, value_name = "x.y.z")]
+    #[arg(verbatim_doc_comment)]
     pub solidcraft_version: Option<SolidCraftVersion>,
     /// Write history without checking it in SolidCraft.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub no_verify: bool,
     /// Also write `<design>.replay.json` beside a SolidCraft design: the command script that
     /// rebuilds its history step by step, for `solidcraft-cli run`.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub write_replay: bool,
     /// Do not write `<design>.link.json` beside the output (the record of which source file, and
     /// which of its bytes, the output was converted from; `dutchman sync` and SolidCraft read it).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub no_link_record: bool,
     /// Check FreeCAD macro output by running FreeCAD headlessly.
     #[arg(long, conflicts_with = "no_verify")]
+    #[arg(verbatim_doc_comment)]
     pub verify: bool,
     /// Seconds FreeCAD may run before it is killed.
     #[arg(long, value_name = "SECONDS", default_value_t = 300)]
+    #[arg(verbatim_doc_comment)]
     pub freecad_timeout: u64,
     /// Replace an existing output file. Without it a conversion never replaces a file: when the
     /// name is taken, the design gets the next free one, `name (2).sc`.
     #[arg(long, conflicts_with = "no_clobber")]
+    #[arg(verbatim_doc_comment)]
     pub replace: bool,
     /// Does nothing: not replacing existing files is the default (the old name for it).
     #[arg(long, hide = true)]
+    #[arg(verbatim_doc_comment)]
     pub no_clobber: bool,
     /// Seconds each SolidCraft check may run before the history is written unverified.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT.as_secs())]
+    #[arg(verbatim_doc_comment)]
     pub verify_timeout: u64,
     /// Rotate the design so its +Y axis becomes SolidCraft's +Z axis, whatever its source says.
     /// By default a design is stood up only when its source states that it is Y-up (a Fusion
     /// export's manifest does); one that is Z-up or says nothing keeps its axes.
     #[arg(long, conflicts_with = "no_stand_up")]
+    #[arg(verbatim_doc_comment)]
     pub stand_up: bool,
     /// Keep the file's axes, never rotating, even for a design its source says is Y-up.
     /// `--no-stand-up` is the same option.
     #[arg(long = "keep-axes", alias = "no-stand-up", conflicts_with = "stand_up")]
+    #[arg(verbatim_doc_comment)]
     pub no_stand_up: bool,
     /// The project folder an assembly's part files are searched in when they are not at their
     /// stored paths (default: the nearest folder above the assembly holding an Inventor .ipj,
     /// else two folders up; for convert-all, each folder given).
     #[arg(long, value_name = "DIR")]
+    #[arg(verbatim_doc_comment)]
     pub project: Option<PathBuf>,
     /// Another folder to search, with its subfolders, for part files the project folder does
     /// not hold; may be given more than once.
     #[arg(long = "search", value_name = "DIR")]
+    #[arg(verbatim_doc_comment)]
     pub search: Vec<PathBuf>,
     /// Which copper layers a circuit board is read with: outer (top and bottom only) or all
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
+    #[arg(verbatim_doc_comment)]
     pub copper: dutchman_core::CopperLayers,
     /// Map a board source layer to a drawing role (repeatable SOURCE=ROLE).
     #[arg(long = "layer", value_name = "SOURCE=ROLE")]
+    #[arg(verbatim_doc_comment)]
     pub layers: Vec<dutchman_core::module::LayerMapping>,
     /// Per-file desktop layer choices.
     #[arg(skip)]
     pub file_layers: std::collections::HashMap<PathBuf, Vec<dutchman_core::module::LayerMapping>>,
     /// Circuit board part bodies: file (default), standard packages, or none (needs module support).
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
+    #[arg(verbatim_doc_comment)]
     pub board_bodies: dutchman_core::BoardBodies,
     /// Whether the desktop user explicitly selected a bodies mode.
     #[arg(skip)]
     pub board_bodies_explicit: bool,
     /// Solder mask shape: conformal or flat.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardMask::Conformal)]
+    #[arg(verbatim_doc_comment)]
     pub board_mask: dutchman_core::BoardMask,
     /// Convert a named circuit board variant.
     #[arg(long, value_name = "NAME")]
+    #[arg(verbatim_doc_comment)]
     pub board_variant: Option<String>,
     /// Folder containing circuit board 3D models.
     #[arg(long, value_name = "DIR")]
+    #[arg(verbatim_doc_comment)]
     pub models_dir: Option<std::path::PathBuf>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]

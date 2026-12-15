@@ -22,32 +22,41 @@ const STATE_SCHEMA: &str = "dutchman.watch-state/1";
 #[derive(Args)]
 pub struct Command {
     /// Inbox to search recursively. Inputs are only read.
+    #[arg(verbatim_doc_comment)]
     pub inbox: PathBuf,
     /// Destination folder, outside the inbox.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub out_dir: PathBuf,
     /// Seconds between scans.
     #[arg(long, default_value = "5")]
+    #[arg(verbatim_doc_comment)]
     pub interval: std::num::NonZeroU64,
     /// Seconds size and modification time must stay unchanged.
     #[arg(long, default_value_t = 10)]
+    #[arg(verbatim_doc_comment)]
     pub settle: u64,
     /// Scan once, convert ready files, and exit.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub once: bool,
     /// Maximum simultaneous conversions (default: cores, at most 8).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub jobs: Option<std::num::NonZeroUsize>,
     /// Seconds allowed per conversion.
     #[arg(long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+    #[arg(verbatim_doc_comment)]
     pub timeout: u64,
     /// Megabytes allowed per conversion (0: unlimited).
     #[arg(long, default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+    #[arg(verbatim_doc_comment)]
     pub max_memory: u64,
     #[command(flatten)]
     pub options: ConvertOptions,
     /// Print one JSON event per line.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub json: bool,
 }
 

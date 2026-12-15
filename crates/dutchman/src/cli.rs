@@ -21,6 +21,7 @@ use crate::share_scratch;
     name = "dutchman",
     version = dutchman::BUILD_VERSION,
     about,
+    verbatim_doc_comment,
     allow_external_subcommands = true,
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"
 )]
@@ -29,97 +30,146 @@ struct Cli {
     command: Command,
     /// Print each loss note in full (the text reports cut them to their first sentence).
     #[arg(long, global = true)]
+    #[arg(verbatim_doc_comment)]
     verbose: bool,
     /// Hide conversion progress and the volunteer invitation after conversion results.
     #[arg(long, global = true)]
+    #[arg(verbatim_doc_comment)]
     quiet: bool,
     /// Never prompt to switch presets; refuse a conversion that exceeds free memory.
     /// With report --send-summary, explicitly consent to sending the reviewed summary.
     #[arg(long, global = true)]
+    #[arg(verbatim_doc_comment)]
     yes: bool,
 }
 
 #[derive(Subcommand)]
 enum OnshapeCommand {
     /// Connect your Onshape account: asks for your API keys, tests them and saves them.
+    #[command(verbatim_doc_comment)]
     Login {
         /// Company Onshape host or HTTPS address (Enterprise only).
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         host: Option<String>,
     },
     /// Forget the saved Onshape API keys.
+    #[command(verbatim_doc_comment)]
     Logout,
     /// Show whether Onshape is connected, and as whom. Never shows keys.
+    #[command(verbatim_doc_comment)]
     Status,
     /// Save raw API responses in an offline .onshape-bundle.
+    #[command(verbatim_doc_comment)]
     Fetch(dutchman::onshape::FetchOptions),
 }
 
 #[derive(Subcommand)]
 enum Command {
     /// Print build identity and supported report schemas and input formats.
+    #[command(verbatim_doc_comment)]
     Version {
+        /// Print one machine-readable result on stdout.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Open a design received from SolidCraft in the desktop app.
-    FromSolidcraft { file: PathBuf },
+    #[command(verbatim_doc_comment)]
+    FromSolidcraft {
+        /// The design file received from SolidCraft.
+        #[arg(verbatim_doc_comment)]
+        file: PathBuf,
+    },
     /// Write Markdown and CSV summaries from saved per-file reports in an output folder.
-    BatchReport { folder: PathBuf },
+    #[command(verbatim_doc_comment)]
+    BatchReport {
+        /// Output folder holding the saved per-file reports.
+        #[arg(verbatim_doc_comment)]
+        folder: PathBuf,
+    },
     /// Scan and plan within budgets without writing a design.
+    #[command(verbatim_doc_comment)]
     Preflight {
+        /// The design file, folder, or project ZIP to scan.
+        #[arg(verbatim_doc_comment)]
         input: PathBuf,
+        /// Print one machine-readable result on stdout.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Fetch a private snapshot of your own Onshape document.
+    #[command(verbatim_doc_comment)]
     Onshape {
         #[command(subcommand)]
         command: OnshapeCommand,
     },
     /// Review a local problem report, including a file that converted with a wrong result.
+    #[command(verbatim_doc_comment)]
     Report {
         /// Folder holding prepared.json, or a fresh folder for a summary-only report.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         folder: PathBuf,
         /// Reuse the anonymous file id from the diagnostic log or report key.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         report_id: Option<String>,
+        /// Source CAD format for a new summary-only report.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         source_format: Option<String>,
         /// Use converted-with-problem for a converted file with a wrong result.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         signature: Option<String>,
         /// Send only the anonymous summary after reviewing it; also requires --yes.
         #[arg(long, requires = "yes")]
+        #[arg(verbatim_doc_comment)]
         send_summary: bool,
         /// Allow this report to be used in a public test case.
         #[arg(long, requires = "send_summary")]
+        #[arg(verbatim_doc_comment)]
         public_test: bool,
+        /// Print one machine-readable result on stdout.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Check a folder or project ZIP locally, resuming completed checks on the next run.
+    #[command(verbatim_doc_comment)]
     Doctor {
+        /// The project folder or ZIP to check.
+        #[arg(verbatim_doc_comment)]
         input: PathBuf,
+        /// Folder for check results and resumable progress.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         out: Option<PathBuf>,
         /// Maximum concurrent designs, capped by available CPUs.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         jobs: Option<std::num::NonZeroUsize>,
         /// Total converter memory budget in MiB, shared across jobs.
         #[arg(long, default_value_t = 8192)]
+        #[arg(verbatim_doc_comment)]
         memory_mb: u64,
         /// Longest one part may take.
         #[arg(long, value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(verbatim_doc_comment)]
         time_limit: Option<std::time::Duration>,
         /// Matching STEP for a project with one design; otherwise discovered beside each file.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         step: Option<PathBuf>,
         /// Anonymous part number to target in the report.
         #[arg(long, value_parser = clap::value_parser!(usize))]
+        #[arg(verbatim_doc_comment)]
         part: Option<usize>,
+        /// Print one machine-readable result on stdout.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
         #[command(flatten)]
         options: ConvertOptions,
@@ -127,267 +177,350 @@ enum Command {
     /// Look into a conversion that went wrong, for the user's AI: reads the report saved beside
     /// the design (or converts once), narrows a failure, writes one shareable summary.md and
     /// asks once whether to send it to the Dutchman team.
+    #[command(verbatim_doc_comment)]
     Investigate {
         /// The design file the conversion was made from.
+        #[arg(verbatim_doc_comment)]
         input: PathBuf,
         /// Private folder for everything it makes (default: <design>.investigate beside it).
         #[arg(long, value_name = "FOLDER")]
+        #[arg(verbatim_doc_comment)]
         out: Option<PathBuf>,
         /// A saved conversion report to use instead of the one beside the design.
         #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
         report: Option<PathBuf>,
         /// Don't send the summary and don't ask; with --yes (the user already agreed) it is sent
         /// without asking.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         no_send: bool,
         /// Start again even when the folder holds a summary of this design.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         fresh: bool,
         /// The longest narrowing a failed conversion may take in all.
         #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(verbatim_doc_comment)]
         step_time_limit: Option<std::time::Duration>,
         /// Don't download the newest nightly and candidate builds to compare with.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         no_compare: bool,
         /// The longest one newer build may take to convert the design (default 30m).
         #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(verbatim_doc_comment)]
         compare_time_limit: Option<std::time::Duration>,
         /// Print one machine-readable result on stdout instead of the summary.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
         #[command(flatten)]
         options: ConvertOptions,
     },
     /// Make a private local reproduction kit; only kit/anonymous.json is safe to share.
+    #[command(verbatim_doc_comment)]
     Repro {
+        /// The native design file to reproduce the problem from.
+        #[arg(verbatim_doc_comment)]
         input: PathBuf,
         /// Fresh folder for the kit and temporary local trials. A `dutchman diagnose` report
         /// already in it (its `diagnose` folder) sends the kit straight to the failing part.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         out: PathBuf,
         /// Use the report `dutchman diagnose` wrote to this folder (its --out folder) instead.
         #[arg(long, value_name = "FOLDER")]
+        #[arg(verbatim_doc_comment)]
         from_diagnose: Option<PathBuf>,
+        /// Print one machine-readable result on stdout.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Find which parts of a large design fail, run slowly or take the memory, on this machine,
     /// and write a ranked report that names parts by number only; nothing leaves the machine.
+    #[command(verbatim_doc_comment)]
     Diagnose {
         /// Matching STEP export; a same-name export beside the file is found automatically.
         #[arg(long, requires = "input")]
+        #[arg(verbatim_doc_comment)]
         step: Option<PathBuf>,
         /// Make this anonymous part number the report target.
         #[arg(long, requires = "input")]
+        #[arg(verbatim_doc_comment)]
         part: Option<usize>,
         /// The native design file to read.
         #[arg(required_unless_present_any = ["same_failure", "make_report"])]
+        #[arg(verbatim_doc_comment)]
         input: Option<PathBuf>,
         /// Run the whole narrowing: rank the parts, isolate a failing part, find the first
         /// feature it fails at and record the failure's signature. Run it again with the same
         /// --out to carry on after a stop.
         #[arg(long, requires = "input", conflicts_with_all = ["same_failure", "make_report"])]
+        #[arg(verbatim_doc_comment)]
         narrow: bool,
         /// Cut and prove a private reproduction bundle without narrowing. Nothing is sent.
         #[arg(long, requires = "input", conflicts_with_all = ["narrow", "same_failure", "make_report"])]
+        #[arg(verbatim_doc_comment)]
         bundle: bool,
         /// Convert this small rebuilt file and say whether it fails the way the design narrowed
         /// into --out did.
         #[arg(long, value_name = "FILE", conflicts_with_all = ["input", "make_report"])]
+        #[arg(verbatim_doc_comment)]
         same_failure: Option<PathBuf>,
         /// Make the report for this small rebuilt file: one zip and a prefilled issue link, in
         /// the --out folder. Nothing is sent.
         #[arg(long, value_name = "FILE", conflicts_with = "input")]
+        #[arg(verbatim_doc_comment)]
         make_report: Option<PathBuf>,
         /// With --narrow or --same-failure: the longest isolating or bisecting may take in all.
         #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(verbatim_doc_comment)]
         step_time_limit: Option<std::time::Duration>,
         /// Fresh folder to write `diagnose/report.json`, `report.txt` and `local-key.json` in
         /// (default: the current folder).
         #[arg(long, value_name = "FOLDER")]
+        #[arg(verbatim_doc_comment)]
         out: Option<PathBuf>,
         /// The longest one part may take: seconds, or a number with s, m or h.
         #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(verbatim_doc_comment)]
         time_limit: Option<std::time::Duration>,
         /// The most memory, in gigabytes, the converter may hold while it works on one part
         /// (default: four fifths of what is free).
         #[arg(long, value_name = "GB")]
+        #[arg(verbatim_doc_comment)]
         memory_limit: Option<f64>,
         /// The project folder an assembly's part files are searched in when they are not at
         /// their stored paths.
         #[arg(long, value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
         project: Option<PathBuf>,
         /// Another folder to search, with its subfolders, for part files; may be given more
         /// than once.
         #[arg(long = "search", value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
         search: Vec<PathBuf>,
         /// Print one machine-readable result on stdout instead of the summary.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Convert files dropped into an inbox, polling until shutdown.
+    #[command(verbatim_doc_comment)]
     Watch(dutchman::watch::Command),
     /// Convert designs again when their source files change, using the link records beside them.
+    #[command(verbatim_doc_comment)]
     Sync(dutchman::sync::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
     #[cfg(feature = "pilot")]
     #[command(name = "pilot")]
+    #[command(verbatim_doc_comment)]
     Pilot(dutchman_pilot::cli::Command),
     /// Convert CAD files, a folder or a project ZIP into SolidCraft designs or other output.
+    #[command(verbatim_doc_comment)]
     Convert {
         /// A design file, folder, project ZIP, or public Fusion or Google Drive file share URL.
+        #[arg(verbatim_doc_comment)]
         input: PathBuf,
         /// The output file to write, matching --to; DXF also accepts an existing directory.
         /// Omit to write beside the input (URLs use the current folder); folders and ZIPs get a new (SolidCraft) folder.
         /// An existing file is never replaced unless --replace: the design gets the next free name, `name (2).sc`.
         #[arg(conflicts_with = "output_flag")]
+        #[arg(verbatim_doc_comment)]
         output: Option<PathBuf>,
         /// Output path (an alternative to the positional output).
         #[arg(short = 'o', long = "output", value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
         output_flag: Option<PathBuf>,
         /// The same as --replace (the old name for it when the output is the default).
         #[arg(long, conflicts_with = "no_clobber")]
+        #[arg(verbatim_doc_comment)]
         force: bool,
         #[command(flatten)]
         options: ConvertOptions,
         /// Select one TechDraw page by object name (requires --to dxf).
         #[arg(long, value_name = "NAME")]
+        #[arg(verbatim_doc_comment)]
         page: Option<String>,
         /// Convert only this part of the design, by the number `dutchman diagnose` gave it.
         #[arg(long, value_name = "N")]
+        #[arg(verbatim_doc_comment)]
         part: Option<usize>,
         /// With --part: also convert the parts inside it, when it is a sub-assembly.
         #[arg(long, requires = "part")]
+        #[arg(verbatim_doc_comment)]
         with_children: bool,
         /// With --part: cut the part's history after this feature (0: no history), counting
         /// the features not suppressed, in timeline order.
         #[arg(long, value_name = "N", requires = "part")]
+        #[arg(verbatim_doc_comment)]
         stop_at_feature: Option<usize>,
         /// Also write the whole text report, every loss in full, to FILE.
         #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
         log: Option<PathBuf>,
         /// Also write an anonymous report to FILE: counts, causes and timings with no file
         /// names, paths or geometry, safe to share (see docs/report-anon.md).
         #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
         report_anon: Option<PathBuf>,
         /// Write only counts and fixed categories to --report-anon.
         #[arg(long, requires = "report_anon", conflicts_with_all = ["report_salt", "report_key"])]
+        #[arg(verbatim_doc_comment)]
         report_counts: bool,
         /// The salt for the anonymous report's file ids (32 hex digits), to get the same ids as
         /// an earlier run (default: a new one, printed when the run ends).
         #[arg(long, value_name = "HEX", requires = "report_anon")]
+        #[arg(verbatim_doc_comment)]
         report_salt: Option<String>,
         /// Write the key from the anonymous id to the file's path to FILE. Keep it private.
         #[arg(long, value_name = "FILE", requires = "report_anon")]
+        #[arg(verbatim_doc_comment)]
         report_key: Option<PathBuf>,
         /// Print one machine-readable report on stdout instead of the text report.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Convert CAD files, folders and project ZIPs into designs under one output folder.
+    #[command(verbatim_doc_comment)]
     ConvertAll {
         /// Write dutchman-batch-report.md and .csv in the output folder after conversion.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         batch_report: bool,
         /// Design files, project ZIPs, and folders to search with their subfolders. Every
         /// positional argument is an input file or folder; use --out-dir for the output folder.
         #[arg(required = true)]
+        #[arg(verbatim_doc_comment)]
         inputs: Vec<PathBuf>,
         /// Output folder, keeping each project's layout (default: a new (SolidCraft) folder
         /// beside the first input). Existing designs are never replaced unless --replace; a new design gets the next free name.
         #[arg(long, value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
         out_dir: Option<PathBuf>,
         /// How many files to convert at once (default: the machine's cores, at most 8).
         #[arg(long, value_name = "N")]
+        #[arg(verbatim_doc_comment)]
         jobs: Option<std::num::NonZeroUsize>,
         /// Seconds one file may take before it is stopped and reported as failed.
         #[arg(long, value_name = "SECONDS", default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+        #[arg(verbatim_doc_comment)]
         timeout: u64,
         /// Megabytes of memory one file may hold before it is stopped and reported as failed
         /// (0: no limit).
         #[arg(long, value_name = "MB", default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+        #[arg(verbatim_doc_comment)]
         max_memory: u64,
         /// Record each file's result in FILE as it finishes; files already recorded there,
         /// unchanged since, are not converted again, so a stopped run carries on.
         #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
         journal: Option<PathBuf>,
         /// Also write an anonymous report to FILE: counts, causes and timings with no file
         /// names, paths or geometry, safe to share (see docs/report-anon.md).
         #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
         report_anon: Option<PathBuf>,
         /// Write only counts and fixed categories to --report-anon.
         #[arg(long, requires = "report_anon", conflicts_with_all = ["report_salt", "report_key"])]
+        #[arg(verbatim_doc_comment)]
         report_counts: bool,
         /// The salt for the anonymous report's file ids (32 hex digits), to get the same ids as
         /// an earlier run (default: a new one, printed when the run ends).
         #[arg(long, value_name = "HEX", requires = "report_anon")]
+        #[arg(verbatim_doc_comment)]
         report_salt: Option<String>,
         /// Write the key from each anonymous id to its file's path to FILE. Keep it private.
         #[arg(long, value_name = "FILE", requires = "report_anon")]
+        #[arg(verbatim_doc_comment)]
         report_key: Option<PathBuf>,
         #[command(flatten)]
         options: ConvertOptions,
         /// Write the whole text report, every loss of every file in full, to FILE (default:
         /// dutchman.log in the output folder).
         #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
         log: Option<PathBuf>,
         /// Print one machine-readable report on stdout instead of the text report.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// List the native formats Dutchman knows and what converts from each.
+    #[command(verbatim_doc_comment)]
     Formats {
         /// Print one machine-readable report on stdout instead of the text listing.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
         /// Print the listing as a Markdown table, as the README and docs/formats.md show it.
         #[arg(long, conflicts_with = "json")]
+        #[arg(verbatim_doc_comment)]
         markdown: bool,
     },
     /// List board source layers and their default drawing roles.
+    #[command(verbatim_doc_comment)]
     Layers {
+        /// The circuit board file to read.
+        #[arg(verbatim_doc_comment)]
         file: PathBuf,
         /// Print the module report as pretty-printed JSON for scripts.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
+        /// Select a named circuit board from the file.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         board: Option<String>,
     },
     /// List a native CAD file's bodies, features and parameters, and what Dutchman can map of
     /// each feature, without converting or writing anything.
+    #[command(verbatim_doc_comment)]
     Contents {
         /// The native design file to read.
+        #[arg(verbatim_doc_comment)]
         input: PathBuf,
         /// The project folder an assembly's part files are searched in when they are not at
         /// their stored paths (default: the nearest folder above the assembly holding an
         /// Inventor .ipj, else two folders up).
         #[arg(long, value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
         project: Option<PathBuf>,
         /// Another folder to search, with its subfolders, for part files the project folder
         /// does not hold; may be given more than once.
         #[arg(long = "search", value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
         search: Vec<PathBuf>,
         /// Print one machine-readable report on stdout instead of the text listing.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Show what converting a native CAD file would carry across, without writing anything.
+    #[command(verbatim_doc_comment)]
     Inspect {
         /// The native design file to read.
+        #[arg(verbatim_doc_comment)]
         input: PathBuf,
         /// The project folder an assembly's part files are searched in when they are not at
         /// their stored paths (default: the nearest folder above the assembly holding an
         /// Inventor .ipj, else two folders up).
         #[arg(long, value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
         project: Option<PathBuf>,
         /// Another folder to search, with its subfolders, for part files the project folder
         /// does not hold; may be given more than once.
         #[arg(long = "search", value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
         search: Vec<PathBuf>,
         /// Print one machine-readable report on stdout instead of the text report.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
 }
@@ -2856,5 +2989,88 @@ mod integration_exit_contract {
             .unwrap()
             .contains(&serde_json::json!("dutchman.convert/1")));
         assert!(value["formats"].is_array());
+    }
+}
+
+#[cfg(test)]
+mod help_contract_tests {
+    use clap::CommandFactory;
+
+    // Uppercase openings are the majority style in this CLI. Pin that style so
+    // adding lowercase siblings cannot silently change the convention.
+    fn check_text(path: &str, text: Option<&clap::builder::StyledStr>, errors: &mut Vec<String>) {
+        let text = text.map(ToString::to_string).unwrap_or_default();
+        let text = text.trim();
+        if text.is_empty() {
+            errors.push(format!("{path}: missing help"));
+            return;
+        }
+        if !text.ends_with('.') {
+            errors.push(format!("{path}: help must end with a period: {text:?}"));
+        }
+        if text.chars().next().is_some_and(char::is_lowercase) {
+            errors.push(format!("{path}: help must start uppercase: {text:?}"));
+        }
+    }
+
+    fn walk(command: &clap::Command, path: &str, errors: &mut Vec<String>) {
+        check_text(path, command.get_about(), errors);
+        if let Some(long) = command.get_long_about() {
+            check_text(&format!("{path} (long)"), Some(long), errors);
+        }
+        // Pilot owns its argument tree in a separate, pinned repository. Audit
+        // our Pilot entry above; its internal help is maintained upstream.
+        if path == "dutchman pilot" {
+            return;
+        }
+        for arg in command.get_arguments() {
+            let path = format!("{path} {}", arg.get_id());
+            check_text(&path, arg.get_help(), errors);
+            if let Some(long) = arg.get_long_help() {
+                check_text(&format!("{path} (long)"), Some(long), errors);
+            }
+        }
+        for child in command.get_subcommands() {
+            walk(child, &format!("{path} {}", child.get_name()), errors);
+        }
+    }
+
+    #[test]
+    fn cli_help_is_complete_and_consistent() {
+        // Inspect declarations before build() adds clap-owned help/version text.
+        // Flattened arguments and feature-enabled subcommands are included.
+        let command = super::Cli::command();
+        let mut errors = Vec::new();
+        walk(&command, command.get_name(), &mut errors);
+        assert!(errors.is_empty(), "CLI help errors:\n{}", errors.join("\n"));
+    }
+
+    #[test]
+    fn help_audit_rejects_missing_and_inconsistent_nested_help() {
+        use clap::Command as Spec;
+
+        let command = Spec::new("example")
+            .about("Example.")
+            .subcommand(Spec::new("missing"))
+            .subcommand(
+                Spec::new("nested")
+                    .about("Nested.")
+                    .arg(clap::Arg::new("missing"))
+                    .arg(clap::Arg::new("lowercase").help("lowercase."))
+                    .arg(clap::Arg::new("period").help("No period")),
+            );
+        let mut errors = Vec::new();
+        walk(&command, command.get_name(), &mut errors);
+        assert_eq!(errors.len(), 4, "{errors:#?}");
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("example missing:")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("example nested missing:")));
+        assert!(errors.iter().any(|error| error.contains("start uppercase")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("end with a period")));
     }
 }

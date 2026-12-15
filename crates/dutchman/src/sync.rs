@@ -22,30 +22,39 @@ pub const SCHEMA: &str = "dutchman.sync-event/1";
 #[derive(Args)]
 pub struct Command {
     /// Folder to search, with its subfolders, for link records (`<design>.link.json`).
+    #[arg(verbatim_doc_comment)]
     pub folder: PathBuf,
     /// Keep running: wait for a source to be saved and settle, then convert it again.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub watch: bool,
     /// With --watch: seconds between scans.
     #[arg(long, default_value = "5")]
+    #[arg(verbatim_doc_comment)]
     pub interval: std::num::NonZeroU64,
     /// With --watch: seconds a source's size and modification time must stay unchanged.
     #[arg(long, default_value_t = 10)]
+    #[arg(verbatim_doc_comment)]
     pub settle: u64,
     /// Seconds allowed per conversion.
     #[arg(long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+    #[arg(verbatim_doc_comment)]
     pub timeout: u64,
     /// Megabytes allowed per conversion (0: unlimited).
     #[arg(long, default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+    #[arg(verbatim_doc_comment)]
     pub max_memory: u64,
     /// Write history without checking it in SolidCraft.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub no_verify: bool,
     /// The SolidCraft CLI that checks a written history against the original geometry.
     #[arg(long, value_name = "PATH", conflicts_with = "no_verify")]
+    #[arg(verbatim_doc_comment)]
     pub solidcraft: Option<PathBuf>,
     /// Print one JSON event per line.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub json: bool,
 }
 

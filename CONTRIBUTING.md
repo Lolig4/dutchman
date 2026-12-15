@@ -99,6 +99,13 @@ To test Dutchman on a whole library of your own without sharing a file, see
 
 ## Building and checking
 
+CLI help uses uppercase sentence openings and final periods. Add help for every
+command and argument, including positional arguments, and preserve doc comment
+punctuation with clap's `verbatim_doc_comment` attribute. The recursive
+`cli_help_is_complete_and_consistent` test checks Dutchman's declared command tree,
+including flattened options. Clap's generated help and version entries and Pilot's
+internals (maintained in its own repository) are outside this audit.
+
 You need Rust 1.88 or newer.
 
 ```sh
