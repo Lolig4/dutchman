@@ -1523,24 +1523,30 @@ impl Drop for Sampler {
     }
 }
 
-/// A time limit as people type it: seconds (`90`, `0.5`), or with `s`, `m` or `h`.
+/// Accepted examples to show whenever a time limit cannot be read.
+pub const TIME_LIMIT_HELP: &str =
+    "Use a positive time that fits in seconds, such as 30, 30s, 1.5m, or 2h.";
+
+/// A time limit in seconds or with a case-insensitive `s`, `m`, or `h` suffix.
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let text = text.trim();
-    let (number, scale) = match text.chars().last() {
-        Some('s') => (&text[..text.len() - 1], 1.0),
-        Some('m') => (&text[..text.len() - 1], 60.0),
-        Some('h') => (&text[..text.len() - 1], 3600.0),
-        _ => (text, 1.0),
+    let (number, scale) = if let Some(number) = text.strip_suffix(['s', 'S']) {
+        (number, 1.0)
+    } else if let Some(number) = text.strip_suffix(['m', 'M']) {
+        (number, 60.0)
+    } else if let Some(number) = text.strip_suffix(['h', 'H']) {
+        (number, 3600.0)
+    } else {
+        (text, 1.0)
     };
     let value: f64 = number
         .trim()
         .parse()
-        .map_err(|_| format!("`{text}` is not a time: use seconds or a number with s, m, or h"))?;
+        .map_err(|_| TIME_LIMIT_HELP.to_owned())?;
     if !value.is_finite() || value <= 0.0 {
-        return Err(format!("`{text}` is not a time above zero"));
+        return Err(TIME_LIMIT_HELP.to_owned());
     }
-    Duration::try_from_secs_f64(value * scale)
-        .map_err(|_| "the time limit is too large; use a smaller number of seconds".to_owned())
+    Duration::try_from_secs_f64(value * scale).map_err(|_| TIME_LIMIT_HELP.to_owned())
 }
 
 #[cfg(test)]

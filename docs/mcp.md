@@ -1126,7 +1126,7 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 | `same_failure` | `input`, `out` | Check a small rebuild against the original signature in out. |
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
-All except `make_report` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
+All except `make_report` accept `time_limit` (positive seconds, including fractions, or strings such as `30s`, `1.5m`, or `2h`; units are case-insensitive, and surrounding spaces are allowed) and a positive
 `memory_limit_mb`. The two part-trial tools also accept `neighbors: true`; the older spelling `neighbours` is still accepted. They return
 `dutchman.part-trial/1`: `converted` records the trial outcome; `ok` says the tool ran.
 The other tools use the existing diagnose, narrow, same-failure, and made-report schemas,

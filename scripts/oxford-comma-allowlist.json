@@ -176,11 +176,6 @@
   },
   {
     "path": "docs/mcp.md",
-    "text": ", `30s` or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/mcp.md",
     "text": ", use `bearer_token_file` or ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
