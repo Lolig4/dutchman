@@ -1323,7 +1323,7 @@ const MESSAGES: &[Message] = &[
 
 #[test]
 fn the_window_messages_read_as_before_in_a_language_with_every_string_pending() {
-    for locale in [Locale::En, Locale::De] {
+    for locale in [Locale::En, Locale::Pending] {
         for (text, values, english) in MESSAGES {
             assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
         }

@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn the_run_log_controls_read_as_before_in_a_language_with_every_string_pending() {
         let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in PLAIN {
                 assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
             }

@@ -1405,7 +1405,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_window_text_reads_as_before_in_a_language_with_every_string_pending() {
-        for locale in [i18n::Locale::En, i18n::Locale::De] {
+        for locale in [i18n::Locale::En, i18n::Locale::Pending] {
             for (text, values, english) in LINES {
                 assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
             }
@@ -1430,28 +1430,28 @@ pub(crate) mod tests {
             );
         h.run_steps(3);
         for english in [
-            "Connect Onshape",
-            "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
-            "Paste your Onshape document link (Part Studio or assembly)",
-            "Connected to Onshape as Test designer",
-            "Onshape host for saved API keys",
-            "Open",
-            "Use bearer token file",
+            "Onshape verbinden",
+            "Dutchman liest deine Onshape-Schlüssel aus dem Schlüsselbund zum Abrufen aus Onshape.",
+            "Onshape-Dokumentlink einfügen (Part Studio oder Baugruppe)",
+            "Mit Onshape als Test designer verbunden",
+            "Onshape-Host der gespeicherten API-Schlüssel",
+            "Öffnen",
+            "Bearer-Token-Datei verwenden",
         ] {
             h.get_by_label(english);
         }
-        assert!(h.query_by_label("Access key").is_none());
-        h.get_by_label("Change keys").click_accesskit();
+        assert!(h.query_by_label("Zugriffsschlüssel").is_none());
+        h.get_by_label("Schlüssel ändern").click_accesskit();
         h.run_steps(3);
         for english in [
-            "Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.",
-            "Open the API keys page",
-            "Company Onshape address (Enterprise only)",
-            "Access key",
-            "Secret key",
-            "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
-            "Test connection",
-            "Save",
+            "In Onshape unter My account > Developer > API keys erstellen. Erlaube das Lesen deines Profils und deiner Dokumente.",
+            "API-Schlüsselseite öffnen",
+            "Onshape-Firmenadresse (nur Enterprise)",
+            "Zugriffsschlüssel",
+            "Geheimer Schlüssel",
+            "Schlüssel bleiben im Anmeldespeicher dieses Computers. Sie werden nie an Dutchman gesendet.",
+            "Verbindung testen",
+            "Speichern",
         ] {
             h.get_by_label(english);
         }
@@ -1461,10 +1461,10 @@ pub(crate) mod tests {
             .unwrap();
         h.state_mut().poll();
         h.run_steps(3);
-        h.get_by_label("The keys work. Connected as Test designer.");
+        h.get_by_label("Schlüssel funktionieren. Verbunden als Test designer.");
         h.state_mut().preview(None);
         h.run_steps(3);
-        h.get_by_label("Paste your Onshape document link");
+        h.get_by_label("Onshape-Dokumentlink einfügen");
     }
 }
 

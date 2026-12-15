@@ -825,7 +825,7 @@ pub mod tests {
     }
 
     #[test]
-    fn notifications_come_from_the_catalog_and_stay_english_while_german_is_pending() {
+    fn notifications_come_from_the_catalog_and_fall_back_to_english_for_a_pending_locale() {
         let english = |status, message| describe(Locale::En, &observed("a.sc", status, message));
         assert_eq!(
             english(Status::Updated, ""),
@@ -863,10 +863,13 @@ pub mod tests {
             Status::Unchanged,
         ] {
             let note = observed("a.sc", status, "cannot read the source.");
-            assert_eq!(describe(Locale::De, &note), describe(Locale::En, &note));
+            assert_eq!(
+                describe(Locale::Pending, &note),
+                describe(Locale::En, &note)
+            );
         }
         assert_eq!(
-            cannot_watch(Locale::De, Path::new("/out"), "x"),
+            cannot_watch(Locale::Pending, Path::new("/out"), "x"),
             cannot_watch(Locale::En, Path::new("/out"), "x")
         );
     }

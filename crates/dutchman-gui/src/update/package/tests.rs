@@ -271,7 +271,7 @@ fn closing_is_refused_except_while_only_downloading() {
 }
 
 #[test]
-fn install_labels_and_reasons_keep_their_english_in_every_locale() {
+fn install_labels_and_reasons_keep_their_english_for_a_pending_locale() {
     use crate::i18n::{self, Locale};
     const PLAIN: &[(Text, &str)] = &[
         (Text::UpdatePackageWithHomebrew, "Update with Homebrew"),
@@ -408,7 +408,7 @@ fn install_labels_and_reasons_keep_their_english_in_every_locale() {
             format!("Could not start the restart worker: {reason}. Open Dutchman from its installed location."),
         ),
     ];
-    for locale in [Locale::En, Locale::De] {
+    for locale in [Locale::En, Locale::Pending] {
         for (text, english) in PLAIN {
             assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
         }

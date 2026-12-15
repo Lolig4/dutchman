@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn a_language_with_every_string_pending_shows_the_english_window() {
         let mut wizard = Wizard::new(PathBuf::from("synthetic.f3d"), Default::default());
-        wizard.locale = Locale::De;
+        wizard.locale = Locale::Pending;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 800.0))
             .build_state(

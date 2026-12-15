@@ -950,7 +950,7 @@ mod tests {
     #[test]
     fn the_export_reads_as_before_in_a_language_with_every_string_pending() {
         let now = 1_000_000;
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in PLAIN {
                 assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
             }

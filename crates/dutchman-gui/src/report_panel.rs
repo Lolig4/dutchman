@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn the_panel_reads_as_before_in_english_and_in_a_language_with_every_string_pending() {
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in ENGLISH {
                 assert_eq!(
                     i18n::text(locale, *text),

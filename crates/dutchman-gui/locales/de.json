@@ -562,5 +562,2737 @@
   "batch.problems_action_one": {
     "source": "Send it so Dutchman can fix it",
     "text": "Senden Sie die Datei, damit Dutchman sie beheben kann"
+  },
+  "onshape.link_keys": {
+    "source": "Choose how to open this Onshape link below: without an API key, or with your own Onshape API keys.",
+    "text": "Wähle, wie dieser Onshape-Link geöffnet wird: ohne API-Schlüssel oder mit deinen eigenen."
+  },
+  "onshape.no_key_heading": {
+    "source": "Export without an API key (recommended)",
+    "text": "Ohne API-Schlüssel exportieren (empfohlen)"
+  },
+  "onshape.no_key_why": {
+    "source": "CAD Lifeboat exports the design from Onshape for you, so no Onshape API calls are used.",
+    "text": "CAD Lifeboat exportiert das Onshape-Design ohne Onshape-API-Aufrufe."
+  },
+  "onshape.no_key_button": {
+    "source": "Open with CAD Lifeboat (no API key)",
+    "text": "Mit CAD Lifeboat öffnen (ohne API-Schlüssel)"
+  },
+  "onshape.api_heading": {
+    "source": "Or use your own API keys",
+    "text": "Oder eigene API-Schlüssel verwenden"
+  },
+  "onshape.api_estimate": {
+    "source": "This download uses about {calls} of your Onshape API calls.",
+    "text": "Dieser Download benötigt etwa {calls} deiner Onshape-API-Aufrufe."
+  },
+  "onshape.window_title": {
+    "source": "Connect Onshape",
+    "text": "Onshape verbinden"
+  },
+  "onshape.keychain_note": {
+    "source": "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
+    "text": "Dutchman liest deine Onshape-Schlüssel aus dem Schlüsselbund zum Abrufen aus Onshape."
+  },
+  "onshape.link_label_keyed": {
+    "source": "Paste your Onshape document link (Part Studio or assembly)",
+    "text": "Onshape-Dokumentlink einfügen (Part Studio oder Baugruppe)"
+  },
+  "onshape.link_label": {
+    "source": "Paste your Onshape document link",
+    "text": "Onshape-Dokumentlink einfügen"
+  },
+  "onshape.link_hint": {
+    "source": "cad.onshape.com/documents/… or <company>.onshape.com/documents/…",
+    "text": "cad.onshape.com/documents/… oder <company>.onshape.com/documents/…"
+  },
+  "onshape.bundle_folder_title": {
+    "source": "Choose where to save Onshape bundles",
+    "text": "Speicherordner für Onshape-Pakete wählen"
+  },
+  "onshape.bearer_in_use": {
+    "source": "Using an OAuth bearer token for fetching.",
+    "text": "Abruf mit OAuth-Bearer-Token."
+  },
+  "onshape.connected": {
+    "source": "Connected to Onshape",
+    "text": "Mit Onshape verbunden"
+  },
+  "onshape.connected_as": {
+    "source": "Connected to Onshape as {name}",
+    "text": "Mit Onshape als {name} verbunden"
+  },
+  "onshape.change_keys": {
+    "source": "Change keys",
+    "text": "Schlüssel ändern"
+  },
+  "onshape.disconnect": {
+    "source": "Disconnect",
+    "text": "Trennen"
+  },
+  "onshape.keys_host": {
+    "source": "Onshape host for saved API keys",
+    "text": "Onshape-Host der gespeicherten API-Schlüssel"
+  },
+  "onshape.open_link": {
+    "source": "Open",
+    "text": "Öffnen"
+  },
+  "onshape.bearer_file": {
+    "source": "Use bearer token file",
+    "text": "Bearer-Token-Datei verwenden"
+  },
+  "onshape.bearer_file_title": {
+    "source": "Choose private Onshape bearer token file",
+    "text": "Private Onshape-Bearer-Token-Datei wählen"
+  },
+  "onshape.clear_bearer_file": {
+    "source": "Clear token file",
+    "text": "Token-Datei entfernen"
+  },
+  "onshape.keys_where": {
+    "source": "Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.",
+    "text": "In Onshape unter My account > Developer > API keys erstellen. Erlaube das Lesen deines Profils und deiner Dokumente."
+  },
+  "onshape.keys_page": {
+    "source": "Open the API keys page",
+    "text": "API-Schlüsselseite öffnen"
+  },
+  "onshape.company": {
+    "source": "Company Onshape address (Enterprise only)",
+    "text": "Onshape-Firmenadresse (nur Enterprise)"
+  },
+  "onshape.access_key": {
+    "source": "Access key",
+    "text": "Zugriffsschlüssel"
+  },
+  "onshape.secret_key": {
+    "source": "Secret key",
+    "text": "Geheimer Schlüssel"
+  },
+  "onshape.keys_stay": {
+    "source": "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
+    "text": "Schlüssel bleiben im Anmeldespeicher dieses Computers. Sie werden nie an Dutchman gesendet."
+  },
+  "onshape.test_connection": {
+    "source": "Test connection",
+    "text": "Verbindung testen"
+  },
+  "onshape.save": {
+    "source": "Save",
+    "text": "Speichern"
+  },
+  "onshape.keys_work": {
+    "source": "The keys work. Connected as {user}.",
+    "text": "Schlüssel funktionieren. Verbunden als {user}."
+  },
+  "onshape_lifeboat.waiting_to_open": {
+    "source": "Waiting for CAD Lifeboat to open.",
+    "text": "Warte auf CAD Lifeboat."
+  },
+  "onshape_lifeboat.not_started": {
+    "source": "CAD Lifeboat could not be started. Is it installed?",
+    "text": "CAD Lifeboat konnte nicht starten. Ist es installiert?"
+  },
+  "onshape_lifeboat.download": {
+    "source": "Download CAD Lifeboat",
+    "text": "CAD Lifeboat herunterladen"
+  },
+  "onshape_lifeboat.queued": {
+    "source": "Waiting for CAD Lifeboat to start your export.",
+    "text": "Warte, bis CAD Lifeboat den Export startet."
+  },
+  "onshape_lifeboat.running_of": {
+    "source": "Exporting: {done} of {total} Part Studios done.",
+    "text": "Export: {done} von {total} Part Studios fertig."
+  },
+  "onshape_lifeboat.running": {
+    "source": "Exporting: {done} Part Studios done.",
+    "text": "Export: {done} Part Studios fertig."
+  },
+  "onshape_lifeboat.paused_until": {
+    "source": "Onshape asked CAD Lifeboat to slow down. It carries on by itself {wait}.",
+    "text": "Onshape hat CAD Lifeboat gedrosselt. Es geht automatisch {wait} weiter."
+  },
+  "onshape_lifeboat.paused": {
+    "source": "Onshape asked CAD Lifeboat to slow down. It carries on by itself.",
+    "text": "Onshape hat CAD Lifeboat gedrosselt. Es geht automatisch weiter."
+  },
+  "onshape_lifeboat.wait_under_minute": {
+    "source": "in under a minute",
+    "text": "in weniger als einer Minute"
+  },
+  "onshape_lifeboat.wait_one_minute": {
+    "source": "in about 1 minute",
+    "text": "in etwa 1 Minute"
+  },
+  "onshape_lifeboat.wait_minutes": {
+    "source": "in about {minutes} minutes",
+    "text": "in etwa {minutes} Minuten"
+  },
+  "onshape_lifeboat.wait_one_hour": {
+    "source": "in about 1 hour",
+    "text": "in etwa 1 Stunde"
+  },
+  "onshape_lifeboat.wait_hours": {
+    "source": "in about {hours} hours",
+    "text": "in etwa {hours} Stunden"
+  },
+  "onshape_lifeboat.done": {
+    "source": "Done. Your export is saved.",
+    "text": "Fertig. Dein Export ist gespeichert."
+  },
+  "onshape_lifeboat.canceled": {
+    "source": "Stopped. The files saved so far are kept.",
+    "text": "Gestoppt. Bisher gespeicherte Dateien bleiben erhalten."
+  },
+  "onshape_lifeboat.reason_invalid_job": {
+    "source": "CAD Lifeboat could not use this link.",
+    "text": "CAD Lifeboat konnte diesen Link nicht verwenden."
+  },
+  "onshape_lifeboat.reason_unsupported_protocol": {
+    "source": "This CAD Lifeboat is too old or too new. Update both apps.",
+    "text": "Diese CAD Lifeboat-Version ist zu alt oder zu neu. Aktualisiere beide Apps."
+  },
+  "onshape_lifeboat.reason_output_unwritable": {
+    "source": "CAD Lifeboat could not save into that folder.",
+    "text": "CAD Lifeboat konnte nicht in diesen Ordner speichern."
+  },
+  "onshape_lifeboat.reason_error": {
+    "source": "The export did not finish.",
+    "text": "Der Export wurde nicht abgeschlossen."
+  },
+  "onshape_lifeboat.reason_canceled": {
+    "source": "The export was stopped.",
+    "text": "Der Export wurde gestoppt."
+  },
+  "onshape_lifeboat.status_unsupported": {
+    "source": "CAD Lifeboat returned an unsupported status. Update CAD Lifeboat and try again.",
+    "text": "CAD Lifeboat meldet einen noch nicht unterstützten Status. Aktualisiere CAD Lifeboat und versuche es erneut."
+  },
+  "onshape_lifeboat.status_unknown_state": {
+    "source": "CAD Lifeboat returned an unknown state. Update CAD Lifeboat and try again.",
+    "text": "CAD Lifeboat meldet einen unbekannten Zustand. Aktualisiere CAD Lifeboat und versuche es erneut."
+  },
+  "onshape_lifeboat.stop": {
+    "source": "Stop",
+    "text": "Stopp"
+  },
+  "onshape_lifeboat.more_saved": {
+    "source": "More bundles were saved:",
+    "text": "Weitere Pakete gespeichert:"
+  },
+  "onshape_lifeboat.open": {
+    "source": "Open",
+    "text": "Öffnen"
+  },
+  "diagnose.title": {
+    "source": "Diagnose this file",
+    "text": "Datei untersuchen"
+  },
+  "diagnose.works_locally": {
+    "source": "Works locally. Keep the original and local-key.json private.",
+    "text": "Läuft lokal. Original und local-key.json privat halten."
+  },
+  "diagnose.resumes_from_checkpoint": {
+    "source": "A stopped run resumes from its checkpoint when you choose Diagnose this file again.",
+    "text": "Beim erneuten Wählen von „Datei untersuchen“ wird ein gestoppter Lauf fortgesetzt."
+  },
+  "diagnose.starting": {
+    "source": "Starting or resuming the local diagnosis…",
+    "text": "Lokale Untersuchung starten oder fortsetzen…"
+  },
+  "diagnose.choose_small_file": {
+    "source": "Choose your small rebuilt file",
+    "text": "Kleine nachgebaute Datei wählen"
+  },
+  "diagnose.resume": {
+    "source": "Resume diagnosis",
+    "text": "Untersuchung fortsetzen"
+  },
+  "diagnose.check_small_file": {
+    "source": "Check my small file",
+    "text": "Kleine Datei prüfen"
+  },
+  "diagnose.make_report": {
+    "source": "Make the report",
+    "text": "Bericht erstellen"
+  },
+  "diagnose.report_ready": {
+    "source": "The ZIP contains the small file's geometry. Review it before choosing where to send it. Nothing was sent.",
+    "text": "Die ZIP enthält die Geometrie der kleinen Datei. Vor dem Senden prüfen. Nichts wurde gesendet."
+  },
+  "diagnose.open_folder": {
+    "source": "Open diagnosis folder",
+    "text": "Untersuchungsordner öffnen"
+  },
+  "diagnose.close": {
+    "source": "Close",
+    "text": "Schließen"
+  },
+  "report_panel.question": {
+    "source": "Is there a problem? Is something missing?",
+    "text": "Gibt es ein Problem? Fehlt etwas?"
+  },
+  "report_panel.about": {
+    "source": "About {name}",
+    "text": "Über {name}"
+  },
+  "report_panel.no_file_intro": {
+    "source": "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
+    "text": "Melde dich vor oder nach dem Konvertieren auf Discord. Alternativ geht ein GitHub-Issue."
+  },
+  "report_panel.running_intro": {
+    "source": "Taking a long time, or stuck? Tell us while it runs.",
+    "text": "Dauert es lange oder hängt es? Melde dich, während es läuft."
+  },
+  "report_panel.private_attachment": {
+    "source": "Private attachment: {name} (bundle)",
+    "text": "Privater Anhang: {name} (Paket)"
+  },
+  "report_panel.step_hint": {
+    "source": "A STEP export of the same design, at the same version and part positions, lets us check every part.",
+    "text": "Ein STEP-Export desselben Designs mit gleichem Stand und gleichen Teilpositionen erlaubt den Vergleich aller Teile."
+  },
+  "report_panel.dm_general": {
+    "source": "Paste the message and say what's wrong.",
+    "text": "Nachricht einfügen und das Problem beschreiben."
+  },
+  "report_panel.join_done": {
+    "source": "The invite opened in your browser. Then go to step 2.",
+    "text": "Einladung im Browser geöffnet. Weiter mit Schritt 2."
+  },
+  "report_panel.dm_done_drag": {
+    "source": "Copied. Paste it into the DM, say what's wrong, then drag the file in.",
+    "text": "Kopiert. In die DM einfügen, Problem beschreiben und Datei hineinziehen."
+  },
+  "report_panel.dm_done_link": {
+    "source": "Copied. Paste it into the DM and say what's wrong; Dutchy replies with an upload link.",
+    "text": "Kopiert. In die DM einfügen und Problem beschreiben. Dutchy antwortet mit einem Upload-Link."
+  },
+  "report_panel.dm_done": {
+    "source": "Copied. Paste it into the DM and say what's wrong.",
+    "text": "Kopiert. In die DM einfügen und Problem beschreiben."
+  },
+  "report_panel.github_opened": {
+    "source": "The GitHub form opened in your browser. Never attach the design.",
+    "text": "GitHub-Formular im Browser geöffnet. Das Design niemals anhängen."
+  },
+  "report_panel.not_on_discord": {
+    "source": "Not on Discord?",
+    "text": "Nicht auf Discord?"
+  },
+  "report_panel.cloud_report": {
+    "source": "Review and send report",
+    "text": "Bericht prüfen und senden"
+  },
+  "report_panel.cloud_report_wait": {
+    "source": "Available when this file finishes",
+    "text": "Verfügbar, sobald diese Datei fertig ist"
+  },
+  "report_panel.more": {
+    "source": "More",
+    "text": "Mehr"
+  },
+  "report_panel.updates_copied": {
+    "source": "A claim code is copied. Join our Discord (step 1) if you haven't, then paste the code on its own in Dutchy's DM to get updates on this report.",
+    "text": "Code kopiert. Tritt unserem Discord bei (Schritt 1) und sende den Code allein als DM an Dutchy für Neuigkeiten zum Bericht."
+  },
+  "doctor.title": {
+    "source": "Check a folder",
+    "text": "Ordner prüfen"
+  },
+  "doctor.folder_dialog_title": {
+    "source": "Check a folder",
+    "text": "Ordner prüfen"
+  },
+  "doctor.intro": {
+    "source": "Convert and check locally. Completed folder checks resume when you run them again.",
+    "text": "Lokal konvertieren und prüfen. Abgeschlossene Ordnerprüfungen werden beim nächsten Lauf fortgesetzt."
+  },
+  "doctor.privacy": {
+    "source": "Only report.json is anonymous. Keep converted designs and all other output private.",
+    "text": "Nur report.json ist anonym. Konvertierte Designs und alle anderen Ausgaben privat halten."
+  },
+  "doctor.choose_folder": {
+    "source": "Choose folder…",
+    "text": "Ordner wählen…"
+  },
+  "doctor.concurrent_designs": {
+    "source": "Concurrent designs",
+    "text": "Gleichzeitige Designs"
+  },
+  "doctor.total_memory": {
+    "source": "Total memory (MiB)",
+    "text": "Gesamtspeicher (MiB)"
+  },
+  "doctor.add_matching_step": {
+    "source": "Add matching STEP",
+    "text": "Passendes STEP hinzufügen"
+  },
+  "doctor.step_dialog_title": {
+    "source": "Add matching STEP",
+    "text": "Passendes STEP hinzufügen"
+  },
+  "doctor.step_filter": {
+    "source": "STEP export",
+    "text": "STEP-Export"
+  },
+  "doctor.matching_step_path": {
+    "source": "Matching STEP: {path}",
+    "text": "Passendes STEP: {path}"
+  },
+  "doctor.part_to_check": {
+    "source": "Part to check",
+    "text": "Zu prüfendes Teil"
+  },
+  "doctor.start": {
+    "source": "Start local checks",
+    "text": "Lokal prüfen"
+  },
+  "doctor.back": {
+    "source": "Back to conversion",
+    "text": "Zurück zur Konvertierung"
+  },
+  "doctor.checking": {
+    "source": "Checking locally…",
+    "text": "Lokale Prüfung…"
+  },
+  "doctor.progress": {
+    "source": "Checked {done} of {total} designs",
+    "text": "{done} von {total} Designs geprüft"
+  },
+  "doctor.finished": {
+    "source": "Checks finished. Review findings; nothing was sent.",
+    "text": "Prüfung fertig. Ergebnisse prüfen; nichts wurde gesendet."
+  },
+  "doctor.target_part": {
+    "source": "Target part {number}",
+    "text": "Zielteil {number}"
+  },
+  "doctor.file_status": {
+    "source": "File {number}: {status}",
+    "text": "Datei {number}: {status}"
+  },
+  "doctor.status_needs_review": {
+    "source": "Needs review",
+    "text": "Prüfung nötig"
+  },
+  "doctor.status_incomplete": {
+    "source": "Incomplete",
+    "text": "Unvollständig"
+  },
+  "doctor.status_converted": {
+    "source": "Converted",
+    "text": "Konvertiert"
+  },
+  "doctor.placements": {
+    "source": "{placed} of {placements} placements placed; {placed_empty} placed empty; {left_out} left out",
+    "text": "{placed} von {placements} Platzierungen gesetzt; {placed_empty} leer gesetzt; {left_out} ausgelassen"
+  },
+  "doctor.comparison_step": {
+    "source": "Matching STEP",
+    "text": "Passendes STEP"
+  },
+  "doctor.comparison_geometry": {
+    "source": "Stored geometry versus conversion",
+    "text": "Gespeicherte Geometrie und Konvertierung"
+  },
+  "doctor.advisory": {
+    "source": "Advisory: confirm differences before making a report. Body numbers may differ from assembly part numbers.",
+    "text": "Hinweis: Unterschiede vor dem Melden bestätigen. Körpernummern können von Baugruppenteilen abweichen."
+  },
+  "doctor.measurements_unavailable": {
+    "source": "Measurements unavailable. Check the matching export and installed SolidCraft CLI.",
+    "text": "Keine Messwerte. Passenden Export und installierte SolidCraft CLI prüfen."
+  },
+  "doctor.unmatched_reference": {
+    "source": "Unmatched reference",
+    "text": "Nicht zugeordnete Referenz"
+  },
+  "doctor.body": {
+    "source": "Body {number}",
+    "text": "Körper {number}"
+  },
+  "doctor.body_status": {
+    "source": "{body}: {status}",
+    "text": "{body}: {status}"
+  },
+  "doctor.review_difference": {
+    "source": "Review difference",
+    "text": "Unterschied prüfen"
+  },
+  "doctor.measurements_incomplete": {
+    "source": "Measurements incomplete",
+    "text": "Messwerte unvollständig"
+  },
+  "doctor.within_thresholds": {
+    "source": "Within thresholds",
+    "text": "Innerhalb der Grenzwerte"
+  },
+  "doctor.differences": {
+    "source": "Volume difference {volume}%; position difference {placement} mm",
+    "text": "Volumenabweichung {volume}%; Positionsabweichung {placement} mm"
+  },
+  "doctor.occurrences": {
+    "source": "{count} occurrence(s): {codes}",
+    "text": "{count} Vorkommen: {codes}"
+  },
+  "doctor.conversion_stopped": {
+    "source": "Conversion stopped",
+    "text": "Konvertierung gestoppt"
+  },
+  "doctor.report_details": {
+    "source": "Anonymous report details",
+    "text": "Anonyme Berichtsdetails"
+  },
+  "doctor.preview_file": {
+    "source": "File {number}",
+    "text": "Datei {number}"
+  },
+  "doctor.preview_design": {
+    "source": "Design",
+    "text": "Design"
+  },
+  "doctor.preview_caption": {
+    "source": "{label}: {side}",
+    "text": "{label}: {side}"
+  },
+  "doctor.stored_source": {
+    "source": "Stored source",
+    "text": "Gespeicherte Quelle"
+  },
+  "doctor.preview_step": {
+    "source": "Matching STEP",
+    "text": "Passendes STEP"
+  },
+  "doctor.preview_converted": {
+    "source": "Converted",
+    "text": "Konvertiert"
+  },
+  "report_consent.title": {
+    "source": "Send a problem report",
+    "text": "Problembericht senden"
+  },
+  "report_consent.report_id": {
+    "source": "Report {id}",
+    "text": "Bericht {id}"
+  },
+  "report_consent.converted_wrong": {
+    "source": "This file converted, but the result is wrong.",
+    "text": "Diese Datei wurde konvertiert, aber das Ergebnis stimmt nicht."
+  },
+  "report_consent.no_descriptions": {
+    "source": "Descriptions are not supported by anonymous reports yet. Describe the problem in the private DM or GitHub form; leave out private names and paths.",
+    "text": "Anonyme Berichte unterstützen noch keine Beschreibung. Beschreibe das Problem per privater DM oder GitHub-Formular ohne private Namen und Pfade."
+  },
+  "report_consent.log_privacy": {
+    "source": "This run's log contains no names or contents from the design. It is kept locally; Send uploads only the summary or bundle reviewed below.",
+    "text": "Das lokale Protokoll enthält keine Namen oder Designinhalte. Senden lädt nur die unten geprüfte Zusammenfassung oder das Paket hoch."
+  },
+  "report_consent.bundle_privacy": {
+    "source": "Bundles contain geometry and are used privately to reproduce the problem.",
+    "text": "Pakete enthalten Geometrie zur privaten Nachbildung des Problems."
+  },
+  "report_consent.send_bundle": {
+    "source": "Send the bundle",
+    "text": "Paket senden"
+  },
+  "report_consent.summary_only": {
+    "source": "Anonymous summary only",
+    "text": "Nur anonyme Zusammenfassung"
+  },
+  "report_consent.no_bundle": {
+    "source": "No bundle is available yet. The summary contains no design geometry.",
+    "text": "Noch kein Paket verfügbar. Die Zusammenfassung enthält keine Designgeometrie."
+  },
+  "report_consent.bundle_size": {
+    "source": "Gzip bundle: {size} bytes (send limit {limit} bytes)",
+    "text": "Gzip-Paket: {size} Bytes (Sendelimit {limit} Bytes)"
+  },
+  "report_consent.request_size": {
+    "source": "Upload request: {size} bytes (limit 25 MiB, including overhead)",
+    "text": "Upload-Anfrage: {size} Bytes (Limit 25 MiB inklusive Zusatzdaten)"
+  },
+  "report_consent.onshape_bundle": {
+    "source": "Onshape bundles contain the document. To share a document with us, send the .onshape-bundle; never send your keys.",
+    "text": "Onshape-Pakete enthalten das Dokument. Sende zum Teilen die .onshape-bundle-Datei, niemals deine Schlüssel."
+  },
+  "report_consent.part": {
+    "source": "{role}: {bytes} bytes",
+    "text": "{role}: {bytes} Bytes"
+  },
+  "report_consent.manifest_entry": {
+    "source": "{arena}: {rows} rows, {bytes} bytes — {description}",
+    "text": "{arena}: {rows} Zeilen, {bytes} Bytes — {description}"
+  },
+  "report_consent.unnamed_arena": {
+    "source": "arena",
+    "text": "Bereich"
+  },
+  "report_consent.retained_records": {
+    "source": "retained records",
+    "text": "beibehaltene Datensätze"
+  },
+  "report_consent.public_test": {
+    "source": "You may use this report in a public test case",
+    "text": "Dieser Bericht darf in einem öffentlichen Testfall verwendet werden"
+  },
+  "report_consent.summary_size": {
+    "source": "Anonymous summary: {bytes} bytes — app version, operating system, file format, source app, problem signature, your sharing choices, and a code for updates",
+    "text": "Anonyme Zusammenfassung: {bytes} Bytes — App-Version, Betriebssystem, Dateiformat, Quell-App, Problemsignatur, Freigaben und Code für Neuigkeiten"
+  },
+  "report_consent.exact_metadata": {
+    "source": "Exact metadata to send",
+    "text": "Genaue Metadaten zum Senden"
+  },
+  "report_consent.kept_locally": {
+    "source": "Kept locally: {path}",
+    "text": "Lokal gespeichert: {path}"
+  },
+  "report_consent.send": {
+    "source": "Send",
+    "text": "Senden"
+  },
+  "report_consent.retry": {
+    "source": "Retry",
+    "text": "Erneut versuchen"
+  },
+  "report_consent.close": {
+    "source": "Close the review",
+    "text": "Prüfung schließen"
+  },
+  "report_consent.sending": {
+    "source": "Sending…",
+    "text": "Wird gesendet…"
+  },
+  "report_consent.sent": {
+    "source": "Sent. The report was received.",
+    "text": "Gesendet. Bericht empfangen."
+  },
+  "report_consent.not_sent": {
+    "source": "It did not go through. Your report is kept locally.",
+    "text": "Senden fehlgeschlagen. Der Bericht bleibt lokal gespeichert."
+  },
+  "report_consent.send_file_privately": {
+    "source": "Send the whole file privately",
+    "text": "Ganze Datei privat senden"
+  },
+  "report_consent.send_bundle_privately": {
+    "source": "Send this bundle privately",
+    "text": "Dieses Paket privat senden"
+  },
+  "report_consent.discord_updates": {
+    "source": "Get updates on Discord",
+    "text": "Neuigkeiten auf Discord"
+  },
+  "run_log.path": {
+    "source": "Run log: {path}",
+    "text": "Protokoll: {path}"
+  },
+  "run_log.show": {
+    "source": "Show this run's log",
+    "text": "Protokoll dieses Laufs anzeigen"
+  },
+  "run_log.show_waiting": {
+    "source": "Available when this run ends.",
+    "text": "Nach Ende dieses Laufs verfügbar."
+  },
+  "run_log.copy": {
+    "source": "Copy log to…",
+    "text": "Protokoll kopieren nach…"
+  },
+  "run_log.copy_waiting": {
+    "source": "Available when this run ends.",
+    "text": "Nach Ende dieses Laufs verfügbar."
+  },
+  "run_log.copy_dialog": {
+    "source": "Copy log to…",
+    "text": "Protokoll kopieren nach…"
+  },
+  "run_log.copy_error_title": {
+    "source": "Copy log",
+    "text": "Protokoll kopieren"
+  },
+  "run_log.read_failed": {
+    "source": "Could not read the log: {error}. Try again.",
+    "text": "Protokoll nicht lesbar: {error}. Erneut versuchen."
+  },
+  "run_log.copy_failed": {
+    "source": "Could not copy the log: {error}. Choose another location.",
+    "text": "Protokoll nicht kopiert: {error}. Anderen Speicherort wählen."
+  },
+  "download.cannot_open": {
+    "source": "Dutchman can't open this link. Download the file and drop it here.",
+    "text": "Dutchman kann diesen Link nicht öffnen. Datei herunterladen und hier ablegen."
+  },
+  "download.unreachable": {
+    "source": "Could not reach the download host. Check your connection and retry.",
+    "text": "Download-Host nicht erreichbar. Verbindung prüfen und erneut versuchen."
+  },
+  "download.https_only": {
+    "source": "Downloads need an HTTPS link without credentials.",
+    "text": "Downloads brauchen einen HTTPS-Link ohne Zugangsdaten."
+  },
+  "download.too_many_redirects": {
+    "source": "The download redirected more than five times. Download the file and drop it here.",
+    "text": "Mehr als fünf Weiterleitungen. Datei herunterladen und hier ablegen."
+  },
+  "download.bad_redirect": {
+    "source": "The download host did not supply a usable redirect. Download the file and drop it here.",
+    "text": "Keine nutzbare Weiterleitung vom Download-Host. Datei herunterladen und hier ablegen."
+  },
+  "download.http_status": {
+    "source": "The download host returned HTTP {status}. Download the file and drop it here.",
+    "text": "Download-Host meldet HTTP {status}. Datei herunterladen und hier ablegen."
+  },
+  "download.not_followed": {
+    "source": "The download could not be followed. Download the file and drop it here.",
+    "text": "Download nicht erreichbar. Datei herunterladen und hier ablegen."
+  },
+  "download.too_large": {
+    "source": "The download exceeds the 2 GB limit. Use a smaller file.",
+    "text": "Download überschreitet das 2 GB-Limit. Kleinere Datei verwenden."
+  },
+  "download.cannot_save": {
+    "source": "Could not save the download. Check free disk space and retry.",
+    "text": "Download nicht gespeichert. Freien Speicherplatz prüfen und erneut versuchen."
+  },
+  "download.stopped": {
+    "source": "The download stopped before it finished. Check your connection and retry.",
+    "text": "Download vorzeitig gestoppt. Verbindung prüfen und erneut versuchen."
+  },
+  "download.no_folder": {
+    "source": "Could not make a download folder. Check free disk space and retry.",
+    "text": "Download-Ordner nicht erstellt. Freien Speicherplatz prüfen und erneut versuchen."
+  },
+  "download.fetch_stopped": {
+    "source": "Dutchman stopped unexpectedly while fetching. Retry; if it happens again, report it with the link's type (Part Studio or assembly).",
+    "text": "Dutchman stoppte unerwartet beim Abruf. Erneut versuchen; bei Wiederholung mit Linktyp (Part Studio oder Baugruppe) melden."
+  },
+  "replace_window.heading": {
+    "source": "These files already exist",
+    "text": "Diese Dateien sind bereits vorhanden"
+  },
+  "replace_window.explain": {
+    "source": "Choose what happens to each before the conversion starts. Nothing will be asked while it runs.",
+    "text": "Wähle vor dem Start für jede Datei eine Aktion. Während der Konvertierung gibt es keine Rückfragen."
+  },
+  "replace_window.replace_all": {
+    "source": "Replace all",
+    "text": "Alle ersetzen"
+  },
+  "replace_window.keep_all": {
+    "source": "Keep all",
+    "text": "Alle behalten"
+  },
+  "replace_window.replace": {
+    "source": "Replace",
+    "text": "Ersetzen"
+  },
+  "replace_window.keep_both": {
+    "source": "Keep both",
+    "text": "Beide behalten"
+  },
+  "replace_window.start": {
+    "source": "Start",
+    "text": "Start"
+  },
+  "replace_window.cancel": {
+    "source": "Cancel",
+    "text": "Abbrechen"
+  },
+  "module_update.not_found": {
+    "source": "Electronics module: not found",
+    "text": "Elektronikmodul: nicht gefunden"
+  },
+  "module_update.included": {
+    "source": "Version {version} (included)",
+    "text": "Version {version} (mitgeliefert)"
+  },
+  "module_update.modules_folder": {
+    "source": "Version {version} (your modules folder)",
+    "text": "Version {version} (dein Modulordner)"
+  },
+  "module_update.check": {
+    "source": "Check for update",
+    "text": "Nach Update suchen"
+  },
+  "module_update.up_to_date": {
+    "source": "Electronics module is up to date.",
+    "text": "Elektronikmodul ist aktuell."
+  },
+  "module_update.available": {
+    "source": "Version {version} is available.",
+    "text": "Version {version} verfügbar."
+  },
+  "module_update.install": {
+    "source": "Update electronics module",
+    "text": "Elektronikmodul aktualisieren"
+  },
+  "module_update.updated": {
+    "source": "Updated to {version}.",
+    "text": "Auf {version} aktualisiert."
+  },
+  "module_update.failed": {
+    "source": "The module update failed.",
+    "text": "Modulupdate fehlgeschlagen."
+  },
+  "module_update.needs_other_dutchman": {
+    "source": "This module update needs another version of Dutchman.",
+    "text": "Dieses Modulupdate braucht eine andere Dutchman-Version."
+  },
+  "module_update.release_version_unsupported": {
+    "source": "The module release version is not supported yet.",
+    "text": "Diese Modulversion wird noch nicht unterstützt."
+  },
+  "module_update.installed_version_unsupported": {
+    "source": "The installed module version is not supported yet.",
+    "text": "Die installierte Modulversion wird noch nicht unterstützt."
+  },
+  "module_update.asset_unsupported": {
+    "source": "The module release asset is not supported yet.",
+    "text": "Diese Moduldatei wird noch nicht unterstützt."
+  },
+  "module_update.already_up_to_date": {
+    "source": "The electronics module is already up to date.",
+    "text": "Das Elektronikmodul ist bereits aktuell."
+  },
+  "module_update.installed_not_runnable": {
+    "source": "The installed module could not be run. Check for an update to repair it.",
+    "text": "Installiertes Modul startet nicht. Zur Reparatur nach einem Update suchen."
+  },
+  "module_update.downloaded_not_runnable": {
+    "source": "The downloaded module could not be run. Try installing the update again.",
+    "text": "Heruntergeladenes Modul startet nicht. Update erneut installieren."
+  },
+  "module_update.download_mismatch": {
+    "source": "The downloaded module does not match its release.",
+    "text": "Das heruntergeladene Modul entspricht nicht seiner Veröffentlichung."
+  },
+  "module_update.download_ended_early": {
+    "source": "The module download ended early.",
+    "text": "Modul-Download vorzeitig beendet."
+  },
+  "module_update.archive_too_many_entries": {
+    "source": "The module archive has too many entries.",
+    "text": "Modularchiv enthält zu viele Einträge."
+  },
+  "module_update.archive_too_large": {
+    "source": "The module archive is too large.",
+    "text": "Modularchiv ist zu groß."
+  },
+  "module_update.archive_unreadable": {
+    "source": "The module archive could not be read.",
+    "text": "Modularchiv nicht lesbar."
+  },
+  "module_update.program_missing": {
+    "source": "The module program is missing.",
+    "text": "Modulprogramm fehlt."
+  },
+  "module_update.program_too_large": {
+    "source": "The module program is too large.",
+    "text": "Modulprogramm ist zu groß."
+  },
+  "module_update.program_not_regular": {
+    "source": "The module program must be a regular file.",
+    "text": "Modulprogramm muss eine reguläre Datei sein."
+  },
+  "module_update.included_folder_missing": {
+    "source": "The included program folder could not be found.",
+    "text": "Mitgelieferter Programmordner nicht gefunden."
+  },
+  "module_update.folder_not_created": {
+    "source": "Your modules folder could not be created.",
+    "text": "Dein Modulordner konnte nicht erstellt werden."
+  },
+  "module_update.folder_not_resolved": {
+    "source": "Your modules folder could not be resolved.",
+    "text": "Dein Modulordner konnte nicht ermittelt werden."
+  },
+  "module_update.would_replace_included": {
+    "source": "The module update would replace the included copy. Use a separate modules folder and try again.",
+    "text": "Das Update würde das mitgelieferte Modul ersetzen. Einen separaten Modulordner verwenden und erneut versuchen."
+  },
+  "module_update.download_prepare_failed": {
+    "source": "The module download could not be prepared.",
+    "text": "Modul-Download konnte nicht vorbereitet werden."
+  },
+  "module_update.stage_failed": {
+    "source": "The module update could not be prepared in your modules folder.",
+    "text": "Modulupdate konnte in deinem Modulordner nicht vorbereitet werden."
+  },
+  "module_update.prepare_failed": {
+    "source": "The module update could not be prepared.",
+    "text": "Modulupdate konnte nicht vorbereitet werden."
+  },
+  "module_update.write_failed": {
+    "source": "The module update could not be written.",
+    "text": "Modulupdate konnte nicht geschrieben werden."
+  },
+  "module_update.replace_failed": {
+    "source": "The module could not be replaced. Close other programs using it and try again.",
+    "text": "Modul konnte nicht ersetzt werden. Andere Programme schließen, die es verwenden, und erneut versuchen."
+  },
+  "fusion_window.title": {
+    "source": "Export from Fusion",
+    "text": "Aus Fusion exportieren"
+  },
+  "fusion_window.list_failed": {
+    "source": "Your Fusion designs could not be listed.",
+    "text": "Deine Fusion-Designs konnten nicht aufgelistet werden."
+  },
+  "fusion_window.try_again": {
+    "source": "Try again",
+    "text": "Erneut versuchen"
+  },
+  "fusion_window.reading_list": {
+    "source": "Reading the list of your designs…",
+    "text": "Designliste wird gelesen…"
+  },
+  "fusion_window.listing": {
+    "source": "Listing your Fusion designs…",
+    "text": "Fusion-Designs werden aufgelistet…"
+  },
+  "fusion_window.asking": {
+    "source": "Asking Fusion for the list of your designs…",
+    "text": "Designliste wird von Fusion angefordert…"
+  },
+  "fusion_window.stopping": {
+    "source": "Stopping…",
+    "text": "Wird gestoppt…"
+  },
+  "fusion_window.stop": {
+    "source": "Stop",
+    "text": "Stopp"
+  },
+  "fusion_window.stop_waiting": {
+    "source": "Stop waiting",
+    "text": "Warten beenden"
+  },
+  "fusion_window.stop_waiting_help": {
+    "source": "Leave this step without waiting for Fusion",
+    "text": "Diesen Schritt ohne Warten auf Fusion verlassen"
+  },
+  "fusion_window.no_designs": {
+    "source": "Fusion lists no designs in your account.",
+    "text": "Fusion meldet keine Designs in deinem Konto."
+  },
+  "fusion_window.choose": {
+    "source": "Choose the designs to export. Everything they insert is exported with them.",
+    "text": "Designs zum Exportieren wählen. Alle eingefügten Designs werden mit exportiert."
+  },
+  "fusion_window.search": {
+    "source": "Search",
+    "text": "Suchen"
+  },
+  "fusion_window.search_hint": {
+    "source": "Part of a hub, project, folder or design name",
+    "text": "Teil eines Hub-, Projekt-, Ordner- oder Designnamens"
+  },
+  "fusion_window.select_all_shown": {
+    "source": "Select all shown",
+    "text": "Alle angezeigten wählen"
+  },
+  "fusion_window.clear": {
+    "source": "Clear",
+    "text": "Leeren"
+  },
+  "fusion_window.shown": {
+    "source": "{shown} of {total} designs shown",
+    "text": "{shown} von {total} Designs angezeigt"
+  },
+  "fusion_window.unreadable": {
+    "source": "Fusion could not list {count} places in your account; designs there are missing.",
+    "text": "Fusion konnte {count} Orte in deinem Konto nicht auflisten; deren Designs fehlen."
+  },
+  "fusion_window.list_stopped": {
+    "source": "The list is incomplete: it was stopped before every project was listed.",
+    "text": "Liste unvollständig: vor dem Erfassen aller Projekte gestoppt."
+  },
+  "fusion_window.export_one": {
+    "source": "Export 1 design",
+    "text": "1 Design exportieren"
+  },
+  "fusion_window.export_many": {
+    "source": "Export {count} designs",
+    "text": "{count} Designs exportieren"
+  },
+  "fusion_window.list_again": {
+    "source": "List my designs again",
+    "text": "Designs erneut auflisten"
+  },
+  "fusion_window.app_missing_title": {
+    "source": "CAD Lifeboat is not installed.",
+    "text": "CAD Lifeboat ist nicht installiert."
+  },
+  "fusion_window.app_missing_body": {
+    "source": "Export from Fusion works through CAD Lifeboat, which sets up the Fusion add-in for you.",
+    "text": "Der Fusion-Export nutzt CAD Lifeboat, das das Fusion-Add-in für dich einrichtet."
+  },
+  "fusion_window.app_install": {
+    "source": "Install CAD Lifeboat",
+    "text": "CAD Lifeboat installieren"
+  },
+  "fusion_window.app_install_note": {
+    "source": "Downloads CAD Lifeboat's installer from its latest release, checks it against the published checksums, runs it, and then opens CAD Lifeboat.",
+    "text": "Lädt das aktuelle CAD Lifeboat-Installationsprogramm, prüft die veröffentlichten Prüfsummen, führt es aus und öffnet CAD Lifeboat."
+  },
+  "fusion_window.app_releases": {
+    "source": "CAD Lifeboat's download page",
+    "text": "CAD Lifeboat-Downloadseite"
+  },
+  "fusion_window.app_installed_title": {
+    "source": "CAD Lifeboat is installed.",
+    "text": "CAD Lifeboat ist installiert."
+  },
+  "fusion_window.app_installed_body": {
+    "source": "Open CAD Lifeboat. It sets up the Fusion add-in and shows the one step you do yourself in Fusion.",
+    "text": "Öffne CAD Lifeboat. Es richtet das Fusion-Add-in ein und zeigt den einen Schritt, den du in Fusion selbst ausführst."
+  },
+  "fusion_window.app_open": {
+    "source": "Open CAD Lifeboat",
+    "text": "CAD Lifeboat öffnen"
+  },
+  "fusion_window.app_open_failed": {
+    "source": "CAD Lifeboat could not be opened. Open it from your applications.",
+    "text": "CAD Lifeboat konnte nicht geöffnet werden. Öffne es über deine Anwendungen."
+  },
+  "fusion_window.app_installing": {
+    "source": "Downloading, checking, and installing CAD Lifeboat…",
+    "text": "CAD Lifeboat wird geladen, geprüft und installiert…"
+  },
+  "fusion_window.app_done_opened": {
+    "source": "CAD Lifeboat is installed and open.",
+    "text": "CAD Lifeboat ist installiert und geöffnet."
+  },
+  "fusion_window.app_done_installer": {
+    "source": "CAD Lifeboat's installer is open.",
+    "text": "CAD Lifeboat-Installationsprogramm ist geöffnet."
+  },
+  "fusion_window.app_done_installer_body": {
+    "source": "Finish the installer, then open CAD Lifeboat. It sets up the Fusion add-in and shows the one step you do yourself in Fusion.",
+    "text": "Installation abschließen und CAD Lifeboat öffnen. Es richtet das Fusion-Add-in ein und zeigt deinen Schritt in Fusion."
+  },
+  "fusion_window.app_waiting": {
+    "source": "Waiting for the Fusion add-in. This window carries on by itself when it starts.",
+    "text": "Warte auf das Fusion-Add-in. Nach dessen Start geht es automatisch weiter."
+  },
+  "fusion_window.design_of": {
+    "source": "Design {number} of {total}",
+    "text": "Design {number} von {total}"
+  },
+  "fusion_window.design": {
+    "source": "Design {number}",
+    "text": "Design {number}"
+  },
+  "fusion_window.done": {
+    "source": "{count} done",
+    "text": "{count} fertig"
+  },
+  "fusion_window.failed_so_far": {
+    "source": "{count} failed so far",
+    "text": "{count} bisher fehlgeschlagen"
+  },
+  "fusion_window.waiting": {
+    "source": "Waiting for Fusion to take your export…",
+    "text": "Warte, bis Fusion den Export annimmt…"
+  },
+  "fusion_window.waiting_hint": {
+    "source": "Nothing yet? In Fusion, press Shift+S (Utilities > Add-Ins), select FusionBulkExport on the Add-Ins tab and click Run, and close any open Fusion dialog: it cannot take a job while one is open.",
+    "text": "Noch nichts? In Fusion Shift+S drücken (Utilities > Add-Ins), FusionBulkExport im Reiter Add-Ins wählen und Run anklicken. Alle Fusion-Dialoge schließen, damit Aufträge angenommen werden."
+  },
+  "fusion_window.stopping_after": {
+    "source": "Stopping after the design in progress. What is finished is kept.",
+    "text": "Stopp nach dem laufenden Design. Fertige Exporte bleiben erhalten."
+  },
+  "fusion_window.some_failed": {
+    "source": "{failed} of your designs failed to export; {exported} exported.",
+    "text": "{failed} Exporte fehlgeschlagen; {exported} exportiert."
+  },
+  "fusion_window.try_failed_again": {
+    "source": "Try again to export the failed ones; the rest are kept.",
+    "text": "Fehlgeschlagene Exporte erneut versuchen; die übrigen bleiben erhalten."
+  },
+  "fusion_window.convert": {
+    "source": "Convert what exported",
+    "text": "Exportierte Designs konvertieren"
+  },
+  "fusion_window.choose_other": {
+    "source": "Choose other designs",
+    "text": "Andere Designs wählen"
+  },
+  "fusion_window.continue": {
+    "source": "Continue the export",
+    "text": "Export fortsetzen"
+  },
+  "fusion_window.exporter_running": {
+    "source": "The Fusion exporter is running",
+    "text": "Fusion-Exporter läuft"
+  },
+  "fusion_window.exporter_version": {
+    "source": "Version {version}.",
+    "text": "Version {version}."
+  },
+  "fusion_window.exporter_version_in": {
+    "source": "Version {version}, in Fusion {fusion}.",
+    "text": "Version {version}, in Fusion {fusion}."
+  },
+  "fusion_window.busy_title": {
+    "source": "Fusion is busy",
+    "text": "Fusion ist beschäftigt"
+  },
+  "fusion_window.busy_body": {
+    "source": "The Fusion exporter {version} is in Fusion, which is busy. Fusion can take a few minutes while it opens a large design. Waiting for it to answer.",
+    "text": "Exporter {version} ist im beschäftigten Fusion aktiv. Große Designs können einige Minuten laden. Warte auf Antwort."
+  },
+  "fusion_window.needs_fusion": {
+    "source": "Export from Fusion needs Fusion, which runs on Windows and macOS. Use it from one of those computers.",
+    "text": "Der Fusion-Export braucht Fusion unter Windows oder macOS. Auf einem solchen Computer verwenden."
+  },
+  "fusion_window.switched_off_title": {
+    "source": "The Fusion exporter is installed, but not switched on",
+    "text": "Fusion-Exporter installiert, aber ausgeschaltet"
+  },
+  "fusion_window.switched_off_body": {
+    "source": "Version {version} is in Fusion's Add-Ins folder; Fusion has not started it.",
+    "text": "Version {version} liegt im Fusion-Add-Ins-Ordner; Fusion hat sie nicht gestartet."
+  },
+  "fusion_window.switch_on_title": {
+    "source": "Switch it on once in Fusion",
+    "text": "Einmal in Fusion einschalten"
+  },
+  "fusion_window.switch_on_step_1": {
+    "source": "Open Fusion and press Shift+S (Utilities > Add-Ins > Scripts and Add-Ins).",
+    "text": "Fusion öffnen und Shift+S drücken (Utilities > Add-Ins > Scripts and Add-Ins)."
+  },
+  "fusion_window.switch_on_step_2": {
+    "source": "Open the Add-Ins tab and find FusionBulkExport.",
+    "text": "Reiter Add-Ins öffnen und FusionBulkExport suchen."
+  },
+  "fusion_window.switch_on_step_3": {
+    "source": "Tick Run on Startup.",
+    "text": "Run on Startup aktivieren."
+  },
+  "fusion_window.switch_on_step_4": {
+    "source": "Switch Run on.",
+    "text": "Run einschalten."
+  },
+  "fusion_window.switch_on_manual": {
+    "source": "Dutchman cannot do this for you. This window keeps waiting and updates when the exporter starts.",
+    "text": "Dutchman kann dies nicht für dich tun. Dieses Fenster wartet weiter und reagiert auf den Start des Exporters."
+  },
+  "fusion_window.switch_on_waiting": {
+    "source": "Waiting for the Fusion exporter…",
+    "text": "Warte auf den Fusion-Exporter…"
+  },
+  "sync_notify.updated_title": {
+    "source": "Design updated",
+    "text": "Design aktualisiert"
+  },
+  "sync_notify.updated_body": {
+    "source": "{name} was converted again.",
+    "text": "{name} wurde erneut konvertiert."
+  },
+  "sync_notify.failed_title": {
+    "source": "Update failed",
+    "text": "Update fehlgeschlagen"
+  },
+  "sync_notify.failed_body": {
+    "source": "{name}: {reason}. The previous design is kept.",
+    "text": "{name}: {reason}. Das vorherige Design bleibt erhalten."
+  },
+  "sync_notify.failed_no_reason": {
+    "source": "the conversion failed",
+    "text": "Konvertierung fehlgeschlagen"
+  },
+  "sync_notify.changed_title": {
+    "source": "Source changed",
+    "text": "Quelle geändert"
+  },
+  "sync_notify.changed_body": {
+    "source": "The source of {name} changed. Auto-update is off, so it was not converted.",
+    "text": "Die Quelle von {name} wurde geändert. Automatische Updates sind aus; sie wurde nicht konvertiert."
+  },
+  "sync_notify.cannot_watch_title": {
+    "source": "Dutchman Sync cannot watch a folder",
+    "text": "Dutchman Sync kann einen Ordner nicht überwachen"
+  },
+  "sync_notify.cannot_watch_body": {
+    "source": "{folder}: {reason}",
+    "text": "{folder}: {reason}"
+  },
+  "sync_tray.pause": {
+    "source": "Pause",
+    "text": "Pause"
+  },
+  "sync_tray.resume": {
+    "source": "Resume",
+    "text": "Fortsetzen"
+  },
+  "sync_tray.open_sync": {
+    "source": "Open Sync",
+    "text": "Sync öffnen"
+  },
+  "sync_tray.add_folder": {
+    "source": "Add folder…",
+    "text": "Ordner hinzufügen…"
+  },
+  "sync_tray.open_app": {
+    "source": "Open Dutchman",
+    "text": "Dutchman öffnen"
+  },
+  "sync_tray.quit": {
+    "source": "Quit Dutchman Sync",
+    "text": "Dutchman Sync beenden"
+  },
+  "sync_tray.tooltip": {
+    "source": "Dutchman Sync",
+    "text": "Dutchman Sync"
+  },
+  "fusion_export.invalid_job": {
+    "source": "The Fusion exporter did not accept Dutchman's request. This is a fault in Dutchman: please report it.",
+    "text": "Fusion-Exporter hat die Anfrage abgelehnt. Dies ist ein Fehler in Dutchman; bitte melden."
+  },
+  "fusion_export.unsupported_protocol": {
+    "source": "This Fusion exporter does not understand Dutchman's requests. Update the Fusion exporter, then try again.",
+    "text": "Fusion-Exporter versteht die Anfrage nicht. Exporter aktualisieren und erneut versuchen."
+  },
+  "fusion_export.folder_busy": {
+    "source": "Another export is using this export folder. Wait until it finishes, then try again.",
+    "text": "Ein anderer Export nutzt diesen Ordner. Dessen Ende abwarten und erneut versuchen."
+  },
+  "fusion_export.output_unusable": {
+    "source": "Fusion cannot write to Dutchman's export folder. Check that the folder's drive is connected and that you may write to it, then try again.",
+    "text": "Fusion kann nicht in den Exportordner schreiben. Laufwerk und Schreibrechte prüfen und erneut versuchen."
+  },
+  "fusion_export.not_found": {
+    "source": "A design you chose is no longer in your Fusion account. List your designs again and choose again.",
+    "text": "Ein gewähltes Design fehlt im Fusion-Konto. Designs erneut auflisten und wählen."
+  },
+  "fusion_export.not_signed_in": {
+    "source": "Fusion is not signed in to your account. Sign in to Fusion, then try again.",
+    "text": "Nicht bei Fusion angemeldet. In Fusion anmelden und erneut versuchen."
+  },
+  "fusion_export.failing": {
+    "source": "Five designs in a row failed, usually because Fusion went offline or signed out. Check Fusion's sign-in, then try again; the export carries on where it stopped.",
+    "text": "Fünf Designs in Folge fehlgeschlagen. Verbindung und Fusion-Anmeldung prüfen und erneut versuchen; der Export wird fortgesetzt."
+  },
+  "fusion_export.disk_full": {
+    "source": "The disk is full. Free some space, then try again; the export carries on where it stopped.",
+    "text": "Datenträger voll. Platz freigeben und erneut versuchen; der Export wird fortgesetzt."
+  },
+  "fusion_export.output_missing": {
+    "source": "The export folder went away, perhaps a disconnected drive. Reconnect it, then try again.",
+    "text": "Exportordner verschwunden. Laufwerk verbinden und erneut versuchen."
+  },
+  "fusion_export.output_unwritable": {
+    "source": "The export folder cannot be written to. Check its permissions, then try again.",
+    "text": "Exportordner nicht beschreibbar. Rechte prüfen und erneut versuchen."
+  },
+  "fusion_export.memory": {
+    "source": "Fusion ran short of memory and stopped between designs. Close Fusion and open it again (save your work first), then try again; the export carries on where it stopped.",
+    "text": "Fusion hat zu wenig Speicher. Arbeit speichern, Fusion neu öffnen und erneut versuchen; der Export wird fortgesetzt."
+  },
+  "fusion_export.account_changed": {
+    "source": "A design changed in your Fusion account while it was being exported. Try again.",
+    "text": "Ein Design wurde während des Exports im Fusion-Konto geändert. Erneut versuchen."
+  },
+  "fusion_export.interrupted": {
+    "source": "Fusion closed or crashed during the export. Open Fusion and try again; the export carries on where it stopped. If it keeps stopping, one design may be the cause.",
+    "text": "Fusion wurde geschlossen oder ist abgestürzt. Fusion öffnen und erneut versuchen; der Export wird fortgesetzt. Bei Wiederholung kann ein Design die Ursache sein."
+  },
+  "fusion_export.canceled": {
+    "source": "The export was stopped. Everything finished so far is kept.",
+    "text": "Export gestoppt. Fertige Exporte bleiben erhalten."
+  },
+  "fusion_export.agent_gone": {
+    "source": "Fusion closed, or the Fusion exporter stopped, and did not come back within a minute. Open Fusion with the exporter switched on, then try again; the export carries on where it stopped.",
+    "text": "Fusion oder der Exporter ist seit einer Minute nicht erreichbar. Fusion mit aktivem Exporter öffnen und erneut versuchen; der Export wird fortgesetzt."
+  },
+  "fusion_export.no_answer": {
+    "source": "The Fusion exporter did not take the request within two minutes. Check that Fusion is open with the exporter switched on, then try again.",
+    "text": "Exporter hat die Anfrage seit zwei Minuten nicht angenommen. Fusion mit aktivem Exporter öffnen und erneut versuchen."
+  },
+  "fusion_export.unexpected_error": {
+    "source": "The Fusion exporter stopped with an unexpected error. Try again; if it happens again, report it.",
+    "text": "Fusion-Exporter unerwartet gestoppt. Erneut versuchen; bei Wiederholung melden."
+  },
+  "fusion_export.unexpected_error_named": {
+    "source": "The Fusion exporter stopped with an unexpected error ({message}). Try again; if it happens again, report this error.",
+    "text": "Fusion-Exporter unerwartet gestoppt ({message}). Erneut versuchen; bei Wiederholung diesen Fehler melden."
+  },
+  "fusion_export.stopped_waiting_list": {
+    "source": "Stopped waiting for the list of your designs.",
+    "text": "Warten auf die Designliste beendet."
+  },
+  "fusion_export.stopped_waiting_export": {
+    "source": "Stopped waiting. If Fusion is still exporting, it carries on; choose the same designs again to follow on where it stops.",
+    "text": "Warten beendet. Fusion exportiert gegebenenfalls weiter. Dieselben Designs erneut wählen, um fortzusetzen."
+  },
+  "fusion_export.list_canceled": {
+    "source": "Listing your designs was stopped.",
+    "text": "Auflisten der Designs gestoppt."
+  },
+  "fusion_export.no_list": {
+    "source": "There is no list of your designs yet.",
+    "text": "Noch keine Designliste vorhanden."
+  },
+  "fusion_export.closed_gone": {
+    "source": "The export from Fusion stopped: Fusion went away. Open Export from Fusion to carry on.",
+    "text": "Fusion-Export gestoppt: Fusion ist nicht mehr erreichbar. Zum Fortsetzen „Aus Fusion exportieren“ öffnen."
+  },
+  "fusion_export.closed_problems": {
+    "source": "The export from Fusion ended with problems. Open Export from Fusion to see them.",
+    "text": "Fusion-Export mit Problemen beendet. „Aus Fusion exportieren“ öffnen, um sie anzusehen."
+  },
+  "fusion_export.list_folder": {
+    "source": "Cannot use Dutchman's folder for Fusion exports: {reason}",
+    "text": "Dutchmans Fusion-Exportordner nicht nutzbar: {reason}"
+  },
+  "fusion_export.export_folder": {
+    "source": "Cannot use Dutchman's folder for Fusion exports: {reason}",
+    "text": "Dutchmans Fusion-Exportordner nicht nutzbar: {reason}"
+  },
+  "fusion_export.too_old": {
+    "source": "This Fusion exporter is too old for this: it lacks {feature}. Update the Fusion exporter.",
+    "text": "Fusion-Exporter zu alt: {feature} fehlt. Exporter aktualisieren."
+  },
+  "fusion_export.jobs_folder": {
+    "source": "Cannot use the exporter's jobs folder: {reason}",
+    "text": "Auftragsordner des Exporters nicht nutzbar: {reason}"
+  },
+  "fusion_export.write_job": {
+    "source": "Cannot write the export job: {reason}",
+    "text": "Exportauftrag nicht geschrieben: {reason}"
+  },
+  "fusion_export.request_gone": {
+    "source": "The export request disappeared before the Fusion exporter took it.",
+    "text": "Exportanfrage verschwunden, bevor der Fusion-Exporter sie annahm."
+  },
+  "fusion_export.list_unread": {
+    "source": "Cannot read the list of your Fusion designs: {reason}.",
+    "text": "Fusion-Designliste nicht lesbar: {reason}."
+  },
+  "fusion_export.list_missing": {
+    "source": "The Fusion exporter did not write the list of your designs.",
+    "text": "Fusion-Exporter hat keine Designliste geschrieben."
+  },
+  "fusion_export.list_unreadable": {
+    "source": "The list of your Fusion designs is not readable.",
+    "text": "Fusion-Designliste ist nicht lesbar."
+  },
+  "fusion_export.list_newer": {
+    "source": "This Fusion exporter lists your designs in a newer form than this version of Dutchman understands. Update Dutchman, then try again.",
+    "text": "Designliste nutzt ein neueres Format. Dutchman aktualisieren und erneut versuchen."
+  },
+  "fusion_export.list_no_hubs": {
+    "source": "The list of your Fusion designs has no hubs.",
+    "text": "Fusion-Designliste enthält keine Hubs."
+  },
+  "fusion_export.list_too_many": {
+    "source": "Your Fusion account lists more than {limit} designs, more than Dutchman can show. Export part of it from Fusion instead.",
+    "text": "Mehr als {limit} Designs im Fusion-Konto. Das übersteigt die Anzeigegrenze. Einen Teil direkt aus Fusion exportieren."
+  },
+  "fusion_export.list_too_deep": {
+    "source": "A design in your Fusion account sits more than {limit} folders deep, which Dutchman cannot show.",
+    "text": "Ein Design liegt mehr als {limit} Ordner tief und kann nicht angezeigt werden."
+  },
+  "fusion_export.agent_unusable": {
+    "source": "The Fusion exporter's agent file cannot be used: {reason}.",
+    "text": "Agentdatei des Fusion-Exporters nicht nutzbar: {reason}."
+  },
+  "fusion_export.agent_jobs_outside": {
+    "source": "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it.",
+    "text": "Die Agentdatei nennt einen Auftragsordner außerhalb von .cad-export. Dutchman verwendet ihn daher nicht."
+  },
+  "fusion_export.file_unread": {
+    "source": "cannot read a file of the Fusion exporter: {reason}",
+    "text": "Datei des Fusion-Exporters nicht lesbar: {reason}"
+  },
+  "fusion_export.file_not_plain": {
+    "source": "a file of the Fusion exporter is a link or not a plain file",
+    "text": "Eine Datei des Fusion-Exporters ist ein Link oder keine reguläre Datei"
+  },
+  "fusion_export.file_too_large": {
+    "source": "a file of the Fusion exporter is too large",
+    "text": "Eine Datei des Fusion-Exporters ist zu groß"
+  },
+  "fusion_export.not_running": {
+    "source": "The Fusion exporter is not running. Open Fusion with the exporter switched on, then try again.",
+    "text": "Fusion-Exporter läuft nicht. Fusion mit aktivem Exporter öffnen und erneut versuchen."
+  },
+  "fusion_export.untitled_hub": {
+    "source": "Untitled hub",
+    "text": "Unbenannter Hub"
+  },
+  "fusion_export.untitled_project": {
+    "source": "Untitled project",
+    "text": "Unbenanntes Projekt"
+  },
+  "fusion_export.untitled_design": {
+    "source": "Untitled",
+    "text": "Unbenannt"
+  },
+  "updates.close": {
+    "source": "Close",
+    "text": "Schließen"
+  },
+  "updates.title": {
+    "source": "Updates available",
+    "text": "Updates verfügbar"
+  },
+  "updates.restart": {
+    "source": "Dutchman restarts at the end to finish its own update.",
+    "text": "Dutchman startet zum Abschluss seines Updates neu."
+  },
+  "updates.solidcrafthint": {
+    "source": "SolidCraft opens its releases page.",
+    "text": "SolidCraft öffnet seine Veröffentlichungsseite."
+  },
+  "updates.update": {
+    "source": "Update selected",
+    "text": "Auswahl aktualisieren"
+  },
+  "updates.remind": {
+    "source": "Remind me later",
+    "text": "Später erinnern"
+  },
+  "updates.skip": {
+    "source": "Skip these versions",
+    "text": "Diese Versionen überspringen"
+  },
+  "updates.check": {
+    "source": "Check now",
+    "text": "Jetzt prüfen"
+  },
+  "updates.current": {
+    "source": "Up to date",
+    "text": "Aktuell"
+  },
+  "updates.current_recommended": {
+    "source": "Up to date ({version} is the recommended version)",
+    "text": "Aktuell ({version} wird empfohlen)"
+  },
+  "updates.unchecked": {
+    "source": "Not checked yet",
+    "text": "Noch nicht geprüft"
+  },
+  "updates.skipped": {
+    "source": "Skipped {version}",
+    "text": "{version} übersprungen"
+  },
+  "updates.check_failed": {
+    "source": "The update check could not finish: {reason} Try again later.",
+    "text": "Update-Prüfung nicht abgeschlossen: {reason} Später erneut versuchen."
+  },
+  "updates.check_timed_out": {
+    "source": "The update check timed out. Try again later.",
+    "text": "Zeitüberschreitung bei der Update-Prüfung. Später erneut versuchen."
+  },
+  "updates.cache_busy": {
+    "source": "Update cache is busy. Try again.",
+    "text": "Update-Cache beschäftigt. Erneut versuchen."
+  },
+  "updates.state_file_unsupported": {
+    "source": "This update state file is not supported yet.",
+    "text": "Diese Update-Statusdatei wird noch nicht unterstützt."
+  },
+  "updates.cache_folder_unavailable": {
+    "source": "The update cache folder is unavailable.",
+    "text": "Update-Cache-Ordner nicht verfügbar."
+  },
+  "updates.cache_folder_choose": {
+    "source": "Choose the app's update cache folder.",
+    "text": "Update-Cache-Ordner der App wählen."
+  },
+  "updates.lifeboat_release_unsupported": {
+    "source": "This CAD Lifeboat release is not supported yet.",
+    "text": "Diese CAD Lifeboat-Version wird noch nicht unterstützt."
+  },
+  "updates.lifeboat_download_unsupported": {
+    "source": "This CAD Lifeboat download is not supported yet. Open its release page.",
+    "text": "Dieser CAD Lifeboat-Download wird noch nicht unterstützt. Veröffentlichungsseite öffnen."
+  },
+  "updates.lifeboat_open_failed": {
+    "source": "Could not open the CAD Lifeboat installer: {reason}. Open its release page.",
+    "text": "CAD Lifeboat-Installation nicht geöffnet: {reason}. Veröffentlichungsseite öffnen."
+  },
+  "updates.lifeboat_start_failed": {
+    "source": "Could not start the CAD Lifeboat installer: {reason}. Open its release page.",
+    "text": "CAD Lifeboat-Installation nicht gestartet: {reason}. Veröffentlichungsseite öffnen."
+  },
+  "updates.lifeboat_unfinished": {
+    "source": "The CAD Lifeboat installer did not finish. Open its release page to update by hand.",
+    "text": "CAD Lifeboat-Installation nicht abgeschlossen. Über die Veröffentlichungsseite manuell aktualisieren."
+  },
+  "updates.lifeboat_appimage_missing": {
+    "source": "The installed CAD Lifeboat AppImage was not found. Open its release page.",
+    "text": "Installiertes CAD Lifeboat AppImage nicht gefunden. Veröffentlichungsseite öffnen."
+  },
+  "updates.lifeboat_appimage_no_folder": {
+    "source": "The installed CAD Lifeboat AppImage has no folder.",
+    "text": "Installiertes CAD Lifeboat AppImage hat keinen Ordner."
+  },
+  "updates.lifeboat_write_failed": {
+    "source": "Could not write the new CAD Lifeboat: {reason}",
+    "text": "Neues CAD Lifeboat nicht geschrieben: {reason}"
+  },
+  "updates.app_release_unread": {
+    "source": "Release details could not be read. Try again later.",
+    "text": "Veröffentlichungsdetails nicht lesbar. Später erneut versuchen."
+  },
+  "updates.electronics_platform_unsupported": {
+    "source": "Electronics updates are not supported yet on this platform.",
+    "text": "Elektronikupdates werden auf dieser Plattform noch nicht unterstützt."
+  },
+  "updates.lifeboat_no_installer": {
+    "source": "This CAD Lifeboat release has no installer for this computer yet.",
+    "text": "Diese CAD Lifeboat-Version hat noch kein Installationsprogramm für diesen Computer."
+  },
+  "updates.lifeboat_checksum_missing": {
+    "source": "The CAD Lifeboat checksum list does not name its installer.",
+    "text": "CAD Lifeboat-Prüfsummenliste enthält das Installationsprogramm nicht."
+  },
+  "updates.solidcraft_newer": {
+    "source": "A newer supported SolidCraft release is available.",
+    "text": "Eine neuere unterstützte SolidCraft-Version ist verfügbar."
+  },
+  "update_window.title": {
+    "source": "Dutchman update",
+    "text": "Dutchman-Update"
+  },
+  "update_window.checking": {
+    "source": "Checking for updates…",
+    "text": "Suche nach Updates…"
+  },
+  "update_window.check_failed": {
+    "source": "Could not check for updates.",
+    "text": "Updates konnten nicht geprüft werden."
+  },
+  "update_window.retry": {
+    "source": "Retry",
+    "text": "Erneut versuchen"
+  },
+  "update_window.download_page": {
+    "source": "Download page",
+    "text": "Downloadseite"
+  },
+  "update_window.installed": {
+    "source": "Dutchman {version} is installed",
+    "text": "Dutchman {version} ist installiert"
+  },
+  "update_window.available": {
+    "source": "Dutchman {version} is available",
+    "text": "Dutchman {version} ist verfügbar"
+  },
+  "update_window.notes_unread": {
+    "source": "Release notes could not be read. Open the release page to read them.",
+    "text": "Versionshinweise nicht lesbar. Auf der Veröffentlichungsseite lesen."
+  },
+  "update_window.release_page": {
+    "source": "Release page",
+    "text": "Veröffentlichungsseite"
+  },
+  "update_window.download": {
+    "source": "Download",
+    "text": "Herunterladen"
+  },
+  "update_window.skip_version": {
+    "source": "Skip this version",
+    "text": "Diese Version überspringen"
+  },
+  "update_window.remind_later": {
+    "source": "Remind me later",
+    "text": "Später erinnern"
+  },
+  "update_window.remind_later_hint": {
+    "source": "Hide updates for three days",
+    "text": "Updates drei Tage ausblenden"
+  },
+  "update_window.scoop_confirm": {
+    "source": "Dutchman closes, Scoop updates it, and Dutchman opens again.",
+    "text": "Dutchman schließt, Scoop aktualisiert es, dann startet Dutchman erneut."
+  },
+  "update_window.update_and_restart": {
+    "source": "Update and restart",
+    "text": "Aktualisieren und neu starten"
+  },
+  "update_window.cancel": {
+    "source": "Cancel",
+    "text": "Abbrechen"
+  },
+  "update_window.finish_before_updating": {
+    "source": "Finish the current conversion before updating.",
+    "text": "Vor dem Update die laufende Konvertierung abschließen."
+  },
+  "update_window.updating": {
+    "source": "Updating Dutchman…",
+    "text": "Dutchman wird aktualisiert…"
+  },
+  "update_window.restarting": {
+    "source": "Restarting Dutchman…",
+    "text": "Dutchman startet neu…"
+  },
+  "update_window.close_window_hint": {
+    "source": "You can close this update window; the update will keep running.",
+    "text": "Dieses Fenster kann geschlossen werden; das Update läuft weiter."
+  },
+  "update_window.finish_before_closing": {
+    "source": "Finish updating before closing Dutchman.",
+    "text": "Vor dem Schließen von Dutchman das Update abschließen."
+  },
+  "update_window.finished": {
+    "source": "The update finished.",
+    "text": "Update abgeschlossen."
+  },
+  "update_window.output": {
+    "source": "Update output",
+    "text": "Update-Ausgabe"
+  },
+  "update_window.restart_dutchman": {
+    "source": "Restart Dutchman",
+    "text": "Dutchman neu starten"
+  },
+  "update_window.finish_before_restarting": {
+    "source": "Finish the current conversion before restarting.",
+    "text": "Vor dem Neustart die laufende Konvertierung abschließen."
+  },
+  "update_window.run_yourself": {
+    "source": "Or run this command yourself:",
+    "text": "Oder diesen Befehl selbst ausführen:"
+  },
+  "update_window.powershell": {
+    "source": "Close Dutchman before running this command in PowerShell.",
+    "text": "Dutchman vor dem Ausführen in PowerShell schließen."
+  },
+  "update_window.copy_command": {
+    "source": "Copy command",
+    "text": "Befehl kopieren"
+  },
+  "update_window.installer_steps": {
+    "source": "Download and verify the installer, then close Dutchman, install, and open it again.",
+    "text": "Installationsprogramm laden und prüfen, Dutchman schließen, installieren und erneut öffnen."
+  },
+  "update_window.appimage_steps": {
+    "source": "Download and verify the new AppImage, replace this file, then restart when you are ready.",
+    "text": "Neues AppImage laden und prüfen, diese Datei ersetzen und bei Bereitschaft neu starten."
+  },
+  "update_window.zip_steps": {
+    "source": "Download and verify the ZIP, replace the programs, then restart when you are ready.",
+    "text": "ZIP laden und prüfen, Programme ersetzen und bei Bereitschaft neu starten."
+  },
+  "update_window.preparing": {
+    "source": "Preparing the update…",
+    "text": "Update wird vorbereitet…"
+  },
+  "update_window.finishing_files": {
+    "source": "Finishing the current files before closing and installing. New files will not start. Close any diagnosis window when it finishes.",
+    "text": "Laufende Dateien werden vor der Installation fertiggestellt. Neue Dateien starten nicht. Untersuchungsfenster nach Abschluss schließen."
+  },
+  "update_window.installer_verified": {
+    "source": "The installer is verified. Finish the current files, then close Dutchman and install?",
+    "text": "Installationsprogramm geprüft. Laufende Dateien abschließen, Dutchman schließen und installieren?"
+  },
+  "update_window.close_and_install": {
+    "source": "Close and install",
+    "text": "Schließen und installieren"
+  },
+  "update_window.finish_files_and_install": {
+    "source": "Finish files and install",
+    "text": "Dateien abschließen und installieren"
+  },
+  "update_window.cancel_install": {
+    "source": "Cancel install",
+    "text": "Installation abbrechen"
+  },
+  "update_window.programs_ready": {
+    "source": "The new programs are ready. Restart Dutchman to use them.",
+    "text": "Neue Programme bereit. Dutchman neu starten, um sie zu verwenden."
+  },
+  "update_window.restart_now": {
+    "source": "Restart now",
+    "text": "Jetzt neu starten"
+  },
+  "update_window.programs_restart_wait": {
+    "source": "Finish the current conversion before restarting.",
+    "text": "Vor dem Neustart die laufende Konvertierung abschließen."
+  },
+  "update_window.programs_restarting": {
+    "source": "Restarting Dutchman…",
+    "text": "Dutchman startet neu…"
+  },
+  "update_window.try_again": {
+    "source": "Try again",
+    "text": "Erneut versuchen"
+  },
+  "update_window.download_manually": {
+    "source": "Download manually",
+    "text": "Manuell herunterladen"
+  },
+  "update_window.download_link": {
+    "source": "Download",
+    "text": "Herunterladen"
+  },
+  "update_package.with_homebrew": {
+    "source": "Update with Homebrew",
+    "text": "Mit Homebrew aktualisieren"
+  },
+  "update_package.with_scoop": {
+    "source": "Update with Scoop",
+    "text": "Mit Scoop aktualisieren"
+  },
+  "update_package.install_closes": {
+    "source": "Install (closes Dutchman)",
+    "text": "Installieren (schließt Dutchman)"
+  },
+  "update_package.update_now": {
+    "source": "Update now",
+    "text": "Jetzt aktualisieren"
+  },
+  "update_package.appimage_helper": {
+    "source": "The AppImage restarts through its own helper.",
+    "text": "Das AppImage startet über sein Hilfsprogramm neu."
+  },
+  "update_package.direct_download": {
+    "source": "This copy uses a direct download. Download and open the new version.",
+    "text": "Diese Kopie nutzt einen direkten Download. Neue Version herunterladen und öffnen."
+  },
+  "update_package.metadata_too_large": {
+    "source": "Package metadata is too large. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Paketmetadaten zu groß. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.metadata_too_large_headline": {
+    "source": "Package metadata is too large.",
+    "text": "Paketmetadaten zu groß."
+  },
+  "update_package.metadata_unread": {
+    "source": "Package metadata could not be read. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Paketmetadaten nicht lesbar. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.metadata_unread_headline": {
+    "source": "Package metadata could not be read.",
+    "text": "Paketmetadaten nicht lesbar."
+  },
+  "update_package.no_stable_version": {
+    "source": "No stable package version was found. Try Check now later.",
+    "text": "Keine stabile Paketversion gefunden. Später erneut prüfen."
+  },
+  "update_package.scoop_not_found": {
+    "source": "Scoop was not found. Copy the command and run it in PowerShell.",
+    "text": "Scoop nicht gefunden. Befehl kopieren und in PowerShell ausführen."
+  },
+  "update_package.scoop_not_found_headline": {
+    "source": "Scoop was not found.",
+    "text": "Scoop nicht gefunden."
+  },
+  "update_package.homebrew_not_found": {
+    "source": "Homebrew was not found. Copy the command and run it in a terminal.",
+    "text": "Homebrew nicht gefunden. Befehl kopieren und im Terminal ausführen."
+  },
+  "update_package.homebrew_not_found_headline": {
+    "source": "Homebrew was not found.",
+    "text": "Homebrew nicht gefunden."
+  },
+  "update_package.msi_needs_close": {
+    "source": "Windows installer updates need Dutchman to close. Choose Install (closes Dutchman).",
+    "text": "Windows-Installation erfordert das Schließen von Dutchman. „Installieren (schließt Dutchman)“ wählen."
+  },
+  "update_package.scoop_needs_close": {
+    "source": "Scoop needs Dutchman to close before updating. Choose Update and restart.",
+    "text": "Scoop erfordert das Schließen von Dutchman. „Aktualisieren und neu starten“ wählen."
+  },
+  "update_package.zip_update_now": {
+    "source": "Choose Update now to update this portable copy.",
+    "text": "„Jetzt aktualisieren“ wählen, um diese portable Kopie zu aktualisieren."
+  },
+  "update_package.appimage_update_now": {
+    "source": "Choose Update now to update this AppImage.",
+    "text": "„Jetzt aktualisieren“ wählen, um dieses AppImage zu aktualisieren."
+  },
+  "update_package.use_download": {
+    "source": "Use Download to update this copy.",
+    "text": "Zum Aktualisieren dieser Kopie „Herunterladen“ wählen."
+  },
+  "update_package.output_unread": {
+    "source": "Could not read package-manager output: {reason}. Copy the command to retry in a terminal.",
+    "text": "Paketmanager-Ausgabe nicht lesbar: {reason}. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.output_unread_headline": {
+    "source": "Could not read package-manager output: {reason}.",
+    "text": "Paketmanager-Ausgabe nicht lesbar: {reason}."
+  },
+  "update_package.output_uncaptured": {
+    "source": "Could not capture package-manager output: {reason}. Copy the command to retry in a terminal.",
+    "text": "Paketmanager-Ausgabe nicht erfasst: {reason}. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.output_uncaptured_headline": {
+    "source": "Could not capture package-manager output: {reason}.",
+    "text": "Paketmanager-Ausgabe nicht erfasst: {reason}."
+  },
+  "update_package.start_failed": {
+    "source": "Could not start {program}: {reason}. Copy the command to retry in a terminal.",
+    "text": "{program} nicht gestartet: {reason}. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.start_failed_headline": {
+    "source": "Could not start {program}: {reason}.",
+    "text": "{program} nicht gestartet: {reason}."
+  },
+  "update_package.stdout_uncaptured": {
+    "source": "Could not capture package-manager stdout. Copy the command to retry in a terminal.",
+    "text": "Standardausgabe des Paketmanagers nicht erfasst. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.stdout_uncaptured_headline": {
+    "source": "Could not capture package-manager stdout.",
+    "text": "Standardausgabe des Paketmanagers nicht erfasst."
+  },
+  "update_package.stderr_uncaptured": {
+    "source": "Could not capture package-manager stderr. Copy the command to retry in a terminal.",
+    "text": "Fehlerausgabe des Paketmanagers nicht erfasst. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.stderr_uncaptured_headline": {
+    "source": "Could not capture package-manager stderr.",
+    "text": "Fehlerausgabe des Paketmanagers nicht erfasst."
+  },
+  "update_package.timed_out": {
+    "source": "The update timed out after 15 minutes. Copy the command to finish in a terminal.",
+    "text": "Update nach 15 Minuten abgebrochen. Befehl kopieren und im Terminal abschließen."
+  },
+  "update_package.timed_out_headline": {
+    "source": "The update timed out after 15 minutes.",
+    "text": "Update nach 15 Minuten abgebrochen."
+  },
+  "update_package.output_worker_stopped": {
+    "source": "The package output worker stopped. Copy the command to retry.",
+    "text": "Ausgabeprozess des Paketmanagers gestoppt. Befehl kopieren und erneut versuchen."
+  },
+  "update_package.output_worker_stopped_headline": {
+    "source": "The package output worker stopped.",
+    "text": "Ausgabeprozess des Paketmanagers gestoppt."
+  },
+  "update_package.exited": {
+    "source": "{program} exited with {status}. Copy the command to retry in a terminal.",
+    "text": "{program} mit {status} beendet. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.exited_headline": {
+    "source": "{program} exited with {status}.",
+    "text": "{program} mit {status} beendet."
+  },
+  "update_package.wait_failed": {
+    "source": "Could not wait for the package manager: {reason}. Copy the command to retry in a terminal.",
+    "text": "Warten auf Paketmanager fehlgeschlagen: {reason}. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.wait_failed_headline": {
+    "source": "Could not wait for the package manager: {reason}.",
+    "text": "Warten auf Paketmanager fehlgeschlagen: {reason}."
+  },
+  "update_package.worker_stopped": {
+    "source": "The update worker stopped. Copy the command to retry.",
+    "text": "Update-Prozess gestoppt. Befehl kopieren und erneut versuchen."
+  },
+  "update_package.worker_stopped_headline": {
+    "source": "The update worker stopped.",
+    "text": "Update-Prozess gestoppt."
+  },
+  "update_package.worker_start_failed": {
+    "source": "Could not start the update worker: {reason}. Copy the command to retry in a terminal.",
+    "text": "Update-Prozess nicht gestartet: {reason}. Befehl für einen neuen Versuch im Terminal kopieren."
+  },
+  "update_package.worker_start_failed_headline": {
+    "source": "Could not start the update worker: {reason}.",
+    "text": "Update-Prozess nicht gestartet: {reason}."
+  },
+  "update_package.download_worker_stopped": {
+    "source": "The installer download worker stopped. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Installationsdownload gestoppt. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.download_worker_stopped_headline": {
+    "source": "The installer download worker stopped.",
+    "text": "Installationsdownload gestoppt."
+  },
+  "update_package.download_worker_start_failed": {
+    "source": "Could not start the download worker: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Download-Prozess nicht gestartet: {reason}. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.download_worker_start_failed_headline": {
+    "source": "Could not start the download worker: {reason}.",
+    "text": "Download-Prozess nicht gestartet: {reason}."
+  },
+  "update_package.installer_worker_stopped": {
+    "source": "The installer worker stopped. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Installationsprozess gestoppt. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.installer_worker_stopped_headline": {
+    "source": "The installer worker stopped.",
+    "text": "Installationsprozess gestoppt."
+  },
+  "update_package.download_first": {
+    "source": "Download the installer before installing.",
+    "text": "Vor der Installation das Installationsprogramm herunterladen."
+  },
+  "update_package.helper_start_failed": {
+    "source": "Could not start the update helper: {reason}. Open the release page to retry.",
+    "text": "Update-Hilfsprogramm nicht gestartet: {reason}. Veröffentlichungsseite für einen neuen Versuch öffnen."
+  },
+  "update_package.helper_start_failed_headline": {
+    "source": "Could not start the update helper: {reason}.",
+    "text": "Update-Hilfsprogramm nicht gestartet: {reason}."
+  },
+  "update_package.restart_failed": {
+    "source": "Could not restart Dutchman: {reason}. Open it from its installed location.",
+    "text": "Dutchman nicht neu gestartet: {reason}. Vom Installationsort öffnen."
+  },
+  "update_package.restart_worker_start_failed": {
+    "source": "Could not start the restart worker: {reason}. Open Dutchman from its installed location.",
+    "text": "Neustartprozess nicht gestartet: {reason}. Dutchman vom Installationsort öffnen."
+  },
+  "update_package.restart_worker_start_failed_headline": {
+    "source": "Could not start the restart worker: {reason}.",
+    "text": "Neustartprozess nicht gestartet: {reason}."
+  },
+  "updates.stopped": {
+    "source": "The update stopped. Try again.",
+    "text": "Update gestoppt. Erneut versuchen."
+  },
+  "updates.exportbusy": {
+    "source": "Finish the Fusion export, then try updating again.",
+    "text": "Fusion-Export abschließen und Update erneut versuchen."
+  },
+  "updates.choosemodule": {
+    "source": "Choose a module update and try again.",
+    "text": "Modulupdate wählen und erneut versuchen."
+  },
+  "updates.moduledownload": {
+    "source": "The module download is unavailable. Try again.",
+    "text": "Modul-Download nicht verfügbar. Erneut versuchen."
+  },
+  "updates.moduleplatform": {
+    "source": "Module updates are not supported yet on this platform.",
+    "text": "Modulupdates werden auf dieser Plattform noch nicht unterstützt."
+  },
+  "updates.modulefolder": {
+    "source": "Your modules folder could not be found.",
+    "text": "Dein Modulordner wurde nicht gefunden."
+  },
+  "updates.installing": {
+    "source": "Updating {name}…",
+    "text": "{name} wird aktualisiert…"
+  },
+  "updates.prompt_versions": {
+    "source": "{installed} → {version}",
+    "text": "{installed} → {version}"
+  },
+  "updates.settings_versions": {
+    "source": "{installed} → {version}",
+    "text": "{installed} → {version}"
+  },
+  "updates.prompt_app_name": {
+    "source": "Dutchman",
+    "text": "Dutchman"
+  },
+  "updates.prompt_electronics_name": {
+    "source": "Electronics module",
+    "text": "Elektronikmodul"
+  },
+  "updates.prompt_fusion_name": {
+    "source": "CAD Lifeboat",
+    "text": "CAD Lifeboat"
+  },
+  "updates.fusion_note": {
+    "source": "Fusion and Onshape export",
+    "text": "Fusion- und Onshape-Export"
+  },
+  "updates.lifeboat_installed": {
+    "source": "Installed",
+    "text": "Installiert"
+  },
+  "updates.lifeboat_unknown": {
+    "source": "CAD Lifeboat does not record its version, so Dutchman cannot tell whether a newer one exists.",
+    "text": "CAD Lifeboat speichert seine Version nicht. Dutchman kann daher nicht nach neueren Versionen suchen."
+  },
+  "updates.prompt_solidcraft_name": {
+    "source": "SolidCraft",
+    "text": "SolidCraft"
+  },
+  "updates.settings_app_name": {
+    "source": "Dutchman",
+    "text": "Dutchman"
+  },
+  "updates.settings_electronics_name": {
+    "source": "Electronics module",
+    "text": "Elektronikmodul"
+  },
+  "updates.settings_fusion_name": {
+    "source": "CAD Lifeboat",
+    "text": "CAD Lifeboat"
+  },
+  "updates.settings_solidcraft_name": {
+    "source": "SolidCraft",
+    "text": "SolidCraft"
+  },
+  "updates.progress_app_name": {
+    "source": "Dutchman",
+    "text": "Dutchman"
+  },
+  "updates.progress_electronics_name": {
+    "source": "Electronics module",
+    "text": "Elektronikmodul"
+  },
+  "updates.progress_fusion_name": {
+    "source": "CAD Lifeboat",
+    "text": "CAD Lifeboat"
+  },
+  "updates.progress_solidcraft_name": {
+    "source": "SolidCraft",
+    "text": "SolidCraft"
+  },
+  "updates.prompt_fallback": {
+    "source": "A newer release is available.",
+    "text": "Eine neuere Version ist verfügbar."
+  },
+  "updates.settings_fallback": {
+    "source": "A newer release is available.",
+    "text": "Eine neuere Version ist verfügbar."
+  },
+  "updates.row_update": {
+    "source": "Update",
+    "text": "Aktualisieren"
+  },
+  "updates.row_skip": {
+    "source": "Skip",
+    "text": "Überspringen"
+  },
+  "updates.automatic": {
+    "source": "Check for updates automatically",
+    "text": "Automatisch nach Updates suchen"
+  },
+  "settings.show_buttons": {
+    "source": "Show buttons:",
+    "text": "Schaltflächen anzeigen:"
+  },
+  "settings.donate": {
+    "source": "Donate",
+    "text": "Spenden"
+  },
+  "settings.discord": {
+    "source": "Discord",
+    "text": "Discord"
+  },
+  "settings.donate_accessibility": {
+    "source": "Show the Donate button",
+    "text": "Spenden-Schaltfläche anzeigen"
+  },
+  "settings.discord_accessibility": {
+    "source": "Show the Discord button",
+    "text": "Discord-Schaltfläche anzeigen"
+  },
+  "updates.row_update_accessible": {
+    "source": "Update {name}",
+    "text": "{name} aktualisieren"
+  },
+  "updates.row_skip_accessible": {
+    "source": "Skip {name}",
+    "text": "{name} überspringen"
+  },
+  "privacy.notice_title": {
+    "source": "Usage statistics",
+    "text": "Nutzungsstatistik"
+  },
+  "privacy.notice": {
+    "source": "Dutchman can send daily counts of your conversions, so we can see which formats need fixing. A count is a format, an outcome, and a rough size and time. Dutchman never sends your files, file names, paths, or design content. Nothing is sent unless you say yes, and you can turn it off at any time in Settings > Privacy.",
+    "text": "Dutchman kann tägliche Konvertierungszahlen senden, damit wir problematische Formate erkennen. Gezählt werden Format, Ergebnis sowie grobe Größe und Dauer. Dateien, Namen, Pfade und Designinhalte werden nie gesendet. Nur mit deiner Zustimmung; jederzeit unter Einstellungen > Datenschutz abschaltbar."
+  },
+  "privacy.notice_settings": {
+    "source": "Settings",
+    "text": "Einstellungen"
+  },
+  "privacy.notice_yes": {
+    "source": "Send daily conversion counts",
+    "text": "Tägliche Konvertierungszahlen senden"
+  },
+  "privacy.notice_no": {
+    "source": "No thanks",
+    "text": "Nein danke"
+  },
+  "privacy.heading": {
+    "source": "Privacy",
+    "text": "Datenschutz"
+  },
+  "privacy.share": {
+    "source": "Send daily conversion counts",
+    "text": "Tägliche Konvertierungszahlen senden"
+  },
+  "privacy.explain": {
+    "source": "Dutchman sends counts of formats and conversion outcomes with rough sizes and times, once a day's first conversions are done and then at most every six hours. It never sends your files, file names, paths, design content, or error text, and it never sends when Dutchman closes. The counts go to Dutchman's service at dutchmancad.xyz and are kept for 30 days. Turning this off stops sending at once and deletes the counts that were not sent yet.",
+    "text": "Dutchman sendet nach den ersten Konvertierungen eines Tages, dann höchstens alle sechs Stunden, Formate und Ergebnisse mit groben Größen und Zeiten. Dateien, Namen, Pfade, Designinhalte und Fehlertexte werden nie gesendet, auch nicht beim Schließen. Zahlen werden bei dutchmancad.xyz 30 Tage gespeichert. Ausschalten stoppt das Senden sofort und löscht noch nicht gesendete Zahlen."
+  },
+  "privacy.source_build": {
+    "source": "This is a source build. It never counts or sends usage statistics.",
+    "text": "Dies ist ein Quellcode-Build. Er zählt und sendet keine Nutzungsstatistik."
+  },
+  "privacy.do_not_track": {
+    "source": "DO_NOT_TRACK is set, so usage statistics are off. Unset it to choose here.",
+    "text": "DO_NOT_TRACK ist gesetzt; Nutzungsstatistik ist aus. Zum Wählen hier die Variable entfernen."
+  },
+  "privacy.no_telemetry": {
+    "source": "DUTCHMAN_NO_TELEMETRY is set, so usage statistics are off. Unset it to choose here.",
+    "text": "DUTCHMAN_NO_TELEMETRY ist gesetzt; Nutzungsstatistik ist aus. Zum Wählen hier die Variable entfernen."
+  },
+  "privacy.policy": {
+    "source": "Your organization's policy file turns usage statistics off, or it could not be read. Ask your administrator to review policy.json.",
+    "text": "Die Richtliniendatei deiner Organisation sperrt Nutzungsstatistik oder ist nicht lesbar. Administrator um Prüfung von policy.json bitten."
+  },
+  "privacy.updates_off": {
+    "source": "Automatic update checks are off, so usage statistics are not sent. Turn on Check for updates automatically to send them.",
+    "text": "Automatische Update-Prüfung ist aus; Nutzungsstatistik wird nicht gesendet. Zum Senden automatische Update-Prüfung einschalten."
+  },
+  "privacy.show_pending": {
+    "source": "Show the pending report",
+    "text": "Ausstehenden Bericht anzeigen"
+  },
+  "privacy.hide_pending": {
+    "source": "Hide the pending report",
+    "text": "Ausstehenden Bericht ausblenden"
+  },
+  "privacy.pending_title": {
+    "source": "Pending report",
+    "text": "Ausstehender Bericht"
+  },
+  "privacy.pending_intro": {
+    "source": "This is exactly what Dutchman would send for each day, and nothing else.",
+    "text": "Genau diese Daten würde Dutchman pro Tag senden, sonst nichts."
+  },
+  "privacy.pending_day": {
+    "source": "Report for {day}",
+    "text": "Bericht für {day}"
+  },
+  "privacy.nothing_pending": {
+    "source": "Nothing is waiting to be sent.",
+    "text": "Nichts zum Senden vorhanden."
+  },
+  "privacy.reset_id": {
+    "source": "Reset ID",
+    "text": "ID zurücksetzen"
+  },
+  "privacy.reset_help": {
+    "source": "Creates a new random ID and deletes the counts not sent yet.",
+    "text": "Erstellt eine neue zufällige ID und löscht noch nicht gesendete Zahlen."
+  },
+  "privacy.read_error": {
+    "source": "Usage statistics could not be read: {error}",
+    "text": "Nutzungsstatistik nicht lesbar: {error}"
+  },
+  "send_to_app.title": {
+    "source": "From SolidCraft",
+    "text": "Aus SolidCraft"
+  },
+  "send_to_app.close_dialog": {
+    "source": "Close dialog",
+    "text": "Dialog schließen"
+  },
+  "send_to_app.not_made": {
+    "source": "Not made by Dutchman",
+    "text": "Nicht von Dutchman erstellt"
+  },
+  "send_to_app.status_up_to_date": {
+    "source": "Up to date",
+    "text": "Aktuell"
+  },
+  "send_to_app.source_changed": {
+    "source": "Source changed",
+    "text": "Quelle geändert"
+  },
+  "send_to_app.input_missing": {
+    "source": "Input file missing",
+    "text": "Eingabedatei fehlt"
+  },
+  "send_to_app.input_changed": {
+    "source": "Input file changed",
+    "text": "Eingabedatei geändert"
+  },
+  "send_to_app.source_unavailable": {
+    "source": "Source unavailable. Check its location and try again.",
+    "text": "Quelle nicht verfügbar. Speicherort prüfen und erneut versuchen."
+  },
+  "send_to_app.source_missing": {
+    "source": "Source unavailable. Looked for {source} relative to {record}, then the stored original path and registered Sync output folders. Restore the source or convert it again.",
+    "text": "Quelle nicht verfügbar. {source} relativ zu {record}, den Originalpfad und registrierte Sync-Ausgabeordner durchsucht. Quelle wiederherstellen oder erneut konvertieren."
+  },
+  "send_to_app.not_made_explained": {
+    "source": "This design wasn't made by Dutchman, or its link record is missing.",
+    "text": "Dieses Design stammt nicht von Dutchman oder sein Verknüpfungseintrag fehlt."
+  },
+  "send_to_app.evidence_changed": {
+    "source": "Source saved {saved} · design converted {converted}",
+    "text": "Quelle gespeichert {saved} · Design konvertiert {converted}"
+  },
+  "send_to_app.evidence": {
+    "source": "Converted {converted}",
+    "text": "Konvertiert {converted}"
+  },
+  "send_to_app.show_source": {
+    "source": "Show source",
+    "text": "Quelle anzeigen"
+  },
+  "send_to_app.fetch_again": {
+    "source": "Fetch again",
+    "text": "Erneut abrufen"
+  },
+  "send_to_app.up_to_date_button": {
+    "source": "Up to date",
+    "text": "Aktuell"
+  },
+  "send_to_app.update": {
+    "source": "Update from source",
+    "text": "Aus Quelle aktualisieren"
+  },
+  "send_to_app.checking": {
+    "source": "Checking source…",
+    "text": "Quelle wird geprüft…"
+  },
+  "send_to_app.convert_again": {
+    "source": "Convert again with other options",
+    "text": "Mit anderen Optionen erneut konvertieren"
+  },
+  "send_to_app.report": {
+    "source": "Report a problem",
+    "text": "Problem melden"
+  },
+  "send_to_app.close": {
+    "source": "Close",
+    "text": "Schließen"
+  },
+  "ui.audit_0": {
+    "source": "Download file",
+    "text": "Datei herunterladen"
+  },
+  "ui.audit_3": {
+    "source": "The last run didn't finish.",
+    "text": "Der letzte Lauf wurde nicht abgeschlossen."
+  },
+  "ui.audit_4": {
+    "source": "Open its log folder",
+    "text": "Seinen Protokollordner öffnen"
+  },
+  "ui.audit_5": {
+    "source": "Dismiss",
+    "text": "Ausblenden"
+  },
+  "ui.audit_6": {
+    "source": "Join the Dutchman Discord",
+    "text": "Dutchman-Discord beitreten"
+  },
+  "ui.audit_7": {
+    "source": "Support Dutchman (opens dutchmancad.xyz)",
+    "text": "Dutchman unterstützen (öffnet dutchmancad.xyz)"
+  },
+  "ui.audit_8": {
+    "source": "SolidCraft target and installed version",
+    "text": "SolidCraft-Zielversion und installierte Version"
+  },
+  "ui.audit_9": {
+    "source": "Drop design files, folders, ZIPs, or link shortcuts here",
+    "text": "Designs, Ordner, ZIPs oder Linkverknüpfungen hier ablegen"
+  },
+  "ui.audit_10": {
+    "source": "Remove",
+    "text": "Entfernen"
+  },
+  "ui.audit_12": {
+    "source": "Add files…",
+    "text": "Dateien hinzufügen…"
+  },
+  "ui.audit_15": {
+    "source": "Onshape, public Fusion, or Google Drive file link",
+    "text": "Onshape-, öffentlicher Fusion- oder Google Drive-Dateilink"
+  },
+  "ui.audit_16": {
+    "source": "Add link",
+    "text": "Link hinzufügen"
+  },
+  "ui.audit_17": {
+    "source": "Downloading shared files…",
+    "text": "Geteilte Dateien werden geladen…"
+  },
+  "ui.audit_18": {
+    "source": "Onshape connected ✓",
+    "text": "Onshape verbunden ✓"
+  },
+  "ui.audit_20": {
+    "source": "Save your Onshape API keys, or open a Part Studio from its link",
+    "text": "Onshape-API-Schlüssel speichern oder Part Studio per Link öffnen"
+  },
+  "ui.audit_21": {
+    "source": "Drop, or paste files or links (⌘V)",
+    "text": "Dateien oder Links ablegen oder einfügen (⌘V)"
+  },
+  "ui.audit_22": {
+    "source": "Drop, or paste files or links (Ctrl+V)",
+    "text": "Dateien oder Links ablegen oder einfügen (Strg+V)"
+  },
+  "ui.audit_23": {
+    "source": "Preset",
+    "text": "Vorgabe"
+  },
+  "ui.audit_24": {
+    "source": "Advanced",
+    "text": "Erweitert"
+  },
+  "ui.audit_25": {
+    "source": "Part positions",
+    "text": "Teilpositionen"
+  },
+  "ui.audit_26": {
+    "source": "Up axis",
+    "text": "Hochachse"
+  },
+  "ui.audit_27": {
+    "source": "Keep",
+    "text": "Beibehalten"
+  },
+  "ui.audit_28": {
+    "source": "Feature history",
+    "text": "Feature-Verlauf"
+  },
+  "ui.audit_29": {
+    "source": "Sketches",
+    "text": "Skizzen"
+  },
+  "ui.audit_30": {
+    "source": "Joints",
+    "text": "Gelenke"
+  },
+  "ui.audit_31": {
+    "source": "Copper layers",
+    "text": "Kupferlagen"
+  },
+  "ui.audit_32": {
+    "source": "Inner copper layers",
+    "text": "Innere Kupferlagen"
+  },
+  "ui.audit_33": {
+    "source": "Circuit boards: also read each inner copper layer. Needs a recent electronics module; without it only the top and bottom copper is read.",
+    "text": "Auch innere Kupferlagen lesen. Braucht ein aktuelles Elektronikmodul; sonst werden nur Ober- und Unterseite gelesen."
+  },
+  "ui.audit_34": {
+    "source": "Add a circuit board to use this.",
+    "text": "Hierfür eine Leiterplatte hinzufügen."
+  },
+  "ui.audit_35": {
+    "source": "Solder mask",
+    "text": "Lötstoppmaske"
+  },
+  "ui.audit_36": {
+    "source": "Conformal (follows the copper)",
+    "text": "Konturfolgend (dem Kupfer)"
+  },
+  "ui.audit_37": {
+    "source": "Flat sheet",
+    "text": "Flache Schicht"
+  },
+  "ui.audit_38": {
+    "source": "Artwork layers",
+    "text": "Grafiklagen"
+  },
+  "ui.audit_39": {
+    "source": "Layers…",
+    "text": "Lagen…"
+  },
+  "ui.audit_40": {
+    "source": "Layers",
+    "text": "Lagen"
+  },
+  "ui.audit_41": {
+    "source": "Default",
+    "text": "Standard"
+  },
+  "ui.audit_42": {
+    "source": "Reading board layers…",
+    "text": "Leiterplattenlagen werden gelesen…"
+  },
+  "ui.audit_43": {
+    "source": "Choose a board file to list its layers.",
+    "text": "Leiterplattendatei wählen, um ihre Lagen aufzulisten."
+  },
+  "ui.audit_44": {
+    "source": "Standard (realistic part bodies)",
+    "text": "Standard (realistische Bauteilkörper)"
+  },
+  "ui.audit_45": {
+    "source": "None (placed parts only)",
+    "text": "Keine (nur platzierte Bauteile)"
+  },
+  "ui.audit_46": {
+    "source": "Standard gives every part a realistic package body.",
+    "text": "Standard gibt jedem Bauteil einen realistischen Gehäusekörper."
+  },
+  "ui.audit_47": {
+    "source": "Placed parts only; no part bodies are added.",
+    "text": "Nur platzierte Bauteile; keine zusätzlichen Körper."
+  },
+  "ui.audit_48": {
+    "source": "Inventor project",
+    "text": "Inventor-Projekt"
+  },
+  "ui.audit_49": {
+    "source": "Where an assembly's part files are searched for when they are not at the paths it stores. Found from each assembly: the nearest folder above it holding an .ipj, else two folders up; a folder you add is its files' project.",
+    "text": "Suchordner für fehlende Baugruppenteile. Automatisch: nächster übergeordneter Ordner mit .ipj, sonst zwei Ebenen höher. Ein gewählter Ordner gilt als Projektordner."
+  },
+  "ui.audit_50": {
+    "source": "Automatic",
+    "text": "Automatisch"
+  },
+  "ui.audit_51": {
+    "source": "Output format",
+    "text": "Ausgabeformat"
+  },
+  "ui.audit_53": {
+    "source": "FreeCAD macro (experimental)",
+    "text": "FreeCAD-Makro (experimentell)"
+  },
+  "ui.audit_54": {
+    "source": "FreeCAD document (experimental)",
+    "text": "FreeCAD-Dokument (experimentell)"
+  },
+  "ui.audit_55": {
+    "source": "DXF (convert command only)",
+    "text": "DXF (nur Konvertierungsbefehl)"
+  },
+  "ui.audit_56": {
+    "source": "SolidWorks macro (not supported yet)",
+    "text": "SolidWorks-Makro (noch nicht unterstützt)"
+  },
+  "ui.audit_57": {
+    "source": "Existing files",
+    "text": "Vorhandene Dateien"
+  },
+  "ui.audit_58": {
+    "source": "Replace existing files",
+    "text": "Vorhandene Dateien ersetzen"
+  },
+  "ui.audit_59": {
+    "source": "You choose per file before it starts",
+    "text": "Vor dem Start für jede Datei wählen"
+  },
+  "ui.audit_60": {
+    "source": "Checks",
+    "text": "Prüfungen"
+  },
+  "ui.audit_61": {
+    "source": "Check feature history in SolidCraft",
+    "text": "Feature-Verlauf in SolidCraft prüfen"
+  },
+  "ui.audit_62": {
+    "source": "Convert and check history even if memory is low",
+    "text": "Auch bei wenig Speicher konvertieren und Verlauf prüfen"
+  },
+  "ui.audit_63": {
+    "source": "Force the conversion and history check despite the memory estimate. This can run out of memory. Checking history off stays off.",
+    "text": "Konvertierung und Verlaufsprüfung trotz Speicherschätzung erzwingen. Der Speicher kann ausgehen. Eine abgeschaltete Verlaufsprüfung bleibt aus."
+  },
+  "ui.audit_64": {
+    "source": "SolidCraft version…",
+    "text": "SolidCraft-Version…"
+  },
+  "ui.audit_65": {
+    "source": "Open diagnostics folder",
+    "text": "Diagnoseordner öffnen"
+  },
+  "ui.audit_66": {
+    "source": "Batch report",
+    "text": "Stapelbericht"
+  },
+  "ui.audit_67": {
+    "source": "Save to",
+    "text": "Speichern in"
+  },
+  "ui.audit_68": {
+    "source": "Not chosen yet",
+    "text": "Noch nicht gewählt"
+  },
+  "ui.audit_69": {
+    "source": "Change…",
+    "text": "Ändern…"
+  },
+  "ui.audit_70": {
+    "source": "Refresh",
+    "text": "Aktualisieren"
+  },
+  "ui.audit_71": {
+    "source": "Look at the sources again",
+    "text": "Quellen erneut prüfen"
+  },
+  "ui.audit_72": {
+    "source": "Re-convert changed",
+    "text": "Geänderte erneut konvertieren"
+  },
+  "ui.audit_73": {
+    "source": "Convert each changed source again. A design that fails keeps its previous file.",
+    "text": "Geänderte Quellen erneut konvertieren. Bei Fehlern bleibt die vorherige Datei erhalten."
+  },
+  "ui.audit_75": {
+    "source": "Keep this folder up to date",
+    "text": "Diesen Ordner aktuell halten"
+  },
+  "ui.audit_76": {
+    "source": "Dutchman Sync converts a design again when its source is saved.",
+    "text": "Dutchman Sync konvertiert ein Design erneut, wenn seine Quelle gespeichert wird."
+  },
+  "ui.audit_77": {
+    "source": "Convert",
+    "text": "Konvertieren"
+  },
+  "ui.audit_78": {
+    "source": "Formats",
+    "text": "Formate"
+  },
+  "ui.audit_79": {
+    "source": "L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.",
+    "text": "L0–L9: veröffentlichte Formatunterstützung von cadmpeg. Der Bericht zeigt, was bei jeder Konvertierung erhalten blieb."
+  },
+  "ui.audit_80": {
+    "source": "Fusion tool library (.tools, .json)",
+    "text": "Fusion-Werkzeugbibliothek (.tools, .json)"
+  },
+  "ui.audit_81": {
+    "source": "Export from Fusion…",
+    "text": "Aus Fusion exportieren…"
+  },
+  "ui.audit_82": {
+    "source": "Ask the Fusion exporter in your Fusion to export designs, then convert them. If the exporter is missing, you can install it from here",
+    "text": "Designs mit dem Fusion-Exporter exportieren und dann konvertieren. Ein fehlender Exporter kann hier installiert werden."
+  },
+  "ui.audit_83": {
+    "source": "Converted designs appear here.",
+    "text": "Konvertierte Designs erscheinen hier."
+  },
+  "ui.audit_84": {
+    "source": "Convert a variant…",
+    "text": "Variante konvertieren…"
+  },
+  "ui.audit_85": {
+    "source": "Continue fetching",
+    "text": "Abruf fortsetzen"
+  },
+  "ui.audit_86": {
+    "source": "Replace the original",
+    "text": "Original ersetzen"
+  },
+  "ui.audit_87": {
+    "source": "Rename converted file",
+    "text": "Konvertierte Datei umbenennen"
+  },
+  "ui.audit_89": {
+    "source": "Show in folder",
+    "text": "Im Ordner anzeigen"
+  },
+  "ui.audit_90": {
+    "source": "Run macro in FreeCAD",
+    "text": "Makro in FreeCAD ausführen"
+  },
+  "ui.audit_91": {
+    "source": "In FreeCAD, choose Macro > Macros… > Execute.",
+    "text": "In FreeCAD Macro > Macros… > Execute wählen."
+  },
+  "ui.audit_92": {
+    "source": "Open in SolidCraft",
+    "text": "In SolidCraft öffnen"
+  },
+  "ui.audit_93": {
+    "source": "Rename…",
+    "text": "Umbenennen…"
+  },
+  "ui.audit_94": {
+    "source": "Show bundle",
+    "text": "Paket anzeigen"
+  },
+  "ui.audit_95": {
+    "source": "Send to Dutchman",
+    "text": "An Dutchman senden"
+  },
+  "ui.audit_97": {
+    "source": "Search a folder…",
+    "text": "Ordner durchsuchen…"
+  },
+  "ui.audit_98": {
+    "source": "Find a file…",
+    "text": "Datei suchen…"
+  },
+  "ui.audit_99": {
+    "source": "Save the full log…",
+    "text": "Vollständiges Protokoll speichern…"
+  },
+  "ui.audit_100": {
+    "source": "Ask your AI about this file",
+    "text": "Deine KI zu dieser Datei fragen"
+  },
+  "ui.audit_101": {
+    "source": "Copied. Paste it into your AI assistant.",
+    "text": "Kopiert. In deinen KI-Assistenten einfügen."
+  },
+  "ui.audit_102": {
+    "source": "Copy",
+    "text": "Kopieren"
+  },
+  "ui.audit_104": {
+    "source": "Choose this file in \"Is there a problem? Is something missing?\"",
+    "text": "Diese Datei unter „Gibt es ein Problem? Fehlt etwas?“ wählen"
+  },
+  "ui.audit_105": {
+    "source": "Add designs",
+    "text": "Designs hinzufügen"
+  },
+  "ui.audit_106": {
+    "source": "Add a folder of designs",
+    "text": "Designordner hinzufügen"
+  },
+  "ui.audit_107": {
+    "source": "Choose the output folder",
+    "text": "Ausgabeordner wählen"
+  },
+  "ui.audit_108": {
+    "source": "Choose the project folder for assemblies' part files",
+    "text": "Projektordner für Baugruppenteile wählen"
+  },
+  "ui.audit_109": {
+    "source": "Choose a folder holding the missing part files",
+    "text": "Ordner mit fehlenden Teilen wählen"
+  },
+  "ui.audit_110": {
+    "source": "Save the full log",
+    "text": "Vollständiges Protokoll speichern"
+  },
+  "ui.audit_111": {
+    "source": "Choose solidcraft-cli",
+    "text": "solidcraft-cli wählen"
+  },
+  "ui.audit_112": {
+    "source": "Find a missing part file",
+    "text": "Fehlende Teildatei suchen"
+  },
+  "ui.formatted_0": {
+    "source": "Download {a0} ({size}) from {a1}?",
+    "text": "{a0} ({size}) von {a1} herunterladen?"
+  },
+  "ui.formatted_1": {
+    "source": "{a0} GB of memory free",
+    "text": "{a0} GB Arbeitsspeicher frei"
+  },
+  "ui.formatted_2": {
+    "source": "This board has variants: {a0}.",
+    "text": "Diese Leiterplatte hat Varianten: {a0}."
+  },
+  "ui.formatted_3": {
+    "source": "Opens with the system's app for this design. Set {a0} to choose SolidCraft.",
+    "text": "Öffnet mit der System-App für dieses Design. Für SolidCraft {a0} setzen."
+  },
+  "ui.formatted_4": {
+    "source": "Job: file {a0} of {a1} · design {a2} of {a3}",
+    "text": "Auftrag: Datei {a0} von {a1} · Design {a2} von {a3}"
+  },
+  "ui.formatted_5": {
+    "source": "Assembly: {a0}, {a1} of {a2} parts",
+    "text": "Baugruppe: {a0}, {a1} von {a2} Teilen"
+  },
+  "ui.formatted_6": {
+    "source": "Part: {name}, {feature}",
+    "text": "Teil: {name}, {feature}"
+  },
+  "ui.formatted_7": {
+    "source": "Too large: {a0} Use this original file with the private-send card's DM/upload-link route.",
+    "text": "Zu groß: {a0} Diese Originaldatei über die private DM oder den Upload-Link senden."
+  },
+  "ui.SettingsTitle": {
+    "source": "Settings",
+    "text": "Einstellungen"
+  },
+  "ui.SettingsUpdates": {
+    "source": "Updates",
+    "text": "Updates"
+  },
+  "ui.SettingsHeader": {
+    "source": "Header buttons",
+    "text": "Kopfleisten-Schaltflächen"
+  },
+  "ui.updates_disabled": {
+    "source": "Dutchman {version}. Update checks are off ({reason}).",
+    "text": "Dutchman {version}. Update-Prüfung ist aus ({reason})."
+  },
+  "ui.helper_0": {
+    "source": "Fast",
+    "text": "Schnell"
+  },
+  "ui.helper_1": {
+    "source": "Full",
+    "text": "Vollständig"
+  },
+  "ui.helper_2": {
+    "source": "Standard",
+    "text": "Standard"
+  },
+  "ui.helper_3": {
+    "source": "Stand up (Y-up to Z-up)",
+    "text": "Aufrichten (Y-oben nach Z-oben)"
+  },
+  "ui.helper_4": {
+    "source": "Keep the file's axes",
+    "text": "Dateiachsen beibehalten"
+  },
+  "ui.helper_5": {
+    "source": "Stands a design up when its source says it is Y-up; keeps the axes when it is Z-up or says nothing.",
+    "text": "Richtet Designs mit Y-oben auf. Bei Z-oben oder ohne Angabe bleiben die Achsen erhalten."
+  },
+  "ui.helper_6": {
+    "source": "Always rotates so +Y becomes +Z.",
+    "text": "Dreht immer +Y nach +Z."
+  },
+  "ui.helper_7": {
+    "source": "Never rotates, even for a design that is Y-up.",
+    "text": "Dreht nie, auch bei Designs mit Y-oben."
+  },
+  "ui.helper_8": {
+    "source": "1. Add your designs",
+    "text": "1. Designs hinzufügen"
+  },
+  "ui.helper_9": {
+    "source": "2. Choose where to save them",
+    "text": "2. Speicherort wählen"
+  },
+  "ui.helper_10": {
+    "source": "3. Pick how to convert them",
+    "text": "3. Konvertierung wählen"
+  },
+  "ui.helper_11": {
+    "source": "Changed since last convert",
+    "text": "Seit letzter Konvertierung geändert"
+  },
+  "ui.helper_12": {
+    "source": "Results",
+    "text": "Ergebnisse"
+  },
+  "ui.helper_13": {
+    "source": "Report this design…",
+    "text": "Dieses Design melden…"
+  },
+  "ui.helper_14": {
+    "source": "Report a problem…",
+    "text": "Problem melden…"
+  },
+  "ui.helper_15": {
+    "source": "Shape only; no feature history, sketches, parameters, or joints. Least memory.",
+    "text": "Nur Form, ohne Feature-Verlauf, Skizzen, Parameter oder Gelenke. Wenigster Speicher."
+  },
+  "ui.helper_16": {
+    "source": "Feature history, sketches, parameters, and joints that map; leaves history out if it would not fit in free memory.",
+    "text": "Übertragbarer Feature-Verlauf, Skizzen, Parameter und Gelenke. Bei Speichermangel ohne Verlauf."
+  },
+  "ui.helper_17": {
+    "source": "Feature history, sketches, parameters, and joints that map. Most memory; keeps history regardless of free memory.",
+    "text": "Übertragbarer Feature-Verlauf, Skizzen, Parameter und Gelenke. Meiste Speichernutzung; Verlauf bleibt auch bei Speichermangel."
+  },
+  "ui.helper_18": {
+    "source": "size unknown",
+    "text": "Größe unbekannt"
   }
 }

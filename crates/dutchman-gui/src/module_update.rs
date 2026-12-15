@@ -539,11 +539,11 @@ mod tests {
                 "Version 0.2.0 (your modules folder)",
             ),
         ] {
-            assert_eq!(installed.label(Locale::De), label);
+            assert_eq!(installed.label(Locale::Pending), label);
         }
         assert_eq!(
             i18n::format(
-                Locale::De,
+                Locale::Pending,
                 Text::ModuleUpdateAvailable,
                 &[("version", "0.2.0")]
             ),
@@ -551,18 +551,18 @@ mod tests {
         );
         assert_eq!(
             i18n::format(
-                Locale::De,
+                Locale::Pending,
                 Text::ModuleUpdateUpdated,
                 &[("version", "0.2.0")]
             ),
             "Updated to 0.2.0."
         );
         assert_eq!(
-            i18n::text(Locale::De, Text::ModuleUpdateUpToDate),
+            i18n::text(Locale::Pending, Text::ModuleUpdateUpToDate),
             "Electronics module is up to date."
         );
         assert_eq!(
-            i18n::text(Locale::De, Text::ModuleUpdateFailed),
+            i18n::text(Locale::Pending, Text::ModuleUpdateFailed),
             "The module update failed."
         );
     }
@@ -587,14 +587,14 @@ mod tests {
             },
         );
         let mut h = Harness::builder().build_ui(move |ui| {
-            crate::updates::settings::check(ui, true, true, Locale::De);
+            crate::updates::settings::check(ui, true, true, Locale::Pending);
             crate::updates::settings::show(
                 ui,
                 &snapshot,
                 &Preferences::default(),
                 true,
                 false,
-                Locale::De,
+                Locale::Pending,
             );
         });
         h.run_steps(3);
@@ -609,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn module_update_errors_keep_their_english_in_every_locale() {
+    fn module_update_errors_keep_their_english_for_a_pending_locale() {
         let messages = [
             (
                 Text::ModuleUpdateNeedsOtherDutchman,
@@ -709,7 +709,7 @@ mod tests {
             ),
         ];
         for (text, english) in &messages {
-            for locale in [Locale::En, Locale::De] {
+            for locale in [Locale::En, Locale::Pending] {
                 assert_eq!(i18n::text(locale, *text), *english);
             }
             assert_eq!(say(*text, &[]), *english);

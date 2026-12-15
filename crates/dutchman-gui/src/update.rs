@@ -735,7 +735,10 @@ impl Updater {
             .snapshot
             .offers
             .contains_key("electronics");
-        let settings = crate::theme::header_button(ui, "Settings");
+        let settings = crate::theme::header_button(
+            ui,
+            crate::i18n::current_text(crate::i18n::Text::SettingsTitle),
+        );
         if waiting {
             // A small dot on the pill's corner says a module update is waiting.
             let r = settings.rect;
@@ -856,7 +859,7 @@ impl Updater {
             self.notes_epoch = self.notes_epoch.wrapping_add(1);
         }
         let mut settings = self.settings;
-        egui::Window::new("Settings")
+        egui::Window::new(crate::i18n::current_text(crate::i18n::Text::SettingsTitle))
             .fade_in(false)
             .fade_out(false)
             .min_width(560.0)
@@ -868,10 +871,14 @@ impl Updater {
             .open(&mut settings)
             .collapsible(false)
             .show(ctx, |ui| {
-                let heading = ui.heading("Updates");
+                let heading = ui.heading(crate::i18n::current_text(
+                    crate::i18n::Text::SettingsUpdates,
+                ));
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
                     node.set_role(egui::accesskit::Role::Heading);
-                    node.set_label("Updates");
+                    node.set_label(crate::i18n::current_text(
+                        crate::i18n::Text::SettingsUpdates,
+                    ));
                 });
                 let locale = self.combined.locale;
                 crate::theme::control_row(ui, |ui| {
@@ -925,16 +932,20 @@ impl Updater {
                     }
                 });
                 if !self.allowed {
-                    ui.label(format!(
-                        "Dutchman {}. Update checks are off ({}).",
-                        dutchman::BUILD_VERSION,
-                        self.off_reason
+                    ui.label(crate::i18n::format(
+                        crate::i18n::current_locale(),
+                        crate::i18n::Text::UpdatesDisabled,
+                        &[
+                            ("version", dutchman::BUILD_VERSION),
+                            ("reason", self.off_reason),
+                        ],
                     ));
                 }
-                let heading = ui.heading("Header buttons");
+                let heading =
+                    ui.heading(crate::i18n::current_text(crate::i18n::Text::SettingsHeader));
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
                     node.set_role(egui::accesskit::Role::Heading);
-                    node.set_label("Header buttons");
+                    node.set_label(crate::i18n::current_text(crate::i18n::Text::SettingsHeader));
                 });
                 crate::theme::control_row(ui, |ui| {
                     use crate::i18n::{self, Text};

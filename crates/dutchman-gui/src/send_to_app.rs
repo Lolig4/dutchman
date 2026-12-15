@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn the_dialog_reads_as_before_in_a_language_with_every_string_pending() {
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in PLAIN {
                 assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
             }
@@ -519,7 +519,7 @@ mod tests {
         let mut design = Design::open_with_time_formatter(dir.path().join("Unlinked.sc"), |_| {
             Some("Nov 28 14:02".into())
         });
-        design.locale = Locale::De;
+        design.locale = Locale::Pending;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
             .build_state(

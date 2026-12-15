@@ -414,7 +414,7 @@ mod tests {
         )
         .unwrap();
         let mut card = Card::new(0, prepared, dir.path().into());
-        card.locale = Locale::De;
+        card.locale = Locale::Pending;
         card.file = Some(dir.path().join("synthetic.onshape-bundle"));
         let report = format!("Report {}", card.prepared.report_id);
         let bundle = format!(
@@ -484,7 +484,7 @@ mod tests {
         let prepared =
             Prepared::new("0123456789abcdef", "f3d", "decode", None, dir.path()).unwrap();
         let mut card = Card::new(0, prepared, dir.path().to_path_buf());
-        card.locale = Locale::De;
+        card.locale = Locale::Pending;
         let mut consent = Consent {
             card: Some(card),
             ..Default::default()
@@ -742,37 +742,43 @@ impl Batch {
         ui.label(t(Text::BatchConsent));
         for (index, entry) in self.entries.iter_mut().enumerate() {
             ui.push_id(("batch-review", index), |ui| {
-            ui.separator();
-            ui.label(entry.file.display().to_string());
-            if let Some(error) = &entry.error {
-                ui.label(error);
-            }
-            let mut consent = Consent {
-                card: entry.card.take(),
-                ..Default::default()
-            };
-            consent.poll();
-            entry.card = consent.card;
-            if let Some(card) = &mut entry.card {
-                ui.label(i18n::format(
-                    locale,
-                    Text::BatchAttachedSource,
-                    &[("size", &readable_size(card.prepared.bundle_size)),
-                      ("limit", &readable_size(report_send::MAX_REQUEST))],
-                ));
-                ui.collapsing(t(Text::BatchSummary), |ui| {
-                    ui.label(card.prepared.metadata("bundle", false).to_string());
-                });
-                if !card.prepared.can_send_bundle() {
-                    ui.label(format!("Too large: {} Use this original file with the private-send card's DM/upload-link route.", report_send::SIZE_NOTICE));
-                } else if card.sent {
-                    ui.label(t(Text::BatchReady));
-                } else if !card.status.is_empty() {
-                    ui.label(&card.status);
-                } else {
-                    ui.label(t(Text::BatchUnsent));
+                ui.separator();
+                ui.label(entry.file.display().to_string());
+                if let Some(error) = &entry.error {
+                    ui.label(error);
                 }
-            }
+                let mut consent = Consent {
+                    card: entry.card.take(),
+                    ..Default::default()
+                };
+                consent.poll();
+                entry.card = consent.card;
+                if let Some(card) = &mut entry.card {
+                    ui.label(i18n::format(
+                        locale,
+                        Text::BatchAttachedSource,
+                        &[
+                            ("size", &readable_size(card.prepared.bundle_size)),
+                            ("limit", &readable_size(report_send::MAX_REQUEST)),
+                        ],
+                    ));
+                    ui.collapsing(t(Text::BatchSummary), |ui| {
+                        ui.label(card.prepared.metadata("bundle", false).to_string());
+                    });
+                    if !card.prepared.can_send_bundle() {
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::TooLargeUseThisOriginalFileWith,
+                            &[("a0", report_send::SIZE_NOTICE)],
+                        ));
+                    } else if card.sent {
+                        ui.label(t(Text::BatchReady));
+                    } else if !card.status.is_empty() {
+                        ui.label(&card.status);
+                    } else {
+                        ui.label(t(Text::BatchUnsent));
+                    }
+                }
             });
         }
         if ui

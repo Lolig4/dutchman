@@ -952,9 +952,9 @@ mod tests {
     ];
 
     #[test]
-    fn download_errors_keep_their_english_in_every_locale() {
-        // German is still pending, so it shows the English until a translation lands.
-        for locale in [Locale::En, Locale::De] {
+    fn download_errors_keep_their_english_for_a_pending_locale() {
+        // A synthetic untranslated language must fall back to English.
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in ENGLISH {
                 assert_eq!(error(locale, text), english, "{text:?} in {locale:?}");
             }
@@ -979,7 +979,7 @@ mod tests {
 
     #[test]
     fn request_errors_read_as_before() {
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             let message = |transport: &Status| request(locale, transport, "GET", &link().url).err();
             assert_eq!(
                 message(&Status(404, None)).as_deref(),

@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn the_reasons_read_as_before_in_a_language_with_every_string_pending() {
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             for (reason, english) in REASONS {
                 assert_eq!(
                     reason_info_in(locale, reason, "OSError").0,
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn an_unknown_reason_reads_as_before_with_and_without_the_error_type() {
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             assert_eq!(
                 reason_info_in(locale, "error", ""),
                 (

@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn a_language_with_every_string_pending_shows_the_english_page() {
         let mut page = Page::new(None);
-        page.locale = Locale::De;
+        page.locale = Locale::Pending;
         page.report = Some(serde_json::json!({
             "files": [{"file": 2, "converted": false}],
             "report": {

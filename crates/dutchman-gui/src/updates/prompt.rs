@@ -428,7 +428,7 @@ mod tests {
                 );
             window.run_steps(4);
             window.get_by_label("CAD Lifeboat");
-            window.get_by_label("Fusion and Onshape export");
+            window.get_by_label(i18n::text(locale, Text::UpdatesFusionNote));
             assert!(window.query_by_label("Fusion exporter").is_none());
             let mut settings = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(1280.0, 800.0))
@@ -437,14 +437,31 @@ mod tests {
                 });
             settings.run_steps(3);
             settings.get_by_label("CAD Lifeboat");
-            settings.get_by_label("Fusion and Onshape export");
+            settings.get_by_label(i18n::text(locale, Text::UpdatesFusionNote));
             assert!(settings.query_by_label("Fusion exporter").is_none());
             // The note widens the shared name column; the buttons stay lined up and visible.
-            let skip = |source: &str| settings.get_by_label(&format!("Skip {source}")).rect();
-            assert!(
-                (skip("CAD Lifeboat").right() - skip("Dutchman").right()).abs() < 1.0,
-                "{locale:?}: buttons line up in every row"
-            );
+            let skip = |source: &str| {
+                settings
+                    .get_by_label(&i18n::format(
+                        locale,
+                        Text::UpdatesRowSkipAccessible,
+                        &[("name", source)],
+                    ))
+                    .rect()
+            };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+            for source in [
+                "Dutchman",
+                "CAD Lifeboat",
+                i18n::text(locale, Text::UpdatesSettingsElectronicsName),
+            ] {
+                let rect = skip(source);
+                assert!(screen.contains_rect(rect), "{locale:?}: {source}: {rect:?}");
+                assert!(
+                    (rect.right() - skip("Dutchman").right()).abs() < 1.0,
+                    "{locale:?}: buttons line up in every row: {source}: {rect:?}"
+                );
+            }
         }
     }
 
@@ -550,7 +567,8 @@ Each source keeps its own version and release notes. Nothing installs until you 
                         assert!(!overlap(*rect, *other), "rows overlap");
                     }
                 }
-                for button in ["Update selected", "Remind me later", "Skip these versions"] {
+                for key in [Text::UpdatesUpdate, Text::UpdatesRemind, Text::UpdatesSkip] {
+                    let button = i18n::text(locale, key);
                     let rect = h.get_by_label(button).rect();
                     assert!(screen.contains_rect(rect), "{button} not visible: {rect:?}");
                 }
@@ -571,8 +589,16 @@ Each source keeps its own version and release notes. Nothing installs until you 
                 let sentences: Vec<_> = h.query_all_by_label(LONG).map(|n| n.rect()).collect();
                 assert_eq!(sentences.len(), 3, "{locale:?} {size:?}");
                 let buttons: Vec<_> = h
-                    .query_all_by_label_contains("Update ")
-                    .chain(h.query_all_by_label_contains("Skip "))
+                    .query_all_by_label_contains(if locale == Locale::De {
+                        "aktualisieren"
+                    } else {
+                        "Update "
+                    })
+                    .chain(h.query_all_by_label_contains(if locale == Locale::De {
+                        "überspringen"
+                    } else {
+                        "Skip "
+                    }))
                     .map(|n| n.rect())
                     .collect();
                 assert_eq!(buttons.len(), 6);

@@ -429,7 +429,7 @@ fn legacy_reminder_survives_restart_until_the_offered_version_is_known() {
 }
 
 #[test]
-fn update_messages_keep_their_english_in_every_locale() {
+fn update_messages_keep_their_english_for_a_pending_locale() {
     use crate::i18n::{self, Locale, Text};
     const PLAIN: &[(Text, &str)] = &[
         (
@@ -509,7 +509,7 @@ fn update_messages_keep_their_english_in_every_locale() {
             format!("Could not write the new CAD Lifeboat: {reason}"),
         ),
     ];
-    for locale in [Locale::En, Locale::De] {
+    for locale in [Locale::En, Locale::Pending] {
         for (text, english) in PLAIN {
             assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
         }

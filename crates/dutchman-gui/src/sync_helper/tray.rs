@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn the_menu_reads_as_before_in_a_language_with_every_string_pending() {
         assert_eq!(
-            menu_model(Locale::De, false),
+            menu_model(Locale::Pending, false),
             [
                 ("Pause", Msg::TogglePause),
                 ("Open Sync", Msg::ShowWindow),
@@ -386,11 +386,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            menu_model(Locale::De, true)[0],
+            menu_model(Locale::Pending, true)[0],
             ("Resume", Msg::TogglePause)
         );
-        assert_eq!(pause_label(Locale::De, true), "Resume");
-        assert_eq!(tooltip(Locale::De), "Dutchman Sync");
+        assert_eq!(pause_label(Locale::Pending, true), "Resume");
+        assert_eq!(tooltip(Locale::Pending), "Dutchman Sync");
         assert_eq!(tooltip(Locale::En), "Dutchman Sync");
     }
 }

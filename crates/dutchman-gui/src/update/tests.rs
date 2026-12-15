@@ -632,7 +632,7 @@ const UPDATE_WINDOW_ENGLISH: &[(Text, &str)] = &[
 
 #[test]
 fn the_update_window_reads_as_before_in_english_and_in_a_language_with_every_string_pending() {
-    for locale in [i18n::Locale::En, i18n::Locale::De] {
+    for locale in [i18n::Locale::En, i18n::Locale::Pending] {
         for (text, english) in UPDATE_WINDOW_ENGLISH {
             assert_eq!(i18n::text(locale, *text), *english, "{locale:?} {text:?}");
         }

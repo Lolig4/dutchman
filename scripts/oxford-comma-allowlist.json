@@ -260,21 +260,6 @@
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {
-    "path": "docs/translations.md",
-    "text": ", too large or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/translations.md",
-    "text": ", done or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/translations.md",
-    "text": ", times out or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
     "path": "docs/troubleshooting.md",
     "text": ", classifying and ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."

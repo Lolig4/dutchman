@@ -47,7 +47,11 @@ pub(crate) fn show(
         }
         None => snapshot.installed(id).to_owned(),
     };
-    let update = i18n::text(locale, Text::UpdatesRowUpdate);
+    let update = if locale == Locale::De {
+        "aktualisieren"
+    } else {
+        "Update "
+    };
     let skip = i18n::text(locale, Text::UpdatesRowSkip);
     let button_width = |ui: &egui::Ui, label: &str| {
         ui.fonts_mut(|fonts| {
@@ -60,10 +64,13 @@ pub(crate) fn show(
         .size()
         .x + 2.0 * ui.spacing().button_padding.x
     };
+    // Base every row on the viewport width. A wider translated button can expand
+    // an earlier row's minimum rect; that must not widen each following row.
+    let available_width = ui.available_width();
     for id in ids.iter().copied() {
         ui.push_id(id, |ui| {
             let frame = egui::Frame::group(ui.style());
-            let width = (ui.available_width() - frame.total_margin().sum().x).max(0.0);
+            let width = (available_width - frame.total_margin().sum().x).max(0.0);
             frame.show(ui, |ui| {
                 ui.set_width(width);
                 ui.set_min_height(
@@ -271,9 +278,17 @@ mod tests {
                 });
             h.run_steps(3);
             h.get_by_label("CAD Lifeboat");
-            h.get_by_label("Installed");
-            h.get_by_label_contains("does not record its version");
-            assert_eq!(h.query_all_by_label_contains("Update ").count(), 0);
+            h.get_by_label(i18n::text(locale, Text::UpdatesLifeboatInstalled));
+            h.get_by_label(i18n::text(locale, Text::UpdatesLifeboatUnknown));
+            assert_eq!(
+                h.query_all_by_label_contains(if locale == Locale::De {
+                    "aktualisieren"
+                } else {
+                    "Update "
+                })
+                .count(),
+                0
+            );
         }
     }
     #[test]
@@ -415,9 +430,21 @@ mod tests {
                     show(ui, &snapshot, &Preferences::default(), true, false, locale);
                 });
             h.run_steps(3);
-            let note = format!("Up to date ({dm}.{dn} is the recommended version)");
+            let note = i18n::format(
+                locale,
+                Text::UpdatesCurrentRecommended,
+                &[("version", &format!("{dm}.{dn}"))],
+            );
             assert_eq!(h.query_all_by_label(&note).count(), usize::from(behind));
-            assert_eq!(h.query_all_by_label_contains("Update ").count(), 0);
+            assert_eq!(
+                h.query_all_by_label_contains(if locale == Locale::De {
+                    "aktualisieren"
+                } else {
+                    "Update "
+                })
+                .count(),
+                0
+            );
         }
     }
 }
