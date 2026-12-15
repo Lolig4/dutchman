@@ -1545,3 +1545,12 @@ Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.

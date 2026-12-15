@@ -182,7 +182,13 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                         "feature must be a whole number of at least 0", "feature number is beyond this part's history",
                         "time_limit must be a duration",
                         "the time limit is too large; use a smaller number of seconds", "memory_limit_mb must be a whole number of at least 1",
-                        "memory_limit_mb is too large", "neighbors must be true or false", "neighbours must be true or false"];
+                        "memory_limit_mb is too large",
+                        "memory_mb must be a whole number of at least 1",
+                        "memory_mb must be at least 256",
+                        "Choose memory_mb or memory_limit_mb, not both",
+                        "memory_mb is too large; choose a smaller limit",
+                        "memory_limit_mb is too large; choose a smaller limit",
+                        "neighbors must be true or false", "neighbours must be true or false"];
                     let message = if safe.contains(&message.as_str()) { &message } else {
                         "The diagnostic step could not finish. Check the arguments and local diagnose folder, then retry; no file was sent."
                     };
@@ -576,11 +582,10 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
         if key == "memory_mb" && mb.get() < 256 {
             return Err("memory_mb must be at least 256".into());
         }
-        settings.memory_limit = Some(
-            (mb.get() as u64)
-                .checked_mul(1 << 20)
-                .ok_or("memory_limit_mb is too large")?,
-        );
+        let bytes = (mb.get() as u64)
+            .checked_mul(1 << 20)
+            .ok_or_else(|| format!("{key} is too large; choose a smaller limit"))?;
+        settings.memory_limit = Some(bytes);
     }
     if arguments.get("step_path").is_some_and(|v| !v.is_null()) {
         settings.step_path = Some(path(arguments, "step_path")?);
@@ -1110,6 +1115,57 @@ mod tests {
     }
 
     #[test]
+    fn memory_limits_reject_bad_numbers() {
+        for key in ["memory_mb", "memory_limit_mb"] {
+            for value in [
+                json!(0),
+                json!(-1),
+                json!(1.5),
+                json!(u64::MAX),
+                json!(1e100),
+            ] {
+                let arguments = Arguments::from_iter([(key.to_owned(), value)]);
+                let error = diagnostic_settings(&arguments).err().unwrap();
+                assert!(error.contains(key), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn memory_limits_preserve_large_ceilings_and_reject_alias_conflicts() {
+        for key in ["memory_mb", "memory_limit_mb"] {
+            // Well above installed RAM: a limit is a ceiling, not an allocation.
+            let arguments = Arguments::from_iter([(key.to_owned(), json!(1_u64 << 40))]);
+            let settings = diagnostic_settings(&arguments).unwrap();
+            assert_eq!(settings.memory_limit, Some(1_u64 << 60));
+        }
+        for arguments in [
+            json!({"memory_mb": 512, "memory_limit_mb": 1024}),
+            json!({"memory_mb": 512, "memory_limit_mb": 512}),
+            json!({"memory_mb": 512, "memory_limit_mb": -1}),
+            json!({"memory_mb": 0, "memory_limit_mb": 1024}),
+        ] {
+            let error = diagnostic_settings(arguments.as_object().unwrap())
+                .err()
+                .unwrap();
+            assert_eq!(error, "Choose memory_mb or memory_limit_mb, not both");
+        }
+        for (arguments, bytes) in [
+            (
+                json!({"memory_mb": null, "memory_limit_mb": 1024}),
+                1024 << 20,
+            ),
+            (
+                json!({"memory_mb": 512, "memory_limit_mb": null}),
+                512 << 20,
+            ),
+        ] {
+            let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+            assert_eq!(settings.memory_limit, Some(bytes));
+        }
+    }
+
+    #[test]
     fn diagnostic_limits_preserve_both_argument_styles() {
         for arguments in [
             json!({"time_limit": "30s", "memory_limit_mb": 512}),
@@ -1119,11 +1175,7 @@ mod tests {
             assert_eq!(settings.time_limit, std::time::Duration::from_secs(30));
             assert_eq!(settings.memory_limit, Some(512 << 20));
         }
-        for arguments in [
-            json!({"time_limit": u64::MAX}),
-            json!({"memory_mb": 512, "memory_limit_mb": 512}),
-            json!({"memory_mb": 255}),
-        ] {
+        for arguments in [json!({"time_limit": u64::MAX}), json!({"memory_mb": 255})] {
             assert!(diagnostic_settings(arguments.as_object().unwrap()).is_err());
         }
     }
