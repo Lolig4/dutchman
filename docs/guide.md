@@ -9,6 +9,8 @@ Large-design conversion streams container JSON while writing. Decoder memory
 limits still apply.
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
+When it doesn't, the report gives SolidCraft's reason, such as too little free memory; open and save
+the design in SolidCraft to create the picture.
 
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots

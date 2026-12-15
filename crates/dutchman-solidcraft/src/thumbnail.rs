@@ -1,7 +1,7 @@
 //! Disposable Parts library picture, matching SolidCraft 0.51's thumbnail/2 cache.
 // The plugin build keeps the cache format code but never renders, so it leaves some of it unused.
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -80,6 +80,29 @@ fn add(bytes: &[u8], png: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
+/// The last line SolidCraft wrote about a failed render, without the temporary folder's path.
+/// It can be a passing condition, such as too little free memory, so the report names it.
+fn render_failure(mut log: std::fs::File, folder: &std::path::Path) -> String {
+    const MAX_LOG: u64 = 64 << 10;
+    const MAX_REASON: usize = 400;
+    const FAILED: &str = "SolidCraft could not render the picture";
+    let mut text = Vec::new();
+    if log.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = log.take(MAX_LOG).read_to_end(&mut text);
+    }
+    let text = String::from_utf8_lossy(&text);
+    let Some(line) = text.lines().map(str::trim).rfind(|line| !line.is_empty()) else {
+        return FAILED.into();
+    };
+    let line = line.strip_prefix("error: ").unwrap_or(line);
+    let reason: String = line
+        .replace(folder.to_string_lossy().as_ref(), "the temporary folder")
+        .chars()
+        .take(MAX_REASON)
+        .collect();
+    format!("{FAILED}: {reason}")
+}
+
 impl SolidCraftWriter {
     /// Adds the Parts library picture SolidCraft renders. The plugin build runs inside
     /// SolidCraft, starts no processes and leaves the design as it is.
@@ -112,6 +135,7 @@ impl SolidCraftWriter {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let design = dir.path().join("design.sc");
             let picture = dir.path().join("picture.png");
+            let log = tempfile::tempfile().map_err(|e| e.to_string())?;
             std::fs::write(&design, &bytes).map_err(|e| e.to_string())?;
             let timeout = self.timeout.min(Duration::from_secs(30));
             let mut child =
@@ -125,14 +149,14 @@ impl SolidCraftWriter {
                         .arg(timeout.as_secs().max(1).to_string())
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
-                        .stderr(Stdio::null());
+                        .stderr(log.try_clone().map_or_else(|_| Stdio::null(), Stdio::from));
                 })
                 .map_err(|e| e.to_string())?;
             let started = Instant::now();
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) if status.success() => break,
-                    Ok(Some(_)) => return Err("SolidCraft could not render the picture".into()),
+                    Ok(Some(_)) => return Err(render_failure(log, dir.path())),
                     Ok(None) if started.elapsed() < timeout => {
                         std::thread::sleep(Duration::from_millis(20))
                     }
@@ -251,6 +275,27 @@ mod tests {
         assert!(key(&document, &oversized).is_ok());
         oversized.push(0);
         assert!(key(&document, &oversized).is_err());
+    }
+
+    #[test]
+    fn a_failed_render_names_solidcrafts_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let failure = |written: &str| {
+            let mut log = tempfile::tempfile().unwrap();
+            log.write_all(written.as_bytes()).unwrap();
+            render_failure(log, dir.path())
+        };
+        let plain = "SolidCraft could not render the picture";
+        assert_eq!(failure(""), plain);
+        assert_eq!(failure("\n \n"), plain);
+        let design = dir.path().join("design.sc");
+        let why = failure(&format!(
+            "loading\nerror: LimitExceeded: {} needs 10 additional bytes\n\n",
+            design.display()
+        ));
+        assert!(why.starts_with(&format!("{plain}: LimitExceeded: the temporary folder")));
+        assert!(why.ends_with("needs 10 additional bytes"), "{why}");
+        assert!(failure(&"é".repeat(5000)).chars().count() < 500);
     }
 
     #[test]

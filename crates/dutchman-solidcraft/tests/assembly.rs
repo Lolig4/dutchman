@@ -2130,6 +2130,32 @@ fn mixed_histories() -> Model {
     model
 }
 
+/// Every entry of a written design, in order, except the library picture SolidCraft rendered.
+fn without_picture(design: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+    (0..archive.len())
+        .filter_map(|index| {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            (!name.starts_with("cache/thumbnail.")).then_some((name, bytes))
+        })
+        .collect()
+}
+
+/// A report's whole content, except the line about the library picture.
+fn report_without_picture(report: &Report) -> String {
+    let mut text = format!("{report:?}");
+    for loss in report.losses() {
+        if loss.subject == "Parts library picture" {
+            let line = format!("{loss:?}");
+            text = text.replace(&format!(", {line}"), "").replace(&line, "");
+        }
+    }
+    text
+}
+
 #[test]
 fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
     let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
@@ -2150,9 +2176,14 @@ fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
         .threads(4)
         .write(&model, &mut parallel, &mut parallel_report)
         .unwrap();
-    assert_eq!(serial, parallel);
+    // SolidCraft renders each design's library picture and can refuse one while the machine is
+    // short of memory, so the picture and its report line may differ; nothing else may.
+    assert_eq!(without_picture(&serial), without_picture(&parallel));
     parallel_report.set_threads(1, 1);
-    assert_eq!(format!("{serial_report:?}"), format!("{parallel_report:?}"));
+    assert_eq!(
+        report_without_picture(&serial_report),
+        report_without_picture(&parallel_report)
+    );
 }
 
 /// CADIR face bindings use a BREP namespace independent of the component/body ids.
