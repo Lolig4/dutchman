@@ -25,6 +25,7 @@ const NORMALS_FROM: SolidCraftVersion = SolidCraftVersion::V0_45_0;
 /// One mesh body, ready for a Mesh feature.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MeshBody {
+    pub(crate) source_id: String,
     pub(crate) name: String,
     /// x, y, z per vertex, millimetres.
     pub(crate) positions: Vec<f64>,
@@ -94,6 +95,7 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
             Vec::new()
         };
         bodies.push(MeshBody {
+            source_id: tessellation.id.as_str().to_owned(),
             name: name.unwrap_or_else(|| format!("Mesh {}", bodies.len() + 1)),
             positions,
             triangles,
@@ -375,7 +377,37 @@ pub(crate) fn add_to_container(
         file.read_to_end(&mut text).map_err(|e| encode(&e))?;
         serde_json::from_slice(&text).map_err(|e| encode(&e))?
     };
-    add_to_design(&mut doc, model, bodies, stand_up, report)?;
+    // Timeline imports already carry their mesh data, including during CLI replay.
+    // Only append meshes that are absent from the retained timeline.
+    let mut retained: Vec<Value> = doc
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter_map(|feature| feature.get("meshes").and_then(Value::as_array))
+        .flatten()
+        .cloned()
+        .collect();
+    let remaining: Vec<MeshBody> = bodies
+        .iter()
+        .filter(|body| {
+            let found = retained.iter().position(|mesh| {
+                mesh.get("positions") == Some(&json!(body.positions))
+                    && mesh.get("triangles") == Some(&json!(body.triangles))
+            });
+            if let Some(index) = found {
+                retained.remove(index);
+                false
+            } else {
+                true
+            }
+        })
+        .cloned()
+        .collect();
+    if !remaining.is_empty() {
+        add_to_design(&mut doc, model, &remaining, stand_up, report)?;
+    }
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..source.len() {
         let file = source.by_index_raw(index).map_err(|e| encode(&e))?;
@@ -451,8 +483,67 @@ mod tests {
     }
 
     #[test]
+    fn mesh_import_replays_in_order_without_appending_a_duplicate() {
+        let mut model = model(vec![tetrahedron("test:model:tessellation#mesh")]);
+        let feature = |id: &str, ordinal: u64, operation: Value| {
+            serde_json::from_value(json!({"id": id, "ordinal": ordinal,
+                "suppressed": false, "definition": {"kind": "operation", "value": operation},
+                "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
+            .unwrap()
+        };
+        model.ir.model.features = vec![
+            feature(
+                "test:model:feature#mesh",
+                0,
+                json!({"kind": "mesh_import", "value": {
+                "tessellations": {"kind": "tessellations", "value": ["test:model:tessellation#mesh"]}}}),
+            ),
+            feature(
+                "test:model:feature#later",
+                1,
+                json!({"kind": "tree_node", "value": {"role": "history", "children": {"children": []}}}),
+            ),
+        ];
+        for version in ["0.18.2".parse().unwrap(), SolidCraftVersion::default()] {
+            let mut report = Report::default();
+            let mapping = crate::history::map(&model, &mut report, version);
+            let history = mapping.result.unwrap();
+            assert_eq!(history.mapped, 2);
+            assert!(history.stop.is_none());
+            assert_eq!(history.features[0]["type"], "mesh_import");
+            assert_eq!(
+                history.features[0]["meshes"][0]["triangles"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                12
+            );
+            let doc = json!({"features": history.features, "next_id": history.next_id});
+            let bytes = crate::container::Container::empty().finish(&doc).unwrap();
+            let bytes =
+                add_to_container(&bytes, &model, &bodies(&model, version), false, &mut report)
+                    .unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let doc: Value =
+                serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
+            assert_eq!(
+                doc["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|feature| feature["type"] == "mesh_import")
+                    .count(),
+                1
+            );
+        }
+        model.ir.model.features[0].suppressed = Some(true);
+        assert!(bodies(&model, SolidCraftVersion::default()).is_empty());
+    }
+
+    #[test]
     fn numeric_mesh_guard_refuses_nan_before_serializing() {
         let body = MeshBody {
+            source_id: String::new(),
             name: "Synthetic mesh".to_owned(),
             positions: vec![f64::NAN, 0.0, 0.0],
             triangles: vec![],
@@ -565,6 +656,7 @@ mod tests {
     #[test]
     fn shading_normals_make_a_shaded_part() {
         let body = MeshBody {
+            source_id: String::new(),
             name: "n".to_owned(),
             positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             triangles: vec![0, 1, 2],
