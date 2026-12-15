@@ -3647,6 +3647,78 @@ mod tests {
             "bodies": [], "faces": [], "vertices": []}]})
     }
 
+    #[test]
+    fn a_closed_angle_chamfer_keeps_short_edges_and_selection_order() {
+        // Generic tabbed prism, built here rather than copied from a source design.
+        // The two 2 mm shoulders are shorter than the 3 mm chamfer setback.
+        let vertices = [
+            [0.0, 0.0, 12.0],
+            [2.0, 0.0, 12.0],
+            [2.0, -10.0, 12.0],
+            [18.0, -10.0, 12.0],
+            [18.0, 0.0, 12.0],
+            [20.0, 0.0, 12.0],
+            [20.0, 40.0, 12.0],
+            [0.0, 40.0, 12.0],
+        ];
+        let edges: Vec<_> = (0..8)
+            .map(|i| line(vertices[i], vertices[(i + 1) % 8]))
+            .collect();
+        let ids: Vec<_> = (0..8).map(|i| format!("e{i}")).collect();
+        let point = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let geometry: Vec<_> = edges
+            .iter()
+            .zip(&ids)
+            .map(|(edge, id)| {
+                json!({"edge": id, "start": point(edge.start), "end": point(edge.end),
+                    "interior": point(edge.mid),
+                    "tangent": point(super::sub(edge.end, edge.start)), "faces": []})
+            })
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ids, "edge_geometry": geometry, "bodies": [], "faces": [], "vertices": []}]});
+        // Exercise the original order and its reverse, with unrelated replay enumeration.
+        for reverse in [false, true] {
+            let mut selection = ids.clone();
+            if reverse {
+                selection.reverse();
+            }
+            let feature = json!({"id": "f"});
+            let group = json!({"edges": {"kind": "historical", "value": {
+                "state": "st", "edges": selection}}, "spec": {"kind": "distance_angle",
+                "distance": 3.0, "angle": std::f64::consts::FRAC_PI_4}});
+            let mut ctx = Context::testing(&model);
+            let (mapped, pending) = super::group(
+                &feature,
+                "chamfer",
+                &group,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+                false,
+            )
+            .unwrap();
+            assert_eq!(mapped["distance"], "3 mm");
+            assert!(mapped.get("angle").is_none());
+            assert!(mapped.get("distance2").is_none());
+            assert!(mapped.get("flip").is_none());
+            assert!(pending.angle_chamfer);
+            assert!(pending.unequal.is_none());
+            let mut expected: Vec<_> = edges.iter().map(|edge| edge.mid).collect();
+            if reverse {
+                expected.reverse();
+            }
+            assert_eq!(mapped["edges"], json!(expected));
+            let mut rebuilt = edges.clone();
+            // Vertical edges supply the third perpendicular direction at each vertex.
+            rebuilt.extend(vertices.map(|p| line(p, [p[0], p[1], 0.0])));
+            rebuilt.reverse();
+            let bodies = vec![("Prism".to_owned(), rebuilt)];
+            let proven = super::prove(&pending, &bodies, &[]).unwrap();
+            assert_eq!(proven.len(), 1);
+            assert_eq!(proven[0].points, expected);
+        }
+    }
+
     fn picks(edges: &[&str]) -> Value {
         json!({"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}})
     }
