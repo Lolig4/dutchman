@@ -1330,6 +1330,10 @@ not run.
 
 | Field | Meaning |
 |---|---|
+| `schema` | Always `dutchman.contents/1`, including failure reports. |
+| `ok` | `true` for a listing; `false` for a failure, which carries `error` as in the shared error report. |
+| `input` | Source metadata: `path` is the supplied path, `format` is the format identifier, `format_name` is its display name, `program` is its program family, `extension` is the source suffix without a dot, and `words` is the short reading capability description. Unrecognized formats have `null` format, display name, program, and capability description. |
+| `bodies.count`, `features.count`, `parameters.count` | Total number of rows in the corresponding `items` array across all listed parts. |
 | `solidcraft_version` | The SolidCraft release the verdicts are for: the newest Dutchman knows at build time. An installed CLI is not discovered or launched. |
 | `parts` | One row per part listed: `name` is the part file inside an assembly (the component's name for a part held in the assembly's own file), `null` for a single part; counts of its bodies, features, and parameters; `history_reason` says why none of its history maps, when none does (for example "the design carries no feature history"), else `null`. A part an assembly repeats is listed once. Assembly containers with their own features or parameters also have rows, labeled `assembly: /Root/Child[1]` (one-based child indices disambiguate names); their records use that label in `part`. Records already held in same-file child slices and aggregate container bodies are excluded to avoid double counting. |
 | `bodies.items` | Each body: `part`, `name` (`null` when the source has none), `kind` (`solid`, `sheet`, `wire`, or `general` for mixed topology), and `hidden` when the source hides it. |

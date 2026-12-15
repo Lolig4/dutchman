@@ -2798,6 +2798,76 @@ mod tests {
 mod compact_loss_tests {
     use super::*;
 
+    // Built entirely in code from cadmpeg's public synthetic cube, with no native file.
+    #[test]
+    fn contents_json_matches_golden() {
+        use dutchman_core::{FeatureOutcome, FeatureStatus, Model};
+        use dutchman_solidcraft::{FeatureVerdict, PartVerdicts, Verdict};
+
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        wire["geometry"]["bodies"][0]["name"] = json!("Block");
+        wire["geometry"]["bodies"][0]["visible"] = json!(false);
+        wire["model"]["parameters"] = json!([{
+            "id": "synthetic:model:parameter#1", "ordinal": 0,
+            "name": "width", "expression": "7 mm",
+            "value": {"kind": "length", "value": 7.0},
+            "dependencies": [], "properties": {}
+        }]);
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            fidelity: None,
+            name: "Block".into(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            assembly: None,
+        };
+        // Mapping is supplied explicitly: this golden protects the JSON contract,
+        // independently of changes to which features the writer supports.
+        let parts = [PartVerdicts {
+            part: None,
+            model: std::borrow::Cow::Borrowed(&model),
+            history: None,
+            features: vec![FeatureVerdict {
+                outcome: FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
+                    output: Default::default(),
+                    name: Some("Base".into()),
+                    kind: "sketch".into(),
+                    status: FeatureStatus::Mapped,
+                    reason: None,
+                    ordinal: Some(0),
+                    variant: None,
+                    profile_unverified: false,
+                    reapplied: false,
+                    final_body: false,
+                    inferred: None,
+                },
+                verdict: Verdict::Mapped,
+            }],
+        }];
+        let value = contents(
+            Path::new("synthetic.f3d"),
+            &Report::default(),
+            &parts,
+            "0.43.0",
+            None,
+        );
+        // Compare bytes, not Values: parsing the golden would hide field reordering.
+        // Display is also the CLI's compact, single-line JSON serialization.
+        let actual = format!("{value}\n");
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/contents.json");
+        if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&golden, &actual).unwrap();
+        }
+        let expected = std::fs::read_to_string(&golden).unwrap();
+        assert_eq!(actual, expected, "refresh with DUTCHMAN_UPDATE_GOLDEN=1");
+    }
+
     #[test]
     fn contents_includes_root_and_intermediate_assembly_records_once() {
         use dutchman_core::{Assembly, Format, Model};
