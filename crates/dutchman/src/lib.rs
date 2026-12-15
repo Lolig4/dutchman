@@ -1413,6 +1413,7 @@ mod macos_retirement_tests {
 
 /// Command-line program entry point.
 pub mod cli;
+mod exit_codes;
 /// Stdio server program entry point.
 pub mod mcp_entry;
 

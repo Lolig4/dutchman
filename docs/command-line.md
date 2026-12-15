@@ -715,7 +715,9 @@ explicitly requested. Read the actual output path from the report.
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
 | 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
+| 141 | The program reading stdout closed the pipe early. |
 
 `dutchman --version` prints the build version. `dutchman version --json`
 returns `version` and `commit` strings (`unknown` when no commit was embedded),

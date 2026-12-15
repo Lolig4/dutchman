@@ -413,9 +413,6 @@ fn json_after_command(args: &mut Vec<OsString>) {
     }
 }
 
-/// The exit status of a command whose output reader went away (128 + SIGPIPE).
-const READER_CLOSED: i32 = 141;
-
 /// Whether a panic message is the standard library's report that stdout's reader went away.
 fn is_closed_stdout(message: &str) -> bool {
     message.contains("failed printing to stdout")
@@ -436,7 +433,7 @@ pub(crate) fn quiet_when_stdout_closes() {
             .or_else(|| payload.downcast_ref::<&str>().copied())
             .unwrap_or("");
         if is_closed_stdout(message) {
-            share_scratch::exit(READER_CLOSED);
+            share_scratch::exit(i32::from(crate::exit_codes::READER_CLOSED));
         }
         eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
         report(info);
@@ -457,7 +454,9 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             move || run_cli(args)
         }) {
         // A panic was already reported by the panic hook; exit as Rust does for one.
-        Ok(thread) => thread.join().unwrap_or(ExitCode::from(101)),
+        Ok(thread) => thread
+            .join()
+            .unwrap_or(ExitCode::from(crate::exit_codes::PANIC)),
         Err(_) => run_cli(args),
     }
 }
@@ -2096,22 +2095,22 @@ fn contents(
 /// Success when the report says the run succeeded.
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
-        ExitCode::SUCCESS
+        ExitCode::from(crate::exit_codes::SUCCESS)
     } else if report
         .pointer("/verification/status")
         .and_then(Value::as_str)
         == Some("partial")
     {
-        ExitCode::from(3)
+        ExitCode::from(crate::exit_codes::PARTIAL)
     } else if memory_refusal(report)
         || report
             .get("results")
             .and_then(Value::as_array)
             .is_some_and(|results| results.iter().any(memory_refusal))
     {
-        ExitCode::from(2)
+        ExitCode::from(crate::exit_codes::USAGE)
     } else {
-        ExitCode::FAILURE
+        ExitCode::from(crate::exit_codes::FAILURE)
     }
 }
 

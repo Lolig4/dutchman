@@ -14,7 +14,7 @@ pub(super) fn install_handler() -> Result<(), String> {
                     return;
                 }
                 dutchman_core::safe_output::cancel_pending();
-                exit(130);
+                exit(i32::from(crate::exit_codes::CANCELLED));
             })
             .map_err(|error| format!("Cannot listen for cancellation: {error}. Retry the command."))
         })
