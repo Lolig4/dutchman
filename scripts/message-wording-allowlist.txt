@@ -1,0 +1,5 @@
+# Path, exact fragment, and reason, separated by tabs. Keep exceptions narrow.
+crates/dutchman/src/cli.rs	=Broken pipe	Match the operating system's pipe error text; this does not describe an input file.
+crates/dutchman-freecad/src/generate.rs	'Invalid' in obj.State	FreeCAD API state name in generated Python, not a message.
+docs/ARCHITECTURE.md	cut short and corrupted in several	Describes deliberate mutations of synthetic test fixtures, not a user's file.
+docs/json.md	`Invalid`	FreeCAD's saved state identifier, quoted to explain the source_errors report.

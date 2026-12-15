@@ -32,7 +32,7 @@ sending anything anywhere. The button only copies text; nothing is sent.
 
 - Converting and checking your files makes **no network connections**. Dutchman reads your
   files, writes the designs and reports where you tell it to, and starts only two kinds of
-  program: itself (one copy per file, so one bad file cannot stop the run) and, if you have it,
+  program: itself (one copy per file, so one unreadable file cannot stop the run) and, if you have it,
   SolidCraft's command-line tool to check the results. On macOS and Windows it also runs `ps` or
   `tasklist` to measure how much memory each file takes. The app's update check says nothing
   about your files; `DUTCHMAN_UPDATE_CHECK=0` turns it off. The desktop app can also share

@@ -367,6 +367,7 @@ jobs:
       - run: python3 scripts/changelog.py check
       - run: python3 scripts/check-safe-output.py
       - run: python3 scripts/check-american-english.py
+      - run: python3 scripts/check-message-wording.py
       - run: python3 scripts/check-oxford-comma.py
       - run: python3 scripts/check-release-notes.py
       # The installed guidance (docs/, skills/) the archives and installer carry: a change to docs/

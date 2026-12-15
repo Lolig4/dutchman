@@ -586,7 +586,7 @@ in Fusion keeps its own origin.
 
 A design that carries no feature history converts as an import, and the report says "the design
 carries no feature history". When the file does hold a timeline but cadmpeg could not decode it (for
-example a sheet-metal settings record it found invalid), the report says so instead: the feature
+example a sheet-metal settings record it could not read), the report says so instead: the feature
 timeline is in the file, but cadmpeg could not decode it, followed by what it could not read.
 
 ## Trimmed and unresolved profile regions

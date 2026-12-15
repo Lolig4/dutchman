@@ -298,7 +298,7 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
                 version.to_owned()
             }
             .parse()
-            .map_err(|err| format!("bad SolidCraft version {version:?} in the record: {err}"))?,
+            .map_err(|err| format!("cannot read SolidCraft version {version:?} in the record: {err}; convert the source file again to recreate the link record"))?,
         );
     }
     let folder_path = |name: &str| {

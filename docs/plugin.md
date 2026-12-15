@@ -336,8 +336,8 @@ All generated guest and harness bindings are in `src/adapter.rs`, from
   checked before each member read, each history check and before the design is written;
   mapping runs without host calls, so Cancel takes effect at the next of those steps.
 - The result is the loss report below. Errors: a file that is not supported yet or cannot be read
-  is `invalid-input` with field `file` (`options` and `entry` for bad options or entry
-  names); size budgets are `limit-exceeded`; an error returned by a host import is passed
+  is `invalid-input` with field `file` (`options` and `entry` when options or entry
+  names cannot be used); size budgets are `limit-exceeded`; an error returned by a host import is passed
   back unchanged. A member read, size, or resolution failure aborts the whole conversion,
   even when other members are readable; no further input calls or output writes follow it.
   A missing member (`source.resolve` returns none) remains an ordinary assembly loss.
