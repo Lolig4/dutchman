@@ -632,7 +632,11 @@ STEP exports are polled at increasing intervals (one second, doubling to at most
 30 seconds), with at most 20 polls per capture. HTTP 402 reports an exhausted yearly
 allowance. HTTP 429 waits according to `Retry-After` (seconds or an HTTP date) with
 at most three retries. A requested wait over ten minutes returns an actionable
-error without retrying early. Every retry consumes the budget. Redirects are refused
+error without retrying early. Interrupted GET downloads retry up to twice, waiting one
+second between attempts and keeping the minimum call interval. If the download still
+cannot finish, Dutchman asks you to check the connection and retry using the cache.
+Every retry consumes the budget; reaching the limit reports how many calls were made
+and names `--max-calls` to raise it. Redirects are refused
 and never forward API keys to another host. Authentication, transport, export, size,
 privacy, consistency, and write failures have typed `onshape/*` report codes and
 include no server error bodies.

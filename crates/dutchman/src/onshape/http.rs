@@ -273,7 +273,9 @@ impl<C: HttpClient> Session<'_, C> {
         }
         let mut refreshed = false;
         let mut throttled = 0;
-        for attempt in 0..=4 {
+        let mut transport_retries = 0;
+        // One initial call, three throttled retries, two transport retries, and one refresh.
+        for attempt in 0..=6 {
             if self.calls >= self.max_calls {
                 return Err(self.error(ErrorKind::Budget, "Onshape call budget reached; raise it with --max-calls (MCP: max_calls) to continue using cached replies."));
             }
@@ -323,10 +325,24 @@ impl<C: HttpClient> Session<'_, C> {
             if let Some(progress) = self.progress.as_mut() {
                 progress.calls(self.calls, self.needed);
             }
-            let response = self.client.send(&request).map_err(|mut e| {
-                e.calls = self.calls;
-                e
-            })?;
+            let response = match self.client.send(&request) {
+                Ok(response) => response,
+                Err(error) if error.kind == ErrorKind::Transport && method == "GET" => {
+                    if transport_retries == 2 {
+                        return Err(self.error(ErrorKind::Transport, "Could not finish downloading the Onshape response after two retries; check the connection and retry using the cache."));
+                    }
+                    if self.calls >= self.max_calls {
+                        return Err(self.error(ErrorKind::Budget, "Onshape call budget reached; raise it with --max-calls (MCP: max_calls) to retry the download."));
+                    }
+                    transport_retries += 1;
+                    self.client.sleep(Duration::from_secs(1));
+                    continue;
+                }
+                Err(mut error) => {
+                    error.calls = self.calls;
+                    return Err(error);
+                }
+            };
             if response.body.len() as u64 > MAX_RESPONSE {
                 return Err(self.error(
                     ErrorKind::Limit,
@@ -400,7 +416,11 @@ impl<C: HttpClient> Session<'_, C> {
     pub fn error(&self, kind: ErrorKind, message: &'static str) -> Error {
         Error {
             kind,
-            message: message.into(),
+            message: if kind == ErrorKind::Budget {
+                format!("{message} Made {} API calls.", self.calls)
+            } else {
+                message.into()
+            },
             detail: None,
             response: None,
             calls: self.calls,
@@ -499,6 +519,15 @@ mod bearer_tests {
     }
 
     fn server(replies: Vec<(u16, String)>) -> (LocalNetwork, thread::JoinHandle<()>) {
+        server_wire(
+            replies
+                .into_iter()
+                .map(|(status, body)| format!("HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len()))
+                .collect(),
+        )
+    }
+
+    fn server_wire(replies: Vec<String>) -> (LocalNetwork, thread::JoinHandle<()>) {
         INIT_LOGS.call_once(|| {
             log::set_logger(&LOGS).unwrap();
             log::set_max_level(log::LevelFilter::Trace);
@@ -507,7 +536,7 @@ mod bearer_tests {
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
-            for (status, body) in replies {
+            for reply in replies {
                 // Generous: a loaded CI runner can take many seconds to start the client.
                 let deadline = Instant::now() + Duration::from_secs(60);
                 let mut stream = crate::test_support::accept_blocking(&listener, deadline).unwrap();
@@ -538,7 +567,7 @@ mod bearer_tests {
                 );
                 // A client that already gave up has nothing left to receive; its own assertions
                 // report that.
-                let sent = write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len());
+                let sent = stream.write_all(reply.as_bytes());
                 match sent {
                     Err(error)
                         if gone(&error) || error.kind() == std::io::ErrorKind::BrokenPipe =>
@@ -557,6 +586,116 @@ mod bearer_tests {
             },
             handle,
         )
+    }
+
+    fn socket_request(
+        client: &mut LocalNetwork,
+        max_calls: u32,
+        interval: Duration,
+    ) -> Result<Response> {
+        let auth = auth();
+        let mut paced = Paced::new(client, interval, LastCall::default());
+        let mut session = Session {
+            assembly_step: false,
+            origin: source().api_base(),
+            client: &mut paced,
+            credentials: auth.as_auth(),
+            calls: 0,
+            max_calls,
+            auto: false,
+            progress: None,
+            needed: None,
+        };
+        session.request("GET", "/api/synthetic", "", &[])
+    }
+
+    fn wire(status: u16, headers: &str, body: &str, length: usize) -> String {
+        format!("HTTP/1.1 {status} Mock\r\nContent-Length: {length}\r\nConnection: close\r\n{headers}\r\n{body}")
+    }
+
+    #[test]
+    fn socket_retry_after_waits_and_retries_within_budget() {
+        let (mut client, server) = server_wire(vec![
+            wire(429, "Retry-After: 1\r\n", "", 0),
+            wire(200, "", "{}", 2),
+        ]);
+        let start = Instant::now();
+        let response = socket_request(&mut client, 2, Duration::from_millis(20)).unwrap();
+        server.join().unwrap();
+        assert_eq!(response.status, 200);
+        assert!(start.elapsed() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn socket_budget_counts_calls_and_names_option_even_after_throttle() {
+        for status in [200, 429] {
+            let (mut client, server) = server_wire(vec![wire(status, "", "{}", 2)]);
+            let auth = auth();
+            let mut session = Session {
+                assembly_step: false,
+                origin: source().api_base(),
+                client: &mut client,
+                credentials: auth.as_auth(),
+                calls: 0,
+                max_calls: 1,
+                auto: false,
+                progress: None,
+                needed: None,
+            };
+            let result = session.request("GET", "/api/synthetic", "", &[]);
+            let error = if status == 200 {
+                assert!(result.is_ok());
+                session
+                    .request("GET", "/api/synthetic", "", &[])
+                    .err()
+                    .unwrap()
+            } else {
+                result.err().unwrap()
+            };
+            server.join().unwrap();
+            assert_eq!(error.kind, ErrorKind::Budget);
+            assert_eq!(error.calls, 1);
+            assert!(error.message.contains("1 API calls"));
+            assert!(error.message.contains("--max-calls"));
+            assert!(!error.to_string().contains(TOKEN));
+        }
+    }
+
+    #[test]
+    fn socket_truncated_download_retries_then_refuses_or_recovers() {
+        for recover in [false, true] {
+            let mut replies = vec![wire(200, "", "{", 20)];
+            if recover {
+                replies.push(wire(200, "", "{}", 2));
+            } else {
+                replies.extend([wire(200, "", "{", 20), wire(200, "", "{", 20)]);
+            }
+            let (mut client, server) = server_wire(replies);
+            let result = socket_request(&mut client, 3, Duration::ZERO);
+            server.join().unwrap();
+            if recover {
+                assert_eq!(result.unwrap().body, b"{}");
+            } else {
+                let error = result.err().unwrap();
+                assert_eq!(error.kind, ErrorKind::Transport);
+                assert_eq!(error.calls, 3);
+                assert!(error.message.contains("after two retries"));
+                assert!(error.message.contains("check the connection"));
+                assert!(!error.to_string().contains(TOKEN));
+            }
+        }
+    }
+
+    #[test]
+    fn socket_truncated_download_respects_call_budget() {
+        let (mut client, server) = server_wire(vec![wire(200, "", "{", 20)]);
+        let error = socket_request(&mut client, 1, Duration::ZERO)
+            .err()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(error.kind, ErrorKind::Budget);
+        assert_eq!(error.calls, 1);
+        assert!(error.message.contains("--max-calls"));
     }
 
     fn source() -> DocumentUrl {
@@ -588,8 +727,11 @@ mod bearer_tests {
             let error = result.as_ref().err().unwrap();
             assert_eq!(error.kind, ErrorKind::Auth);
             assert_eq!(error.calls, 1);
-            assert!(error.message.contains("expired or lacks access"));
+            assert!(error.message.contains("wrong, expired, or lacks access"));
             assert!(error.message.contains("fresh token with read access"));
+            assert!(error
+                .message
+                .contains("replace the token file or DUTCHMAN_ONSHAPE_BEARER_TOKEN"));
             for text in [
                 error.to_string(),
                 format!("{error:?}"),
