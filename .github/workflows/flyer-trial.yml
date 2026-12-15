@@ -33,6 +33,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

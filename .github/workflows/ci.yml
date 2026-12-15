@@ -38,6 +38,10 @@ env:
 # runs started by hand on main) save, so pull requests and merge queue groups never evict each other's or main's cache.
 
 jobs:
+  # The light jobs (schedule-skip, changes, release-notes, ci-result) run on our small
+  # flyer-light runners when the repository variable FLYER_LIGHT is 1, so they never wait in
+  # GitHub's hosted queue; forks and bots always use GitHub's. Unset FLYER_LIGHT to send them
+  # back to GitHub.
   # The daily run checks main against outside changes (runner images, SolidCraft releases).
   # When a push to main started a run for this same commit within the last day, that run
   # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
@@ -45,7 +49,7 @@ jobs:
   # stop when it cancels the run.
   schedule-skip:
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'schedule')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -67,7 +71,7 @@ jobs:
   # always exercise the full matrix after merge.
   changes:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -99,15 +103,20 @@ jobs:
       # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
       macos: ${{ steps.diff.outputs.macos }}
       floor: ${{ steps.platform.outputs.floor }}
-      # Self-hosted 'flyer' runners: the merge queue and pushes to main while any slot is free; a
-      # pull request from this repository (not a fork, not a bot) only while at least two are free,
-      # so it never takes the last slot the queue and main need. Everything else runs on
-      # GitHub-hosted runners. FLYER=off sends everything to GitHub.
-      flyer: ${{ vars.FLYER != 'off' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && steps.runners.outputs.flyer_spare == 'true')) }}
+      # The jobs that run on our 'flyer' runners: scripts/assign-flyer.py gives each free slot to
+      # one job, most useful first, and the rest run on GitHub's. Merge groups and main may take
+      # every free slot, a pull request from this repository leaves one, and a fork's or a bot's
+      # gets none. FLYER=off sends everything to GitHub.
+      flyer_jobs: ${{ steps.assign.outputs.flyer_jobs }}
     steps:
       - name: Warn about an unrecognized release window value
         if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
         run: echo '::warning::RELEASE_WINDOW is ignored. Set it to 1 to pause schedules, or delete it to resume.'
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -223,30 +232,68 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: python3 scripts/ci-platform-tests.py --base "$BASE" >> "$GITHUB_OUTPUT"
+      - name: Hand out the free flyer slots
+        id: assign
+        env:
+          FREE: ${{ steps.runners.outputs.flyer_free }}
+          FLYER: ${{ vars.FLYER }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          OWN_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          FULL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+          GUI: ${{ steps.diff.outputs.gui }}
+          CODE: ${{ steps.diff.outputs.code }}
+          LOCKFILE: ${{ steps.diff.outputs.lockfile }}
+          PLUGIN: ${{ steps.diff.outputs.plugin }}
+          PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
+          PLACEMENTS: ${{ steps.diff.outputs.placements }}
+          PLATFORM: ${{ steps.platform.outputs.platform }}
+          FLOOR: ${{ steps.platform.outputs.floor }}
+        run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
 
   # Optional screenshots: deliberately excluded from the required ci gate below.
   gui-shots:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.changes.outputs.gui == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'gui-shots') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-gui-shots" >> "$GITHUB_ENV"
+          bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: gui-shots-linux-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Our runners have these installed already.
       - name: Graphics for the window tests
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 > /dev/null
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 xvfb libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libegl1 > /dev/null
       - name: Capture GUI screenshots
         env:
           DUTCHMAN_GUI_SCREENSHOTS: ${{ runner.temp }}/shots
           WGPU_BACKEND: vulkan
         run: |
-          sudo apt-get install -y -qq --no-install-recommends xvfb libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libegl1 > /dev/null
+          # The pictures show this folder, so its path is fixed: on a shared machine, take turns
+          # and start it empty.
+          exec 9> /tmp/dutchman-gui-shots.lock
+          flock 9
+          rm -rf /tmp/demo
           mkdir -p /tmp/demo "$DUTCHMAN_GUI_SCREENSHOTS"
           # Preserve the installed toolchain while giving the app a clean home.
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"; rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
@@ -263,9 +310,14 @@ jobs:
   fmt:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -274,13 +326,20 @@ jobs:
 
   release-notes:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # Our own runners already have Python, and setup-python has no build for their OS.
       - uses: actions/setup-python@v7
+        if: runner.environment == 'github-hosted'
         with:
           python-version: '3.x'
       - run: python3 -m unittest discover -s scripts/tests -v
@@ -309,8 +368,8 @@ jobs:
   clippy:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
-    timeout-minutes: 10
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'clippy') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'clippy') && 20 || 10 }}
     steps:
       # flyer is shared with other work: cap cargo's parallelism there so a burst of
       # these jobs does not push the box to load 100. GitHub-hosted runners are untouched.
@@ -328,6 +387,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       # Self-hosted runners use the toolchain their owner keeps current (checked, never installed).
       - uses: dtolnay/rust-toolchain@stable
@@ -360,7 +424,7 @@ jobs:
     # 'flyer-wasm' runners (provisioned with both wasm targets) when the picker finds a free flyer slot,
     # GitHub-hosted otherwise. A job never installs targets on a shared box, and rust-cache stays off
     # there (its cleanup of a runner's cargo bin directory once removed the shared rustup).
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'wasm') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20
@@ -379,6 +443,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         if: runner.environment == 'github-hosted'
@@ -407,7 +476,7 @@ jobs:
   plugin-size:
     needs: changes
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.plugin_size == 'true')
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'plugin-size') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: 2
@@ -421,6 +490,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       # flyer-wasm runners have a permanent swap file and the target; GitHub-hosted ones get both here.
       - name: Add swap for the plugin build
@@ -464,7 +538,7 @@ jobs:
   plugin-host:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'plugin-host') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
       # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
@@ -481,6 +555,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
@@ -539,12 +618,12 @@ jobs:
       matrix:
         # ARM64 is test-arm below, which gets a second try when its runner is shut down.
         os: ${{ fromJSON((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.platform != 'true')) && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-    # GitHub-hosted for every event: on the shared flyer runner this job ran about twice as long
-    # as on GitHub (p50 18.8 min) and kept reaching its time limit. flyer keeps the other jobs.
-    runs-on: ${{ matrix.os }}
+    # The Linux leg takes a flyer slot first when one is free. It can run longer there than on an
+    # idle hosted runner, so its time limit allows for that.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     # Windows gets 60: GitHub's Windows runner passes 40 minutes on a cold build, and a cancelled
     # run reads as a failed pull request.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || (contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45) }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -567,6 +646,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
@@ -598,7 +682,9 @@ jobs:
       # its test-support feature. Turning it on in the workspace run tests them on every platform
       # in one build; a separate `-p dutchman-gui` run resolves its dependencies' features apart
       # from the workspace and so compiled every crate a second time.
+      # Self-hosted runners carry nextest; installing it would replace the copy other jobs use.
       - uses: taiki-e/install-action@v2
+        if: runner.environment == 'github-hosted'
         with:
           tool: nextest
       # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
@@ -824,8 +910,8 @@ jobs:
   docs:
     needs: changes
     if: needs.changes.outputs.code == 'false'
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
-    timeout-minutes: ${{ needs.changes.outputs.flyer == 'true' && 25 || 45 }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'docs') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'docs') && 25 || 45 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -846,6 +932,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
@@ -1005,7 +1096,7 @@ jobs:
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
     # 'flyer-wasm' runners carry 1.88 beside their default stable; the job selects it with
     # RUSTUP_TOOLCHAIN and never changes the box's default. GitHub-hosted otherwise.
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'msrv') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
     timeout-minutes: 10
     steps:
@@ -1023,6 +1114,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88
         if: runner.environment == 'github-hosted'
@@ -1048,7 +1144,7 @@ jobs:
     # The merge queue replays every code change in the newest SolidCraft too: these history
     # tests run only with a SolidCraft, so a pull request's own checks never see them.
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || (github.event_name == 'merge_group' && needs.changes.outputs.code == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.floor == 'true')
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), format('solidcraft-roundtrip {0}', matrix.solidcraft.version)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1079,6 +1175,11 @@ jobs:
             echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
@@ -1162,12 +1263,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full == 'true' || (github.event_name == 'merge_group' && needs.changes.outputs.code == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.placements == 'true')
     uses: ./.github/workflows/placements.yml
-    # A called workflow can't hold more than its caller grants: its runner pick reads jobs (actions: read).
     permissions:
       contents: read
-      actions: read
     with:
       smoke-only: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
+      flyer-jobs: ${{ needs.changes.outputs.flyer_jobs }}
 
   release-build:
     # Tags build directly in release-build.yml; main has the nightly builds. Queue groups
@@ -1194,7 +1294,7 @@ jobs:
   ci-result:
     needs: [pin-corpus, changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check the results of every job
@@ -1250,13 +1350,18 @@ jobs:
   main-ci-signal:
     needs: [test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
       issues: write
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - name: Update the main CI issue
         env:
