@@ -102,7 +102,10 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
 3. Write `release-notes/X.Y.Z.md` in a documentation-only pull request, before the tag: one
    intro paragraph, then `## What's new` with at most 7 bullets, each with a bold lead phrase. Use
    plain words and Oxford commas; describe the highlights rather than copying the CHANGELOG.
-   Add `## Breaking changes` when the release has one, and `## Known issue` if needed. Images are kept for milestones, such as a design that now
+   CI checks the newest versioned note with `python3 scripts/check-release-notes.py`; pass
+   explicit note paths to review older releases. It reuses the US spelling and serial-comma
+   checks and rejects changelog fragment paths and current fragment filenames.
+   Put `## Breaking changes` before `## What's new` when the release has one, and `## Known issue` if needed. Images are kept for milestones, such as a design that now
    converts fully: commit one under `docs/images/releases/X.Y.Z/` (from a public, licensed
    file) and place it after the intro as
    `![description](https://raw.githubusercontent.com/dutchman-cad/dutchman/vX.Y.Z/docs/images/releases/X.Y.Z/<file>)`,
