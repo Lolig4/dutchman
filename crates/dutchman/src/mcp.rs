@@ -1841,3 +1841,8 @@ mod pace_options_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[path = "mcp_docs_tests.rs"]
+mod docs_tests;

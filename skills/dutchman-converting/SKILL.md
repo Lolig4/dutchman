@@ -269,6 +269,39 @@ the full path on hover. The path and estimate share one paragraph that wraps as 
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. Estimate values in commands, tools and JSON reports are unchanged.
 
+## Complete MCP parameter inventory
+
+This table lists every accepted input parameter, including optional parameters and
+aliases. It is checked against the server's `tools/list` registration. Omission
+from this table means a parameter is not accepted. `layers[].source` and
+`layers[].role` name fields inside each layer mapping, rather than top-level arguments.
+See the descriptions and examples below for required inputs, defaults, and safety rules.
+
+<!-- mcp-parameters:start -->
+| Tool | Accepted parameters |
+| --- | --- |
+| `compare_step` | `input`, `memory_limit_mb`, `memory_mb`, `part`, `step_path`, `time_limit` |
+| `contents` | `input`, `project`, `search` |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` |
+| `convert_part` | `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `diagnose` | `input`, `memory_limit_mb`, `memory_mb`, `narrow`, `out`, `part`, `step_path`, `time_limit` |
+| `diagnose_narrow` | `input`, `memory_limit_mb`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `doctor` | `input`, `jobs`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `extract_repro` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `formats` | none |
+| `inspect` | `input`, `project`, `search` |
+| `make_report` | `input`, `out` |
+| `onshape_fetch` | `assembly_step`, `bearer_token_file`, `document_url`, `max_calls`, `min_interval`, `out`, `version` |
+| `read_report` | `input` |
+| `report_preview` | `folder`, `report_id`, `signature`, `source_format` |
+| `report_submit` | `choice`, `explicit_yes`, `folder`, `public_test` |
+| `repro` | `include_local_key`, `input`, `out` |
+| `same_failure` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `stop_at_feature` | `feature`, `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `verify_repro` | `folder` |
+<!-- mcp-parameters:end -->
+
 ## Conversion choices and memory
 
 Use `threads: 0` (default) for automatic assembly part concurrency, or

@@ -26,3 +26,5 @@ crates/dutchman-solidcraft/src/tolerances.rs	=centre	old JSON key, checked absen
 crates/dutchman/src/diagnose/narrow.rs	=neighbours	old JSON scope value, still accepted
 crates/dutchman-solidcraft/src/drawing.rs	=centre	SolidCraft drawing.note.add align value
 crates/dutchman-gui/src/batch_summary.rs	=colour	source format keyword matched in loss codes, not text we write
+skills/dutchman-converting/SKILL.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
+docs/mcp.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
