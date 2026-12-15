@@ -161,7 +161,12 @@ what the design needs, what the plugin has, and sends you to the Dutchman app.
 
 ## Options
 
-The dialog shows three options, and a folder field:
+The dialog shows three options, and a folder field. Its titles, help text, and axis
+choices use German when SolidCraft supplies a German dialog locale, and English for
+an English locale. Hosts that supply no locale keep English. See
+[Translations](translations.md) for the catalogs.
+
+The options are:
 
 - **Keep editable history** (on): keep the features Dutchman could map next to the original
   geometry. Turn it off for geometry only.

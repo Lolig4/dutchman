@@ -93,9 +93,16 @@ pub fn field_defaults(stored: Option<&str>, extension: &str) -> String {
 pub fn field_updates(stored: Option<&str>, context: &str) -> String {
     let context: Value = serde_json::from_str(context).unwrap_or(Value::Null);
     let locale = context.get("locale").and_then(Value::as_str);
-    let german = locale
-        .and_then(|tag| tag.split(['-', '_']).next())
-        .is_some_and(|language| language.eq_ignore_ascii_case("de"));
+    let language = locale.and_then(|tag| tag.split(['-', '_']).next());
+    let catalog = match language {
+        Some(language) if language.eq_ignore_ascii_case("de") => {
+            Some(include_str!("../locales/de.json"))
+        }
+        Some(language) if language.eq_ignore_ascii_case("en") => {
+            Some(include_str!("../locales/en.json"))
+        }
+        _ => None,
+    };
     // Choose saved options by format before applying the requested dialog language.
     let extension = context
         .get("file")
@@ -104,8 +111,8 @@ pub fn field_updates(stored: Option<&str>, context: &str) -> String {
         .unwrap_or_default();
     let mut updates: Value =
         serde_json::from_str(&field_defaults(stored, extension)).unwrap_or(Value::Null);
-    if german {
-        if let Ok(catalog) = serde_json::from_str::<Value>(include_str!("../locales/de.json")) {
+    if let Some(catalog) = catalog {
+        if let Ok(catalog) = serde_json::from_str::<Value>(catalog) {
             if let (Some(fields), Some(translations)) = (
                 updates.get_mut("fields").and_then(Value::as_object_mut),
                 catalog.get("fields").and_then(Value::as_object),

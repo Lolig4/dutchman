@@ -905,7 +905,6 @@ fn plugin_dialog_catalog_selects_german_without_changing_options() {
         "broken",
         r#"{"locale":42}"#,
         r#"{"locale":"fr-FR"}"#,
-        r#"{"locale":"en-US"}"#,
         r#"{"locale":"deutsch"}"#,
     ] {
         assert_eq!(
@@ -968,14 +967,41 @@ fn plugin_catalogs_cover_manifest_text_and_preserve_choice_values() {
             }
         }
     }
-    for (source, translated) in english["fields"]["up_axis"]["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(german["fields"]["up_axis"]["oneOf"].as_array().unwrap())
-    {
-        assert_eq!(source["const"], translated["const"]);
+    // Compare the whole tree: zip alone misses a choice at the end, and checking only
+    // field presence misses empty labels or untranslated choice titles.
+    fn bilingual(source: &Value, translated: &Value, path: &str) {
+        match source {
+            Value::Object(object) => {
+                let other = translated.as_object().expect(path);
+                assert_eq!(object.len(), other.len(), "{path}");
+                for (key, value) in object {
+                    let next = format!("{path}.{key}");
+                    let translation = other.get(key).expect(&next);
+                    if key == "const" {
+                        assert_eq!(value, translation, "{next}");
+                    } else {
+                        bilingual(value, translation, &next);
+                    }
+                }
+            }
+            Value::Array(array) => {
+                let other = translated.as_array().expect(path);
+                assert_eq!(array.len(), other.len(), "{path}");
+                for (index, (value, translation)) in array.iter().zip(other).enumerate() {
+                    bilingual(value, translation, &format!("{path}.{index}"));
+                }
+            }
+            Value::String(text) => {
+                assert!(!text.trim().is_empty(), "{path}");
+                assert!(
+                    translated.as_str().is_some_and(|s| !s.trim().is_empty()),
+                    "{path}"
+                );
+            }
+            _ => assert_eq!(source, translated, "{path}"),
+        }
     }
+    bilingual(&english, &german, "catalog");
 }
 
 #[test]
@@ -1155,5 +1181,16 @@ fn a_refused_folder_says_the_app_reads_folders_itself() {
     ] {
         says_use_the_app(&text);
         assert!(text.contains("SolidCraft said:"), "{text}");
+    }
+}
+
+#[test]
+fn plugin_dialog_can_switch_back_to_english() {
+    use crate::settings::field_updates;
+    let english: Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+    for locale in ["en", "en-US", "en_GB", "EN-ca"] {
+        let context = serde_json::json!({"locale": locale}).to_string();
+        let patch: Value = serde_json::from_str(&field_updates(None, &context)).unwrap();
+        assert_eq!(patch["fields"], english["fields"]);
     }
 }

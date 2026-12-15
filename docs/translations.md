@@ -190,3 +190,12 @@ images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons u
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
 run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+
+The SolidCraft plugin keeps its own dialog catalogs in
+`crates/dutchman-plugin/locales/en.json` and `de.json`. All option titles, help text,
+and axis choices have English and German entries. The dialog uses the host's explicit
+`locale` (`de`, including regional variants, or `en`); switching back to English restores
+the English labels. Hosts that supply no locale keep the English manifest text.
+Product names, file names, and option values stay unchanged. These fields contain no
+formatted decimal numbers. Tests check both catalogs recursively for matching keys,
+nonempty text, and unchanged choice values. The plugin has no screenshot test.
