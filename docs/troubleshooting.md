@@ -119,6 +119,11 @@ Dutchman mapping limit. The rest of the model is kept as the imported shape. The
 `upstream` link is https://github.com/tangency-labs/solidcraft/issues/4782. Shrinking that fillet
 in the source usually avoids it.
 
+When a fillet or chamfer is wider than a face beside its edges, the row says so, gives the edge
+(and the face) SolidCraft names, and states the largest radius or distance that fits when
+SolidCraft reports one. If SolidCraft only says the blend could not be joined to the body, the row
+says the size is probably too wide; try a smaller one. `reason_raw` keeps SolidCraft's own words.
+
 ## Send the file privately
 
 If a file opens in the app that made it but Dutchman can't convert it, it's a bug in Dutchman,
