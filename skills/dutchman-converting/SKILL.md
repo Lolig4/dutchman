@@ -354,6 +354,7 @@ workers, reduced for dense parts or a large retained preparation queue.
 - **Don't overwrite without asking.** `convert` replaces an existing output file and
   `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
   (for example `converted/` next to the originals) unless the user said otherwise.
+  Replacing a design is atomic: a failed conversion keeps the old design.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
 

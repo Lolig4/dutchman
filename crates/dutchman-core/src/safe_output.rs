@@ -227,7 +227,21 @@ pub fn keep_as_replaced(path: &Path) -> std::io::Result<()> {
 }
 
 fn retire(path: &Path) -> std::io::Result<()> {
-    RETIRE.get().copied().unwrap_or(keep_as_replaced)(path)
+    // Retire a snapshot, keeping the destination present until the atomic rename.
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let suffix = path.extension().unwrap_or_default().to_string_lossy();
+    let backup = tempfile::Builder::new()
+        .prefix(&format!("{stem}.replaced-"))
+        .suffix(&format!(".{suffix}"))
+        .tempfile_in(parent)?;
+    std::fs::copy(path, backup.path())?;
+    backup.as_file().sync_all()?;
+    let (_, backup_path) = backup.keep().map_err(|error| error.error)?;
+    if let Some(retire) = RETIRE.get() {
+        retire(&backup_path)?;
+    }
+    Ok(())
 }
 
 /// The exact file approved for automatic replacement.
@@ -378,10 +392,14 @@ fn write_unrecorded(
     if replace && path.try_exists().unwrap_or(true) {
         retire(path)?;
     }
-    temporary
-        .persist_noclobber(path)
-        .map(drop)
-        .map_err(|e| e.error)
+    if replace {
+        temporary.persist(path).map(drop).map_err(|e| e.error)
+    } else {
+        temporary
+            .persist_noclobber(path)
+            .map(drop)
+            .map_err(|e| e.error)
+    }
 }
 
 /// For a file Dutchman owns outright (a report it regenerates): replaced in one atomic step, with
@@ -472,6 +490,7 @@ mod tests {
             let err = write_with(&path, replace, |file| {
                 use std::io::Write as _;
                 file.write_all(b"half of a new design")?;
+                assert_eq!(std::fs::read(&path).unwrap(), b"mine");
                 Err(std::io::Error::other(
                     "stopped after the temporary file was written",
                 ))
