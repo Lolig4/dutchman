@@ -16,6 +16,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# nextest keeps its reports in the checkout; CARGO_TARGET_DIR does not move them.
+JUNIT = ROOT / "target/nextest/ci/junit.xml"
 FAIL_TAGS = ("failure", "error")
 FLAKY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
 
@@ -98,17 +100,16 @@ def report(junit, known_path, event, nextest_status, doc_status, summary, flaky_
 
 def write(summary, lines):
     text = "\n".join(lines) + "\n"
+    # The step log too: a job that fails here must say why where people look first.
+    sys.stdout.write(text)
     if summary:
         with open(summary, "a") as handle:
             handle.write(text)
-    else:
-        sys.stdout.write(text)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    target = os.environ.get("CARGO_TARGET_DIR") or "target"
-    parser.add_argument("--junit", type=Path, default=Path(target) / "nextest/ci/junit.xml")
+    parser.add_argument("--junit", type=Path, default=JUNIT)
     parser.add_argument("--known", type=Path, default=ROOT / "scripts/known-failing.txt")
     parser.add_argument("--flaky-out", type=Path, default=Path("flaky.txt"))
     args = parser.parse_args(argv)

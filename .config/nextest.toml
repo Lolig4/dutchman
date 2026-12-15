@@ -6,5 +6,5 @@ retries = 1
 fail-fast = false
 
 [profile.ci.junit]
-# Written to target/nextest/ci/junit.xml.
+# Written to target/nextest/ci/junit.xml in the checkout, also when CARGO_TARGET_DIR is set.
 path = "junit.xml"

@@ -183,8 +183,8 @@ builds, since it publishes nothing.
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
 | Release tag `vX.Y.Z` | Promotion only, without release builds; the release waits only for a successful `ci-result` job from a push, merge queue, or tag CI run on the exact release commit (`scripts/require-green-ci.py`), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
-| Pull request (including packaging changes and labels) | Fast Linux checks in `ci.yml`; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
-| Merge queue group | Full CI matrix except the macOS test (it runs on every push to main, nightly, and on pull requests that touch macOS paths, because a hosted macOS runner is rarely free), all placements and full release builds, required by `ci-result` |
+| Pull request (including packaging changes and labels) | Linux checks in `ci.yml`, including the same SolidCraft round trips as the merge queue; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
+| Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
 | Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
@@ -223,10 +223,10 @@ request. See [the plugin notes](plugin.md).
 
 The draft release uploads `dutchman-plugin.zip` first, so it is the release's first `.zip`: community plugin catalogs offer a release's first `.zip` as the plugin download. `release.yml` checks that the plugin ZIPs hold `plugin.json` at their root and the app ZIP does not, and that the first `.zip` on the draft is `dutchman-plugin.zip`; `site-version.yml` checks the same on the published release.
 
-CI's `plugin-size` job builds and packages the shipping plugin for code changes in the
-merge queue and on main, and for pull requests that change the plugin, its packaging or
-the cadmpeg pin, or carry the `plugin-size` label (it counts from the next push; adding a
-label does not start a run). Other code pull requests skip it.
+CI's `plugin-size` job builds and packages the shipping plugin for every push to
+main, and for pull requests and queue groups that change the plugin, its packaging, or
+the cadmpeg pin. A pull request can also carry the `plugin-size` label (it counts from the next push; adding a
+label does not start a run). Other changes skip it before merging.
 The nightly workflow repeats the check before publishing, providing a daily backstop,
 using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
 at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
@@ -340,10 +340,10 @@ Docker and root-needing jobs stay on GitHub.
 Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
-it or waiting for it. The free `flyer` slots are `FLYER_SLOTS` (repository variable, default 4) less
-the jobs that hold or wait for one, and never more than the runners online and idle now: the
-repository variable `FLYER_ONLINE`, kept current by the fleet, where unset counts as none, so an
-offline flyer never queues a job. Merge groups and `main` may take every free slot; a pull request
+it or waiting for it. The free `flyer` slots are `FLYER_SLOTS` (repository variable, default 4), or the number of
+runners online when that is lower, less the jobs that hold or wait for one. The repository variable
+`FLYER_ONLINE`, kept current by the fleet, counts the runners online, and unset counts as none, so
+an offline flyer never queues a job. Merge groups and `main` may take every free slot; a pull request
 or a run started by hand leaves one for them. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
@@ -556,3 +556,13 @@ Native intermediate artifacts expire after three days; candidate release files r
 thirty days. Warm dependency caches are required for the latency target; splitting links
 increases cold-cache runner work. Measure job/step timings and cache hits in a green full
 candidate dry run before merging workflow changes.
+
+Windows tests run on every push to `main` and before every release tag. Pull requests
+select Windows from added and removed platform cfg, process, and path or file handling
+lines, changes to the listed platform modules or Windows installer files, or a `windows`
+label. Python, workflows, docs, and test-only changes do not select it on their own;
+manifest and lock changes select it only for platform-specific dependencies. An unreadable
+diff selects Windows. The required `ci-result` and runner assignment use the same `platform` output.
+
+`scripts/ci-main-signal.py` keeps one issue for failing CI on `main`. The issue names the systems
+whose tests failed, along with the pull requests merged since the last passing commit.

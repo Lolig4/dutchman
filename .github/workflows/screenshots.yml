@@ -17,12 +17,17 @@ on:
         description: Branch, tag or commit to render (default is the selected ref)
         type: string
         default: ""
+      language:
+        description: App language to render (en or de)
+        type: choice
+        options: [en, de]
+        default: en
 
 permissions:
   contents: read
 
 concurrency:
-  group: gui-screenshots-${{ github.event.pull_request.number || github.event.inputs.ref || github.ref }}
+  group: gui-screenshots-${{ github.event.pull_request.number || github.event.inputs.ref || github.ref }}-${{ github.event.inputs.language || 'en' }}
   cancel-in-progress: true
 
 env:
@@ -30,18 +35,54 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # Our self-hosted flyer runners supplement GitHub's (scripts/pick-runners.sh): a hand-started run
+  # uses flyer while a slot is free, a labelled pull request from this repository only while
+  # flyer has spare slots. FLYER=off sends everything to GitHub. The picker itself runs on the
+  # light flyer pool when FLYER_LIGHT is 1, so it never waits behind GitHub's queue.
+  route:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'needs-screenshots')
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
+    outputs:
+      flyer: ${{ vars.FLYER != 'off' && ((github.event_name == 'workflow_dispatch' && steps.runners.outputs.flyer == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && steps.runners.outputs.flyer_spare == 'true')) }}
+    steps:
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
+      - uses: actions/checkout@v7
+        with:
+          # A folder, in the default cone mode: a file needs cone mode off, and that leaves our
+          # reused runner clones sparse for the next job.
+          sparse-checkout: scripts
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
+        run: bash scripts/pick-runners.sh
+
   screenshots:
+    needs: route
     # A pull request runs only while it carries the label; its own label event counts too.
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'needs-screenshots')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.route.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       FILTER: ${{ github.event.inputs.filter || 'screenshot' }}
       # The artifact's name: the pull request number, or the ref with slashes made safe.
-      SHOTS_NAME: ${{ github.event.pull_request.number || github.event.inputs.ref || github.ref_name }}
+      SHOTS_NAME: ${{ github.event.pull_request.number || github.event.inputs.ref || github.ref_name }}${{ github.event.inputs.language == 'de' && '-de' || '' }}
+      # The app reads its language from DUTCHMAN_LANGUAGE only; "en" leaves it in English.
+      DUTCHMAN_LANGUAGE: ${{ github.event.inputs.language || 'en' }}
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.ref || '' }}
@@ -49,12 +90,16 @@ jobs:
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       # The tests draw with wgpu, which needs a Vulkan driver. A hosted runner has no GPU, so
       # Mesa's software Vulkan (lavapipe) stands in; xvfb gives the window system a display.
+      # Flyer runners have both installed already.
       - name: Install the software renderer
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-tools xvfb lld
       - uses: dtolnay/rust-toolchain@stable
+      # Flyer runners keep their build between runs; only GitHub-hosted ones need the cache.
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: screenshots-ubuntu-latest-debug
           cache-on-failure: true

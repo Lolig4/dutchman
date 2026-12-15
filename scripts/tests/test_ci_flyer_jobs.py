@@ -115,6 +115,15 @@ class FlyerJobs(unittest.TestCase):
             self.assertIn('"flyer-wasm"', runs_on, name)
             self.assertIn("scripts/ci-runner-toolchain.sh", block, name)
 
+    def test_jobs_on_our_runners_never_leave_a_sparse_checkout_behind(self):
+        """Our runners reuse one clone. With cone mode off, actions/checkout turns on
+        core.sparseCheckout in the clone's own config and the next job's checkout does not clear
+        it, so that job gets only the sparse files. Check out a folder in cone mode instead."""
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for name, block in jobs(path.read_text()):
+                if can_use_flyer(block):
+                    self.assertNotIn("sparse-checkout-cone-mode: false", block, f"{path.name}: {name}")
+
 
 if __name__ == "__main__":
     unittest.main()

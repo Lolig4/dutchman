@@ -19,12 +19,48 @@ def api(path, payload=None, paginate=False):
     ))
 
 
+def failed_systems(repo, run_id, request):
+    """The systems whose test leg failed; the matrix job's own result does not name them."""
+    pages = request(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", paginate=True)
+    return sorted({job["name"] for page in pages for job in page["jobs"]
+                   if job["name"].startswith("test (")
+                   and job["conclusion"] in ("failure", "timed_out")})
+
+
+def merged_since_green(repo, sha, runs, request):
+    """Pull requests merged after the last main commit whose CI passed, newest first."""
+    green = max((run for run in runs if run.get("conclusion") == "success"),
+                key=lambda run: int(run["id"]), default=None)
+    if not green:
+        return []
+    compared = request(f"repos/{repo}/compare/{green['head_sha']}...{sha}")
+    numbers = [re.search(r"\(#(\d+)\)$", commit["commit"]["message"].split("\n", 1)[0])
+               for commit in compared.get("commits", [])]
+    return [int(number[1]) for number in reversed(numbers) if number]
+
+
+def details(repo, sha, run_id, runs, request):
+    """Extra lines for the issue. The issue matters more than them, so a failed read adds none."""
+    lines = ""
+    try:
+        systems = failed_systems(repo, run_id, request)
+        if systems:
+            lines += "\n\nFailed test runs: " + ", ".join(systems)
+        merged = merged_since_green(repo, sha, runs, request)
+        if merged:
+            lines += "\n\nMerged since the last passing commit: " + ", ".join(
+                f"#{number}" for number in merged[:30])
+    except (subprocess.CalledProcessError, KeyError, ValueError) as error:
+        print(f"::warning::could not read the failure's details: {error}")
+    return lines
+
+
 def update(results, repo, sha, run_id, request=api):
-    pages = request(
+    main_runs = request(
         f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed",
         paginate=True,
     )
-    if any(int(run["id"]) > int(run_id) for page in pages for run in page["workflow_runs"]):
+    if any(int(run["id"]) > int(run_id) for page in main_runs for run in page["workflow_runs"]):
         return  # A newer completed main run already supplies the current result.
     failed = sorted(job for job, value in results.items()
                     if value["result"] != "success"
@@ -42,6 +78,9 @@ def update(results, repo, sha, run_id, request=api):
     body = (f"{MARKER}\n<!-- run-id: {run_id} -->\n"
             f"Commit: `{sha}`\n\n[CI run](https://github.com/{repo}/actions/runs/{run_id})\n\n"
             + ("Failing checks: " + ", ".join(failed) if failed else "All main CI checks passed."))
+    if failed:
+        runs = [run for page in main_runs for run in page["workflow_runs"]]
+        body += details(repo, sha, run_id, runs, request)
     if failed:
         title = f"main CI: {failed[0]} failing since {sha}"
         if issue:

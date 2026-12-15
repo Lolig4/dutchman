@@ -22,7 +22,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: placements-${{ github.ref }}
+  # Each commit on main has its own group: a shared one keeps a single waiting run, so the next
+  # merge cancelled the checks of the commit before it and left that commit's CI red.
+  group: placements-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   # Every push to main finishes, so it saves its cache.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 

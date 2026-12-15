@@ -1,104 +1,101 @@
 #!/usr/bin/env python3
-"""Select additional pull request coverage for platform and writer compatibility changes."""
+"""Decide whether a pull request also runs the Windows tests."""
 import argparse
-from bisect import bisect_right
 import difflib
-from collections import Counter
-import importlib.util
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import re
 import subprocess
+import tomllib
 
-ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('version_gates', ROOT / 'scripts/check-version-gates.py')
-gates = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(gates)
-SPEC = importlib.util.spec_from_file_location('test_accept', ROOT / 'scripts/check-test-accept.py')
-tests = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(tests)
-PLATFORM = re.compile(r'\bcfg\s*\([^\]]*(?:target_os|windows|unix)\b|\bstd\s*::\s*(?:(?:fs|path|process|net)\b|\{[^}]*\b(?:fs|path|process|net)\b)|\brustix\b')
-GATE = re.compile(r'\bVersionGate\b|\.\s*(?:supported|minimum)\s*\(|\btarget\b.*(?:[<>]=?|==|!=)|\b(?:NEWEST_SOLIDCRAFT|WINDOW_OLDEST|OLDEST_SOLIDCRAFT)\b')
+PLATFORM = re.compile(
+    r'\bcfg(?:_attr)?\s*\([^;]*(?:target_os|target_family|windows|unix)\b'
+    r'|\b(?:std|tokio|async_std)\s*::\s*(?:(?:fs|path|process)\b|\{[^}]*\b(?:fs|path|process)\b)'
+    r'|\b(?:Command|Path|PathBuf|File|OpenOptions)\s*::'
+    r'|\.(?:join|canonicalize|read_dir|metadata|symlink_metadata|spawn|current_dir|file_name|extension|parent|to_str|to_string_lossy)\s*\('
+    r'|\b(?:fs|path|process|rustix|winapi|windows_sys)\s*::')
+MODULES = re.compile(r'^crates/dutchman/src/(?:onshape(?:/|\.rs$)|share_|report_send(?:/|\.rs$)|platform(?:/|\.rs$))')
 
 
-def changed_tests(before, after):
-    revisions = (before.splitlines(), after.splitlines())
-    changed = (set(), set())
-    for tag, a, b, c, d in difflib.SequenceMatcher(None, *revisions, autojunk=False).get_opcodes():
-        if tag != 'equal':
-            changed[0].update(range(a, b))
-            changed[1].update(range(c, d))
-    for source, lines in zip((before, after), changed):
-        ts = tests.tokens(source)
-        words = [word for word, _ in ts]
-        newlines = [m.start() for m in re.finditer('\n', source)]
-        for start, end in tests.test_ranges(words):
-            # Include the cfg/test attribute itself, even when it spans several lines.
-            start = next((i for i in range(start, -1, -1) if words[i] == '#'), start)
-            first = bisect_right(newlines, ts[start][1])
-            last = bisect_right(newlines, ts[min(end, len(ts)) - 1][1])
-            if lines.intersection(range(first, last + 1)):
+def changed_lines(before, after):
+    matcher = difflib.SequenceMatcher(None, before.splitlines(), after.splitlines(), autojunk=False)
+    return [line for tag, a, b, c, d in matcher.get_opcodes() if tag != 'equal'
+            for line in matcher.a[a:b] + matcher.b[c:d]]
+
+
+def windows_required(path, before, after):
+    name = PurePosixPath(path)
+    changed = '\n'.join(changed_lines(before, after))
+    if not changed:
+        return False
+    if path.startswith(('assets/windows/', 'packaging/windows/')) or name.suffix in ('.wxs', '.wxi', '.wixproj'):
+        return True
+    if name.name == 'Cargo.toml':
+        try:
+            old, new = (tomllib.loads(text).get('target', {}) for text in (before, after))
+            return old != new
+        except tomllib.TOMLDecodeError:
+            return True
+    if name.name == 'Cargo.lock':
+        try:
+            def packages(text):
+                return {p['name']: p for p in tomllib.loads(text).get('package', [])
+                        if re.search(r'windows|winapi|win32|wasi|rustix|libc|linux|macos|darwin', p['name'])}
+            return packages(before) != packages(after)
+        except (tomllib.TOMLDecodeError, KeyError):
+            return True
+    if name.suffix != '.rs':
+        return False
+    if MODULES.match(path):
+        return True
+    # Test-only edits do not select Windows. Native platform changes within a test
+    # still receive coverage when their changed lines match the same rule.
+    if PLATFORM.search(changed):
+        return True
+    # A changed value inside a multiline cfg is also a platform change.
+    for source in (before, after):
+        for match in re.finditer(r'#\[cfg(?:_attr)?\([\s\S]*?\)\]', source):
+            if PLATFORM.search(match.group()) and any(line.strip() and line in match.group() for line in changed.splitlines()):
                 return True
     return False
 
 
 def required(files):
     """files maps each changed path to its before/after text, including deletions."""
-    platform = False
-    floor = False
-    for path, (before, after) in files.items():
-        name = PurePosixPath(path)
-        text = before + '\n' + after
-        platform |= ('tests' in name.parts or name.name == 'tests.rs'
-                     or name.name.endswith('_tests.rs') or name.name.startswith('test_')
-                     or name.name in ('Cargo.toml', 'Cargo.lock')
-                     or (name.suffix == '.rs' and (changed_tests(before, after) or bool(PLATFORM.search(text))))
-                     or bool(re.match(r'^crates/dutchman/src/(?:onshape(?:/|\.rs$)|share_|report_send(?:/|\.rs$)|platform(?:/|\.rs$))', path)))
-        floor |= path == 'crates/dutchman-solidcraft/tests/history.rs'
-    # Use the same inventory as the version policy check, so aliases and capability tables
-    # receive coverage too. Compare keys, excluding line numbers and whitespace differences.
-    before = {p: texts[0] for p, texts in files.items() if p.startswith('crates/dutchman-solidcraft/src/') and p.endswith('.rs')}
-    after = {p: texts[1] for p, texts in files.items() if p in before}
-    floor |= Counter(row[0] for row in gates.inventory(before)) != Counter(row[0] for row in gates.inventory(after))
-    for path in before:
-        # Also cover changes to capability uses and comparison logic whose release numbers
-        # live in another module. Tokenization excludes comments and test-only items.
-        old = [' '.join(word for word, _ in group) for group in _statements(before[path])]
-        new = [' '.join(word for word, _ in group) for group in _statements(after[path])]
-        changed = [line[2:] for line in difflib.ndiff(old, new) if line.startswith(('- ', '+ '))]
-        floor |= any(GATE.search(line) for line in changed)
-    return bool(platform), bool(floor)
+    return any(windows_required(path, before, after) for path, (before, after) in files.items())
 
 
-def _statements(source):
-    statement = []
-    for token, line in gates.tokens(source):
-        statement.append((token, line))
-        if token in ('{', '}', ';'):
-            yield statement
-            statement = []
-    if statement:
-        yield statement
-
-
-def select(base):
+def select(base, head="HEAD", labels=()):
     if subprocess.run(['git', 'cat-file', '-e', f'{base}^{{commit}}'], capture_output=True).returncode:
-        return True, True
-    paths = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', base, 'HEAD']).split(b'\0')
+        return True
+    try:
+        paths = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', base, head]).split(b'\0')
+    except subprocess.CalledProcessError:
+        return True
     files = {}
     for raw in filter(None, paths):
         path = raw.decode('utf-8', errors='surrogateescape')
         texts = []
-        for revision in (base, 'HEAD'):
+        for revision in (base, head):
             result = subprocess.run(['git', 'show', f'{revision}:{path}'], capture_output=True)
-            texts.append(result.stdout.decode('utf-8', errors='replace') if result.returncode == 0 else '')
+            if result.returncode and result.stderr and not any(
+                    message in result.stderr for message in (b'does not exist', b'exists on disk, but not in')):
+                return True
+            if result.returncode == 0:
+                try:
+                    text = result.stdout.decode('utf-8')
+                except UnicodeDecodeError:
+                    return True
+            else:
+                text = ''
+            texts.append(text)
         files[path] = texts
-    return required(files)
+    return required(files) or "windows" in labels
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', required=True)
+    parser.add_argument('--windows-label', action='store_true')
     args = parser.parse_args()
-    platform, floor = select(args.base)
+    platform = select(args.base, labels=('windows',) if args.windows_label else ())
     print(f'platform={str(platform).lower()}')
-    print(f'floor={str(floor).lower()}')

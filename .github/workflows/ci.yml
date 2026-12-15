@@ -95,14 +95,13 @@ jobs:
       # A pull request that touches the plugin, its packaging or the cadmpeg pin also builds the
       # plugin component and imports the Fusion fixtures through it (the plugin-host job).
       plugin: ${{ steps.diff.outputs.plugin }}
-      # The shipping plugin size check: code changes in the merge queue and on main; a pull request
-      # only when it touches the plugin, its packaging or the cadmpeg pin, or has the plugin-size label.
-      plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
+      # The shipping plugin size check: every push to main; a pull request or queue group only when
+      # it touches the plugin, its packaging or the cadmpeg pin, or has the plugin-size label.
+      plugin_size: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
       # A pull request that touches macOS-specific code or packaging runs the macOS test; others
       # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
       macos: ${{ steps.diff.outputs.macos }}
-      floor: ${{ steps.platform.outputs.floor }}
       # The jobs that run on our 'flyer' runners: scripts/assign-flyer.py gives each free slot to
       # one job, most useful first, and the rest run on GitHub's. Merge groups and main may take
       # every free slot, a pull request from this repository leaves one, and a fork's or a bot's
@@ -183,7 +182,7 @@ jobs:
           else
             echo "lockfile=false" >> "$GITHUB_OUTPUT"
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE '^(crates/dutchman-plugin/|scripts/package-plugin\.sh$)' \
+          if git diff --name-only "$BASE" HEAD | grep -qE '^(crates/dutchman-plugin(-measure)?/|scripts/(build-shipping-plugin|package-plugin)\.sh$|\.cargo/config\.toml$)' \
             || git diff "$BASE" HEAD -- Cargo.toml Cargo.lock | grep -qE '^[-+][^-+].*cadmpeg'; then
             echo "plugin=true" >> "$GITHUB_OUTPUT"
           else
@@ -195,7 +194,12 @@ jobs:
           else
             echo "macos=false" >> "$GITHUB_OUTPUT"
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE '^crates/dutchman-(core|solidcraft)/src/assembly' \
+          # A queue group checks placements for any conversion code, a pull request for assembly code.
+          placed='^crates/dutchman-(core|solidcraft)/src/assembly'
+          if [ "${{ github.event_name }}" = merge_group ]; then
+            placed='^(crates/dutchman-(core|solidcraft|solidworks|freecad|dxf)/(src/|Cargo\.toml$)|crates/dutchman/src/|corpus/placements/|scripts/placements\.py$|\.github/workflows/placements\.yml$)'
+          fi
+          if git diff --name-only "$BASE" HEAD | grep -qE "$placed" \
             || git diff "$BASE" HEAD -- Cargo.toml Cargo.lock | grep -qE '^[-+][^-+].*cadmpeg'; then
             echo "placements=true" >> "$GITHUB_OUTPUT"
           else
@@ -227,11 +231,15 @@ jobs:
             echo "docker=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Select platform and compatibility coverage
+      - name: Decide whether Windows tests run
         id: platform
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
-        run: python3 scripts/ci-platform-tests.py --base "$BASE" >> "$GITHUB_OUTPUT"
+          WINDOWS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'windows') }}
+        run: |
+          args=()
+          if [ "$WINDOWS_LABEL" = true ]; then args+=(--windows-label); fi
+          python3 scripts/ci-platform-tests.py --base "$BASE" "${args[@]}" >> "$GITHUB_OUTPUT"
       - name: Hand out the free flyer slots
         id: assign
         env:
@@ -246,10 +254,9 @@ jobs:
           CODE: ${{ steps.diff.outputs.code }}
           LOCKFILE: ${{ steps.diff.outputs.lockfile }}
           PLUGIN: ${{ steps.diff.outputs.plugin }}
-          PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
+          PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
           PLACEMENTS: ${{ steps.diff.outputs.placements }}
           PLATFORM: ${{ steps.platform.outputs.platform }}
-          FLOOR: ${{ steps.platform.outputs.floor }}
         run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
 
   # Optional screenshots: deliberately excluded from the required ci gate below.
@@ -695,7 +702,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          rm -f target/nextest/ci/junit.xml
           cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
           echo "nextest=$?" >> "$GITHUB_OUTPUT"
           cargo test --doc --workspace --locked --features dutchman-gui/test-support
@@ -777,7 +784,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          rm -f target/nextest/ci/junit.xml
           cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
           echo "nextest=$?" >> "$GITHUB_OUTPUT"
           cargo test --doc --workspace --locked --features dutchman-gui/test-support
@@ -875,7 +882,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          rm -f target/nextest/ci/junit.xml
           cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
           echo "nextest=$?" >> "$GITHUB_OUTPUT"
           cargo test --doc --workspace --locked --features dutchman-gui/test-support
@@ -1138,19 +1145,22 @@ jobs:
 
   # Opens converted designs in the newest and oldest releases in the rolling 14-day
   # window (NEWEST_SOLIDCRAFT and WINDOW_OLDEST), plus the fixed 0.18.2 opens-in floor.
-  # Full runs check both versions; selected PRs check the fixed opens-in floor.
+  # Every code change checks both versions.
   solidcraft-roundtrip:
     name: solidcraft-roundtrip (${{ matrix.solidcraft.version }})
     needs: changes
-    # The merge queue replays every code change in the newest SolidCraft too: these history
-    # tests run only with a SolidCraft, so a pull request's own checks never see them.
-    if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || (github.event_name == 'merge_group' && needs.changes.outputs.code == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.floor == 'true')
+    # These history tests run only with a SolidCraft. Pull requests run both versions, merged with
+    # main, so a change that breaks one fails there and not in the merge queue.
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), format('solidcraft-roundtrip {0}', matrix.solidcraft.version)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        solidcraft: ${{ fromJSON((needs.changes.outputs.full == 'true' || github.event_name == 'merge_group') && '[{"version":"0.18.2","sha256":"9d0c922ac72204f34ad22ca7a171be78016ab002e304ace3c07d34d187d830ff"},{"version":"newest"}]' || '[{"version":"0.18.2","sha256":"9d0c922ac72204f34ad22ca7a171be78016ab002e304ace3c07d34d187d830ff"}]') }}
+        solidcraft:
+          - version: "0.18.2"
+            sha256: 9d0c922ac72204f34ad22ca7a171be78016ab002e304ace3c07d34d187d830ff
+          - version: newest
     env:
       SOLIDCRAFT_VERSION: ${{ matrix.solidcraft.version }}
       SOLIDCRAFT_SHA256: ${{ matrix.solidcraft.sha256 }}
@@ -1262,7 +1272,7 @@ jobs:
   # Share the Linux tools; queue groups run only the small placement smoke checks.
   placements:
     needs: changes
-    if: needs.changes.outputs.full == 'true' || (github.event_name == 'merge_group' && needs.changes.outputs.code == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.placements == 'true')
+    if: needs.changes.outputs.full == 'true' || ((github.event_name == 'merge_group' || github.event_name == 'pull_request') && needs.changes.outputs.placements == 'true')
     uses: ./.github/workflows/placements.yml
     permissions:
       contents: read
@@ -1312,7 +1322,7 @@ jobs:
           outputs = needs["changes"]["outputs"]
           full = outputs.get("full") == "true"
           code = outputs.get("code") == "true"
-          plugin_size = code and (event != "pull_request" or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
+          plugin_size = code and (full or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
           native = full and code
           required = {
               "pin-corpus": outputs.get("pin") == "true" and event in ("pull_request", "merge_group"),
@@ -1320,9 +1330,9 @@ jobs:
               "fmt": code, "clippy": code, "plugin-size": plugin_size,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
               "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
-              "solidcraft-roundtrip": native or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("floor") == "true"),
+              "solidcraft-roundtrip": code,
               "test-macos": (full and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("macos") == "true"),
-              "placements": full or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("placements") == "true"),
+              "placements": full or outputs.get("placements") == "true",
               "release-build": event == "workflow_dispatch" and os.environ["RELEASE_BUILDS"] == "true",
           }
           bad = {}
@@ -1336,7 +1346,7 @@ jobs:
           retry = needs["test-arm-again"]["result"]
           if (native and (arm, retry) not in (("success", "skipped"), ("failure", "success"), ("cancelled", "success"))) or (not native and (arm, retry) != ("skipped", "skipped")):
               bad["test-arm"] = arm + "; retry: " + retry
-          if any(outputs.get(key) not in ("true", "false") for key in ("full", "code", "rust", "docker", "platform", "floor")):
+          if any(outputs.get(key) not in ("true", "false") for key in ("full", "code", "rust", "docker", "platform")):
               bad["changes"] = "missing or unexpected filter outputs"
           if event not in ("pull_request", "merge_group"):
               if not full or not code or outputs.get("rust") != "true" or (event != "push" and outputs.get("docker") != "true"):

@@ -12,7 +12,7 @@ from test_ci_flyer_jobs import ROOT, WORKFLOWS, can_use_flyer, jobs
 SCRIPT = ROOT / "scripts/assign-flyer.py"
 OWN = {"EVENT": "pull_request", "OWN_BRANCH": "true", "AUTHOR_TYPE": "User"}
 ALL = {"FULL": "true", "CODE": "true", "PLUGIN": "true", "PLUGIN_SIZE": "true", "LOCKFILE": "true",
-       "PLACEMENTS": "true", "FLOOR": "true", "PLATFORM": "true", "GUI": "true"}
+       "PLACEMENTS": "true", "PLATFORM": "true", "GUI": "true"}
 
 
 class AssignFlyer(unittest.TestCase):
@@ -30,7 +30,8 @@ class AssignFlyer(unittest.TestCase):
                          ["test", "clippy", "plugin-host", "plugin-size", "msrv"])
 
     def test_jobs_that_will_not_run_take_no_slot(self):
-        self.assertEqual(self.assign(CODE="true", FREE="9", **OWN), ["test", "clippy", "fmt"])
+        self.assertEqual(self.assign(CODE="true", FREE="9", **OWN),
+                         ["test", "clippy", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.18.2", "fmt"])
         self.assertEqual(self.assign(CODE="false", FREE="9", **OWN), ["docs"])
 
     def test_a_pull_request_leaves_one_slot_for_the_queue(self):

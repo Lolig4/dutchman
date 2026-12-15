@@ -219,6 +219,13 @@ jobs:
                         self.assertEqual(bool(evaluate(expression, context)), expected)
         self.assertEqual(discovered, set(baseline))
 
+    def test_each_main_commit_keeps_its_own_ci_runs(self):
+        # A group shared by main keeps one waiting run, so a merge would cancel the one before it.
+        for name in ("ci.yml", "placements.yml"):
+            text = (ROOT / ".github/workflows" / name).read_text()
+            group = next(line for line in text.splitlines() if line.strip().startswith("group:"))
+            self.assertIn("github.ref == 'refs/heads/main' && github.sha || github.ref", group, name)
+
     def test_concurrency_separates_scheduled_runs(self):
         for path in (ROOT / '.github/workflows').glob('*.y*ml'):
             text = path.read_text()

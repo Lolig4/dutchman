@@ -158,6 +158,12 @@ class PickRunners(unittest.TestCase):
                     self.assertEqual(picked["flyer"], "true" if free >= 1 else "false")
                     self.assertEqual(picked["flyer_spare"], "true" if free >= 2 else "false")
 
+    def test_jobs_fill_the_runners_that_are_online(self):
+        data = {"runs": {"in_progress": [2]},
+                "jobs": {"2": [job("in_progress", "self-hosted", "flyer")] * 2}}
+        for online, free in (("1", "0"), ("2", "0"), ("3", "1"), ("4", "2"), ("9", "2")):
+            self.assertEqual(self.pick(data, online=online)["flyer_free"], free, online)
+
     def test_light_jobs_take_no_slot(self):
         light = job("in_progress", "self-hosted", "flyer-light")
         data = {"runs": {"in_progress": [2]}, "jobs": {"2": [light] * 5}}

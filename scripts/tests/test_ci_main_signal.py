@@ -25,6 +25,8 @@ class MainSignalTests(unittest.TestCase):
                 self.assertTrue(paginate)
                 return [{"workflow_runs": [{"id": run_id} for run_id in page]}
                         for page in (completed_pages if completed_pages is not None else [completed])]
+            if path.endswith("/jobs?per_page=100"):
+                return [{"jobs": []}]
             if paginate:
                 return [[issue] if issue else []]
             return {}
@@ -43,6 +45,30 @@ class MainSignalTests(unittest.TestCase):
     def issue(self, state="open", run="90"):
         return {"number": 42, "state": state, "title": "main CI: test-macos failing since first",
                 "body": signal.MARKER + f"\n<!-- run-id: {run} -->"}
+
+    def test_failure_names_the_system_and_the_merged_pull_requests(self):
+        jobs = [{"name": "test (windows-latest)", "conclusion": "failure"},
+                {"name": "test (ubuntu-latest)", "conclusion": "success"},
+                {"name": "clippy", "conclusion": "failure"}]
+        runs = [{"id": 8, "conclusion": "success", "head_sha": "old"},
+                {"id": 9, "conclusion": "success", "head_sha": "good"},
+                {"id": 10, "conclusion": "failure", "head_sha": "bad"}]
+        def api(path, payload=None, paginate=False):
+            if "/jobs" in path:
+                return [{"jobs": jobs}]
+            self.assertEqual(path, "repos/owner/repo/compare/good...abc")
+            return {"commits": [{"commit": {"message": title}} for title in (
+                "Fix a (#1)\n\nMentions (#99)", "A commit without a number", "Fix b (#2)")]}
+        text = signal.details("owner/repo", "abc", "100", runs, api)
+        self.assertIn("Failed test runs: test (windows-latest)", text)
+        self.assertNotIn("ubuntu", text)
+        self.assertIn("Merged since the last passing commit: #2, #1", text)
+        self.assertNotIn("#99", text)
+
+    def test_unreadable_details_do_not_stop_the_report(self):
+        def api(path, payload=None, paginate=False):
+            raise signal.subprocess.CalledProcessError(1, "gh")
+        self.assertEqual(signal.details("owner/repo", "abc", "100", [], api), "")
 
     def test_creates_single_issue_on_failure(self):
         calls = self.report(failed=True)

@@ -7,11 +7,12 @@
 # Reads the jobs of this repository's queued and running workflow runs with the job's own
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
-#   flyer_free=N  free slots on our heavy flyer runners: FLYER_SLOTS (default 4) less the jobs that
-#               run on, or wait for, one of them, and never more than FLYER_ONLINE, the runners that
-#               are online and idle now (a repo variable written every two minutes by
-#               flyer-online-sync). Unset or not a number counts as none online, so an offline
-#               flyer never queues a job. scripts/assign-flyer.py hands these out, one per job.
+#   flyer_free=N  free slots on our heavy flyer runners: FLYER_SLOTS (default 4), or FLYER_ONLINE
+#               when fewer are online, less the jobs that run on, or wait for, one of them.
+#               FLYER_ONLINE counts the runners that are online, busy or not (a repo variable
+#               written every two minutes by flyer-online-sync). Unset or not a number counts as
+#               none, so an offline flyer never queues a job. scripts/assign-flyer.py hands these
+#               out, one per job.
 #   flyer=true  at least one slot is free
 #   flyer_spare=true  at least two are, so a pull request that takes one leaves one for the merge
 #               queue and main
@@ -19,7 +20,7 @@
 # Writes those four lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID (this run's own jobs are not counted),
-#      FLYER_SLOTS (optional), FLYER_ONLINE (online, idle flyer runners; unset = none).
+#      FLYER_SLOTS (optional), FLYER_ONLINE (flyer runners online, busy or not; unset = none).
 set -u
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
@@ -81,7 +82,8 @@ mac=false
 [ "$mac_jobs" -eq 0 ] && mac=true
 online="${FLYER_ONLINE:-}"
 [[ "$online" =~ ^[0-9]+$ ]] || online=0
-free=$((10#$slots - flyer_jobs))
+free=$((10#$slots))
 [ "$free" -le "$((10#$online))" ] || free=$((10#$online))
+free=$((free - flyer_jobs))
 [ "$free" -ge 0 ] || free=0
-pick "$mac" "$free" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots, $online flyer runners online and idle"
+pick "$mac" "$free" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots, $online flyer runners online"

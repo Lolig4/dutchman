@@ -18,18 +18,17 @@ class CiResultTests(unittest.TestCase):
             self.assertNotEqual(self.check_results(event, pin=True, failed="pin-corpus").returncode, 0)
             self.assertEqual(self.check_results(event).returncode, 0)
 
-    def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False, floor=False,
+    def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False,
                       placements=False, pin=False, lockfile=False, plugin=False, plugin_label=False, macos=False):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('echo "$RESULTS" | python3 -c \'\n', 1)[1]
         script = textwrap.dedent(script.rsplit("\n          '", 1)[0])
         full = event not in ("pull_request", "merge_group")
-        active = {"changes", "release-notes", "fmt", "clippy", "test"}
-        if event != "pull_request" or plugin or plugin_label:
+        active = {"changes", "release-notes", "fmt", "clippy", "test", "solidcraft-roundtrip"}
+        if full or plugin or plugin_label:
             active.add("plugin-size")
         if full:
-            active |= {"wasm", "msrv", "solidcraft-roundtrip", "test-macos",
-                       "docker", "test-arm", "placements"}
+            active |= {"wasm", "msrv", "test-macos", "docker", "test-arm", "placements"}
         if event == "workflow_dispatch" and release:
             active.add("release-build")
         jobs = active | {"pin-corpus", "docs", "test-arm-again", "release-build", "wasm", "msrv", "plugin-size",
@@ -37,11 +36,7 @@ class CiResultTests(unittest.TestCase):
         needs = {job: {"result": "success" if job in active else "skipped"} for job in jobs}
         needs["changes"]["outputs"] = {key: "true" for key in ("code", "rust", "docker")}
         needs["changes"]["outputs"]["full"] = str(full).lower()
-        if event == "merge_group":
-            active |= {"placements", "solidcraft-roundtrip"}
-            needs["placements"]["result"] = "success"
-            needs["solidcraft-roundtrip"]["result"] = "success"
-        needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower(),
+        needs["changes"]["outputs"].update(platform=str(platform).lower(),
                                              plugin=str(plugin).lower(), macos=str(macos).lower())
         if pin:
             needs["changes"]["outputs"]["pin"] = "true"
@@ -50,15 +45,13 @@ class CiResultTests(unittest.TestCase):
             needs["changes"]["outputs"]["lockfile"] = "true"
             active.add("msrv")
             needs["msrv"]["result"] = "success"
-        if event == "pull_request" and placements:
+        if placements:
             needs["changes"]["outputs"]["placements"] = "true"
             active.add("placements")
             needs["placements"]["result"] = "success"
         if event == "pull_request":
             if macos:
                 needs["test-macos"]["result"] = "success"
-            if floor:
-                needs["solidcraft-roundtrip"]["result"] = "success"
         if docs:
             for job in ("fmt", "clippy", "plugin-size", "test", "placements", "solidcraft-roundtrip", "test-macos"):
                 needs[job]["result"] = "skipped"
@@ -103,11 +96,12 @@ class CiResultTests(unittest.TestCase):
                         scheduled = eval(expression.replace("&&", "and").replace("||", "or"),
                                          {"__builtins__": {}})
                         self.assertEqual(scheduled, code and
-                                         (event != "pull_request" or plugin or label))
+                                         (event == "push" or plugin or label))
 
-    def test_pr_without_plugin_change_skips_size_check(self):
-        result = self.check_results("pull_request", results={"plugin-size": "skipped"})
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_without_a_plugin_change_prs_and_the_queue_skip_the_size_check(self):
+        for event in ("pull_request", "merge_group"):
+            result = self.check_results(event, results={"plugin-size": "skipped"})
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_plugin_pr_and_label_require_size_check(self):
         for selection in ({"plugin": True}, {"plugin_label": True}):
@@ -120,11 +114,11 @@ class CiResultTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("plugin-size", result.stderr)
 
-    def test_queue_and_main_require_size_check(self):
-        for event in ("merge_group", "push"):
+    def test_main_and_a_plugin_change_in_the_queue_require_the_size_check(self):
+        for event, plugin in (("merge_group", True), ("push", False)):
             for outcome in ("failure", "skipped"):
                 with self.subTest(event=event, outcome=outcome):
-                    result = self.check_results(event, results={"plugin-size": outcome})
+                    result = self.check_results(event, plugin=plugin, results={"plugin-size": outcome})
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("plugin-size", result.stderr)
 
@@ -177,13 +171,26 @@ class CiResultTests(unittest.TestCase):
                 result = self.check_results(event, lockfile=True, failed="msrv")
                 self.assertNotEqual(result.returncode, 0)
 
-    def test_queue_requires_the_solidcraft_replay(self):
-        result = self.check_results("merge_group", failed="solidcraft-roundtrip")
-        self.assertNotEqual(result.returncode, 0)
+    def test_prs_and_the_queue_require_the_solidcraft_replay(self):
+        for event in ("pull_request", "merge_group"):
+            result = self.check_results(event, failed="solidcraft-roundtrip")
+            self.assertNotEqual(result.returncode, 0)
 
-    def test_queue_requires_linux_tools_and_smoke_placements(self):
-        result = self.check_results("merge_group", failed="placements")
+    def test_the_queue_requires_placements_only_for_conversion_code(self):
+        result = self.check_results("merge_group", placements=True, failed="placements")
         self.assertNotEqual(result.returncode, 0)
+        result = self.check_results("merge_group")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_conversion_code_selects_placements_in_the_queue(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        pattern = re.search(r"= merge_group \]; then\n\s+placed='([^']+)'", workflow).group(1)
+        for path in ("crates/dutchman-core/src/decode.rs", "crates/dutchman-solidcraft/src/step.rs",
+                     "crates/dutchman/src/cli.rs", "corpus/placements/railcore.json"):
+            self.assertRegex(path, pattern)
+        for path in ("docs/guide.md", "crates/dutchman-gui/src/app.rs", "scripts/changelog.py",
+                     "crates/dutchman/tests/cli.rs", "crates/dutchman-solidcraft/tests/history.rs"):
+            self.assertNotRegex(path, pattern)
 
     def test_docs_only_queue_requires_focused_docs_checks(self):
         result = self.check_results("merge_group", docs=True)
@@ -215,7 +222,7 @@ class CiResultTests(unittest.TestCase):
             values = {"always()": True, "cancelled()": False, "github.event_name": "merge_group",
                       "needs.changes.outputs.full": "false", "needs.changes.outputs.code": "true",
                       "needs.changes.outputs.rust": "true", "needs.changes.outputs.docker": "true",
-                      "needs.changes.outputs.platform": "true", "needs.changes.outputs.floor": "true",
+                      "needs.changes.outputs.platform": "true",
                       "needs.changes.outputs.lockfile": "false",
                       "needs.placements.result": "success", "needs.test-arm.result": "failure"}
             for key, value in values.items():
@@ -246,11 +253,11 @@ class CiResultTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("test-arm", result.stderr)
 
-    def test_selected_pr_requires_platform_and_floor_results(self):
-        result = self.check_results("pull_request", platform=True, floor=True, macos=True)
+    def test_selected_pr_requires_platform_results(self):
+        result = self.check_results("pull_request", platform=True, macos=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         for job in ("test-macos", "solidcraft-roundtrip"):
-            result = self.check_results("pull_request", platform=True, floor=True, macos=True, failed=job)
+            result = self.check_results("pull_request", platform=True, macos=True, failed=job)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(job, result.stderr)
 
@@ -270,7 +277,7 @@ class CiResultTests(unittest.TestCase):
         self.assertIn("test-macos", result.stderr)
 
     def test_queue_keeps_linux_coverage_even_when_selector_matches(self):
-        result = self.check_results("merge_group", platform=True, floor=True)
+        result = self.check_results("merge_group", platform=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_test_documentation_still_runs_selected_platform_checks(self):

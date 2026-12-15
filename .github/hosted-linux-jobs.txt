@@ -16,7 +16,6 @@ site-version.yml *: runs only when a release is published
 first-run.yml *: tests a download on a clean machine, which a reused runner is not
 docker.yml *: builds container images; our runners give jobs no Docker
 nightly.yml *: scheduled; builds shipped programs against GitHub's older glibc and no merge waits for it
-screenshots.yml screenshots: installs graphics packages with root; runs only by hand or on a label
 corpus-sweep.yml *: started by hand or on a schedule; its shards would take every flyer slot
 fixture-score.yml *: started by hand or on a schedule; its shards would take every flyer slot
 gate.yml *: started by hand or on a gate branch; its shards would take every flyer slot
