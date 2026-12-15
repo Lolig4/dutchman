@@ -158,7 +158,9 @@ For archives whose root places other designs, a copy of the cube gains a synthet
 `RedirectionsStream.dat` with authored `XREF` rows to two unchanged leaf cubes, following
 cadmpeg `8460f16`'s public `test_support/assembly_fixture.rs` recipe; the names, identifiers
 and lineage strings are placeholders. No archive is written to disk or added to the
-repository.
+repository. The archive link placement regression reuses this synthetic archive to
+check that resolved member occurrences remain placed when their original link records
+do not repeat a pose; separate placement tests retain explicit decoder refusals.
 
 The on-demand measurement in `crates/dutchman-core/tests/archive_parallel.rs` builds larger
 archives the same way: a root copy of `generated_unit_cube.f3d` whose synthetic

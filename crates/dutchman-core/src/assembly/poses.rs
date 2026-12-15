@@ -50,6 +50,29 @@ pub(crate) fn flattened_completeness(model: &Model, report: &Report) -> Option<C
     })
 }
 
+/// Archive composition resolves the link to a member definition and carries its pose
+/// on the occurrence. The original xref record need not repeat that placement.
+fn resolved_archive_placement(row: &Value) -> bool {
+    scope(row) == Some("local")
+        && row
+            .pointer("/prototype/definition")
+            .and_then(Value::as_str)
+            .is_some_and(|id| {
+                products::is_member_identity(id)
+                    || id.starts_with("f3d:xref:product-definition#")
+                    || id.starts_with("f3d:archive:product-definition#")
+                    || serde_json::from_str::<Value>(id).ok().is_some_and(|key| {
+                        key.get(0).and_then(Value::as_str).is_some_and(|id| {
+                            products::is_member_identity(id)
+                                || id.starts_with("f3d:xref:product-definition#")
+                        })
+                    })
+            })
+        && transform(row)
+            .ok()
+            .is_some_and(|pose| crate::placement::rigid(&pose).is_ok())
+}
+
 /// Retain occurrence-level proof independently of the transform used by the writer.
 /// These are decoded native records and decode losses, never source bytes.
 pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
@@ -100,7 +123,7 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
                 .get("relative_path")
                 .and_then(Value::as_str)
                 .is_some_and(|path| failed_paths.contains(path));
-            if missing || failed {
+            if (missing && !resolved_archive_placement(row)) || failed {
                 row.get("id").and_then(Value::as_str).map(str::to_owned)
             } else {
                 None
@@ -747,6 +770,7 @@ fn note_assumptions(
         let assumption = if stored_frame_fallback(id)
             || record.is_some_and(|(record, external)| {
                 *external
+                    && !resolved_archive_placement(row)
                     && !later
                     && !present(record, "transform")
                     && !present(record, "placement_source")
@@ -816,6 +840,28 @@ mod tests {
             .iter()
             .map(|(part, why)| (part.clone(), why.id()))
             .collect()
+    }
+
+    #[test]
+    fn resolved_member_pose_is_proven_without_a_duplicate_xref_pose() {
+        let mut row = occurrence("linked", None, "reference", 42.0);
+        row["prototype"] = json!({"kind":"local", "definition":"f3d:member@model:component#part"});
+        let document = json!({"model":{"occurrences":[row.clone()]},
+            "native":{"f3d":{"xref_references":[{"id":"reference", "relative_path":"Part.f3d"}]}}});
+        assert!(unproven(&document, &Report::default()).is_empty());
+        assert_eq!(transform(&row).unwrap(), at(42.0));
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "xref",
+            "f3d/xref.placement-undecoded",
+            "external occurrence Part.f3d has typed placement carrier 7 for roles []",
+        );
+        assert!(unproven(&document, &report).contains("linked"));
+        row["prototype"]["kind"] = json!("external");
+        let mut unresolved = document;
+        unresolved["model"]["occurrences"][0] = row;
+        assert!(unproven(&unresolved, &Report::default()).contains("linked"));
     }
 
     #[test]

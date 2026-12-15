@@ -910,7 +910,9 @@ transform, and each component as a product definition.
 
 `.f3z` multi-document archives (a design with the designs it references) convert like `.f3d`:
 cadmpeg merges the referenced designs into the root design with their placements, as
-components.
+components. Links resolved inside the archive use their occurrence transforms, even when
+the original link record does not repeat the pose; explicit unreadable-placement findings
+still report the affected parts as unplaced.
 
 While reading an `.f3z`, Dutchman shows the current stage and elapsed time with a five-second
 still-working heartbeat. cadmpeg owns member discovery and composition; decode attempts
