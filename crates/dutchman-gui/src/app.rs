@@ -7426,6 +7426,48 @@ fn board_mask_supported() -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    /// Inspect the save path, including fields omitted from a fresh app's settings.
+    #[test]
+    fn serialized_settings_are_documented() {
+        #[derive(Default)]
+        struct Storage(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Storage {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn flush(&mut self) {}
+        }
+        fn check(value: &Value, prefix: &str, docs: &str) {
+            if let Some(object) = value.as_object() {
+                for (key, value) in object {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    assert!(
+                        docs.contains(&format!("`{path}`")),
+                        "Document saved setting {path}, its purpose, and its default in docs/guide.md or docs/desktop-app.md"
+                    );
+                    check(value, &path, docs);
+                }
+            }
+        }
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        h.state_mut().options.board_bodies_explicit = true;
+        h.state_mut().options.solidcraft = Some(PathBuf::from("synthetic-solidcraft-cli"));
+        h.state_mut().dismissed_unfinished = Some(PathBuf::from("synthetic-run.log"));
+        let mut storage = Storage::default();
+        eframe::App::save(h.state_mut(), &mut storage);
+        let saved: Value =
+            serde_json::from_str(&eframe::Storage::get_string(&storage, SETTINGS_KEY).unwrap())
+                .unwrap();
+        check(&saved, "", include_str!("../../../docs/guide.md"));
+    }
+
     #[test]
     fn batch_send_selects_only_problem_files_after_confirmation() {
         use egui_kittest::kittest::Queryable;

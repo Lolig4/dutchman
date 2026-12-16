@@ -505,6 +505,11 @@ The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
 
+The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
+SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
+synthetic future container format, plain text named `.sc`, and Unicode paths.
+The desktop interaction tests also generate these minimal containers in code.
+
 The repro JSON golden in `crates/dutchman/tests/golden/repro-anonymous.json` is generated
 by `repro::tests::repro_anonymous_json_golden` from `seam_model(1)`: copies of the
 synthetic `generated_unit_cube.f3d` with an in-memory periodic NURBS use-curve range

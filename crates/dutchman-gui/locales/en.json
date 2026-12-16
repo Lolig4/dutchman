@@ -1,4 +1,6 @@
 {
+  "send_to_app.design_unreadable": "Cannot read this file as a SolidCraft design. Check that the file exists, is readable, and was saved as a design in SolidCraft, then send it again.",
+  "send_to_app.design_not_supported": "This SolidCraft container format is not supported yet. Update Dutchman, then send the design again.",
   "drop_zone.boards": "Circuit boards: {programs}",
   "formats.list_and": "{programs} and {last}",
   "onshape.link_keys": "Choose how to open this Onshape link below: without an API key, or with your own Onshape API keys.",

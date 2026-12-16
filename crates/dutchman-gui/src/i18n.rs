@@ -885,6 +885,8 @@ texts! {
     SendToAppSourceUnavailable => "send_to_app.source_unavailable",
     /// `{source}` and `{record}` are paths.
     SendToAppSourceMissing => "send_to_app.source_missing" [source, record],
+    SendToAppDesignUnreadable => "send_to_app.design_unreadable",
+    SendToAppDesignNotSupported => "send_to_app.design_not_supported",
     SendToAppNotMadeExplained => "send_to_app.not_made_explained",
     /// `{saved}` and `{converted}` are dates, formatted in English.
     SendToAppEvidenceChanged => "send_to_app.evidence_changed" [saved, converted],

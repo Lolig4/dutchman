@@ -1,5 +1,6 @@
 //! The model's geometry restated as STEP text, the form a SolidCraft Import keeps.
 
+mod bounds;
 mod split;
 pub(crate) use split::split_sheet_edges;
 
@@ -226,6 +227,21 @@ fn restate_with_limit(
     split: bool,
 ) -> Result<String, Error> {
     let plan = plan(model)?;
+    let endpoints_unstated = dutchman_core::ir_wire::to_value(&model.ir)
+        .ok()
+        .and_then(|wire| bounds::endpoints_unstated(&wire))
+        .unwrap_or(0);
+    if endpoints_unstated > 0 {
+        report.push_at(
+            Stage::Write,
+            Severity::Info,
+            "geometry",
+            format!(
+                "{} face bound(s) use an edge with no stated end vertices: their coedge order is kept as decoded, because endpoints are not evaluated from the edge's curve",
+                endpoints_unstated
+            ),
+        );
+    }
     report.extend_from_cadmpeg_export(&plan.report().losses);
     let reduced = plan
         .report()
@@ -268,6 +284,17 @@ fn restate_with_limit(
     }
     let text = String::from_utf8(output.bytes)
         .map_err(|_| Error::Restate("cadmpeg wrote STEP that is not UTF-8".to_owned()))?;
+    let (shells, edges) = open_closed_shells(&text);
+    if shells > 0 {
+        report.push_at(
+            Stage::Write,
+            Severity::Degraded,
+            "geometry",
+            format!(
+                "{shells} closed shell(s) in the STEP restatement leave {edges} edge(s) bounding one face or more than two, so they import open or as separate bodies; check the source geometry and convert again"
+            ),
+        );
+    }
     let text = name_unnamed_product(text, &model.name);
     if text.len() > limit {
         if !splittable {
@@ -277,6 +304,67 @@ fn restate_with_limit(
         imports(model, &text, limit)?;
     }
     Ok(text)
+}
+
+/// The closed shells of written STEP text in which some edge is not used by exactly two
+/// oriented edges of the shell's faces, and how many edges that is in all.
+fn open_closed_shells(text: &str) -> (usize, usize) {
+    use std::collections::HashMap;
+    fn refs(args: &str) -> impl Iterator<Item = u64> + '_ {
+        args.split('#').skip(1).filter_map(|part| {
+            let end = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            part.get(..end)?.parse().ok()
+        })
+    }
+    let mut rows: HashMap<u64, (&str, &str)> = HashMap::new();
+    for line in text.lines() {
+        let Some((id, rest)) = line.split_once('=') else {
+            continue;
+        };
+        let (Some(id), Some((kind, args))) = (
+            id.trim().strip_prefix('#').and_then(|id| id.parse().ok()),
+            rest.trim_start().split_once('('),
+        ) else {
+            continue;
+        };
+        rows.insert(id, (kind.trim(), args));
+    }
+    let of_kind = |id: u64, kinds: &[&str]| {
+        rows.get(&id)
+            .filter(|(kind, _)| kinds.contains(kind))
+            .map(|(_, args)| *args)
+    };
+    let (mut shells, mut edges) = (0, 0);
+    for (kind, args) in rows.values() {
+        if *kind != "CLOSED_SHELL" {
+            continue;
+        }
+        let mut uses: HashMap<u64, usize> = HashMap::new();
+        for face in refs(args) {
+            let Some(face) = of_kind(face, &["ADVANCED_FACE"]) else {
+                continue;
+            };
+            for bound in
+                refs(face).filter_map(|id| of_kind(id, &["FACE_BOUND", "FACE_OUTER_BOUND"]))
+            {
+                for lp in refs(bound).filter_map(|id| of_kind(id, &["EDGE_LOOP"])) {
+                    for oriented in refs(lp).filter_map(|id| of_kind(id, &["ORIENTED_EDGE"])) {
+                        for edge in refs(oriented) {
+                            *uses.entry(edge).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let bad = uses.values().filter(|&&n| n != 2).count();
+        if bad > 0 {
+            shells += 1;
+            edges += bad;
+        }
+    }
+    (shells, edges)
 }
 
 /// Split only oversized restatements, at whole-body boundaries. The original text is
@@ -533,6 +621,83 @@ mod tests {
         );
         assert_eq!(import_name("#1=PRODUCT('unfinished"), None);
         assert_eq!(import_name("#1=MANIFOLD_SOLID_BREP('',#2);"), None);
+    }
+
+    /// A tetrahedron's STEP faces: `drop` leaves the named face out of the closed shell.
+    fn tetrahedron(drop: Option<usize>) -> String {
+        let faces = [(10, 20), (11, 21), (12, 22), (13, 23)];
+        let mut text = String::new();
+        // Edges 1..=6; each face is a loop of three oriented edges.
+        let loops = [[1, 2, 3], [1, 4, 5], [2, 5, 6], [3, 4, 6]];
+        for (i, (face, lp)) in faces.iter().enumerate() {
+            text += &format!("#{} = ADVANCED_FACE('',(#{}),#90,.T.);\n", face, lp + 100);
+            text += &format!("#{} = FACE_OUTER_BOUND('',#{},.T.);\n", lp + 100, lp);
+            let edges: Vec<String> = loops[i]
+                .iter()
+                .enumerate()
+                .map(|(k, e)| {
+                    text += &format!(
+                        "#{} = ORIENTED_EDGE('',*,*,#{},.T.);\n",
+                        lp * 10 + k as i32,
+                        e
+                    );
+                    format!("#{}", lp * 10 + k as i32)
+                })
+                .collect();
+            text += &format!("#{} = EDGE_LOOP('',({}));\n", lp, edges.join(","));
+        }
+        let listed: Vec<String> = faces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != drop)
+            .map(|(_, (face, _))| format!("#{face}"))
+            .collect();
+        text + &format!("#99 = CLOSED_SHELL('',({}));\n", listed.join(","))
+    }
+
+    #[test]
+    fn a_closed_shell_missing_a_face_is_counted_by_its_unpaired_edges() {
+        assert_eq!(open_closed_shells(&tetrahedron(None)), (0, 0));
+        assert_eq!(open_closed_shells(&tetrahedron(Some(3))), (1, 3));
+    }
+
+    #[test]
+    fn an_incomplete_shell_report_does_not_change_the_written_geometry() {
+        let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        // Leave the shell's face list alone: one referenced face is absent.
+        // cadmpeg writes the surviving faces as an open sheet and reports the
+        // reduction; diagnostics must preserve that output exactly.
+        ir.geometry.faces.pop();
+        let model = Model {
+            ir,
+            fidelity: None,
+            name: "Synthetic incomplete cube".into(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            assembly: None,
+        };
+        let mut original = Vec::new();
+        plan(&model).unwrap().write_to(&mut original).unwrap();
+        let original = name_unnamed_product(String::from_utf8(original).unwrap(), &model.name);
+        let mut report = Report::default();
+        let written = restate(&model, &mut report).unwrap();
+        assert_eq!(written, original);
+        assert!(written.contains("SHELL_BASED_SURFACE_MODEL"));
+        assert_eq!(open_closed_shells(&written), (0, 0));
+        assert!(report.losses().iter().any(|loss| {
+            loss.stage == Stage::Write
+                && loss.severity == Severity::Degraded
+                && loss.subject == "geometry"
+                && loss
+                    .detail
+                    .starts_with("1 solid region converted to an open sheet")
+        }));
+        assert!(!report.losses().iter().any(|loss| loss
+            .detail
+            .contains("closed shell(s) in the STEP restatement")));
     }
 
     #[test]

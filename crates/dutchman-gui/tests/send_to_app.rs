@@ -13,7 +13,20 @@ fn linked(folder: &Path, name: &str) -> PathBuf {
     let source = folder.join(format!("{name}.f3d"));
     let output = folder.join(format!("{name}.sc"));
     std::fs::write(&source, b"synthetic source").unwrap();
-    std::fs::write(&output, b"synthetic output").unwrap();
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&output).unwrap());
+    for (name, bytes) in [
+        (
+            "container.json",
+            br#"{"format":"solidcraft-container/1"}"#.as_slice(),
+        ),
+        ("document.json", b"{}".as_slice()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
     let mut record = dutchman::link::record(
         &source,
         &output,

@@ -31,6 +31,8 @@ enum Message {
     InputChanged,
     Unavailable,
     NotMade,
+    DesignUnreadable,
+    DesignNotSupported,
     /// The source isn't where the link record says; both paths are shown.
     Missing {
         source: String,
@@ -50,6 +52,8 @@ impl Message {
             Self::InputChanged => Text::SendToAppInputChanged,
             Self::Unavailable => Text::SendToAppSourceUnavailable,
             Self::NotMade => Text::SendToAppNotMadeExplained,
+            Self::DesignUnreadable => Text::SendToAppDesignUnreadable,
+            Self::DesignNotSupported => Text::SendToAppDesignNotSupported,
             Self::Checking => Text::SendToAppChecking,
             Self::Missing { source, record } => {
                 return Cow::Owned(i18n::format(
@@ -106,7 +110,12 @@ impl Design {
         folders.extend(dutchman::from_solidcraft::remembered_folders());
         folders.sort();
         folders.dedup();
-        let entry = dutchman::from_solidcraft::lookup(&path, &folders);
+        let problem = check_design(&path).err();
+        let entry = if problem.is_none() {
+            dutchman::from_solidcraft::lookup(&path, &folders)
+        } else {
+            None
+        };
         let message = match entry.as_ref() {
             Some(entry) => match entry.status {
                 dutchman::sync::ScanStatus::Current => Message::UpToDate,
@@ -124,7 +133,7 @@ impl Design {
                 },
                 _ => Message::Unavailable,
             },
-            None => Message::NotMade,
+            None => problem.unwrap_or(Message::NotMade),
         };
         let evidence = entry.as_ref().and_then(|entry| evidence(entry, &format));
         Self {
@@ -171,7 +180,7 @@ impl Design {
             ui.separator();
             ui.heading(self.path.file_name().unwrap_or_default().to_string_lossy());
             let p = crate::theme::palette(ui);
-            let (status, color) = if self.entry.is_none() {
+            let (status, color) = if self.entry.is_none() && self.message == Message::NotMade {
                 (Cow::Borrowed(t(Text::SendToAppNotMade)), p.lantern_text)
             } else if self.message == Message::UpToDate {
                 (self.message.text(locale), p.spectre)
@@ -281,6 +290,37 @@ impl Design {
         }
         action
     }
+}
+
+/// Check only SolidCraft's public container metadata, with bounded JSON reads.
+fn check_design(path: &std::path::Path) -> Result<(), Message> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|_| Message::DesignUnreadable)?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|_| Message::DesignUnreadable)?;
+    let mut bytes = Vec::new();
+    archive
+        .by_name("container.json")
+        .map_err(|_| Message::DesignUnreadable)?
+        .take((1 << 20) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Message::DesignUnreadable)?;
+    if bytes.len() > 1 << 20 {
+        return Err(Message::DesignUnreadable);
+    }
+    let container: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| Message::DesignUnreadable)?;
+    let format = container
+        .get("format")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(Message::DesignUnreadable)?;
+    if format != "solidcraft-container/1" {
+        return Err(Message::DesignNotSupported);
+    }
+    if archive.by_name("document.json").is_err() {
+        return Err(Message::DesignUnreadable);
+    }
+    Ok(())
 }
 
 /// Read only the bounded link sidecar and source metadata; never inspect native bytes.
@@ -447,6 +487,58 @@ mod tests {
 
     use super::*;
 
+    fn synthetic_design(path: &std::path::Path, format: &str) {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, value) in [
+            ("container.json", serde_json::json!({"format": format})),
+            ("document.json", serde_json::json!({})),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn from_solidcraft_reports_unreadable_paths_and_non_design_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.sc");
+        for exists in [false, true] {
+            if exists {
+                std::fs::write(&path, b"This is not a design").unwrap();
+            }
+            let design = Design::open(path.clone());
+            assert!(design.entry.is_none());
+            assert_eq!(design.message, Message::DesignUnreadable);
+            assert!(design.message.text(Locale::En).contains("Check"));
+        }
+    }
+
+    #[test]
+    fn from_solidcraft_requests_an_update_for_a_newer_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future.sc");
+        synthetic_design(&path, "solidcraft-container/2");
+        let design = Design::open(path);
+        assert!(design.entry.is_none());
+        assert_eq!(design.message, Message::DesignNotSupported);
+        assert!(design.message.text(Locale::En).contains("Update Dutchman"));
+    }
+
+    #[test]
+    fn from_solidcraft_preserves_spaces_and_unicode_in_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Pièces 日本語");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("Design café.sc");
+        synthetic_design(&path, "solidcraft-container/1");
+        let design = Design::open(path.clone());
+        assert_eq!(design.path, path);
+        assert_eq!(design.message, Message::NotMade);
+    }
+
     /// Each string of the dialog with the English it had before it moved to the catalogs.
     const PLAIN: &[(Text, &str)] = &[
         (Text::SendToAppTitle, "From SolidCraft"),
@@ -516,9 +608,9 @@ mod tests {
     #[test]
     fn a_language_with_every_string_pending_shows_the_english_dialog() {
         let dir = tempfile::tempdir().unwrap();
-        let mut design = Design::open_with_time_formatter(dir.path().join("Unlinked.sc"), |_| {
-            Some("Nov 28 14:02".into())
-        });
+        let path = dir.path().join("Unlinked.sc");
+        synthetic_design(&path, "solidcraft-container/1");
+        let mut design = Design::open_with_time_formatter(path, |_| Some("Nov 28 14:02".into()));
         design.locale = Locale::Pending;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
