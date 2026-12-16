@@ -19,6 +19,7 @@ HEADINGS = (
     "cadmpeg",
     "Docs",
 )
+FRAGMENT_NAME = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*\.md")
 
 
 def fragments(root: Path) -> list[tuple[Path, str, str]]:
@@ -47,8 +48,30 @@ def fragments(root: Path) -> list[tuple[Path, str, str]]:
     return result
 
 
+def check_names(root: Path) -> None:
+    """Require lowercase hyphen- or dot-separated .md names for everything in changelog.d/."""
+    for path in sorted((root / "changelog.d").iterdir()):
+        # Hidden files such as .DS_Store are not fragments unless they end in .md.
+        if path.name == "README.md" or path.name.startswith(".") and path.suffix != ".md":
+            continue
+        if not FRAGMENT_NAME.fullmatch(path.name):
+            raise ValueError(f"{path}: use lowercase letters and digits with single hyphens or dots, ending in .md, "
+                             "such as sketch-circles.md.")
+
+
+def check_duplicates(entries: list[tuple[Path, str, str]]) -> None:
+    """Reject a bullet that two fragments share, however its lines are wrapped."""
+    owners: dict[str, Path] = {}
+    for path, _, content in entries:
+        for bullet in re.split(r"^- ", content, flags=re.MULTILINE):
+            text = " ".join(bullet.split())
+            if text and owners.setdefault(text, path) != path:
+                raise ValueError(f"{path}: repeats a bullet from {owners[text].name}: "
+                                 f"{text!r}; keep one copy.")
+
+
 def check(root: Path = ROOT) -> None:
-    """Reject repeated topic headings in each version and malformed fragments."""
+    """Reject repeated topic headings, bad fragment names and text, and duplicate bullets."""
     version = "intro"
     seen = set()
     for line in (root / "CHANGELOG.md").read_text(encoding="utf-8").splitlines():
@@ -60,7 +83,8 @@ def check(root: Path = ROOT) -> None:
             if heading in seen:
                 raise ValueError(f"CHANGELOG.md: {version}: duplicate heading ### {heading}.")
             seen.add(heading)
-    fragments(root)
+    check_names(root)
+    check_duplicates(fragments(root))
 
 
 def assembled(entries: list[tuple[Path, str, str]]) -> str:

@@ -67,6 +67,31 @@ class Changelog(unittest.TestCase):
                 self.assertIn("bad.md", str(caught.exception))
                 self.assertIn(heading, str(caught.exception))
 
+    def test_check_rejects_bad_fragment_names(self):
+        for name in ("Upper.md", "under_score.md", "two--hyphens.md",
+                     "-leading.md", "trailing-.md", ".hidden.md", "notes.txt", "shout.MD",
+                     "no-suffix"):
+            with self.subTest(name=name):
+                path = self.root / "changelog.d" / name
+                path.write_text("### Docs\n\n- Guide.\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "single hyphens or dots") as caught:
+                    CHANGELOG.check(self.root)
+                self.assertIn(name, str(caught.exception))
+                path.unlink()
+
+    def test_check_accepts_kebab_case_names_and_hidden_system_files(self):
+        self.fragment("1634-solidcraft-0-61", "### Docs\n\n- Guide.\n")
+        (self.root / "changelog.d/.DS_Store").write_bytes(b"")
+        CHANGELOG.check(self.root)
+
+    def test_check_rejects_duplicate_bullets_across_fragments(self):
+        self.fragment("first", "### History\n\n- Other.\n- Circles keep their\n  size.\n")
+        self.fragment("second", "### Docs\n\n- Circles keep their size.\n")
+        with self.assertRaises(ValueError) as caught:
+            CHANGELOG.check(self.root)
+        for part in ("first.md", "second.md", "Circles keep their size."):
+            self.assertIn(part, str(caught.exception))
+
     def test_preview_orders_topics_then_filenames(self):
         self.fragment("a-docs", "### Docs\n\n- Docs.\n")
         self.fragment("z-history", "### History\n\n- Later.\n")

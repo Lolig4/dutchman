@@ -8,7 +8,8 @@ replacing a file this run did not create, numbered on a name clash. This check k
 
 Test code (everything from the first `#[cfg(test)]` in a file, `tests/` folders, `tests.rs`,
 `*_tests.rs`, examples) is not checked. Program files that still call these directly are listed
-in scripts/safe-output-allowlist.txt with the number of calls and why; the count may only go down.
+in scripts/safe-output-allowlist.txt with the exact number of calls and why; lower the allowance whenever calls are
+removed.
 
     python3 scripts/check-safe-output.py            # check
     python3 scripts/check-safe-output.py --counts   # print the counts per file
@@ -78,7 +79,7 @@ def main() -> int:
     ]
     for name, n in allow.items():
         if found.get(name, 0) < n:
-            print(f"note: lower the allowance for {name} to {found.get(name, 0)}")
+            bad.append(f"lower the allowance for {name} to {found.get(name, 0)}")
     if bad:
         print("\n".join(bad))
         print(

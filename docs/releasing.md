@@ -59,10 +59,16 @@ A minor release, `0.X.0`, carries any of:
 Release notes get a "Breaking changes" section whenever there is a breaking change. Version
 1.0.0 is when Dutchman promises stability; until then the rule above applies.
 
+Run `python3 scripts/check-version-claims.py` after changing SolidCraft versions or version
+claims. The release-notes CI job checks the README, format guides, installed skills, and
+pending changelog fragments against `NEWEST_SOLIDCRAFT` and `DEFAULT_SOLIDCRAFT` in
+`crates/dutchman-solidcraft/src/verify.rs`. Describe older supported targets without calling
+them the newest or the default. Published changelog entries are not checked.
+
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 60]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 65]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published

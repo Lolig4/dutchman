@@ -377,7 +377,9 @@ jobs:
             BASE=HEAD
           fi
           python3 scripts/check-version-gates.py --base "$BASE"
+      - run: python3 scripts/check-version-claims.py
       - run: python3 scripts/check-test-accept.py
+      - run: python3 scripts/check-doc-anchors.py
       - run: python3 scripts/changelog.py check
       - run: python3 scripts/check-safe-output.py
       - run: python3 scripts/check-american-english.py

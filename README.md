@@ -161,7 +161,6 @@ Convert v0.5.2 bundles Electronics v0.3.0 with the app and CLI packages. [Electr
 
 Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.60 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
-The released v0.5.3 targets SolidCraft 0.52 by default and supports 0.53 to 0.60. Older targets support SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 

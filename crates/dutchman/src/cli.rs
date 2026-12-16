@@ -43,6 +43,11 @@ struct Cli {
     yes: bool,
 }
 
+/// Return the CLI definition for documentation checks and command integrations.
+pub fn command() -> clap::Command {
+    Cli::command()
+}
+
 #[derive(Subcommand)]
 enum OnshapeCommand {
     /// Connect your Onshape account: asks for your API keys, tests them and saves them.

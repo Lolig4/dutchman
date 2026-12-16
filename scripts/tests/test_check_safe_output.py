@@ -1,4 +1,7 @@
+import contextlib
+import io
 import importlib.util
+from unittest.mock import patch
 import pathlib
 import tempfile
 import unittest
@@ -29,8 +32,47 @@ class SafeOutputCheck(unittest.TestCase):
     def test_the_repository_is_within_its_allowlist(self):
         allow = check.allowed()
         for name, n in check.counts().items():
-            self.assertLessEqual(n, allow.get(name, 0), name)
+            self.assertEqual(n, allow.get(name, 0), name)
 
 
-if __name__ == "__main__":
+
+GUARD = check
+
+
+class SafeOutputTests(unittest.TestCase):
+    def check_allowance(self, found, allowed):
+        output = io.StringIO()
+        with patch.object(GUARD, 'counts', return_value=found), \
+                patch.object(GUARD, 'allowed', return_value=allowed), \
+                patch.object(GUARD.sys, 'argv', ['check-safe-output.py']), \
+                contextlib.redirect_stdout(output):
+            result = GUARD.main()
+        return result, output.getvalue()
+
+    def test_over_allowance_fails(self):
+        result, output = self.check_allowance({'file.rs': 3}, {'file.rs': 2})
+        self.assertEqual(result, 1)
+        self.assertIn('file.rs: 3 direct file write/rename/delete call(s), 2 allowed', output)
+
+    def test_under_allowance_fails_with_exact_count(self):
+        for count in (0, 1):
+            with self.subTest(count=count):
+                found = {'file.rs': count} if count else {}
+                result, output = self.check_allowance(found, {'file.rs': 2})
+                self.assertEqual(result, 1)
+                self.assertIn(f'lower the allowance for file.rs to {count}', output)
+                self.assertNotIn('note:', output)
+
+    def test_exact_allowance_passes(self):
+        result, output = self.check_allowance({'file.rs': 2}, {'file.rs': 2})
+        self.assertEqual(result, 0)
+        self.assertEqual(output, '')
+
+    def test_unlisted_calls_fail(self):
+        result, output = self.check_allowance({'file.rs': 1}, {})
+        self.assertEqual(result, 1)
+        self.assertIn('0 allowed', output)
+
+
+if __name__ == '__main__':
     unittest.main()

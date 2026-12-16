@@ -1,10 +1,8 @@
-# File	allowed direct write/rename/delete calls	why. Counts may only go down: see scripts/check-safe-output.py.
+# File	allowed direct write/rename/delete calls	why. Counts must match exactly and may only go down: see scripts/check-safe-output.py.
 crates/dutchman-core/src/activity.rs	2	the activity log Dutchman owns: lines appended, moved to one older file at its size cap
 crates/dutchman-core/src/companion.rs	1	companion staging: exclusive create, never over an edited file
-crates/dutchman-core/src/module.rs	0	module cache Dutchman owns
 crates/dutchman-freecad/src/run.rs	1	FreeCAD run scratch folder Dutchman made
 crates/dutchman-gui/src/app.rs	1	a file the user chose in a save dialog (audit)
-crates/dutchman-gui/src/fusion_export/install.rs	0	Fusion exporter install files; the old folder is renamed to .previous-<version>, never deleted, and only marked .previous-* folders this installer made are pruned (audit: move onto safe_output)
 crates/dutchman-gui/src/fusion_export/job.rs	5	Fusion exporter job folder Dutchman owns (its own atomic job, status and cancel files)
 crates/dutchman-gui/src/fusion_export/mod.rs	1	Fusion export inventory folder Dutchman owns (clears its own stale inventory.json)
 crates/dutchman-gui/src/lib.rs	1	settings, pasted-file and platform state Dutchman owns (audit)
@@ -28,7 +26,6 @@ crates/dutchman-serve/src/upload.rs	2	upload staging in a job folder Dutchman ma
 crates/dutchman-solidcraft/src/compare.rs	1	SolidCraft check scratch and version cache Dutchman owns
 crates/dutchman-solidcraft/src/evaluator.rs	1	SolidCraft check scratch and version cache Dutchman owns
 crates/dutchman-solidcraft/src/verify.rs	2	SolidCraft check scratch files staged in a temporary folder Dutchman made (the count was hidden by an early test-only module)
-crates/dutchman-solidcraft/src/version_cache.rs	0	SolidCraft check scratch and version cache Dutchman owns
 crates/dutchman-telemetry/src/lib.rs	2	the telemetry.json Dutchman owns in its per-user config folder (consent, install id, pending counts), written atomically under a lock
 crates/dutchman-web/src/lib.rs	5	web job folders (fresh) and the numbered save into the output folder (audit: move onto safe_output)
 crates/dutchman-web/src/save.rs	2	web job folders (fresh) and the numbered save into the output folder (audit: move onto safe_output)
@@ -47,7 +44,6 @@ crates/dutchman/src/onshape/store.rs	5	Onshape bundle cache and credentials Dutc
 crates/dutchman/src/report_send.rs	1	private local report copy (exclusive create)
 crates/dutchman/src/repro.rs	3	a new reproduction kit folder (exclusive create)
 crates/dutchman/src/share_scratch.rs	1	scratch folder Dutchman made
-crates/dutchman/src/sync.rs	0	publishes a re-converted design over the one its own link record says Dutchman wrote, when the user asked to update it (audit: move onto safe_output)
 crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
 crates/dutchman/src/watch.rs	6	watch publishes only through its ownership ledger of files it wrote itself (audit: move onto safe_output)
 crates/dutchman/src/worker.rs	1	a private temporary copy of an archive the converter reads

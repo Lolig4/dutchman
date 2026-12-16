@@ -1,7 +1,7 @@
 # Agent skills
 
 Skills for AI assistants that convert CAD files with Dutchman, through its
-[MCP server](../docs/mcp.md) or the `dutchman` command. Each folder is one skill in the
+[MCP server](https://github.com/dutchman-cad/dutchman/blob/main/docs/mcp.md) or the `dutchman` command. Each folder is one skill in the
 [Agent Skills](https://agentskills.io) format: a `SKILL.md` whose name and description tell
 the assistant when to load it.
 
@@ -17,7 +17,7 @@ It teaches the assistant to:
 - explain the loss report in plain words
 - keep the user's designs on the user's machine
 
-Set up the MCP server first ([docs/mcp.md](../docs/mcp.md)). To check results in SolidCraft,
+Set up the MCP server first ([docs/mcp.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/mcp.md)). To check results in SolidCraft,
 the skill also uses `solidcraft-cli` or SolidCraft's own MCP server; SolidCraft's skills
 (in the SolidCraft repository's `skills/` folder) cover editing the converted design.
 
@@ -51,15 +51,21 @@ Copy-Item -Recurse dutchman\skills\dutchman-converting $HOME\.claude\skills\
 ## Maintaining
 
 When a tool, an argument, a report field or a message these files describe changes, update
-them in the same pull request.
+them in the same pull request. Each skill is copied on its own: keep relative links
+inside that skill folder, and use absolute HTTPS links to published documentation for
+anything outside it. The catalog in this README may link to folders under `skills/`.
+Run `python3 -m unittest discover -s scripts/tests -p test_skill_links.py -v`
+to check the links offline.
+The `skills` integration test checks command and option
+names against clap, including long-option aliases.
 
-The [SolidCraft component front end](../docs/plugin.md) uses a host-drawn options form and
+The [SolidCraft component front end](https://github.com/dutchman-cad/dutchman/blob/main/docs/plugin.md) uses a host-drawn options form and
 returns SolidCraft's loss report with `dutchman.plugin.loss/1` details; the conversion skill's CLI/MCP workflow is unchanged.
 Plugin authoring and evaluator integration details are documented on that page.
 
 The plugin aborts on host input failures before writing output. Its bounded loss report
 prioritizes dropped and degraded losses and includes an explicit truncation notice and
-`details.truncation` counts when shortened; see [the plugin contract](../docs/plugin.md).
+`details.truncation` counts when shortened; see [the plugin contract](https://github.com/dutchman-cad/dutchman/blob/main/docs/plugin.md).
 
-Maintainers can run the [public fixture score workflow](../docs/fixture-score.md)
+Maintainers can run the [public fixture score workflow](https://github.com/dutchman-cad/dutchman/blob/main/docs/fixture-score.md)
 to collect public conversion and reopen evidence without sending local designs.
