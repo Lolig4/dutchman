@@ -39,8 +39,10 @@ pub(crate) fn map(
             fields.insert("start".to_owned(), json!({"kind":"profile_plane"}));
         }
     }
-    let definition = &normalized;
-    let thin = super::thin::map(feature, definition, ctx)?;
+    // A typed thin extrusion states its own profile, span, direction and Boolean; the
+    // model-history row of the same feature is not read for them.
+    let thin = super::thin::map(feature, ctx)?;
+    let definition = thin.as_ref().map_or(&normalized, |thin| &thin.definition);
     let reference = definition.get("profile").map(super::profile::planar);
     let face_profile = reference
         .and_then(|profile| profile.get("kind"))
@@ -66,8 +68,8 @@ pub(crate) fn map(
         .and_then(Value::as_str)
         == Some("spatial_sketch_profiles")
         && ctx.target_version >= crate::SolidCraftVersion::V0_44_0;
-    let (sketch_id, profiles) = if let Some((sketch, _)) = &thin {
-        (sketch.clone(), json!({"type":"all"}))
+    let (sketch_id, profiles) = if let Some(thin) = &thin {
+        (thin.sketch.clone(), json!({"type":"all"}))
     } else if spatial_profile {
         super::spatial::profile::map(reference.ok_or("it has no profile")?, ctx)?
     } else if face_profile {
@@ -279,6 +281,13 @@ pub(crate) fn map(
             extent.insert("distance".to_owned(), json!(expression));
         }
     }
+    if let Some(expression) = thin
+        .as_ref()
+        .and_then(|thin| thin.distance_expression.as_ref())
+        .filter(|_| extent.contains_key("distance"))
+    {
+        extent.insert("distance".to_owned(), json!(expression));
+    }
     let base = same_side.map_or(0.0, |(low, _)| low);
     let mut start_height = base;
     if same_side.is_some()
@@ -294,6 +303,13 @@ pub(crate) fn map(
         start_height = offset;
         // Both offsets are measured along the profile normal, regardless of travel.
         extent.insert("start_offset".to_owned(), json!(mm(offset)));
+        // A typed start amount bound to a parameter keeps the parameter.
+        if let Some(expression) = thin
+            .as_ref()
+            .and_then(|thin| thin.start_expression.as_ref())
+        {
+            extent.insert("start_offset".to_owned(), json!(expression));
+        }
     }
     if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_plane") {
         // A start plane parallel to the sketch is a start offset along the sketch normal.
@@ -519,9 +535,9 @@ pub(crate) fn map(
             fields.insert(BASE_FACE_RESULT.to_owned(), Value::Bool(true));
         }
     }
-    if let Some((_, thin)) = thin {
+    if let Some(thin) = thin {
         if let Some(fields) = out.as_object_mut() {
-            fields.insert("thin".to_owned(), thin);
+            fields.insert("thin".to_owned(), thin.thin);
         }
     }
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {

@@ -532,6 +532,10 @@ available scalar values with a specific reason. See [FreeCAD expressions](freeca
 for decoder limitations, including named sketch constraint bindings. Verification checks
 the initial geometry; check geometry again after changing a parameter.
 
+When a typed thin extrusion disagrees with its model-history projection, its refusal
+names the field (for example, profile/curves, direction, span/extent, boolean, or
+options). The final geometry is kept when that disagreement prevents editable history.
+
 ## Sheet metal
 
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
