@@ -735,6 +735,43 @@ fn formats_describes_the_included_board_module() {
     }
 }
 
+// The golden records the default build, including FreeCAD support.
+#[cfg(feature = "freecad")]
+#[test]
+fn formats_json_matches_golden() {
+    let out = dutchman(&["formats", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    // The circuit-board and FreeCAD rows follow optional build features (docs/json.md,
+    // "Fields that vary by build"), so their status and wording are left out of the golden.
+    let mut report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for row in report["formats"].as_array_mut().unwrap() {
+        if matches!(
+            row["id"].as_str(),
+            Some("module_board" | "freecad_document")
+        ) {
+            row["status"] = "varies by build".into();
+            row["converts"] = "varies by build".into();
+        }
+    }
+    let actual = serde_json::to_string_pretty(&report).unwrap() + "\n";
+    let golden =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats.golden.json");
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&golden).unwrap_or_else(|error| {
+        panic!(
+            "Read {}: {error}. Refresh with DUTCHMAN_UPDATE_GOLDEN=1.\nActual output:\n{actual}",
+            golden.display()
+        )
+    });
+    assert_eq!(
+        actual, expected,
+        "Refresh with DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden"
+    );
+}
+
 #[test]
 fn formats_lists_what_converts() {
     let out = dutchman(&["formats", "--json"]);

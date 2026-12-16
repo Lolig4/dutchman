@@ -1,0 +1,382 @@
+{
+  "drawings": [
+    {
+      "converts": "page curves, dimension labels, annotations, and templates; unsupported content reported as Dropped",
+      "input": "freecad_document",
+      "name": "FreeCAD TechDraw",
+      "output": "dxf"
+    }
+  ],
+  "formats": [
+    {
+      "converts": "geometry; feature history when every feature maps; components and mapped joints",
+      "extension": "f3d",
+      "extensions": [
+        "f3d"
+      ],
+      "id": "fusion_archive",
+      "level": "L5",
+      "name": "Fusion archive (.f3d)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "as a Fusion archive, with referenced designs merged in by cadmpeg",
+      "extension": "f3z",
+      "extensions": [
+        "f3z"
+      ],
+      "id": "fusion_multi_document",
+      "level": "L5",
+      "name": "Fusion multi-document archive (.f3z)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry; feature history when every feature maps",
+      "extension": "ipt",
+      "extensions": [
+        "ipt"
+      ],
+      "id": "inventor_part",
+      "level": "L3",
+      "name": "Inventor part (.ipt)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "placed parts and sub-assemblies, read from their files in the project",
+      "extension": "iam",
+      "extensions": [
+        "iam"
+      ],
+      "id": "inventor_assembly",
+      "level": "L3",
+      "name": "Inventor assembly (.iam)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry; feature history editable up to the first feature that doesn't map yet",
+      "extension": "sldprt",
+      "extensions": [
+        "sldprt"
+      ],
+      "id": "solidworks_part",
+      "level": "L3",
+      "name": "SolidWorks part (.sldprt)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "placed parts and sub-assemblies, read from their files in the project",
+      "extension": "sldasm",
+      "extensions": [
+        "sldasm"
+      ],
+      "id": "solidworks_assembly",
+      "level": "L3",
+      "name": "SolidWorks assembly (.sldasm)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "varies by build",
+      "extension": "FCStd",
+      "extensions": [
+        "FCStd"
+      ],
+      "id": "freecad_document",
+      "level": "L5",
+      "name": "FreeCAD document (.FCStd)",
+      "status": "varies by build",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "extension": "CATPart",
+      "extensions": [
+        "CATPart"
+      ],
+      "id": "catia_part",
+      "level": "L3",
+      "name": "CATIA part (.CATPart)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry; solids and surfaces SolidCraft can import",
+      "extension": "prt",
+      "extensions": [
+        "prt",
+        "prt.N"
+      ],
+      "id": "creo_part",
+      "level": "L1",
+      "name": "Creo part (.prt, .prt.N)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "extension": "prt",
+      "extensions": [
+        "prt"
+      ],
+      "id": "nx_part",
+      "level": "L1",
+      "name": "NX part (.prt)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "extension": "pvz",
+      "extensions": [
+        "pvz"
+      ],
+      "id": "creo_view",
+      "level": "L3",
+      "name": "Creo View (.pvz)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "extension": "AD_PRT",
+      "extensions": [
+        "AD_PRT",
+        "AD_SMP"
+      ],
+      "id": "alibre_part",
+      "level": "L3",
+      "name": "Alibre Design part (.AD_PRT, .AD_SMP)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "extension": "3dm",
+      "extensions": [
+        "3dm"
+      ],
+      "id": "rhino",
+      "level": "L2",
+      "name": "Rhino (.3dm)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "extension": "sat",
+      "extensions": [
+        "sat",
+        "sab",
+        "smt",
+        "smb"
+      ],
+      "id": "acis",
+      "level": "L3",
+      "name": "ACIS (.sat, .sab, .smt, .smb)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "extension": "step",
+      "extensions": [
+        "step",
+        "stp"
+      ],
+      "id": "step",
+      "level": "L8",
+      "name": "STEP (.step, .stp)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet",
+      "extension": "onshape-bundle",
+      "extensions": [
+        "onshape-bundle",
+        "onshapebundle"
+      ],
+      "id": "onshape_bundle",
+      "level": null,
+      "name": "Onshape bundle (.onshape-bundle)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "SolidCraft imports IGES itself (File > Import)",
+      "extension": "iges",
+      "extensions": [
+        "igs",
+        "iges"
+      ],
+      "id": "iges",
+      "level": "L9",
+      "name": "IGES (.igs, .iges)",
+      "status": "not_supported",
+      "words": "open it in SolidCraft directly"
+    },
+    {
+      "converts": "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report",
+      "extension": "scad",
+      "extensions": [
+        "scad"
+      ],
+      "id": "openscad",
+      "level": null,
+      "name": "OpenSCAD script (.scad)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "varies by build",
+      "extension": "PcbDoc",
+      "extensions": [
+        "PcbDoc"
+      ],
+      "id": "module_board",
+      "level": null,
+      "name": "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)",
+      "status": "varies by build",
+      "words": "reads geometry with the electronics module"
+    },
+    {
+      "converts": "nothing yet; reading geometry is not supported yet",
+      "extension": "prt",
+      "extensions": [
+        "prt"
+      ],
+      "id": "unclassified_part",
+      "level": null,
+      "name": "Creo or NX part (.prt)",
+      "status": "not_supported",
+      "words": "recognized, not read yet"
+    },
+    {
+      "converts": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+      "extension": "idw",
+      "extensions": [
+        "idw"
+      ],
+      "id": "inventor_drawing",
+      "level": null,
+      "name": "Inventor drawing (.idw)",
+      "status": "reports",
+      "words": "recognized, but reading its sheets isn't supported yet. The report lists what was found."
+    },
+    {
+      "converts": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+      "extension": "slddrw",
+      "extensions": [
+        "slddrw"
+      ],
+      "id": "solidworks_drawing",
+      "level": null,
+      "name": "SolidWorks drawing (.slddrw)",
+      "status": "reports",
+      "words": "recognized, but reading its sheets isn't supported yet. The report lists what was found."
+    },
+    {
+      "converts": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+      "extension": "f2d",
+      "extensions": [
+        "f2d"
+      ],
+      "id": "fusion_drawing",
+      "level": null,
+      "name": "Fusion drawing (.f2d)",
+      "status": "reports",
+      "words": "recognized, but reading its sheets isn't supported yet. The report lists what was found."
+    },
+    {
+      "converts": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+      "extension": "dwg",
+      "extensions": [
+        "dwg"
+      ],
+      "id": "dwg_drawing",
+      "level": null,
+      "name": "DWG drawing (.dwg)",
+      "status": "reports",
+      "words": "recognized, but reading its sheets isn't supported yet. The report lists what was found."
+    },
+    {
+      "converts": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+      "extension": "dxf",
+      "extensions": [
+        "dxf"
+      ],
+      "id": "dxf_drawing",
+      "level": null,
+      "name": "DXF drawing (.dxf)",
+      "status": "reports",
+      "words": "recognized, but reading its sheets isn't supported yet. The report lists what was found."
+    },
+    {
+      "converts": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+      "extension": "dft",
+      "extensions": [
+        "dft"
+      ],
+      "id": "solid_edge_drawing",
+      "level": null,
+      "name": "Solid Edge drawing (.dft)",
+      "status": "reports",
+      "words": "recognized, but reading its sheets isn't supported yet. The report lists what was found."
+    },
+    {
+      "converts": "geometry; the feature history isn't read yet, so no history is written",
+      "extension": "par",
+      "extensions": [
+        "par"
+      ],
+      "id": "solid_edge_part",
+      "level": "L2",
+      "name": "Solid Edge part (.par)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "geometry; the feature history isn't read yet, so no history is written",
+      "extension": "psm",
+      "extensions": [
+        "psm"
+      ],
+      "id": "solid_edge_sheet_metal",
+      "level": "L2",
+      "name": "Solid Edge sheet-metal part (.psm)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "the bodies the file holds; component placements aren't read yet, so none are written",
+      "extension": "asm",
+      "extensions": [
+        "asm"
+      ],
+      "id": "solid_edge_assembly",
+      "level": "L2",
+      "name": "Solid Edge assembly (.asm)",
+      "status": "converts",
+      "words": "reads geometry"
+    }
+  ],
+  "ok": true,
+  "schema": "dutchman.formats/1",
+  "tool_libraries": [
+    {
+      "converts": "tool geometry, holder, and cutting data; tools and fields CamCraft has no place for are named in the report",
+      "extensions": [
+        "tools",
+        "json"
+      ],
+      "input": "fusion_tool_library",
+      "name": "Fusion tool library",
+      "output": "camtools"
+    }
+  ]
+}

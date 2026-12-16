@@ -171,6 +171,19 @@ where `SOLIDCRAFT_CLI` points:
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
 ```
 
+### Refresh the formats JSON golden
+
+`crates/dutchman/tests/fixtures/formats.golden.json` records the complete stdout of
+`dutchman formats --json` in the default build. When a format is intentionally added or
+changed, regenerate it by running the test, and review the full diff:
+
+```sh
+DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden
+```
+
+Run the same test without `DUTCHMAN_UPDATE_GOLDEN` to check the saved output. The golden
+test requires the `freecad` feature; builds without it retain the focused format checks.
+
 ### Build Dutchman against a local cadmpeg
 
 The workspace `Cargo.toml` pins every cadmpeg crate it names directly (`cadmpeg-codec-f3d`,
