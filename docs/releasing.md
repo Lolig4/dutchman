@@ -181,16 +181,21 @@ builds, since it publishes nothing.
 |---|---|
 | Candidate tag `vX.Y.Z-rc.N` | Full build and packaging of that commit; files kept 30 days. Fails first if `X.Y.Z` differs from `Cargo.toml`'s version. Each candidate tag keeps its own build. Restores the nightly's release Rust cache and saves none. |
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
-| Release tag `vX.Y.Z` | Promotion only, without release builds; the release waits only for a successful `ci-result` job from a push, merge queue, or tag CI run on the exact release commit (`scripts/require-green-ci.py`), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
+| Release tag `vX.Y.Z` | Promotion only, without release builds; the release waits only for green CI on the exact release commit (`scripts/require-green-ci.py`, described below), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
 | Pull request (including packaging changes and labels) | Linux checks in `ci.yml`, including the same SolidCraft round trips as the merge queue; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
 | Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
-| Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
+| Push to `main` | `ci.yml` only, one run at a time, and the newest commit's run waits next. Jobs the merge queue passed on the same commit (formatting, Clippy, the Linux tests, the SolidCraft round trips) are not repeated (`scripts/queue-passed.py`), except that Clippy and the Linux tests run when the Cargo files changed since the last finished main run; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
 | Nightly | Its own daily build of `main`; on a night it builds the pinned cadmpeg it saves the release Rust cache per target that the release builds restore |
 
-The release gate accepts a push to main, merge queue (`merge_group`), or tag run with the same `head_sha`; a passing run means the release need not wait for CI to run again on the tag. A pull request's own run, and results from other commit SHAs, never count.
+The release gate accepts a commit in two ways, so the release need not wait for CI to run again on the tag:
+
+- `ci-result` passed in a push run on that commit, on main or on the tag. That is the full matrix.
+- `ci-result` passed in the merge queue's run on that commit, which is the Linux set, and the Windows, macOS, and ARM tests each passed. Main runs one CI run at a time, so a newer commit's run can replace a waiting one. For each system, the oldest result on the release commit, or on a newer main commit that contains it, decides: green passes, red blocks, and a canceled or skipped job leaves it to the next run. A later green doesn't make up for an earlier red, because the fix may be in the later commit. If the red was a flaky test, rerun that job.
+
+A pull request's own run never counts.
 
 On Linux each build job also runs `scripts/package-appimage.sh`, which makes
 `dutchman-X.Y.Z-<arch>.AppImage` (`<arch>` is `x86_64` or `aarch64`) and its `.zsync`, each with a

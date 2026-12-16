@@ -60,10 +60,14 @@ def update(results, repo, sha, run_id, request=api):
         f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed",
         paginate=True,
     )
-    if any(int(run["id"]) > int(run_id) for page in main_runs for run in page["workflow_runs"]):
-        return  # A newer completed main run already supplies the current result.
+    if any(int(run["id"]) > int(run_id) and run.get("conclusion") != "cancelled"
+           for page in main_runs for run in page["workflow_runs"]):
+        return  # A newer main run that finished already supplies the current result. One that a newer
+        # commit replaced while it waited has none.
+    again = json.loads(results.get("changes", {}).get("outputs", {}).get("queue_passed") or "[]")
     failed = sorted(job for job, value in results.items()
                     if value["result"] != "success"
+                    and not (job in again and value["result"] == "skipped")
                     and not (job in ("test-arm-again", "docker") and value["result"] == "skipped")
                     and not (job == "test-arm" and value["result"] in ("failure", "cancelled")
                              and results["test-arm-again"]["result"] == "success"))

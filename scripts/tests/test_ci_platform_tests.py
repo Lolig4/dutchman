@@ -91,11 +91,16 @@ class PlatformTests(unittest.TestCase):
     def test_workflow_conditions_and_matrices(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         for event in ('pull_request', 'merge_group', 'push'):
-            for selected in (False, True):
+            # `again`: the merge queue passed the Linux set on this commit, which only a push to main sees.
+            for selected, again in ((False, False), (True, False), (False, True)):
+                if again and event != 'push':
+                    continue
                 values = {'github.event_name': event, 'needs.changes.outputs.full': str(event == 'push').lower(),
                           'needs.changes.outputs.code': 'true', 'needs.changes.outputs.rust': 'true',
                           'needs.changes.outputs.platform': str(selected).lower(),
-                          'needs.changes.outputs.macos': str(selected).lower()}
+                          'needs.changes.outputs.macos': str(selected).lower(),
+                          'needs.changes.outputs.test_passed': str(again).lower(),
+                          'needs.changes.outputs.roundtrip_passed': str(again).lower()}
                 def evaluate(expression):
                     for key, value in values.items():
                         expression = expression.replace(key, repr(value))
@@ -106,11 +111,12 @@ class PlatformTests(unittest.TestCase):
                 self.assertEqual(evaluate(condition('test-macos')),
                                  event == 'push' or (event == 'pull_request' and selected))
                 # Pull requests replay code changes in SolidCraft too, so a failure stays out of the queue.
-                self.assertTrue(evaluate(condition('solidcraft-roundtrip')))
+                self.assertEqual(evaluate(condition('solidcraft-roundtrip')), not again)
                 test = workflow.split('  test:\n', 1)[1].split('  test-arm:', 1)[0]
                 expression = re.search(r'fromJSON\((.*)\)', test).group(1)
                 self.assertEqual('windows-latest' in evaluate(expression),
                                  event == 'push' or (event == 'pull_request' and selected))
+                self.assertEqual('ubuntu-latest' in evaluate(expression), not again)
                 roundtrip = workflow.split('  solidcraft-roundtrip:\n', 1)[1].split('  placements:', 1)[0]
                 self.assertIn('- version: "0.18.2"', roundtrip)
                 self.assertIn('- version: newest', roundtrip)

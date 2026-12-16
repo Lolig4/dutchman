@@ -1,5 +1,6 @@
 """Exercise main failure reporting without creating GitHub issues."""
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 
@@ -23,7 +24,7 @@ class MainSignalTests(unittest.TestCase):
                     "repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed",
                 )
                 self.assertTrue(paginate)
-                return [{"workflow_runs": [{"id": run_id} for run_id in page]}
+                return [{"workflow_runs": [run if isinstance(run, dict) else {"id": run} for run in page]}
                         for page in (completed_pages if completed_pages is not None else [completed])]
             if path.endswith("/jobs?per_page=100"):
                 return [{"jobs": []}]
@@ -112,6 +113,23 @@ class MainSignalTests(unittest.TestCase):
                 self.assertEqual(
                     self.report(failed=failed, issue=self.issue(), completed=(101, 100)), [],
                 )
+
+    def test_a_replaced_newer_run_does_not_silence_this_one(self):
+        self.assertTrue(self.report(failed=True, completed=({"id": 101, "conclusion": "cancelled"},)))
+        self.assertFalse(self.report(failed=True, completed=({"id": 101, "conclusion": "failure"},)))
+
+    def test_jobs_the_queue_passed_are_not_failures(self):
+        for passed, failing in ((["solidcraft-roundtrip"], False), ([], True)):
+            posts = []
+
+            def api(path, payload=None, paginate=False):
+                if payload is not None:
+                    posts.append(payload)
+                return [{"workflow_runs": [], "jobs": []}] if "/actions/" in path else [[]] if paginate else {}
+            results = {"changes": {"result": "success", "outputs": {"queue_passed": json.dumps(passed)}},
+                       "test": {"result": "success"}, "solidcraft-roundtrip": {"result": "skipped"}}
+            signal.update(results, "owner/repo", "abc", "100", request=api)
+            self.assertEqual(bool(posts), failing)
 
     def test_older_run_cannot_overwrite_newer_issue_result(self):
         for failed in (False, True):

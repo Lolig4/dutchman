@@ -22,11 +22,12 @@ on:
 permissions:
   contents: read
 
-# Main commits have separate groups so a stuck run cannot hold up newer commits,
-# and every commit still finishes. PRs and merge groups keep their ref-based groups.
+# One push run on main at a time, and at most one waiting: a newer commit's run replaces the one
+# that waits, and it covers that commit's changes too. The run that started always finishes, and every
+# job has a time limit, so it cannot hold up main for good. A run started by hand has its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
-  # Every commit on main finishes its run; a newer push cancels an older one elsewhere.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_id || 'run' }}
+  # A started run on main finishes; a newer push cancels an older one elsewhere.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -84,6 +85,13 @@ jobs:
       gui: ${{ steps.diff.outputs.gui }}
       rust: ${{ steps.diff.outputs.rust }}
       code: ${{ steps.diff.outputs.code }}
+      # On a push to main, the jobs the merge queue already passed on this same commit. They are
+      # skipped; the platform tests, the jobs the queue lacks and the cache savers run.
+      queue_passed: ${{ steps.queue.outputs.queue_passed }}
+      fmt_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'fmt') }}
+      clippy_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'clippy') }}
+      test_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'test') }}
+      roundtrip_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'solidcraft-roundtrip') }}
       docker: ${{ steps.diff.outputs.docker }}
       # A pull request that moves the cadmpeg pin or changes assembly code also runs the two
       # small placement sets, so a part that moves shows on the pull request, not first in the queue.
@@ -240,6 +248,11 @@ jobs:
           args=()
           if [ "$WINDOWS_LABEL" = true ]; then args+=(--windows-label); fi
           python3 scripts/ci-platform-tests.py --base "$BASE" "${args[@]}" >> "$GITHUB_OUTPUT"
+      - name: Find the jobs the merge queue passed on this commit
+        id: queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/queue-passed.py
       - name: Hand out the free flyer slots
         id: assign
         env:
@@ -257,6 +270,7 @@ jobs:
           PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
           PLACEMENTS: ${{ steps.diff.outputs.placements }}
           PLATFORM: ${{ steps.platform.outputs.platform }}
+          QUEUE_PASSED: ${{ steps.queue.outputs.queue_passed }}
         run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
 
   # Optional screenshots: deliberately excluded from the required ci gate below.
@@ -316,7 +330,7 @@ jobs:
 
   fmt:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.fmt_passed != 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -376,7 +390,7 @@ jobs:
 
   clippy:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.clippy_passed != 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'clippy') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'clippy') && 20 || 10 }}
     steps:
@@ -626,7 +640,8 @@ jobs:
       fail-fast: false
       matrix:
         # ARM64 is test-arm below, which gets a second try when its runner is shut down.
-        os: ${{ fromJSON((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.platform != 'true')) && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        # On main the merge queue has already passed the Linux leg.
+        os: ${{ fromJSON(needs.changes.outputs.test_passed == 'true' && '["windows-latest"]' || (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.platform != 'true')) && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     # The Linux leg takes a flyer slot first when one is free. It can run longer there than on an
     # idle hosted runner, so its time limit allows for that.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
@@ -1152,7 +1167,7 @@ jobs:
     needs: changes
     # These history tests run only with a SolidCraft. Pull requests run both versions, merged with
     # main, so a change that breaks one fails there and not in the merge queue.
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.roundtrip_passed != 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), format('solidcraft-roundtrip {0}', matrix.solidcraft.version)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
@@ -1322,6 +1337,8 @@ jobs:
           event = os.environ["EVENT"]
           outputs = needs["changes"]["outputs"]
           full = outputs.get("full") == "true"
+          # Passed by the merge queue on this same commit (scripts/queue-passed.py), so not repeated on main.
+          again = set() if event != "push" else set(json.loads(outputs.get("queue_passed") or "[]"))
           code = outputs.get("code") == "true"
           plugin_size = code and (full or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
           native = full and code
@@ -1337,6 +1354,8 @@ jobs:
               "release-build": event == "workflow_dispatch" and os.environ["RELEASE_BUILDS"] == "true",
           }
           bad = {}
+          # "test" still runs its Windows leg.
+          required.update({job: False for job in again & required.keys() if job != "test"})
           for job, run in required.items():
               expected = "success" if run else "skipped"
               result = needs[job]["result"]
@@ -1360,7 +1379,7 @@ jobs:
           '
 
   main-ci-signal:
-    needs: [test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
+    needs: [changes, test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5

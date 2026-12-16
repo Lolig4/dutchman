@@ -20,8 +20,10 @@ full placements run on main after merge, nightly, on tags and by hand. The Docke
 the daily run, on tags and by hand. The daily run cancels itself when a push to main already
 started a run for the same commit within the last day. Platform-only
 breaks are caught on main right after merge instead of before. Main failures open or update
-one CI issue, closed when current main is green. Tag packaging and release creation wait for
-successful full CI on the exact tag and commit.
+one CI issue, closed when current main is green. Main runs one CI run at a time: while it runs,
+only the newest commit's run waits, and it covers the commits in between. It does not repeat the
+jobs the queue passed on the same commit. Tag packaging and release creation wait for green CI on
+the exact commit (see "Release candidates" in `releasing.md`).
 
 `gh workflow run ci.yml --ref <branch>` runs the full matrix on a branch. Add
 `-F release-builds=true` for release packaging. Candidate and stable tag pushes also run the
@@ -97,7 +99,7 @@ gh api repos/dutchman-cad/dutchman/rulesets -X POST --input ruleset.json
   name doesn't work: a docs-only change skips the test matrix, and a skipped matrix job reports
   once under its bare name (`test`), so `test (ubuntu-latest)` and the others never appear and
   the pull request waits forever. Heavy jobs are intentionally skipped on PRs and required in
-  main, nightly, tags, and manual runs, including `solidcraft-roundtrip`. Main runs the full matrix. On tags, release builds report independently from `ci-result`. CodeQL checks
+  main, nightly, tags, and manual runs, including `solidcraft-roundtrip`. Main runs the full matrix, less what the queue passed on the same commit. On tags, release builds report independently from `ci-result`. CodeQL checks
   do not run in the queue.
 - Linux checks and the shared tool build determine the queue critical path; platform tests run after merge.
 - GitHub's ARM runners are sometimes shut down mid-job (exit code 143, "The runner has received

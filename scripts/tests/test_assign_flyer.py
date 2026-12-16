@@ -75,6 +75,13 @@ class AssignFlyer(unittest.TestCase):
         self.assertIn("\"ubuntu-latest\"", test)
         self.assertIn("contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45", test)
 
+    def test_jobs_the_queue_passed_take_no_slot_on_main(self):
+        run = dict(EVENT="push", REF="refs/heads/main", FULL="true", CODE="true", FREE="99")
+        again = '["clippy", "fmt", "solidcraft-roundtrip", "test"]'
+        left = set(self.assign(**run)) - set(self.assign(**run, QUEUE_PASSED=again))
+        self.assertEqual(left, {"test", "clippy", "fmt", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.18.2"})
+        self.assertEqual(self.assign(**run), self.assign(**run, QUEUE_PASSED=""))
+
 
 if __name__ == "__main__":
     unittest.main()

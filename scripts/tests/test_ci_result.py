@@ -19,7 +19,7 @@ class CiResultTests(unittest.TestCase):
             self.assertEqual(self.check_results(event).returncode, 0)
 
     def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False,
-                      placements=False, pin=False, lockfile=False, plugin=False, plugin_label=False, macos=False):
+                      placements=False, pin=False, lockfile=False, plugin=False, plugin_label=False, macos=False, passed=()):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('echo "$RESULTS" | python3 -c \'\n', 1)[1]
         script = textwrap.dedent(script.rsplit("\n          '", 1)[0])
@@ -38,6 +38,7 @@ class CiResultTests(unittest.TestCase):
         needs["changes"]["outputs"]["full"] = str(full).lower()
         needs["changes"]["outputs"].update(platform=str(platform).lower(),
                                              plugin=str(plugin).lower(), macos=str(macos).lower())
+        needs["changes"]["outputs"]["queue_passed"] = json.dumps(list(passed))
         if pin:
             needs["changes"]["outputs"]["pin"] = "true"
             needs["pin-corpus"]["result"] = "success"
@@ -69,6 +70,19 @@ class CiResultTests(unittest.TestCase):
             env={**os.environ, "EVENT": event, "RELEASE_BUILDS": str(release).lower(),
                  "GITHUB_REF": "refs/heads/test", "PLUGIN_SIZE_LABEL": str(plugin_label).lower()},
         )
+
+    def test_jobs_the_queue_passed_must_be_skipped_on_main_only(self):
+        skipped = {job: "skipped" for job in ("fmt", "clippy", "solidcraft-roundtrip")}
+        everything = ("fmt", "clippy", "test", "solidcraft-roundtrip")
+        self.assertEqual(self.check_results("push", results=skipped, passed=everything).returncode, 0)
+        # The platform legs stay required, and a skip without the queue's proof fails.
+        for job in ("test", "test-macos", "test-arm", "wasm", "placements"):
+            self.assertNotEqual(self.check_results("push", results={**skipped, job: "skipped"},
+                                                   passed=everything).returncode, 0, job)
+        self.assertNotEqual(self.check_results("push", results=skipped).returncode, 0)
+        self.assertNotEqual(self.check_results("push", results=skipped, passed=("fmt", "clippy")).returncode, 0)
+        for event in ("pull_request", "merge_group", "workflow_dispatch"):
+            self.assertNotEqual(self.check_results(event, results=skipped, passed=everything).returncode, 0, event)
 
     def test_size_job_matches_required_selection(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -223,7 +237,7 @@ class CiResultTests(unittest.TestCase):
                       "needs.changes.outputs.full": "false", "needs.changes.outputs.code": "true",
                       "needs.changes.outputs.rust": "true", "needs.changes.outputs.docker": "true",
                       "needs.changes.outputs.platform": "true",
-                      "needs.changes.outputs.lockfile": "false",
+                      "needs.changes.outputs.lockfile": "false", "needs.changes.outputs.roundtrip_passed": "false",
                       "needs.placements.result": "success", "needs.test-arm.result": "failure"}
             for key, value in values.items():
                 condition = condition.replace(key, repr(value))

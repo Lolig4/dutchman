@@ -219,12 +219,39 @@ jobs:
                         self.assertEqual(bool(evaluate(expression, context)), expected)
         self.assertEqual(discovered, set(baseline))
 
-    def test_each_main_commit_keeps_its_own_ci_runs(self):
-        # A group shared by main keeps one waiting run, so a merge would cancel the one before it.
-        for name in ("ci.yml", "placements.yml"):
-            text = (ROOT / ".github/workflows" / name).read_text()
-            group = next(line for line in text.splitlines() if line.strip().startswith("group:"))
-            self.assertIn("github.ref == 'refs/heads/main' && github.sha || github.ref", group, name)
+    def test_main_has_one_ci_run_at_a_time(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        group = re.search(r'^  group: (.+)$', text, re.M)[1]
+        cancel = re.search(r'^  cancel-in-progress: (.+)$', text, re.M)[1]
+
+        def render(template, event, ref='refs/heads/main', sha='abc', run='1'):
+            context = {'github.event_name': event, 'github.ref': ref, 'github.sha': sha,
+                       'github.run_id': run, 'github.workflow': 'CI'}
+            return re.sub(r'\$\{\{(.*?)\}\}', lambda m: str(evaluate(m[1], context)), template)
+
+        # Pushes share a group: one runs, the newest waits, and a started run is never cancelled.
+        self.assertEqual(render(group, 'push', sha='abc', run='1'), render(group, 'push', sha='def', run='2'))
+        self.assertEqual(render(cancel, 'push'), 'False')
+        # A run started by hand on main neither waits for them nor replaces one.
+        manual = [render(group, 'workflow_dispatch', run=run) for run in ('1', '2')]
+        self.assertEqual(len({*manual, render(group, 'push')}), 3)
+        # Elsewhere a newer push still cancels the older run of the same ref only.
+        self.assertEqual(render(cancel, 'pull_request', ref='refs/pull/1/merge'), 'True')
+        self.assertNotEqual(render(group, 'pull_request', ref='refs/pull/1/merge'),
+                            render(group, 'pull_request', ref='refs/pull/2/merge'))
+
+    def test_called_placements_keep_a_group_per_main_commit(self):
+        text = (ROOT / ".github/workflows/placements.yml").read_text()
+        group = next(line for line in text.splitlines() if line.strip().startswith("group:"))
+        self.assertIn("github.ref == 'refs/heads/main' && github.sha || github.ref", group)
+
+    def test_every_job_of_a_main_run_has_a_time_limit(self):
+        # A job without one could hold main's single run for six hours.
+        for name in ("ci.yml", "placements.yml", "pin-corpus.yml"):
+            body = (ROOT / ".github/workflows" / name).read_text().split("\njobs:\n", 1)[1]
+            for block in re.split(r"\n(?=  [\w-]+:\n)", "\n" + body)[1:]:
+                with self.subTest(workflow=name, job=block.split(":", 1)[0].strip()):
+                    self.assertRegex(block, r"\n    (timeout-minutes|uses): ")
 
     def test_concurrency_separates_scheduled_runs(self):
         for path in (ROOT / '.github/workflows').glob('*.y*ml'):
