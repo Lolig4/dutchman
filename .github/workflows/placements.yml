@@ -185,7 +185,7 @@ jobs:
         run: |
           chmod +x bin/dutchman
           mkdir out
-          # Exit 1 with the design written is expected when parts couldn't be placed; the placement
+          # Exit 3 with the design written is expected when parts couldn't be placed; the placement
           # check below still compares every placement. Any other failure stops here.
           bin/dutchman convert "in/${{ matrix.file }}" -o out/${{ matrix.name }}.sc \
             --preset standard --part-positions "${{ matrix.positions }}" --no-verify --json \
@@ -242,8 +242,8 @@ jobs:
           /usr/bin/time -v bin/dutchman convert in/Voron_2.4r2_Assembly.f3d -o out/voron.sc \
             --preset standard --no-verify --no-memory-check --json > out/voron-report.json 2> out/convert.log || status=$?
           grep -E 'Maximum resident|Elapsed' out/convert.log || true
-          # Exit 1 with the design written and only unplaced parts is a result, not a failure.
-          if [ "$status" -eq 1 ] && python3 scripts/unproven-placements.py --only-unplaced out/voron-report.json out/voron.sc; then
+          # Exit 3 with the design written and only unplaced parts is a result, not a failure.
+          if [ "$status" -eq 3 ] && python3 scripts/unproven-placements.py --only-unplaced out/voron-report.json out/voron.sc; then
             status=0
           fi
           if [ "$status" -ne 0 ]; then

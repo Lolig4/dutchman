@@ -54,6 +54,8 @@ def classify(code, report, err):
     """converted | failed | needs_memory | timeout | skipped"""
     if code == 0 and report and report.get("ok"):
         return "converted"
+    if code == 3 and report and report.get("output"):
+        return "converted"  # written, with some parts left out; exit_code keeps the difference
     if code == 124:
         return "timeout"
     message = ((report or {}).get("error") or {}).get("message") or ""

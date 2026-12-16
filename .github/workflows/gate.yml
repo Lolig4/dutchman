@@ -91,7 +91,7 @@ jobs:
           echo "SOLIDCRAFT_CLI=$PWD/solidcraft-${version}-linux-x86_64/bin/solidcraft-cli" >> "$GITHUB_ENV"
       - name: Convert
         run: |
-          # Exit 1 with a written design is expected when parts couldn't be placed; the next step
+          # Exit 3 with a written design is expected when parts couldn't be placed; the next step
           # checks those parts against the allowlist. Any other failure stops here.
           bin/dutchman convert "in/${{ matrix.file }}" -o out/${{ matrix.name }}.sc --json --quiet --yes > out/${{ matrix.name }}.json 2> out/convert.log \
             || python3 scripts/unproven-placements.py --only-unplaced out/${{ matrix.name }}.json out/${{ matrix.name }}.sc \
