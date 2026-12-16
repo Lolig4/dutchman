@@ -38,7 +38,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(candidate["cadmpeg_repo"], "https://github.com/cadmpeg/cadmpeg")
         self.assertEqual(candidate["note"], "fix-1")
         out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "candidates.py"),
-                              "matrix", path], check=True, capture_output=True, text=True)
+                              "matrix", path], check=True, capture_output=True, text=True, timeout=10)
         rows = json.loads(out.stdout)["include"]
         self.assertEqual([r["target"] for r in rows], CANDIDATES.DEFAULT_TARGETS)
         self.assertEqual(rows[0]["os"], "windows-latest")
@@ -71,7 +71,7 @@ class Package(unittest.TestCase):
         (root / "NOTICE").write_text("notice")
         out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "package-candidate.py"),
                               target, "dutchman-candidate-fix-1-" + target],
-                             cwd=root, check=True, capture_output=True, text=True)
+                             cwd=root, check=True, capture_output=True, text=True, timeout=10)
         archive = root / "dist" / out.stdout.strip()
         digest, name = (root / "dist" / (archive.name + ".sha256")).read_text().split()
         self.assertEqual(name, archive.name)

@@ -351,7 +351,7 @@ jobs:
   release-notes:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       # A partial checkout left in a reused clone survives actions/checkout: it clears the
       # setting only in a per-worktree file it then ignores, so most files stay missing.
@@ -366,7 +366,30 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           python-version: '3.x'
-      - run: python3 -m unittest discover -s scripts/tests -v
+      # No network inside, so a test that needs one fails here.
+      - name: Audit script tests offline with bounded waits
+        if: runner.environment == 'github-hosted'
+        run: sudo unshare --net -- bash scripts/test-scripts-offline.sh
+      # Our own runners give jobs no root; a user namespace cuts the network off there.
+      - name: Audit script tests offline with bounded waits (our runners)
+        if: runner.environment != 'github-hosted'
+        run: |
+          if unshare --user --map-current-user --net true 2>/dev/null; then
+            unshare --user --map-current-user --net -- bash scripts/test-scripts-offline.sh
+          else
+            echo "::notice::This runner cannot cut a job off the network; the tests run with bounded waits only."
+            bash scripts/test-scripts-offline.sh
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: script-tests-offline
+          path: .lane/script-tests/*.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: script-tests-offline-results
+          path: .lane/script-tests/results.txt
       - name: Check SolidCraft version gates
         env:
           GITHUB_TOKEN: ${{ github.token }}

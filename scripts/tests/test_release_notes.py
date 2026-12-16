@@ -20,6 +20,7 @@ class ReleaseNotes(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/release-notes.py"), version],
             cwd=tempfile.gettempdir(), capture_output=True, check=False,
+            timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         return result.stdout
@@ -73,6 +74,7 @@ class ReleaseNotes(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/downloads.py"), "nightly"],
             capture_output=True, check=False,
+            timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertIn(b"dutchman-nightly-macos-universal.tar.gz.sha256", result.stdout)
@@ -150,6 +152,7 @@ class ReleaseNotes(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/release-notes.py"), "999.999.999"],
             capture_output=True, check=False,
+            timeout=10,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"notes file is missing", result.stderr)

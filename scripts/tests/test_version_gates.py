@@ -168,7 +168,7 @@ class ReleaseWindow(unittest.TestCase):
                 dict(tag_name='v0.18.2', published_at='2019-01-01T00:00:00Z')]))
             printed = subprocess.run(['bash', str(scripts / 'solidcraft-window.sh'),
                                       '--print', '--releases', str(metadata)],
-                                     text=True, capture_output=True)
+                                     text=True, capture_output=True, timeout=10)
             self.assertEqual(printed.returncode, 0, printed.stderr)
             self.assertIn('Newest: 0.30.0 (published', printed.stdout)
             self.assertIn('Oldest in window: 0.30.0 (published', printed.stdout)

@@ -12,6 +12,15 @@ spec.loader.exec_module(ci)
 
 
 class ReleaseCiTests(unittest.TestCase):
+    def setUp(self):
+        # A finite clock makes unexpected polling fail immediately, even if sleep is mocked.
+        clock = patch.object(ci.time, "monotonic", side_effect=range(0, 300, 10))
+        clock.start()
+        self.addCleanup(clock.stop)
+        sleep = patch.object(ci.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
     def make_run(self, **values):
         return {"id": 10, "head_sha": "abc", "head_branch": "v1.0.0", "event": "push",
                 "status": "completed", "conclusion": "success", "html_url": "https://example/run", **values}
@@ -35,7 +44,7 @@ class ReleaseCiTests(unittest.TestCase):
         run = self.make_run(id=2, event="pull_request", head_branch="feature")
         with self.fake_gh(run, [self.make_job()]), patch.object(ci.time, "sleep"):
             with self.assertRaises(SystemExit):
-                ci.wait("owner/repo", "abc", "v1.0.0", timeout=0)
+                ci.wait("owner/repo", "abc", "v1.0.0", timeout=20)
 
     def test_ci_result_success_passes_while_docker_still_runs(self):
         run = self.make_run(status="in_progress", conclusion=None)
@@ -59,7 +68,7 @@ class ReleaseCiTests(unittest.TestCase):
     def test_no_run_is_refused(self):
         with self.fake_gh(None, []), patch.object(ci.time, "sleep"):
             with self.assertRaises(SystemExit):
-                ci.wait("owner/repo", "abc", "v1.0.0", timeout=0)
+                ci.wait("owner/repo", "abc", "v1.0.0", timeout=20)
 
     LEGS = ("test (windows-latest)", "test (macos-latest)", "test (ubuntu-24.04-arm)")
 

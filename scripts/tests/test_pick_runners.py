@@ -30,7 +30,7 @@ FAKE_GH = textwrap.dedent(
         runs = data["runs"].get(status, [])
         doc = {"total_count": data.get("run_count", len(runs)), "workflow_runs": [
             {"id": i, "path": data.get("workflow", ".github/workflows/ci.yml")} for i in runs]}
-    out = subprocess.run(["jq", "-r", jq], input=json.dumps(doc), capture_output=True, text=True)
+    out = subprocess.run(["jq", "-r", jq], input=json.dumps(doc), capture_output=True, text=True, timeout=10)
     sys.stdout.write(out.stdout)
     sys.exit(out.returncode)
     """
@@ -65,7 +65,7 @@ class PickRunners(unittest.TestCase):
                 env["COUNT_SELF"] = "1"
             if online is not None:
                 env["FLYER_ONLINE"] = online
-            done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
+            done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = (Path(tmp) / "out").read_text().split()
             return dict(line.split("=", 1) for line in lines)

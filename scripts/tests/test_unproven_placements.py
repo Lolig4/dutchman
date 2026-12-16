@@ -30,7 +30,7 @@ class UnprovenPlacementsTests(unittest.TestCase):
             path = Path(directory) / "report.json"
             path.write_text(json.dumps(report))
             return subprocess.run([sys.executable, str(SCRIPT), str(path),
-                                   "--allowances", allowances], capture_output=True, text=True)
+                                   "--allowances", allowances], capture_output=True, text=True, timeout=10)
 
     def test_gate_fails_and_prints_names_unless_explicitly_allowed(self):
         report = {"ok": True, "completeness": {"unplaced": {"Panel": 3}}}
@@ -50,7 +50,7 @@ class UnprovenPlacementsTests(unittest.TestCase):
             allow = Path(directory) / "allow.json"
             allow.write_text(json.dumps({"unplaced": unplaced}))
             return subprocess.run([sys.executable, str(SCRIPT), str(path), "--allowances-file", str(allow)],
-                                  capture_output=True, text=True)
+                                  capture_output=True, text=True, timeout=10)
 
     def test_allowlist_file_pins_names_and_counts(self):
         report = {"ok": True, "completeness": {"unplaced": {"Panel": 3, "Rail": 1}}}

@@ -1,9 +1,11 @@
 import importlib.util
 import json
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
+from unittest.mock import patch, MagicMock
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location(
@@ -11,36 +13,6 @@ SPEC = importlib.util.spec_from_file_location(
 )
 mod = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(mod)
-
-HITS = {}
-
-
-class Handler(BaseHTTPRequestHandler):
-    def _respond(self):
-        HITS[self.path] = HITS.get(self.path, 0) + 1
-        if self.path == "/ok":
-            self.send_response(200)
-        elif self.path == "/gone":
-            self.send_response(404)
-        elif self.path == "/redirect":
-            self.send_response(302)
-            self.send_header("Location", "/ok")
-        elif self.path == "/limited":
-            self.send_response(429)
-        elif self.path == "/nohead":
-            self.send_response(405 if self.command == "HEAD" else 200)
-        elif self.path == "/flaky":
-            self.send_response(503 if HITS[self.path] == 1 else 200)
-        else:
-            self.send_response(404)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    do_HEAD = do_GET = _respond
-
-    def log_message(self, *args):
-        pass
-
 
 class Extract(unittest.TestCase):
     def urls(self, text):
@@ -116,15 +88,30 @@ class Domains(unittest.TestCase):
 
 
 class Network(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = HTTPServer(("127.0.0.1", 0), Handler)
-        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+    def setUp(self):
+        self.base = "https://dutchmancad.xyz"
+        self.hits = {}
+        self.requests = []
+        transport = patch.object(mod.urllib.request, "urlopen", side_effect=self.respond)
+        self.urlopen = transport.start()
+        self.addCleanup(transport.stop)
+        sleep = patch.object(mod.time, "sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
+    def respond(self, request, *, timeout):
+        self.assertGreater(timeout, 0)
+        path = urlsplit(request.full_url).path
+        self.requests.append(request)
+        self.hits[path] = self.hits.get(path, 0) + 1
+        code = {"/ok": 200, "/gone": 404, "/redirect": 200, "/limited": 429,
+                "/nohead": 405 if request.method == "HEAD" else 200,
+                "/flaky": 503 if self.hits[path] == 1 else 200}[path]
+        if code >= 400:
+            raise HTTPError(request.full_url, code, "synthetic response", {}, None)
+        response = MagicMock()
+        response.__enter__.return_value = SimpleNamespace(status=code)
+        return response
 
     def check(self, path):
         return mod.check_url(self.base + path, timeout=5, backoff=(0.01, 0.01))[0]
@@ -135,36 +122,40 @@ class Network(unittest.TestCase):
     def test_404_fails(self):
         self.assertEqual(self.check("/gone"), mod.FAIL)
 
-    def test_redirect_passes(self):
+    def test_redirect_resolved_by_urlopen_passes(self):
         self.assertEqual(self.check("/redirect"), mod.OK)
 
     def test_429_warns(self):
-        HITS.clear()
+        self.hits.clear()
         self.assertEqual(self.check("/limited"), mod.WARN)
-        self.assertEqual(HITS["/limited"], 3)
+        self.assertEqual(self.hits["/limited"], 3)
+        self.assertEqual(self.sleep.call_count, 2)
 
     def test_head_refused_falls_back_to_get(self):
         self.assertEqual(self.check("/nohead"), mod.OK)
+        self.assertEqual([r.method for r in self.requests], ["HEAD", "GET"])
+        self.assertEqual(self.requests[-1].get_header("Range"), "bytes=0-0")
 
     def test_5xx_retried_once(self):
-        HITS.clear()
+        self.hits.clear()
         self.assertEqual(self.check("/flaky"), mod.OK)
 
     def test_network_error_warns(self):
-        state, _ = mod.check_url("http://127.0.0.1:1/x", timeout=1)
+        self.urlopen.side_effect = URLError("synthetic connection failure")
+        state, _ = mod.check_url(self.base + "/ok", timeout=1)
         self.assertEqual(state, mod.WARN)
 
     def test_cache_reuse(self):
-        HITS.clear()
+        self.hits.clear()
         cache = {}
         url = self.base + "/ok"
         mod.check_urls([url], cache, now=1000.0)
-        self.assertEqual(HITS["/ok"], 1)
+        self.assertEqual(self.hits["/ok"], 1)
         again = mod.check_urls([url], cache, now=1000.0 + 3600)
         self.assertEqual(again[url], (mod.OK, "cached"))
-        self.assertEqual(HITS["/ok"], 1)
+        self.assertEqual(self.hits["/ok"], 1)
         mod.check_urls([url], cache, now=1000.0 + 25 * 3600)
-        self.assertEqual(HITS["/ok"], 2)
+        self.assertEqual(self.hits["/ok"], 2)
 
     def test_failures_not_cached(self):
         cache = {}

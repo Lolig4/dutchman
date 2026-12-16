@@ -4,6 +4,7 @@ import importlib.util
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("pin_check", Path(__file__).resolve().parent.parent / "check-cadmpeg-upstream.py")
@@ -15,6 +16,11 @@ STATES = {1: "merged", 2: "open", 3: "closed"}
 
 class ForkOnlyCommits(unittest.TestCase):
     def setUp(self):
+        real_check = pin_check.check
+        github = patch.object(pin_check, "check", side_effect=lambda *args, **kwargs:
+                              real_check(*args, **{**kwargs, "state": STATES.get}))
+        github.start()
+        self.addCleanup(github.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.repo = self.temp.name
         self.git("init", "-q", "-b", "main")
@@ -26,7 +32,7 @@ class ForkOnlyCommits(unittest.TestCase):
 
     def git(self, *args):
         identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
-        return subprocess.run(["git", "-C", self.repo, *identity, *args], check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "-C", self.repo, *identity, *args], check=True, capture_output=True, text=True, timeout=10).stdout.strip()
 
     def commit(self, message):
         path = Path(self.repo, f"f{len(list(Path(self.repo).iterdir()))}")

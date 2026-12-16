@@ -43,6 +43,7 @@ class ArmRetryTests(unittest.TestCase):
                      "API_FAILURE": "1" if api_failure else "0",
                      "GITHUB_REPOSITORY": "example/repo", "GITHUB_RUN_ID": "789",
                      "GITHUB_RUN_ATTEMPT": "2"},
+                timeout=10,
             )
             return result, calls.read_text()
 

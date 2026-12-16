@@ -424,6 +424,20 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
 
+### Offline script tests
+
+The Python script tests use synthetic data and mocked HTTP responses. Run
+`python3 -m unittest discover -s scripts/tests -v` without network access; discovery
+must finish within two minutes. Subprocess checks have ten-second timeouts, and
+polling tests use a finite fake clock instead of waiting for wall time.
+
+On Linux, `sudo unshare --net -- bash scripts/test-scripts-offline.sh` runs every
+test file with a 60-second limit, then discovery with a 120-second limit. CI runs
+this audit and uploads per-file logs and `results.txt`, including exit codes and
+elapsed seconds. Exit code 124 identifies a timeout. Logs default to
+`.lane/script-tests/`. The HTTP tests mock transport, so they need no listening
+sockets or external services.
+
 ### Check American English
 
 Run `python3 scripts/check-american-english.py` to check prose and production Rust

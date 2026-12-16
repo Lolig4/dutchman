@@ -47,7 +47,7 @@ class ReleaseBranch(unittest.TestCase):
 
     def git(self, *args, cwd=None):
         result = subprocess.run(["git", *args], cwd=cwd or self.clone, env=ENV,
-                                check=True, capture_output=True, text=True)
+                                check=True, capture_output=True, text=True, timeout=10)
         return result.stdout.strip()
 
     def commit(self, message, *parents):
@@ -59,7 +59,7 @@ class ReleaseBranch(unittest.TestCase):
 
     def move(self, tag):
         result = subprocess.run(["bash", str(SCRIPT), tag], cwd=self.clone, env=ENV,
-                                check=True, capture_output=True, text=True)
+                                check=True, capture_output=True, text=True, timeout=10)
         return result.stdout.strip()
 
     def branch(self):
@@ -112,7 +112,7 @@ class ReleaseBranch(unittest.TestCase):
     def test_a_missing_tag_stops_without_moving_the_branch(self):
         self.move("v0.3.0")
         result = subprocess.run(["bash", str(SCRIPT), "v9.9.9"], cwd=self.clone, env=ENV,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("There is no tag v9.9.9", result.stderr)
         self.assertEqual(self.branch(), self.v030)

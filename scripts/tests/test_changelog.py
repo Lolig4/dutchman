@@ -162,7 +162,7 @@ class Changelog(unittest.TestCase):
         script.write_bytes(Path(CHANGELOG.__file__).read_bytes())
         self.fragment("bad", "### Wrong\n\n- Change.\n")
         result = subprocess.run([sys.executable, str(script), "check"],
-                                capture_output=True, text=True, check=False)
+                                capture_output=True, text=True, check=False, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("bad.md", result.stderr)
         self.assertIn("Wrong", result.stderr)

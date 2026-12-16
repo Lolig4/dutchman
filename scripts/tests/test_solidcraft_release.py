@@ -86,19 +86,19 @@ shutil.copyfile(pathlib.Path(os.environ["RELEASE_FIXTURES"]) / name, args[args.i
             env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}",
                        RELEASE_FIXTURES=str(fixtures), GITHUB_TOKEN="synthetic-token")
             command = ["bash", str(script), "--fetch", "0.27", ""]
-            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True)
+            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "0.27.9")
             marker = work / "verified-marker"
             self.assertEqual(marker.read_text(), "ok")
             marker.unlink()
             matrix = subprocess.run(["bash", str(script), "0.27.9", "0.27"],
-                                    cwd=work, env=env, capture_output=True, text=True)
+                                    cwd=work, env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(matrix.returncode, 0, matrix.stderr)
             self.assertIn("NEWEST_SOLIDCRAFT: [u64; 2] = [0, 27]", matrix.stdout)
             self.assertIn('- version: "0.27"', matrix.stdout)
             archive.write_bytes(b"wrong checksum")
-            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True)
+            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(marker.exists())
 

@@ -85,7 +85,7 @@ class PluginPackage(unittest.TestCase):
                     if version:
                         args.append(version)
                     subprocess.run(args, env={**os.environ, "WASM_TOOLS": str(tool)},
-                                   check=True, capture_output=True, text=True)
+                                   check=True, capture_output=True, text=True, timeout=10)
                     name = f"dutchman-plugin-{version}.zip" if version else "dutchman-plugin.zip"
                     archive = out / name
                     with zipfile.ZipFile(archive) as package:
