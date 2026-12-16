@@ -108,7 +108,7 @@ fn the_summary_keeps_kinds_and_positions_but_no_names_or_sizes() {
     assert!(text.contains("profile region does not match"), "{text}");
     assert!(
         text.contains(
-            "- blend_failed: tracked at https://github.com/tangency-labs/solidcraft/issues/12"
+            "- blend failed: tracked at https://github.com/tangency-labs/solidcraft/issues/12"
         ),
         "{text}"
     );
@@ -272,4 +272,48 @@ fn newer_builds_are_summarised_regressions_first_and_pass_the_check() {
     assert!(!text.contains("someone"), "{text}");
     // Without the deltas the build numbers are not allowed.
     assert!(check(&md, &report, &anonymous, &[], &scrub).is_err());
+}
+
+#[test]
+fn failing_summary_leads_with_plain_help_and_bounds_large_diagnostics() {
+    let input = Path::new("/synthetic/part.f3d");
+    let mut report = report(input);
+    report["ok"] = json!(false);
+    report["error"] = json!({
+        "stage": "write",
+        "message": "ReplayFailed { feature_id: FaceId(0xdeadbeef), cause: Unsupported }",
+    });
+    let features = report["history"]["features"].as_array_mut().unwrap();
+    for ordinal in 6..2000 {
+        features.push(json!({
+            "kind": "extrude", "ordinal": ordinal, "profile_unverified": true,
+        }));
+    }
+    let scrub = scrubber(&report, input);
+    let narrowed = Ok(json!({"summary": "InternalFailure { entity_id: 123456 }"}));
+    let md = summary(&report, &json!({}), Some(&narrowed), None, &scrub);
+    check(&md, &report, &json!({}), &[], &scrub).unwrap();
+    assert!(md.text.starts_with(
+        "# Dutchman investigation\n\nDutchman could not write the converted design. Next,"
+    ));
+    assert!(md.text.len() <= SUMMARY_MAX_BYTES);
+    for internal in [
+        "ReplayFailed",
+        "FaceId",
+        "deadbeef",
+        "feature_id",
+        "entity_id",
+        "InternalFailure",
+        "blend_failed",
+    ] {
+        assert!(!md.text.contains(internal), "{internal} in {}", md.text);
+    }
+    for heading in [
+        "## Replays that may be wrong",
+        "## First blocked feature of each kind",
+        "## Refused by SolidCraft",
+        "## The failure",
+    ] {
+        assert!(md.text.contains(heading), "{heading}");
+    }
 }

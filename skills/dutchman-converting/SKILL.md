@@ -1213,7 +1213,8 @@ the summary or bundle reviewed in the consent screen; the log stays local.
 ## Start from an existing desktop result
 
 When the person wants to know what went wrong, start with `dutchman investigate ORIGINAL`
-and follow the procedure in the installed `AGENTS.md`: read the `summary.md` it writes,
+and follow the procedure in the installed `AGENTS.md`: read the `summary.md` it writes
+(at most 16 KiB, starting with the failure and next step),
 explain it, collect versions for any issue draft, ask whether to send it, then run it again
 with `--yes` or `--no-send`. Then show the four tiers in Reporting a problem and ask once how far to go.
 The rest of this section is for when they agree.

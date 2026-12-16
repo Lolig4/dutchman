@@ -29,6 +29,10 @@ the private folder when there is none. A conversion that failed is then narrowed
 first failing feature, as `diagnose --narrow` does. Everything goes into one private folder,
 `design.f3d.investigate` beside the design unless `--out` names another.
 
+The summary starts with what failed and what to do next in plain words. It stays under
+16 KiB, keeps its sections, and leaves technical diagnostics and overflow in the private
+conversion report.
+
 The one file made to be shared is `summary.md`: versions, format, and outcome, the replays that
 may be wrong (a kept feature whose profile the check did not confirm, or a profile region that
 doesn't match the source), the first blocked feature of each kind with its place in the

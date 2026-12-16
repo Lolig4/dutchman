@@ -4228,6 +4228,18 @@ fn investigate_writes_a_summary_with_nothing_from_the_design_and_sends_nothing_u
     assert_eq!(result["report"], "converted");
     let summary = std::fs::read_to_string(out.join("summary.md")).unwrap();
     assert!(summary.contains("- Outcome: failed"), "{summary}");
+    assert!(summary.starts_with("# Dutchman investigation\n\nDutchman could not"));
+    assert!(summary.contains("Next, review the failure below with your AI"));
+    assert!(summary.len() <= 16 * 1024);
+    for internal in [
+        "DecodeError",
+        "Unsupported(",
+        "feature_id",
+        "entity_id",
+        "0x",
+    ] {
+        assert!(!summary.contains(internal), "{internal} in {summary}");
+    }
     for private in [
         "Secret",
         "Widget",

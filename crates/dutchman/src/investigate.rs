@@ -33,6 +33,9 @@ pub const SIGNATURE: &str = "investigate";
 /// The shareable file.
 pub const SUMMARY: &str = "summary.md";
 
+/// Maximum shareable summary size, in UTF-8 bytes.
+const SUMMARY_MAX_BYTES: usize = 16 * 1024;
+
 /// What the private folder remembers of a run, so a second run (to send after asking the
 /// user) reuses the summary instead of converting again.
 const STATE: &str = "investigate.json";
@@ -480,6 +483,19 @@ impl Md {
     /// Text that came from the conversion: names out, numbers written `N`, and the characters
     /// Markdown uses for code, emphasis and links dropped so nothing can hide in them.
     fn design(&mut self, scrub: &Scrubber, text: &str) -> &mut Self {
+        // Diagnostics can contain Debug structs, handles, or opaque identifiers. Keep
+        // those in the private report rather than trying to explain them by redaction.
+        let text = if text.contains(['{', '}', '_'])
+            || text.contains("::")
+            || text.contains("0x")
+            || text
+                .split_whitespace()
+                .any(|word| word.len() > 40 || word.chars().filter(|c| *c == '-').count() >= 4)
+        {
+            "Technical details are in the private conversion report."
+        } else {
+            text
+        };
         let text = without_numbers(&scrub.text(text)).replace(['`', '*', '_', '[', ']'], "");
         self.text.push_str(&text);
         self.designed.push_str(&text);
@@ -552,6 +568,15 @@ fn summary(
 ) -> Md {
     let mut md = Md::default();
     md.fixed("# Dutchman investigation\n\n");
+    if report.get("ok") != Some(&Value::Bool(true)) {
+        md.fixed(match text(report, "/error/stage") {
+            Some("decode" | "read") => "Dutchman could not read the design. ",
+            Some("write" | "encode") => "Dutchman could not write the converted design. ",
+            Some("verify" | "verification") => "Dutchman could not check the converted shape. ",
+            _ => "Dutchman could not finish converting the design. ",
+        });
+        md.fixed("Next, review the failure below with your AI, then share this summary with the Dutchman team for help. Keep the original design private.\n\n");
+    }
     md.fixed("Made by `dutchman investigate` from the conversion report. It holds no file, part, or feature names, no paths and no sizes from the design.\n\n");
     md.fixed(&format!(
         "- Dutchman {} (cadmpeg {}), {} {}\n",
@@ -677,7 +702,7 @@ fn summary(
             let category = anon::generic(text(feature, "/category").unwrap_or("other"), "other");
             let link = text(feature, "/upstream").filter(|u| u.starts_with("https://"));
             if categories.insert((category.clone(), link.map(str::to_owned))) {
-                md.fixed(&format!("- {category}"));
+                md.fixed(&format!("- {}", category.replace('_', " ")));
                 if let Some(link) = link {
                     md.fixed(&format!(": tracked at {link}"));
                 }
@@ -716,10 +741,8 @@ fn summary(
             md.fixed("\n## What the conversion lost\n\n");
             for loss in shown {
                 md.fixed("- ");
-                md.fixed(&anon::generic(
-                    text(loss, "/code").unwrap_or("other"),
-                    "other",
-                ));
+                let code = anon::generic(text(loss, "/code").unwrap_or("other"), "other");
+                md.fixed(&code.replace(['_', '/', '-'], " "));
                 if let Some(example) = text(loss, "/example") {
                     md.fixed(": ");
                     md.design(scrub, example);
@@ -728,6 +751,24 @@ fn summary(
             }
         }
     }
+    // Give every existing section room, even when a report has thousands of
+    // features. Omit whole lines so Markdown and UTF-8 remain intact.
+    let mut bounded = String::new();
+    for (index, section) in md.text.split("\n## ").enumerate() {
+        if index > 0 {
+            bounded.push_str("\n## ");
+        }
+        let mut used = 0usize;
+        for line in section.split_inclusive('\n') {
+            if used.saturating_add(line.len()) > 1500 {
+                bounded.push_str("\nFurther details are in the private conversion report.\n");
+                break;
+            }
+            bounded.push_str(line);
+            used = used.saturating_add(line.len());
+        }
+    }
+    md.text = bounded;
     md
 }
 
@@ -854,6 +895,11 @@ fn check(
     deltas: &[compare::Delta],
     scrub: &Scrubber,
 ) -> Result<(), String> {
+    if md.text.len() > SUMMARY_MAX_BYTES {
+        return Err(
+            "the summary is too long to share; please report this to the Dutchman team".to_owned(),
+        );
+    }
     if scrub.holds_known(&md.designed) {
         return Err(
             "the summary would hold a name or path from the design, so it was not \
