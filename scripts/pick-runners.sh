@@ -1,26 +1,30 @@
 #!/usr/bin/env bash
 # Decides, at run time, whether this run's Mac and Linux jobs use our self-hosted runners or
-# GitHub-hosted ones. Our runners supplement GitHub's: a job goes to ours only when ours is idle,
-# so a busy runner never makes a run wait. Any failure (no token, API error, bad answer) picks
-# GitHub-hosted.
+# GitHub-hosted ones. Our runners supplement GitHub's. The Mac job goes to ours only when it is
+# idle. Linux jobs may also form a short line at our flyer runners, one waiting job per runner:
+# the choice is made once, before the jobs start, so a runner whose job ends early would
+# otherwise stand idle while the rest of the run waits in GitHub's own queue. Any failure (no
+# token, API error, bad answer) picks GitHub-hosted.
 #
 # Reads the jobs of this repository's queued and running workflow runs with the job's own
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
-#   flyer_free=N  free slots on our heavy flyer runners: FLYER_SLOTS (default 4), or FLYER_ONLINE
-#               when fewer are online, less the jobs that run on, or wait for, one of them.
-#               FLYER_ONLINE counts the runners that are online, busy or not (a repo variable
-#               written every two minutes by flyer-online-sync). Unset or not a number counts as
-#               none, so an offline flyer never queues a job. scripts/assign-flyer.py hands these
-#               out, one per job.
-#   flyer=true  at least one slot is free
+#   flyer_free=N  places at our heavy flyer runners: FLYER_PLACES per runner (default 2: one running, one
+#               waiting; 1 sends a job to GitHub unless a runner is free)
+#               less the jobs that run on, or wait for, one of them. The runners are FLYER_SLOTS
+#               (default 4), and never more than FLYER_ONLINE, those online now, busy or not (a
+#               repo variable written every two minutes by flyer-online-sync). Unset or not a
+#               number counts as none online, so an offline flyer never queues a job.
+#               scripts/assign-flyer.py hands these out, one per job.
+#   flyer=true  at least one place is free
 #   flyer_spare=true  at least two are, so a pull request that takes one leaves one for the merge
 #               queue and main
 # The labels flyer and flyer-wasm name the same runners, so jobs waiting for either count.
 # Writes those four lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID (this run's own jobs are not counted),
-#      FLYER_SLOTS (optional), FLYER_ONLINE (flyer runners online, busy or not; unset = none).
+#      FLYER_SLOTS and FLYER_PLACES (optional), FLYER_ONLINE (online flyer runners; unset = none), COUNT_SELF=1 (a
+#      pick in the middle of a run: the run's own earlier jobs count too).
 set -u
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
@@ -38,6 +42,8 @@ repo="${GITHUB_REPOSITORY:-}"
 self="${GITHUB_RUN_ID:-0}"
 slots="${FLYER_SLOTS:-4}"
 [[ "$slots" =~ ^[0-9]+$ ]] || slots=4
+places="${FLYER_PLACES:-2}"
+[[ "$places" =~ ^[1-9]$ ]] || places=2
 [ -n "$repo" ] && [ -n "${GH_TOKEN:-}" ] || pick false 0 "no repository or token"
 
 runs=$(
@@ -52,7 +58,7 @@ mac_jobs=0
 flyer_jobs=0
 while IFS=$'\t' read -r run workflow; do
   [ -n "$run" ] || continue
-  [ "$run" = "$self" ] && continue
+  [ "$run" = "$self" ] && [ "${COUNT_SELF:-}" != 1 ] && continue
   counts=$(gh api "repos/$repo/actions/runs/$run/jobs?filter=latest&per_page=100" --jq '
     # A full page may hide a reservation or a later Mac matrix job. Fail safe.
     if .total_count >= 100 then error("job list may be truncated") else
@@ -82,8 +88,8 @@ mac=false
 [ "$mac_jobs" -eq 0 ] && mac=true
 online="${FLYER_ONLINE:-}"
 [[ "$online" =~ ^[0-9]+$ ]] || online=0
-free=$((10#$slots))
-[ "$free" -le "$((10#$online))" ] || free=$((10#$online))
-free=$((free - flyer_jobs))
+runners=$((10#$slots))
+[ "$runners" -le "$((10#$online))" ] || runners=$((10#$online))
+free=$((places * runners - flyer_jobs))
 [ "$free" -ge 0 ] || free=0
-pick "$mac" "$free" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots, $online flyer runners online"
+pick "$mac" "$free" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs, $runners flyer runners online"

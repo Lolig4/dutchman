@@ -110,9 +110,9 @@ jobs:
       # A pull request that touches macOS-specific code or packaging runs the macOS test; others
       # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
       macos: ${{ steps.diff.outputs.macos }}
-      # The jobs that run on our 'flyer' runners: scripts/assign-flyer.py gives each free slot to
+      # The jobs that run on our 'flyer' runners: scripts/assign-flyer.py gives each free place to
       # one job, most useful first, and the rest run on GitHub's. Merge groups and main may take
-      # every free slot, a pull request from this repository leaves one, and a fork's or a bot's
+      # every free place, a pull request from this repository leaves one, and a fork's or a bot's
       # gets none. FLYER=off sends everything to GitHub.
       flyer_jobs: ${{ steps.assign.outputs.flyer_jobs }}
     steps:
@@ -127,11 +127,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      # Our self-hosted runners supplement GitHub's: scripts/pick-runners.sh says when.
       - id: runners
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_PLACES: ${{ vars.FLYER_PLACES }}
           FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
       - id: diff
@@ -253,7 +254,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/queue-passed.py
-      - name: Hand out the free flyer slots
+      - name: Hand out the free flyer places
         id: assign
         env:
           FREE: ${{ steps.runners.outputs.flyer_free }}
@@ -268,7 +269,6 @@ jobs:
           LOCKFILE: ${{ steps.diff.outputs.lockfile }}
           PLUGIN: ${{ steps.diff.outputs.plugin }}
           PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
-          PLACEMENTS: ${{ steps.diff.outputs.placements }}
           PLATFORM: ${{ steps.platform.outputs.platform }}
           QUEUE_PASSED: ${{ steps.queue.outputs.queue_passed }}
         run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
@@ -1292,9 +1292,9 @@ jobs:
     uses: ./.github/workflows/placements.yml
     permissions:
       contents: read
+      actions: read
     with:
       smoke-only: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
-      flyer-jobs: ${{ needs.changes.outputs.flyer_jobs }}
 
   release-build:
     # Tags build directly in release-build.yml; main has the nightly builds. Queue groups

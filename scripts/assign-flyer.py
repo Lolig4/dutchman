@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Hand out the free slots on our heavy 'flyer' runners to this run's jobs, one slot per job.
+"""Hand out the free places at our heavy 'flyer' runners to this run's jobs, one place per job.
 
 Reads the run's facts from the environment and prints `flyer_jobs=[...]` for $GITHUB_OUTPUT: the
-jobs that go to flyer. A job that gets no slot runs on a GitHub-hosted runner, so nothing waits
-behind a busy runner of ours. Merge groups and pushes to main may take every free slot; a pull
-request or a run started by hand leaves one free for them. Pull requests from forks and bots
-never get a slot: they run code nobody has reviewed on machines we share.
+jobs that go to flyer. A job that gets no place runs on a GitHub-hosted runner. The placement
+checks start only when their build is done, so they are handed out then (STAGE=placements, asked
+by placements.yml), from a fresh count, and not at the start of the run. Merge groups and pushes
+to main may take every free place; a pull request or a run started by hand leaves one free for
+them. Pull requests from forks and bots never get a place: they run code nobody has reviewed on
+machines we share.
 """
 import json
 import os
@@ -29,9 +31,9 @@ def wanted(env):
         ("docs", not code),
         ("fmt", code),
         ("gui-shots", event == "workflow_dispatch" or (pr and on("GUI"))),
-        ("placements railcore", full or on("PLACEMENTS")),
-        ("placements robot-arm", full or on("PLACEMENTS")),
     ]
+    if env.get("STAGE") == "placements":
+        return ["placements railcore", "placements robot-arm"]
     # On main, what the merge queue already passed on this commit is not repeated.
     again = json.loads(env.get("QUEUE_PASSED") or "[]")
     return [name for name, runs in jobs if runs and name.split(" ")[0] not in again]

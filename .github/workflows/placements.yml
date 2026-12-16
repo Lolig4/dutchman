@@ -13,13 +13,11 @@ on:
         description: Build the tools and run only the small Linux placement checks
         type: boolean
         default: false
-      flyer-jobs:
-        description: The caller's flyer_jobs list (scripts/assign-flyer.py); empty runs everything on GitHub
-        type: string
-        default: '[]'
 
 permissions:
   contents: read
+  # pick-runners.sh reads the repository's queued and running jobs.
+  actions: read
 
 concurrency:
   # Each commit on main has its own group: a shared one keeps a single waiting run, so the next
@@ -98,12 +96,46 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The build takes long enough for our runners' state to change, so the two small checks choose
+  # their runner now, not when the run started. If this job fails they run on GitHub's.
+  pick:
+    needs: build
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      flyer_jobs: ${{ steps.assign.outputs.flyer_jobs }}
+    steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
+      - uses: actions/checkout@v7
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_PLACES: ${{ vars.FLYER_PLACES }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
+          COUNT_SELF: 1
+        run: bash scripts/pick-runners.sh
+      - id: assign
+        env:
+          STAGE: placements
+          FREE: ${{ steps.runners.outputs.flyer_free }}
+          FLYER: ${{ vars.FLYER }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          OWN_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+        run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
+
   placements:
     name: placements (${{ matrix.name }})
-    needs: [changes, build]
-    # The two small checks need only python3 and curl, no root: they take the 'flyer' slots
-    # ci.yml handed them. A direct dispatch has none and stays on GitHub.
-    runs-on: ${{ contains(fromJSON(inputs.flyer-jobs || '[]'), format('placements {0}', matrix.name)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    needs: [changes, build, pick]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    # The two small checks need only python3 and curl, no root.
+    runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), format('placements {0}', matrix.name)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     # RailCore takes about 2 min hosted but up to 5 on flyer: a 5 min cap cut finished runs off.
     timeout-minutes: 12
     strategy:

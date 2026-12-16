@@ -330,9 +330,9 @@ plugin zip, the container image) is built on GitHub's hosted runners, which star
 each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
 docs, the SolidCraft round-trip, the `wasm` and `msrv` checks and the plugin
 size and host jobs; `placements.yml`: the two small placement checks), never anything that ships.
-A Linux job runs on one of our `flyer` runners whenever one is free, and on GitHub's when ours are
-full or offline. `scripts/assign-flyer.py` gives each free slot to one job, in a fixed order that
-starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
+A Linux job runs on one of our `flyer` runners while there is a place in their short line, and on
+GitHub's when the line is full or ours are offline. `scripts/assign-flyer.py` gives each free place
+to one job, in a fixed order that starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
 stay on GitHub and why.
 The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
 toolchain beside stable, both wasm targets, `wasm-tools`, and a permanent swap file, so the jobs
@@ -342,13 +342,17 @@ push to `main`, or a pull request from this repository (not a fork) whose author
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
 Docker and root-needing jobs stay on GitHub.
 
-Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
+Our self-hosted runners supplement GitHub's. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
-it or waiting for it. The free `flyer` slots are `FLYER_SLOTS` (repository variable, default 4), or the number of
-runners online when that is lower, less the jobs that hold or wait for one. The repository variable
-`FLYER_ONLINE`, kept current by the fleet, counts the runners online, and unset counts as none, so
-an offline flyer never queues a job. Merge groups and `main` may take every free slot; a pull request
+it or waiting for it. Each `flyer` runner has two places, one for a running job and one for a
+waiting job, less the jobs that hold or wait for one. The runner is chosen before a job starts, so
+without the waiting place a runner whose job ends early stands idle while jobs wait at GitHub. Set
+the repository variable `FLYER_PLACES` to 1 to drop the waiting place. The
+runners counted are `FLYER_SLOTS` (repository variable, default 4), and never more than those online
+now: the repository variable `FLYER_ONLINE`, kept current by the fleet, where unset counts as none,
+so an offline flyer never queues a job. The two small placement checks choose later, when their
+build is done. Merge groups and `main` may take every free place; a pull request
 or a run started by hand leaves one for them. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
