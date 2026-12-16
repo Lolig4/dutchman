@@ -690,6 +690,28 @@ local matching-STEP checks. The result card hides **Add matching STEP** and the
 report panel omits the request for a STEP export. Sketch-only bundles keep those
 prompts. This uses the existing attachment without contacting Onshape.
 
+## Release check: opt-in live fetch
+
+Normal CI makes no live Onshape requests. The ignored integration test requires
+an explicit Part Studio URL with feature history and the existing API key setup:
+`ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`, or keys saved by `dutchman onshape login`.
+For Enterprise, configure `DUTCHMAN_ONSHAPE_HOST` as described above.
+
+```sh
+DUTCHMAN_ONSHAPE_LIVE_URL='<Part Studio URL>' \
+  cargo test -p dutchman --test onshape_live -- --ignored --nocapture
+```
+
+Run this deliberately before a release with a small Part Studio you may access.
+It uses the normal gated fetch path with a cold private cache, converts the bundle,
+and requires a successful fetch (including no privacy/refusal error), nonempty
+history rows, and at most 50 API calls, including retries and downloads. The test
+prints the call count; a failed fetch prints only its error category and count.
+An inaccessible document or missing configuration fails the check rather than
+silently skipping it. Captures and conversion outputs are temporary files in Cargo's
+target folder and are removed when the test completes. Do not publish captured bundles,
+URLs, credentials, or conversion diagnostics from private documents.
+
 ## Without an API key: CAD Lifeboat
 
 This is the first choice in Dutchman's Onshape panel, because it uses no Onshape API calls
