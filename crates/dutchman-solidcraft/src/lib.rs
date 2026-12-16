@@ -2066,6 +2066,8 @@ fn sketches_only(model: &Model) -> bool {
                         | FeatureOperation::DatumPlane { .. }
                         | FeatureOperation::DatumOffsetPlane { .. }
                         | FeatureOperation::Native { .. }
+                        // A reference image is presentation and builds no geometry.
+                        | FeatureOperation::ReferenceImage { .. }
                 )
         })
         && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))

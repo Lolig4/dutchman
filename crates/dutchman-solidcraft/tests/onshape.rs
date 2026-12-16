@@ -1101,6 +1101,44 @@ fn an_open_divider_is_refused_before_writing_even_without_verification() {
     }
 }
 
+/// A reference image beside the sketches builds no geometry, so the design is still written
+/// as sketches instead of being refused for having no bodies.
+#[test]
+fn a_reference_image_beside_sketches_keeps_a_design_sketch_only() {
+    let (mut model, mut report) = model("plate-fillet");
+    model.source_step = None;
+    model.ir.geometry = Default::default();
+    model
+        .ir
+        .model
+        .features
+        .retain(|feature| feature.ordinal == 0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut image = features[0].clone();
+    image["id"] = json!("synthetic:test:feature#image");
+    image["ordinal"] = json!(1);
+    image["name"] = json!("Image");
+    image["dependencies"] = json!([]);
+    image["outputs"] = json!([]);
+    image["definition"] = json!({"kind": "operation", "value": {"kind": "reference_image", "value": {
+        "asset": "synthetic:test:asset#image", "visible": true, "mirror_u": false, "mirror_v": false,
+        "frame": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}, "v_axis": {"x": 0.0, "y": 1.0, "z": 0.0}},
+        "bounds": [{"u": 10.0, "v": 10.0}, {"u": -10.0, "v": -10.0}]}}});
+    features.push(image);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+    assert!(
+        report
+            .result_note()
+            .is_some_and(|note| note.contains("only sketches")),
+        "{:?}",
+        report.result_note()
+    );
+}
+
 /// A sketch-only design has no source bodies: a replay must run without a feature error and
 /// build no body, and one that builds a body or fails says so.
 #[test]
