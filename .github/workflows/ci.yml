@@ -135,9 +135,12 @@ jobs:
           FLYER_PLACES: ${{ vars.FLYER_PLACES }}
           FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
+      # A pull request is checked out merged into main, so its first parent is main as it is now.
+      # The event's own base stays the commit an older pull request was opened on, and everything
+      # main changed since then would count as this pull request's change.
       - id: diff
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
           git cat-file -e "$BASE^{commit}" 2>/dev/null || [ "${{ github.event_name }}" != pull_request ]
           # Screenshot builds only accompany GUI pull requests (or manual dispatch).
@@ -243,7 +246,7 @@ jobs:
       - name: Decide whether Windows tests run
         id: platform
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
           WINDOWS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'windows') }}
         run: |
           args=()
@@ -367,9 +370,11 @@ jobs:
       - name: Check SolidCraft version gates
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+          # GitHub keeps the main commit an older pull request was opened on as its base, so gates
+          # that reached main since then would count as new. Compare with main as it is now.
+          if [ "${{ github.event_name }}" = workflow_dispatch ] || [ "${{ github.event_name }}" = pull_request ]; then
             BASE=$(git merge-base origin/main HEAD)
           fi
           # A first push without a base still audits against HEAD; PR and queue bases must exist.

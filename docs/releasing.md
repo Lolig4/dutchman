@@ -121,7 +121,10 @@ them the newest or the default. Published changelog entries are not checked.
    `python3 scripts/release-notes.py X.Y.Z`; it adds the downloads, install commands, and
    a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 7;
    once it exists, the link points at the entry). Documentation-only, so it starts no full build.
-4. Tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
+4. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
+   against the best result any release reached. A file that does worse blocks the tag unless
+   `corpus/below-best.toml` lists it with a reason, so a pull request reviews every exception.
+   Then tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
    `release-build.yml` runs the full build (see "Release candidates" below) and keeps the
    release files for 30 days. If it finds a problem, fix it in a pull request and tag
    `vX.Y.Z-rc.2` on the new `main` commit; each candidate keeps its own build. Candidates install over each other (the MSI allows same-version upgrades).
@@ -368,12 +371,18 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `1dab55aa135a966d1ba5b6417237de71568fa1d7`: tag
+Dutchman pins `raykholo/cadmpeg` at `ca79146b3a0394d3db1ff1950dc46290d88b9d21`: tag
 `dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
 (the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
 Fusion design by a route that left the rebuilt body short of the original's volume, which
 stopped that design's history at its first extrude; without them the design rebuilds as it did
-before the pin, and the public corpus, RailCore, and placements are unchanged. The tag
+before the pin, and the public corpus, RailCore, and placements are unchanged. Two sets of
+commits are added. The Solid Edge set reads geometry from files saved by more Solid Edge versions,
+solves swept surfaces with a stated scale, and reports what it can't read instead of refusing the
+whole file (https://github.com/cadmpeg/cadmpeg/pull/3649,
+https://github.com/cadmpeg/cadmpeg/pull/3706, https://github.com/cadmpeg/cadmpeg/pull/3746). The
+FreeCAD commit resolves fillet and chamfer edge picks in the stored shape each one starts from
+(https://github.com/cadmpeg/cadmpeg/pull/3039). The tag
 `dutchman-pin-2026-12-09` is `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
 decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
 revolve profiles and axes from their stored references (#2927, #2829, #2904), with the Fusion

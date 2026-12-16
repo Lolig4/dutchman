@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.revision == 'before' && (github.event.pull_request.base.sha || github.event.merge_group.base_sha) || (github.event.pull_request.head.sha || github.event.merge_group.head_sha) }}
+          ref: ${{ matrix.revision == 'before' && (github.event.pull_request.base.ref || github.event.merge_group.base_sha) || (github.event.pull_request.head.sha || github.event.merge_group.head_sha) }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

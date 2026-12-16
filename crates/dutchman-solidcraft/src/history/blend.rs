@@ -837,6 +837,19 @@ fn group(
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => historical(feature, selection, ctx)?,
         Some("generated") => generated(selection, ctx)?,
+        Some("native" | "resolved") if ctx.source.is_some() => {
+            let source = ctx.source.ok_or("its stored source model is missing")?;
+            let id = feature.get("id").and_then(Value::as_str).ok_or("its feature identity is missing")?;
+            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id)? else {
+                return Err(if selection.get("kind").and_then(Value::as_str) == Some("resolved") {
+                    "its resolved edges are not proven members of an earlier stored feature result; that edge selection is not supported yet".to_owned()
+                } else {
+                    super::unsupported_selection("edge", Some("native"))
+                });
+            };
+            let selection = json!({"kind": "historical", "value": {"edges": state.get("edges")}});
+            stored_inputs(&selection, &state, ctx)?
+        }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
         }
@@ -940,6 +953,14 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
+    stored_inputs(selection, state, ctx)
+}
+
+fn stored_inputs(
+    selection: &Value,
+    state: &Value,
+    ctx: &Context,
+) -> Result<(Vec<Input>, Vec<V3>), String> {
     let ids = selection
         .pointer("/value/edges")
         .and_then(Value::as_array)

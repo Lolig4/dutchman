@@ -499,6 +499,204 @@ fn rigid(transform: cadmpeg_ir::transform::Transform) -> bool {
     cadmpeg_ir::transform::Transform::affine(rows).is_some_and(|t| t.is_proper_rigid())
 }
 
+/// Retain a resolved design pick from a standalone stored dependency evaluation.
+/// The caller must still prove the sampled edge on the rebuilt body.
+pub fn resolved_blend_input(
+    ir: &cadmpeg_ir::CadIr,
+    feature: &str,
+) -> Result<Option<Value>, String> {
+    let design = serde_json::to_value(&ir.design)
+        .map_err(|_| "its stored design could not be read".to_owned())?;
+    let resolved = design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("id").and_then(Value::as_str) == Some(feature))
+        .filter_map(|row| {
+            row.pointer("/definition/operation/value/sets")
+                .and_then(Value::as_array)
+        })
+        .flatten()
+        .filter_map(|set| set.pointer("/edges/picks/value").and_then(Value::as_array))
+        .flatten()
+        .any(|pick| {
+            pick.get("resolved")
+                .and_then(Value::as_array)
+                .is_some_and(|edges| !edges.is_empty())
+        });
+    if !resolved {
+        return Ok(None);
+    }
+    resolved_blend_state(ir, &design, feature).map(Some).ok_or_else(|| {
+        "its native edge pick carries a resolved edge, but Dutchman could not bind it to a unique stored dependency edge; this selection is not supported yet".to_owned()
+    })
+}
+
+fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Option<Value> {
+    let features = design
+        .get("features")?
+        .as_array()
+        .filter(|rows| rows.len() <= LIMIT)?;
+    let unique = |id: &str| {
+        let mut found = features
+            .iter()
+            .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+        let row = found.next()?;
+        found.next().is_none().then_some(row)
+    };
+    let feature = unique(id)?;
+    let operation = feature.pointer("/definition/operation")?;
+    if !matches!(operation.get("kind")?.as_str()?, "fillet" | "chamfer") {
+        return None;
+    }
+    let sets = operation.pointer("/value/sets")?.as_array()?;
+    let [set] = sets.as_slice() else { return None };
+    let selection = set.get("edges")?;
+    if selection.pointer("/at/kind")?.as_str()? != "input"
+        || selection.pointer("/picks/kind")?.as_str()? != "named"
+    {
+        return None;
+    }
+    let picks = selection
+        .pointer("/picks/value")?
+        .as_array()
+        .filter(|p| !p.is_empty() && p.len() <= 256)?;
+    let mut producer = None;
+    let mut edges = Vec::new();
+    for pick in picks {
+        if pick
+            .as_object()?
+            .keys()
+            .any(|key| !matches!(key.as_str(), "target" | "native" | "resolved"))
+            || pick.pointer("/target/value")?.as_object()?.len() != 1
+        {
+            return None;
+        }
+        if pick.pointer("/target/kind")?.as_str()? != "native"
+            || pick.pointer("/target/value/within/kind")?.as_str()? != "feature"
+        {
+            return None;
+        }
+        let owner = pick.pointer("/target/value/within/value")?.as_str()?;
+        unique(owner)?;
+        if producer.is_some_and(|previous| previous != owner) || owner == id {
+            return None;
+        }
+        producer = Some(owner);
+        let resolved = pick.get("resolved")?.as_array()?;
+        let [edge] = resolved.as_slice() else {
+            return None;
+        };
+        if edge.get("kind")?.as_str()? != "edge" {
+            return None;
+        }
+        let edge = edge.get("value")?.as_str()?;
+        if edges.contains(&edge) {
+            return None;
+        }
+        edges.push(edge);
+    }
+    let producer = producer?;
+    // Dependencies and timeline order are independently retained in the projected rows.
+    let consumer = ir.model.features.iter().find(|f| f.id.as_str() == id)?;
+    let previous = ir
+        .model
+        .features
+        .iter()
+        .find(|f| f.id.as_str() == producer)?;
+    if previous.ordinal >= consumer.ordinal
+        || !consumer
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.as_str() == producer)
+    {
+        return None;
+    }
+    let evaluations = design
+        .get("evaluations")?
+        .as_array()
+        .filter(|rows| rows.len() <= LIMIT)?;
+    let mut evaluations = evaluations.iter().filter(|row| {
+        row.pointer("/of/kind").and_then(Value::as_str) == Some("state")
+            && row.pointer("/of/value/kind").and_then(Value::as_str) == Some("after")
+            && row.pointer("/of/value/value/kind").and_then(Value::as_str) == Some("feature")
+            && row.pointer("/of/value/value/value").and_then(Value::as_str) == Some(producer)
+    });
+    let evaluation = evaluations.next()?;
+    let scopes = design.get("scopes")?.as_array()?;
+    let [scope] = scopes.as_slice() else {
+        return None;
+    };
+    if scope.get("definition")? != evaluation.get("scope")? {
+        return None;
+    }
+    if evaluations.next().is_some()
+        || evaluation.get("status")?.as_str()? != "current"
+        || evaluation.get("configuration").is_some()
+        || evaluation.pointer("/content/base/kind")?.as_str()? != "empty"
+    {
+        return None;
+    }
+    let delta = evaluation.pointer("/content/delta")?;
+    // Composed, removed or separately posed records need the state composer.
+    for key in ["removed", "poses", "instance_bodies", "names"] {
+        if !delta.get(key)?.as_array()?.is_empty() {
+            return None;
+        }
+    }
+    for key in ["members", "owners"] {
+        if !delta.get(key)?.as_object()?.is_empty() {
+            return None;
+        }
+    }
+    let records = delta.get("records")?;
+    let count = records
+        .as_object()?
+        .values()
+        .try_fold(0usize, |n, rows| n.checked_add(rows.as_array()?.len()))?;
+    if count > LIMIT {
+        return None;
+    }
+    let mut stored = ir.clone();
+    stored.geometry = serde_json::from_value(records.clone()).ok()?;
+    let rows: BTreeMap<&str, &Value> = records
+        .as_object()?
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    if rows.len() != count {
+        return None;
+    }
+    let mut children: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for (arena, key) in [("regions", "body"), ("faces", "shell")] {
+        for row in records.get(arena)?.as_array()? {
+            children
+                .entry(row.get(key)?.as_str()?)
+                .or_default()
+                .push(row);
+        }
+    }
+    let mut work = 100_000;
+    let mut owners = Vec::new();
+    for body in records.get("bodies")?.as_array()? {
+        let reached = reachable(body, &rows, &children, &mut work)?;
+        if edges.iter().all(|edge| reached.contains(edge)) {
+            owners.push(body.get("id")?.as_str()?);
+        }
+    }
+    let [body] = owners.as_slice() else {
+        return None;
+    };
+    let geometry: Option<Vec<_>> = edges
+        .iter()
+        .map(|edge| sample(&stored, edge, body))
+        .collect();
+    Some(json!({"input_of": id, "edges": edges, "edge_geometry": geometry?, "bodies": []}))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -531,6 +729,56 @@ mod tests {
             ]),
         );
         wire
+    }
+
+    #[test]
+    fn design_resolved_native_picks_require_unique_dependency_geometry() {
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = selection(&ir);
+        for row in wire["model"]["features"].as_array_mut().unwrap() {
+            row["definition"] = json!({"kind": "operation", "value": {"kind": "native", "value": {"kind": "synthetic", "parameters": {}}}});
+            row.as_object_mut()
+                .unwrap()
+                .entry("dependencies")
+                .or_insert(json!([]));
+            row["source_properties"] = json!({});
+            row["source_content"] = json!([]);
+        }
+        let mut ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+        let edge = wire["geometry"]["edges"][0]["id"].clone();
+        let mut design = json!({"scopes": [{"definition": "test:model:product_definition#root"}], "features": [
+            {"id": "test:model:feature#base"},
+            {"id": "test:model:feature#blend", "definition": {"operation": {
+                "kind": "fillet", "value": {"sets": [{"edges": {
+                    "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                        "target": {"kind": "native", "value": {"within": {"kind": "feature", "value": "test:model:feature#base"}}},
+                        "resolved": [{"kind": "edge", "value": edge}]
+                    }]}
+                }}]}
+            }}}
+        ], "evaluations": [{
+            "status": "current", "scope": "test:model:product_definition#root",
+            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": "test:model:feature#base"}}},
+            "content": {"base": {"kind": "empty"}, "delta": {
+                "removed": [], "poses": [], "instance_bodies": [], "names": [],
+                "members": {}, "owners": {}, "records": wire["geometry"]
+            }}
+        }]});
+        let state = resolved_blend_state(&ir, &design, "test:model:feature#blend").unwrap();
+        assert_eq!(state["edges"], json!([edge]));
+        assert_eq!(state["edge_geometry"].as_array().unwrap().len(), 1);
+        let baseline = design.clone();
+        design["features"][1]["definition"]["operation"]["value"]["sets"][0]["edges"]["picks"]
+            ["value"][0]["resolved"][0]["value"] = json!("test:model:edge#missing");
+        assert!(resolved_blend_state(&ir, &design, "test:model:feature#blend").is_none());
+        design = baseline.clone();
+        design["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .push(baseline["evaluations"][0].clone());
+        assert!(resolved_blend_state(&ir, &design, "test:model:feature#blend").is_none());
+        ir.model.features.get_mut(1).unwrap().dependencies.clear();
+        assert!(resolved_blend_state(&ir, &baseline, "test:model:feature#blend").is_none());
     }
 
     #[test]

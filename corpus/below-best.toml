@@ -1,0 +1,15 @@
+# Public files that convert to less than the best earlier release did, each with its reason.
+# A release candidate is refused when a file does worse and isn't listed here. Remove an entry when
+# the file is at its best again.
+
+[[file]]
+name = "freecad__0.21.2__S13d.FCStd"
+reason = "The solid and every feature that 0.4.1 rebuilt are unchanged. The report now also lists the sheet-metal flat pattern, which isn't rebuilt yet, so the result is partial."
+
+[[file]]
+name = "freecad__1.0.2__S13d.FCStd"
+reason = "The solid and every feature that 0.4.1 rebuilt are unchanged. The report now also lists the sheet-metal flat pattern, which isn't rebuilt yet, so the result is partial."
+
+[[file]]
+name = "freecad__1.1.4__S13d.FCStd"
+reason = "The solid and every feature that 0.4.1 rebuilt are unchanged. The report now also lists the sheet-metal flat pattern, which isn't rebuilt yet, so the result is partial."
