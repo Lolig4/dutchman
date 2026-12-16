@@ -290,7 +290,7 @@
     "reason": "The comma follows the introductory phrase By default; parts and assemblies are only two objects of rotates."
   },
   {
-    "path": "changelog.d/updater-hang.md",
+    "path": "CHANGELOG.md",
     "text": ", report elapsed download and ",
     "reason": "This conjunction pairs download and preparation time within the second of three actions."
   }

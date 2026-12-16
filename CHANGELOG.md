@@ -8,6 +8,143 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.6.0 (2026-12-15)
+
+### Formats
+
+- Convert STEP restatements over SolidCraft’s 512 MB import limit as separate whole-body imports, including parts of assemblies.
+- Refuse a single body that is over the limit on its own, with its name, its STEP size, and advice to simplify it.
+- Document large restatements in docs/guide.md.
+- Converted files are now written for SolidCraft 0.60 by default and need SolidCraft 0.60 or newer to open.
+- For an older SolidCraft, select its version with `--solidcraft 0.52` (for a 0.52 installation), or use **Match installed SolidCraft** in the desktop app’s **Target SolidCraft** selector. Targets down to 0.18.2 remain available.
+- docs/: Updated target selection and older-installation guidance for the 0.60 default.
+- Large designs use less memory.
+- Use neutral PRODUCT ids in embedded STEP while preserving product names.
+- Label partial-history imports "Rest of the design"; update the previous label expectations on purpose. Source metadata and parameter names stay unchanged.
+- docs/guide.md and docs/json.md describe the labels and retained metadata.
+- The SolidCraft plugin now converts Solid Edge parts, sheet-metal parts, and assemblies it already offered to open; its file list matches the formats it converts.
+- Explain opening files directly in SolidCraft, including read-only opens and the Dutchman options form.
+- Refuse SolidWorks solid regions with multiple shells when the STEP fallback cannot preserve their solid/void relationship; suggest exporting STEP from the source application.
+- SolidWorks parts whose solids contain closed internal voids convert through the STEP fallback with the voids kept. If a void's shell can't be closed, the part is refused with a message that says so.
+- SolidWorks parts with an unused parameter set to an unbounded value convert again instead of failing to save; the report lists the parameter as left out.
+
+### History
+
+- Keep a Fusion appearance's roughness, metallic, and opacity in SolidCraft when the design states them exactly, and name any appearance field that is still left out in the report.
+- Keep parts-package parts and overlays’ metallic and roughness in their SolidCraft looks alongside Fusion appearance mapping (docs/guide.md).
+- Keep the color of faces that are thin rims around holes, which used to lose it because no point inside them was found.
+- Include the measured source body mismatch when an inferred profile region is refused, taken from the closest candidate when none matches.
+- docs/guide.md explains how to interpret candidate comparison details.
+- Say when a Base Feature cannot be replayed because only its end-of-design body is stored, instead of a vaguer note.
+- Fusion fillets and chamfers that state vertex setbacks, corner options other than the default, overflow options, or a second size value on a one-size radius or distance now stop the history at that feature and say so, instead of coming through with a different shape.
+- Skip native Fusion Canvas operations without stopping later editable features. The report counts them as not needed.
+- Carry bodies and planar sketches across from Fusion designs saved without design history, without a history refusal.
+- Fusion sketches with two curves under one identity, or arcs whose sweep cannot be kept, now stop the history and say which curve; moved sketch endpoints and placement corrections are reported.
+- Keep retained reference and construction dimension anchors out of sketch curve losses; genuinely dropped curves remain reported. See docs/fusion.md.
+- Fusion designs whose first extrude is two-sided keep the editable history they had before 0.5.2 instead of stopping at that extrude.
+- Explain when Fusion history stops because trailing body-state changes have no resolved timeline position, retaining the imported final shape.
+- Holes whose small entry face merged into a larger coplanar face keep their history.
+- A hole that points out of the part now removes nothing, as in the source CAD program, instead of cutting through it.
+- Keep editable history for holes drilled into a flat side wall of an extrusion, or into an earlier cap after another feature.
+- Close sketch gaps of up to 0.0001 mm, which could make SolidCraft refuse an extrusion of the profile.
+- Refuse inferred profile regions when stored B-rep face counts disagree, even when the bounding boxes match; the refusal names the differing measure.
+- Apply the design writer's numeric limits when checking sketch plane origins, including negative and non-finite coordinates.
+- Skip sketch planes with excessive origins and refuse design output with non-finite or
+  excessive measurements, with a named numeric-range reason instead of an unreadable design.
+
+### Desktop app
+
+- Fix independently expandable file summaries in the private batch upload review.
+- Separate batch counts from actions and translate the review into German with readable attachment sizes.
+
+  See docs/translations.md for catalog coverage.
+- Clarify the SolidCraft target choices and select only the active choice.
+- Translate the version panel into German and hide empty search headings. See docs/desktop.md.
+- Clarify which SolidCraft versions can open each target and list the newest target before the default in English and German. See docs/desktop.md and docs/guide.md.
+- Show the translated German batch summary and use wording that works for any file count in English and German.
+
+  See docs/translations.md for batch labels and pending translations.
+- Show the batch private-send consent notice, its buttons, and the sent confirmation in German when selected.
+
+  See docs/translations.md for catalog coverage.
+- Show completed-batch headings and the private-send entry button in German when selected.
+- Add English and German screenshot comparisons for batch groups and the private review, with checks that key controls fit at 1280×800.
+
+  See docs/desktop.md for the language override and batch review.
+- Capture the top and bottom of the private batch review in English and German, scrolling to check that Send and Cancel are visible.
+
+  See docs/desktop.md for the screenshot coverage.
+- Keep the batch summary and private upload review inside the results scrollbar so Send and Cancel stay reachable above the Convert bar.
+- Explain independent column scrolling in docs/desktop.md.
+- Clarify private batch review in English and German with one privacy paragraph and shorter file size labels.
+- Match batch action lines to one or multiple files.
+- docs/desktop.md and docs/guide.md describe the privacy wording.
+- Review completed batches in groups: verified full-history results with Open buttons, files with real problems, and collapsed harmless notes.
+- Review problem files together and send their summaries and original attachments privately to the cloud inbox, with per-file results and size-limit guidance.
+
+  See docs/guide.md and docs/desktop.md for batch review and private upload limits.
+- Set the minimum time between Onshape API calls in the Onshape panel, under your own API keys; it applies across queued links too. German shows and accepts decimal commas.
+- Before fetching queued Onshape links, the app asks once per batch, with the number of links, the approximate API calls and the time.
+- Problem reports for converted designs group by their first recorded stop, so different
+  causes no longer all share one group. Signatures contain only diagnostic categories.
+- Expose the SolidCraft target selector’s displayed label to assistive technology.
+- docs/: Clarify the target and installed-version screenshot expectations in CONTRIBUTING.md.
+- After one file converts to a design, its card offers **Keep it up to date**, which opens
+  Dutchman Sync with the file's folder and the output folder already added.
+- Dutchman Sync's first screen now says what it is for, and the app's
+  **Keep this folder up to date** switch has an **About Dutchman Sync** link beside it.
+  These explanations are also available in German; see [translations](docs/translations.md).
+- Dutchman Sync's launcher and Start menu description now read "Keep converted designs up to
+  date when the CAD file changes".
+- Show the Dutchman Sync folder setup, controls, status lines, and validation messages in German when German is selected.
+- Include English/German Day and Night Sync setup comparisons and German validation screenshots in CI.
+- docs/translations.md describes the translated Sync screen and its screenshot coverage.
+- Add English/German screenshot comparisons for the Dutchman Sync explanation and
+  post-conversion offer; see [desktop app](docs/desktop.md).
+- Bound slow Windows update downloads, report elapsed download and preparation time, and limit Windows installer detection waits.
+- Keep reporting Windows Installer waits in the update log, including permission prompts.
+- Explain update download and preparation steps; show recovery buttons beside concise failure messages and keep instructions in standalone errors.
+
+### Command line and install
+
+- Add an optional combined executable for the command line, desktop app, Sync, MCP, and web server. Existing release packaging stays the same.
+- Document combined and standalone source builds in docs/install.md and CONTRIBUTING.md.
+- Add `version --json` for build, report schema, and input format discovery, and document the stable conversion report contract.
+- Return exit code 3, not 1, for partial conversions with unplaced parts; successful conversions retain code 0.
+- Clean pending atomic output files on handled cancellation, keeping incomplete designs out of the destination path.
+- The SolidCraft plugin now offers its own updates in SolidCraft. Plugins from 0.5.2 and earlier need one manual reinstall first. The package for SolidCraft 0.52–0.54 is updated by hand.
+- Convert for SolidCraft 0.61 through 0.65; 0.65 is the newest supported release.
+- docs/: describe the supported SolidCraft target range.
+- Fix watch and sync watching stopping before their first event because a shutdown handler was already installed. Preserve graceful shutdown and saved watch state.
+
+### Reports
+
+- Report imported geometry whose body count differs from the decoded source, or whose
+  volumes cannot be measured as finite, when checking with SolidCraft.
+- Keep original diagnostic notes beneath Developer details in the full text log.
+- docs/guide.md explains where the full diagnostic wording appears.
+- Show missing and open bodies before other conversion notes, keeping their reasons visible.
+- Fold changes naming internal IDs into Developer details; see docs/guide.md for report controls.
+- Keep raw kernel notes in Developer details, show flattened reasons once, and wrap help titles; translate desktop report labels into German (docs/guide.md).
+- Explain the risk to curved boundaries when SolidWorks curve carriers are approximate,
+  retain the reader's fit evidence, and recommend checking curved faces against the source.
+
+### Docs
+
+- Use the Oxford comma in English desktop text, command-line messages, reports, and documentation.
+- Check English lists in CI to keep future wording consistent.
+- Document CI screenshots comparing the SolidCraft 0.60 target and installation warning in English and German locale settings.
+- docs/: Screenshot artifact guidance is in CONTRIBUTING.md.
+- Explain how to keep SolidWorks source axes when comparing placement with a supplier STEP.
+
+## 0.5.3 (2026-12-13)
+
+### Formats
+
+- Fix Onshape snapshot fetches being refused as account data when they contain feature creation IDs.
+
+  docs/onshape.md describes the snapshot tables.
+
 ## 0.5.2 (2026-12-10)
 
 ### Known issues

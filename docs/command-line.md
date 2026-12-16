@@ -362,8 +362,9 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
-- **Exit code:** `0` when the design was written; `1` when it was not (missing or unreadable
-  file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
+- **Exit code:** `0` when the design was written; `3` when it was written but some parts
+  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+  unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.

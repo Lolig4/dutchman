@@ -799,7 +799,8 @@ dutchman convert --json /abs/part.f3d /abs/converted/part.sc
 dutchman convert-all --json --out-dir /abs/converted /abs/project
 ```
 
-Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error.
+Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error,
+3 converted but some parts couldn't be placed (the design is written; `ok` is `false` and `reason` says why).
 
 FreeCAD signed horizontal and vertical sketch distances convert to positive dimension
 magnitudes at their solved positions. Their signed parameters and expressions remain

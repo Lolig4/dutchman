@@ -224,7 +224,7 @@ For other clients:
 }
 ```
 
-[The MCP server](docs/mcp.md) has every argument, client setup, and safety; [JSON reports](docs/json.md) has every field. Exit codes: `0` converted, `1` could not convert, `2` usage error.
+[The MCP server](docs/mcp.md) has every argument, client setup, and safety; [JSON reports](docs/json.md) has every field. Exit codes: `0` converted, `1` could not convert, `2` usage error, `3` converted, but some parts couldn't be placed.
 
 ## Docs
 
