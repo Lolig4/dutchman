@@ -1,0 +1,31 @@
+name: Merge queue cleanup
+
+# A reordered merge queue leaves the old groups' runs queued for hosted runners, ahead of the new
+# groups. Each new group cancels the runs of groups that no longer exist. Not a required check.
+on:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: merge-queue-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cancel-dead-groups:
+    # The light runners when they are online, so this does not wait in the line it clears.
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
+      - uses: actions/checkout@v7
+      - run: python3 scripts/cancel-dead-merge-groups.py
+        env:
+          GH_TOKEN: ${{ github.token }}
