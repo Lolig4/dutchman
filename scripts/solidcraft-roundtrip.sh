@@ -21,7 +21,14 @@ for case in "$@"; do
     input=${case%%=*} expected=${case#*=}
     name=$(basename "${input%.*}")
     output="$work/$name.solidcraft"
-    "$dutchman" convert --import-only --solidcraft "$sc" "$input" "$output"
+    conversion_status=0
+    "$dutchman" convert --import-only --solidcraft "$sc" "$input" "$output" || conversion_status=$?
+    if [ "$conversion_status" -ne 0 ] && [ "$conversion_status" -ne 3 ]; then
+        exit "$conversion_status"
+    fi
+    if [ "$conversion_status" -eq 3 ]; then
+        echo "Converted with unplaced parts: $input; see the conversion report above" >&2
+    fi
     if ! "$sc" eval "$output" > "$work/$name.json"; then
         echo "FAIL $input: SolidCraft could not open the design" >&2
         status=1

@@ -52,7 +52,8 @@ def parse_time(text):
 
 def classify(code, report, err):
     """converted | failed | needs_memory | timeout | skipped"""
-    if code == 0 and report and report.get("ok"):
+    if report and ((code == 0 and report.get("ok")) or
+                   (code == 3 and (report.get("completeness") or {}).get("unplaced"))):
         return "converted"
     if code == 3 and report and report.get("output"):
         return "converted"  # written, with some parts left out; exit_code keeps the difference
@@ -134,7 +135,7 @@ def main():
                         limit_s=limit)
             if os.path.exists(out_sc):
                 meta["sc_bytes"] = os.path.getsize(out_sc)
-                if keep and any(k in f"{f['source']}/{f['path']}".lower() for k in keep):
+                if code == 3 or (keep and any(k in f"{f['source']}/{f['path']}".lower() for k in keep)):
                     os.makedirs(sc_dir, exist_ok=True)
                     shutil.move(out_sc, os.path.join(sc_dir, f["id"] + ".sc"))
                     meta["kept_sc"] = True

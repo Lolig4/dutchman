@@ -22,9 +22,9 @@ def load_expectations(folder):
     return data['files']
 
 
-def command(args):
+def command(args, accepted=(0,)):
     result = subprocess.run(args, capture_output=True, text=True, timeout=180)
-    if result.returncode:
+    if result.returncode not in accepted:
         raise ValueError(f"{args[0]}: {(result.stderr or result.stdout).strip()[:700]}")
     return result.stdout
 
@@ -131,14 +131,14 @@ def row(file_id, source, expected, args, work):
         if args.reference_only:
             raise ValueError('import not available')
         try:
-            report = json.loads(command([args.dutchman, 'convert', str(source), str(output), '--replace', '--json']))
+            report = json.loads(command([args.dutchman, 'convert', str(source), str(output), '--replace', '--json'], accepted=(0, 3)))
         except (OSError, ValueError) as exc:
             raise ValueError(f'import not available: {exc}') from exc
         (work / (file_id + '.report.json')).write_text(json.dumps(report, indent=2))
-        if report.get('ok') is False:
+        if report.get('ok') is False and not (report.get('completeness') or {}).get('unplaced'):
             raise ValueError(f'import not available: {report}')
         volume, bbox = measure(json.loads(command([args.solidcraft, 'eval', str(output)])))
-        cells[2] = f'{volume:g}; {bbox}; verification={report.get("verification")}; history={report.get("history")}'
+        cells[2] = f'{volume:g}; {bbox}; verification={report.get("verification")}; unplaced={(report.get("completeness") or {}).get("unplaced", {})}; history={report.get("history")}'
         check_geometry(volume, bbox, expected)
         converted = True
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:

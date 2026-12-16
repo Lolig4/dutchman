@@ -76,6 +76,7 @@ def summarize(meta, report, err_tail):
         "verification_reason": verification.get("reason"),
         "history_rebuilt": history.get("rebuilt"), "history_needing": history.get("needing"), "history_reapplied": history.get("reapplied"),
         "history_mapped": history.get("mapped"), "history_total": history.get("total"),
+        "unplaced": completeness.get("unplaced") or {},
         "placed": completeness.get("placed"), "placements": completeness.get("placements"),
         "losses": len(report.get("losses") or []),
     }
@@ -89,6 +90,7 @@ def summarize(meta, report, err_tail):
             else:
                 blockers += [f["reason"] for f in history.get("features") or []
                              if f.get("status") == "blocked" and f.get("reason")][:1]
+        blockers += [f"Unplaced part: {name} ({count})" for name, count in row["unplaced"].items()]
         row["blockers"] = blockers
     elif meta["status"] in ("failed", "timeout"):
         error = report.get("error")

@@ -14,6 +14,16 @@ spec.loader.exec_module(h)
 
 
 class HarnessTests(unittest.TestCase):
+    def test_conversion_exit_three_keeps_report(self):
+        result = SimpleNamespace(returncode=3, stdout='{"ok":true}', stderr='unplaced part')
+        with mock.patch.object(h.subprocess, 'run', return_value=result):
+            self.assertEqual(h.command(['dutchman', 'convert'], accepted=(0, 3)), result.stdout)
+            with self.assertRaises(ValueError):
+                h.command(['solidcraft', 'eval'])
+            result.returncode = 1
+            with self.assertRaises(ValueError):
+                h.command(['dutchman', 'convert'], accepted=(0, 3))
+
     def test_samples(self):
         data = h.load_expectations(Path(__file__).with_name('samples'))
         self.assertEqual(len(data), 4)
@@ -44,10 +54,10 @@ class HarnessTests(unittest.TestCase):
     def test_parameter_edit_rebuild(self):
         expected = h.load_expectations(Path(__file__).with_name('samples'))['polygon']
         args = SimpleNamespace(reference_only=False, reference_results=[], dutchman='dutchman', solidcraft='solidcraft-cli')
-        def invoke(argv):
+        def invoke(argv, accepted=(0,)):
             if argv[0] == 'dutchman':
                 Path(argv[4]).write_text('synthetic mock design')
-                return '{}'
+                return json.dumps({'ok': False, 'completeness': {'unplaced': {'Panel': 2}}})
             if 'parameters.list' in argv:
                 return json.dumps({'parameters': [{'name': k, 'value': v} for k,v in expected['params'].items()], 'cycles': []})
             if argv[0] == 'openscad':

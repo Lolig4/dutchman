@@ -424,6 +424,15 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
 
+### Check American English
+
+Run `python3 scripts/check-american-english.py` to check prose and production Rust
+strings under `crates/*/src`. The Rust check covers messages, report reasons, and
+desktop labels, including raw strings. It skips comments, test files, test-only
+items marked `#[cfg(test)]` or `#[test]`, and bare machine-readable tokens outside
+message and label calls. Keep quoted text from other programs verbatim; record
+those exceptions in `scripts/american-english-allowlist.txt` with a reason.
+
 ### Check message wording
 
 Run `python3 scripts/check-message-wording.py` when changing messages or docs. It checks

@@ -2,29 +2,15 @@
 docs/json.md	replay.centre	JSON key of verification_tolerances.replay.centre
 crates/dutchman/src/mcp.rs	neighbours must be true or false	error naming the MCP tool argument
 docs/json.md	`neighbours`	JSON report scope value and MCP tool argument name
-crates/dutchman-gui/src/fusion_export/fake.rs	=cancelled	state value of the Fusion exporter add-in protocol
-crates/dutchman-gui/src/fusion_export/fake.rs	=Cancelled.	message the Fusion exporter add-in sends, quoted by the test stand-in
-crates/dutchman-gui/src/fusion_export/job.rs	=cancelled	state value of the Fusion exporter add-in protocol
-crates/dutchman-gui/src/fusion_export/tests.rs	=cancelled	state value of the Fusion exporter add-in protocol
-crates/dutchman-gui/src/fusion_export/tests.rs	=Cancelled.	message the Fusion exporter add-in sends
-crates/dutchman-core/src/report.rs	=colour	accepted spelling of a loss-category word in a typed filter
 crates/dutchman-core/src/refusal.rs	neighbouring face	SolidCraft's own refusal text, matched verbatim, and the stable refusal category id
-crates/dutchman/src/json.rs	neighbouring face	SolidCraft's own refusal text and the stable refusal category id
 docs/plugin.md	control.cancelled	SolidCraft plugin control API name
 docs/json.md	fillet-overflows-neighbouring-face	stable refusal category id
 docs/troubleshooting.md	fillet-overflows-neighbouring-face	stable refusal category id
 NOTICE	licences/	name of the licenses/ folder in the release archives
-crates/dutchman-core/src/camtools/map.rs	=millimetres	unit name accepted in a CamCraft tool library file
 crates/dutchman-core/src/package.rs	#{colour}	format argument naming a Rust variable
 docs/mcp.md	older spelling `neighbours`	the old MCP argument spelling, still accepted
 release-notes/0.4.0.md	`replay.centre`	old JSON key, named in the breaking-changes note
 release-notes/0.4.0.md	`neighbours`	old MCP argument spelling, named in the breaking-changes note
 release-notes/0.4.0.md	`cancelled`	old status spelling, named in the breaking-changes note
-crates/dutchman/src/diagnose/narrow/tests.rs	=neighbours	old JSON scope value, still accepted
-crates/dutchman/src/mcp.rs	=neighbours	old MCP argument name, still accepted
-crates/dutchman-solidcraft/src/tolerances.rs	=centre	old JSON key, checked absent in a test
-crates/dutchman/src/diagnose/narrow.rs	=neighbours	old JSON scope value, still accepted
-crates/dutchman-solidcraft/src/drawing.rs	=centre	SolidCraft drawing.note.add align value
-crates/dutchman-gui/src/batch_summary.rs	=colour	source format keyword matched in loss codes, not text we write
 skills/dutchman-converting/SKILL.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
 docs/mcp.md	`neighbours`	MCP tool argument alias listed in the parameter inventory

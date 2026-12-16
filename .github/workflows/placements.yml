@@ -190,7 +190,7 @@ jobs:
           bin/dutchman convert "in/${{ matrix.file }}" -o out/${{ matrix.name }}.sc \
             --preset standard --part-positions "${{ matrix.positions }}" --no-verify --json \
             > out/${{ matrix.name }}-report.json 2> out/convert.log \
-            || python3 scripts/unproven-placements.py --only-unplaced out/${{ matrix.name }}-report.json out/${{ matrix.name }}.sc \
+            || { status=$?; [ "$status" -eq 3 ] && python3 scripts/unproven-placements.py --only-unplaced out/${{ matrix.name }}-report.json out/${{ matrix.name }}.sc; } \
             || { tail -n 20 out/convert.log; exit 1; }
           python3 scripts/placements.py out/${{ matrix.name }}.sc \
             --out out/${{ matrix.name }}.json --check corpus/placements/${{ matrix.name }}.json

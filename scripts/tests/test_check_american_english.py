@@ -38,6 +38,49 @@ class AmericanEnglishCheck(unittest.TestCase):
         source = 'fn f() {\n    let a = 1;\n    let b = "colour";\n}\n'
         self.assertEqual([n for n, _, _ in check.string_literals(source)], [3])
 
+    def test_production_messages_reasons_and_labels(self):
+        source = '''
+            fn show() {
+                eprintln!("The colour was cancelled");
+                Report { reason: "Unrecognised feature" };
+                ui.label("Grey");
+                ui.button(r###"Centre"###);
+            }
+        '''
+        self.assertEqual(
+            [source[a:b] for _, a, b in check.rust_literals(source)],
+            ["The colour was cancelled", "Unrecognised feature", "Grey", "Centre"],
+        )
+
+    def test_identifiers_json_keys_and_comments_are_skipped(self):
+        source = '''
+            // "colour"
+            /* "behaviour" /* nested */ */
+            let colour_identifier = "colour_id";
+            json!({"centre": value});
+            #[serde(rename = "cancelled")]
+            struct Record;
+            ui.label("Color");
+        '''
+        self.assertEqual(
+            [source[a:b] for _, a, b in check.rust_literals(source)], ["Color"]
+        )
+
+    def test_test_items_are_skipped_without_hiding_later_messages(self):
+        source = '''
+            #[cfg(test)]
+            mod tests {
+                fn fixture() { let text = "colour }"; /* } */ }
+            }
+            #[test]
+            fn test_fixture() { println!("behaviour"); }
+            fn production() { println!("The centre"); }
+        '''
+        self.assertEqual(
+            [(n, source[a:b]) for n, a, b in check.rust_literals(source)],
+            [(8, "The centre")],
+        )
+
     def test_the_allowlist_covers_only_its_fragment(self):
         allow = {"a.md": ["replay.centre"], "b.rs": ["=cancelled"]}
         text = "the replay.centre key and a centre"
