@@ -95,6 +95,30 @@ every target down to SolidCraft 0.18.2. This preserves the geometry without a lo
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
 
+## Export from inside Inventor
+
+A separate add-in, [Dutchman's Inventor exporter](https://github.com/dutchman-cad/dutchman-export-inventor)
+(preview), reads the features of the part or assembly you have open in Inventor and saves it as a
+SolidCraft design with its feature history. Dutchman Convert reads the saved `.ipt` or `.iam` file
+instead. Try the add-in when a converted file keeps the shape but loses features you want to edit.
+
+You need Inventor and SolidCraft 0.61 or newer on the same computer, with Windows 10 or newer. The add-in is
+an early test: it needs more testing with more Inventor versions. It should install on Inventor 2016 to 2024;
+if it can't, it says why and changes nothing.
+Inventor 2025 and newer aren't supported yet.
+
+1. Close Inventor.
+2. Download the zip from the
+   [release page](https://github.com/dutchman-cad/dutchman-export-inventor/releases/tag/v0.1.0-preview.2)
+   and unzip it.
+3. Open PowerShell in the unzipped folder and run
+   `powershell -ExecutionPolicy Bypass -File install.ps1`.
+4. Start Inventor, open a part or assembly, and choose **Export to SolidCraft** on the **Tools** tab.
+5. Open the saved `.sc` file in SolidCraft.
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet.
+
 ## Upstream gaps, in the order they block history
 
 1. **Native features.** Most Inventor features still come from the codec in native form, so
