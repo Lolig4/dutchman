@@ -2909,7 +2909,8 @@ fn part_positions_and_narrowing_choices_invalidate_journal_reuse() {
 fn threads_accepts_serial_and_auto_on_conversion_commands() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("generated_unit_cube.f3d");
-    for threads in ["0", "1", "4"] {
+    let huge = usize::MAX.to_string();
+    for threads in ["0", "1", "4", huge.as_str()] {
         let output = dir.path().join(format!("threads-{threads}.sc"));
         let out = dutchman(&[
             "convert",

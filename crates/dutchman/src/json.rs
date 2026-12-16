@@ -1885,7 +1885,15 @@ pub fn preflight(forecast: &crate::preflight::Forecast) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("schema".to_owned(), json!(PREFLIGHT));
         object.insert("advisory".to_owned(), json!(true));
-        object.insert("message".to_owned(), json!(forecast.scan.reason.message()));
+        let message = if forecast.stop_reason.is_some() {
+            forecast
+                .detail
+                .as_deref()
+                .unwrap_or(forecast.scan.reason.message())
+        } else {
+            forecast.scan.reason.message()
+        };
+        object.insert("message".to_owned(), json!(message));
     }
     value
 }

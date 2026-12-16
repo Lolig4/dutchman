@@ -73,6 +73,13 @@ pub fn preflight(path: &Path, budget: Budget) -> Forecast {
         None
     };
     if started.elapsed() >= budget.max_time {
+        result.detail = dutchman_core::preflight::budget_message(
+            Reason::TimeBudget,
+            budget,
+            result.scan.bytes_read,
+            result.scan.feature_count.unwrap_or_default(),
+            started.elapsed(),
+        );
         result.stop_reason = Some(Reason::TimeBudget);
         result.scan.reason = Reason::TimeBudget;
         result.targets = crate::json::PREFLIGHT_TARGETS

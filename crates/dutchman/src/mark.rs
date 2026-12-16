@@ -15,6 +15,8 @@
 //! `document.json` Dutchman wrote: a design SolidCraft has saved since has a different one, so a
 //! design edited after conversion is never taken for an untouched output.
 
+const MAX_READER_MEMBERS: usize = crate::choices::MAX_ARCHIVE_MEMBERS;
+
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -94,7 +96,8 @@ impl Made {
 /// entry, `container.json` included, is copied as stored. `Err` when `design` is not a container.
 pub fn stamp(design: &[u8], made: &Made) -> Result<Vec<u8>, String> {
     let mut source =
-        zip::ZipArchive::new(std::io::Cursor::new(design)).map_err(|e| e.to_string())?;
+        crate::choices::checked_archive(std::io::Cursor::new(design), MAX_READER_MEMBERS)
+            .map_err(|e| e.to_string())?;
     let document_crc = source.by_name(DOCUMENT).map_err(|e| e.to_string())?.crc32();
     let record = json!({
         "generator": "Dutchman",
@@ -109,9 +112,7 @@ pub fn stamp(design: &[u8], made: &Made) -> Result<Vec<u8>, String> {
         "options": made.options,
         "document_crc32": format!("{document_crc:08x}"),
     });
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::with_capacity(
-        design.len() + 1024,
-    )));
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for index in 0..source.len() {
         let entry = source.by_index_raw(index).map_err(|e| e.to_string())?;
         if entry.name().is_ok_and(|name| name == MARK) {
@@ -131,8 +132,11 @@ pub fn stamp(design: &[u8], made: &Made) -> Result<Vec<u8>, String> {
 
 /// The mark on the design at `path`, or `None` when it has none or cannot be read as a design.
 pub fn read(path: &Path) -> Option<Mark> {
-    let mut archive =
-        zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path).ok()?)).ok()?;
+    let mut archive = crate::choices::checked_archive(
+        std::io::BufReader::new(std::fs::File::open(path).ok()?),
+        MAX_READER_MEMBERS,
+    )
+    .ok()?;
     let document_crc = archive.by_name(DOCUMENT).ok()?.crc32();
     let mut text = Vec::new();
     archive
@@ -403,5 +407,28 @@ mod tests {
         std::fs::write(&path, edited.finish().unwrap().into_inner()).unwrap();
         assert!(!read(&path).unwrap().untouched);
         assert!(!made_from(&path, &source));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("project.sc");
+        std::fs::write(&input, &bytes).unwrap();
+        assert!(read(&input).is_none());
+        let made = Made {
+            source_name: String::new(),
+            source_sha256: String::new(),
+            source_path_sha256: String::new(),
+            options: json!({}),
+            target: String::new(),
+        };
+        assert!(stamp(&bytes, &made).unwrap_err().contains("limit"));
     }
 }

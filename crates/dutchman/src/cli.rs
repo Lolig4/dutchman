@@ -99,6 +99,18 @@ enum Command {
         /// The design file, folder, or project ZIP to scan.
         #[arg(verbatim_doc_comment)]
         input: PathBuf,
+        /// Source-read and per-decode resource ceiling, in bytes.
+        #[arg(long, default_value_t = 64 * 1024 * 1024)]
+        #[arg(verbatim_doc_comment)]
+        byte_limit: u64,
+        /// Cooperative work deadline, in milliseconds.
+        #[arg(long, default_value_t = 750)]
+        #[arg(verbatim_doc_comment)]
+        time_limit: u64,
+        /// Maximum observed feature count.
+        #[arg(long, default_value_t = 10_000)]
+        #[arg(verbatim_doc_comment)]
+        feature_limit: usize,
         /// Print one machine-readable result on stdout.
         #[arg(long)]
         #[arg(verbatim_doc_comment)]
@@ -790,10 +802,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         },
         Command::Preflight {
             input,
+            byte_limit,
+            time_limit,
+            feature_limit,
             json: as_json,
         } => {
-            let forecast =
-                dutchman::preflight::preflight(&input, dutchman_core::preflight::Budget::default());
+            let forecast = dutchman::preflight::preflight(
+                &input,
+                dutchman_core::preflight::Budget {
+                    max_bytes: byte_limit,
+                    max_time: std::time::Duration::from_millis(time_limit),
+                    max_features: feature_limit,
+                },
+            );
             let scan = &forecast.scan;
             if as_json {
                 println!("{}", json::preflight(&forecast));
@@ -2440,6 +2461,26 @@ mod output_tests {
         // A ceiling above installed RAM does not reserve or allocate that memory.
         let settings = diagnose_settings(None, Some(1e10), ConvertOptions::default()).unwrap();
         assert_eq!(settings.memory_limit, Some(10_000_000_000_000_000_000));
+    }
+
+    #[test]
+    fn thread_boundaries_parse_on_all_conversion_commands() {
+        let huge = usize::MAX.to_string();
+        let overflow = format!("{huge}0");
+        for command in ["convert", "convert-all", "watch"] {
+            let base = match command {
+                "convert" => vec!["dutchman", command, "in.f3d", "out.sc"],
+                _ => vec!["dutchman", command, "input", "--out-dir", "output"],
+            };
+            for value in ["0", "1", huge.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_ok(), "{command}: {value}");
+            }
+            for value in ["many", "1.5", "-1", overflow.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_err(), "{command}: {value}");
+            }
+        }
     }
 
     #[test]

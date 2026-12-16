@@ -100,3 +100,13 @@ rows, source version, or a trustworthy part/assembly classification. Those need
 more reading today. Readable geometry, resolved operands, assembly references and
 actual history mapping require design decoding; successful replay requires full
 conversion checks. Compressed size does not bound expanded content.
+
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.

@@ -575,7 +575,10 @@ a conversion are skipped without recording that hash, then settled again on a la
 
 `convert`, `convert-all`, and `watch` accept `--threads N` for assembly part work.
 `0` (the default) uses at most two workers; `1` runs the serial path. A positive number
-requests a larger limit. The actual count is limited by the number of leaf parts and
+requests a larger limit, clamped to the available CPU cores (one if core availability
+cannot be determined), even for very large values. Non-numbers, negative values, and
+integers larger than the platform’s unsigned pointer-sized integer are refused.
+The actual count is further limited by the number of leaf parts and
 free memory, using CADIR entity counts as well as body counts to estimate each part's
 temporary peak, with a floor for mapping and a SolidCraft check process. Preparation
 falls back to serial work when its retained results would use more than half of free memory.
@@ -794,6 +797,8 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--board-bodies` | Circuit board part bodies: file (default), standard packages, or none (needs module support). |
 | `--board-mask` | Solder mask shape: conformal or flat. |
 | `--board-variant` | Convert a named circuit board variant. |
+| `--byte-limit` | `preflight`: the most bytes it reads from the source, and per decode (default 64 MiB). |
+| `--feature-limit` | `preflight`: the most features it counts before it stops (default 10,000). For `preflight`, `--time-limit` is a number of milliseconds (default 750). |
 | `--folder` | Folder holding prepared.json, or a fresh folder for a summary-only report. |
 | `--host` | Company Onshape host or HTTPS address (Enterprise only). |
 | `--layer` | Map a board source layer to a drawing role (repeatable SOURCE=ROLE). |

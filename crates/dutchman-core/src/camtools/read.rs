@@ -184,14 +184,8 @@ pub fn read(path: &Path) -> Result<Contents, String> {
 
 fn read_archive(path: &Path, into: &mut Contents) -> Result<(), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("cannot open the library: {e}"))?;
-    let mut zip = zip::ZipArchive::new(file)
-        .map_err(|e| format!("the .tools file is not a readable archive: {e}"))?;
-    if zip.len() > MAX_MEMBERS {
-        return Err(format!(
-            "the .tools archive holds {} members; a library holds a few",
-            zip.len()
-        ));
-    }
+    let mut zip = crate::zip_limits::open(file, MAX_MEMBERS)
+        .map_err(|error| format!("Tool library: {error}"))?;
     let mut names: Vec<(usize, String)> = Vec::new();
     for index in 0..zip.len() {
         let member = zip
@@ -257,4 +251,28 @@ pub(super) fn read_json(text: &[u8], source: &str, into: &mut Contents) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_before_allocating_members() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("synthetic.tools");
+        for (members, size, message) in [(60_000, 0, "member count"), (0, u32::MAX, "16 MiB")] {
+            let bytes = crate::zip_limits::declared_directory(members, size);
+            assert_eq!(bytes.len(), 22);
+            std::fs::write(&path, bytes).unwrap();
+            let mut contents = Contents::default();
+            let reason = read_archive(&path, &mut contents).unwrap_err();
+            assert!(reason.contains(message), "{reason}");
+            assert!(reason.contains("Choose a smaller archive"));
+            assert!(contents.tools.is_empty());
+            assert_eq!(contents.holders, 0);
+            assert!(read(&path).unwrap_err().contains(message));
+        }
+    }
 }

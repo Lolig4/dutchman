@@ -222,7 +222,7 @@ fn result(report: &Value) -> Value {
 /// The options every converting tool takes, as JSON Schema properties.
 fn option_properties() -> Map<String, Value> {
     let properties = json!({
-        "threads": {"type": "integer", "minimum": 0, "default": 0, "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available memory."},
+        "threads": {"type": "integer", "minimum": 0, "default": 0, "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory."},
         "diagnostics_default": {"type": "boolean", "default": false, "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics."},
         "diagnostics": {"type": "string", "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents."},
         "to": {"type": "string", "enum": ["solidcraft", "freecad"], "default": "solidcraft", "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro."},
@@ -1267,7 +1267,7 @@ mod tests {
 
     #[test]
     fn part_threads_are_validated_and_forwarded() {
-        for requested in [0, 1, 4] {
+        for requested in [0, 1, 4, usize::MAX] {
             let arguments = json!({"threads": requested});
             let parsed = options(arguments.as_object().unwrap()).unwrap();
             assert_eq!(parsed.threads, requested);
@@ -1276,7 +1276,13 @@ mod tests {
                 pair[0] == "--threads" && pair[1] == requested.to_string().as_str()
             }));
         }
-        for bad in [json!(-1), json!(1.5), json!("4"), json!(true)] {
+        for bad in [
+            json!(-1),
+            json!(1.5),
+            json!("4"),
+            json!("many"),
+            json!(true),
+        ] {
             let arguments = json!({"threads": bad});
             assert!(options(arguments.as_object().unwrap())
                 .unwrap_err()

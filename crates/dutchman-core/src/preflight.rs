@@ -91,6 +91,37 @@ impl Reason {
     }
 }
 
+/// Describe observed work, including the ceiling and the corresponding CLI option.
+/// Byte and feature counts can be lower bounds when a decoder stops early.
+pub fn budget_message(
+    reason: Reason,
+    budget: Budget,
+    bytes: u64,
+    features: usize,
+    elapsed: Duration,
+) -> Option<String> {
+    match reason {
+        Reason::ByteBudget => Some(format!(
+            "The byte budget was reached: {bytes} bytes read, limit {} bytes; raise --byte-limit.",
+            budget.max_bytes
+        )),
+        Reason::TimeBudget => Some(format!(
+            "The time budget was reached: {} ms elapsed, limit {} ms; raise --time-limit.",
+            elapsed.as_millis(),
+            budget.max_time.as_millis()
+        )),
+        Reason::FeatureBudget => Some(format!(
+            "The feature count budget was reached: {features} features observed, limit {}; raise --feature-limit.",
+            budget.max_features
+        )),
+        Reason::ResourceLimit => Some(format!(
+            "The decoder memory/resource budget was reached after {bytes} source bytes read, with a per-decode byte ceiling of {} bytes; raise --byte-limit for byte-limited decoding. Fixed entity and nesting limits cannot be raised.",
+            budget.max_bytes
+        )),
+        _ => None,
+    }
+}
+
 /// All absent values mean unknown, including an absent feature-kind list.
 #[derive(Clone, Debug, Serialize)]
 pub struct Scan {
@@ -346,12 +377,13 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
         scan.readable = Readability::Unknown;
     }
     if scan.readable == Readability::NotReadable || stop_reason.is_some() {
+        let detail = budget_message(scan.reason, budget, scan.bytes_read, 0, started.elapsed());
         return Prepared {
             scan,
             model: None,
             report,
             stop_reason,
-            detail: None,
+            detail,
         };
     }
     let state = std::sync::Mutex::new((scan.bytes_read, 0usize, None));
@@ -499,7 +531,9 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
                 &mut Vec::new(),
             )
         });
+    let mut observed_features = 0;
     if let Ok(state) = state.lock() {
+        observed_features = state.1;
         scan.bytes_read = state.0;
         stop_reason = state.2;
     }
@@ -511,6 +545,7 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
         Ok(mut model) if stop_reason.is_none() => {
             crate::local_components(&mut model, 1, crate::PartPositions::Smart, &mut report);
             let count = feature_count(&model);
+            observed_features = observed_features.max(count);
             if started.elapsed() >= budget.max_time {
                 stop_reason = Some(Reason::TimeBudget);
                 None
@@ -542,6 +577,20 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
     if let Some(reason) = stop_reason {
         scan.reason = reason;
         scan.readable = Readability::Unknown;
+    }
+    if let Some(message) = stop_reason.and_then(|reason| {
+        budget_message(
+            reason,
+            budget,
+            scan.bytes_read,
+            observed_features,
+            started.elapsed(),
+        )
+    }) {
+        detail = Some(match detail {
+            Some(detail) => format!("{message} {detail}"),
+            None => message,
+        });
     }
     Prepared {
         scan,

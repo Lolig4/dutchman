@@ -325,11 +325,26 @@ pub fn read_sizes(input: &Path) -> Option<Sizes> {
     })
 }
 
+/// Refuse directory counts before the ZIP library allocates its member table.
+pub(crate) const MAX_ARCHIVE_MEMBERS: usize = 10_000;
+
+pub(crate) fn checked_archive<R: std::io::Read + std::io::Seek>(
+    file: R,
+    max_members: usize,
+) -> zip::result::ZipResult<zip::ZipArchive<R>> {
+    dutchman_serve::upload::bounded_archive(file, max_members)
+        .map(|(archive, _)| archive)
+        .map_err(|_| {
+            std::io::Error::other(
+                "The ZIP directory exceeds the size or member limit, or could not be read. Choose a smaller archive or export it again.",
+            )
+            .into()
+        })
+}
+
 /// Open a zip only after bounding its directory and entry count.
 pub fn bounded_archive<R: std::io::Read + std::io::Seek>(file: R) -> Option<zip::ZipArchive<R>> {
-    dutchman_serve::upload::bounded_archive(file, 10_000)
-        .ok()
-        .map(|(archive, _)| archive)
+    checked_archive(file, MAX_ARCHIVE_MEMBERS).ok()
 }
 
 fn archive_size(input: &Path, fusion: bool) -> Option<(u64, u64, usize)> {
@@ -1296,4 +1311,25 @@ mod cached_estimate_tests {
         };
         assert_eq!(desktop_estimate(sizes, &off, true), Some(unchecked));
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn huge_directory_count() -> Vec<u8> {
+    // Synthetic EOCD: no member payload, only an excessive declared count.
+    let mut bytes = vec![0; 22];
+    bytes[..4].copy_from_slice(b"PK\x05\x06");
+    bytes[8..10].copy_from_slice(&60_000u16.to_le_bytes());
+    bytes[10..12].copy_from_slice(&60_000u16.to_le_bytes());
+    bytes
+}
+
+#[cfg(test)]
+#[test]
+fn refuses_huge_directory_count_before_opening_zip() {
+    assert!(checked_archive(
+        std::io::Cursor::new(huge_directory_count()),
+        MAX_ARCHIVE_MEMBERS,
+    )
+    .is_err());
 }

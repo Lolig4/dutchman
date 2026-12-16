@@ -253,6 +253,24 @@ fn planning_budgets_discard_forecasts_and_never_write_output() {
         let forecast = preflight(&path, budget);
         assert_eq!(forecast.tier, Tier::Prefix);
         assert_eq!(forecast.stop_reason, Some(reason));
+        let detail = forecast.detail.as_deref().unwrap();
+        let (name, option, measured) = match reason {
+            Reason::TimeBudget => ("time budget", "--time-limit", "ms elapsed"),
+            Reason::ByteBudget => ("byte budget", "--byte-limit", "bytes read"),
+            Reason::FeatureBudget => (
+                "feature count budget",
+                "--feature-limit",
+                "features observed",
+            ),
+            other => panic!("no budget detail expected for {other:?}"),
+        };
+        assert!(detail.contains(name), "{detail}");
+        assert!(detail.contains(option), "{detail}");
+        assert!(detail.contains(measured), "{detail}");
+        assert!(detail.contains("limit"), "{detail}");
+        assert!(detail.chars().any(|c| c.is_ascii_digit()), "{detail}");
+        let json = dutchman::json::preflight(&forecast);
+        assert_eq!(json["detail"], detail);
         assert!(forecast
             .targets
             .iter()
@@ -266,6 +284,11 @@ fn planning_budgets_discard_forecasts_and_never_write_output() {
         },
     );
     assert_eq!(limited.stop_reason, Some(Reason::ResourceLimit));
+    let detail = limited.detail.as_deref().unwrap();
+    assert!(detail.contains("memory/resource budget"), "{detail}");
+    assert!(detail.contains("--byte-limit"), "{detail}");
+    assert!(detail.contains("source bytes read"), "{detail}");
+    assert!(detail.contains(&(std::fs::metadata(&path).unwrap().len() * 2).to_string()));
     assert!(limited
         .targets
         .iter()
@@ -365,4 +388,36 @@ fn an_unsupported_suffix_is_refused_before_decoding() {
     assert!(
         dutchman_core::convert(&shared, &dir.path().join("result.sc"), &options.writer()).is_err()
     );
+}
+
+#[test]
+fn cli_preflight_budget_options_report_usage_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("synthetic.f3d");
+    std::fs::write(&input, [0_u8; 32]).unwrap();
+    for (option, value, reason, measured) in [
+        ("--byte-limit", "1", "byte_budget", "1 bytes read"),
+        ("--time-limit", "0", "time_budget", "ms elapsed"),
+        (
+            "--feature-limit",
+            "0",
+            "feature_budget",
+            "0 features observed",
+        ),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("preflight")
+            .arg(&input)
+            .args([option, value, "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["stop_reason"], reason);
+        let detail = json["detail"].as_str().unwrap();
+        assert!(detail.contains(option), "{detail}");
+        assert!(detail.contains(measured), "{detail}");
+        assert!(detail.contains("limit"), "{detail}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

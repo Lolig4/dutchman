@@ -1771,3 +1771,23 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.
+
+ZIP metadata readers accept at most 10,000 members and 16 MiB of directory data.
+Onshape Derived bundles retain their 4,096-member limit. If an archive exceeds these
+limits, choose a smaller archive or export it again; optional metadata is omitted
+when its archive cannot be read within the limits.
+
+Fusion archive diagnostics also cap directories at 10,000 members and 16 MiB.
+Tool-library ZIP readers retain their 1,000-member limit and check the directory
+before allocating its member table. A refusal identifies the count or size limit
+and asks you to choose a smaller archive or export it again.

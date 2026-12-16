@@ -6,6 +6,8 @@ mod http;
 pub mod oauth;
 mod store;
 
+const MAX_READER_MEMBERS: usize = crate::choices::MAX_ARCHIVE_MEMBERS;
+
 use auth::Auth;
 pub use auth::{BearerToken, Credentials, FetchAuth};
 use http::Session;
@@ -509,7 +511,7 @@ pub fn bundle_title(document: &str, tab: Option<&str>) -> Option<String> {
 /// The document id and root element a bundle's manifest names; `None` for anything else.
 pub fn bundle_design(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
-    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut zip = crate::choices::checked_archive(file, MAX_READER_MEMBERS).ok()?;
     let entry = zip.by_name("manifest.json").ok()?;
     let mut bytes = Vec::new();
     entry.take(MAX_RESPONSE).read_to_end(&mut bytes).ok()?;
@@ -3265,5 +3267,20 @@ mod reference_queue_tests {
             "The Onshape assembly uses more than 1,000 elements of its document; fetch a smaller assembly."
         );
         assert_eq!(queue.len(), MAX_ELEMENTS - 1);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("project.onshape-bundle");
+        std::fs::write(&input, bytes).unwrap();
+        assert!(bundle_design(&input).is_none());
     }
 }

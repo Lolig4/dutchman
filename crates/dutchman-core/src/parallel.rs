@@ -163,7 +163,7 @@ fn worker_limit(
     let requested = if requested == 0 {
         cpus.min(2)
     } else {
-        requested
+        requested.min(cpus)
     };
     let memory = available
         .map(|bytes| {
@@ -190,6 +190,17 @@ mod tests {
             Ok(item * 2)
         });
         assert_eq!(results, [Some(0), None, Some(4), None, Some(8), Some(10)]);
+    }
+
+    #[test]
+    fn thread_boundaries_respect_available_cores() {
+        for available in [None, Some(u64::MAX)] {
+            assert_eq!(worker_limit(0, usize::MAX, 1, 8, available), 2);
+            assert_eq!(worker_limit(1, usize::MAX, 1, 8, available), 1);
+            assert_eq!(worker_limit(usize::MAX, usize::MAX, 1, 8, available), 8);
+            assert_eq!(worker_limit(usize::MAX, 3, 1, 8, available), 3);
+            assert_eq!(worker_limit(0, usize::MAX, 1, 1, available), 1);
+        }
     }
 
     #[test]

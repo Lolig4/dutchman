@@ -62,6 +62,7 @@ mod source_version;
 mod test_products;
 pub mod time;
 mod up_axis;
+mod zip_limits;
 pub use module::{BoardBodies, BoardMask, CopperLayers};
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{

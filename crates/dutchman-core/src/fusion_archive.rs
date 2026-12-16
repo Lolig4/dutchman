@@ -8,6 +8,15 @@
 
 use std::io::{Cursor, Read};
 
+/// The most directory or recovery members inspected in a Fusion archive.
+const MAX_MEMBERS: usize = 10_000;
+/// Bound the directory rebuilt from local headers, including their names.
+const MAX_DIRECTORY_BYTES: usize = 16 << 20;
+
+fn open(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, crate::zip_limits::Refusal> {
+    crate::zip_limits::open(Cursor::new(bytes), MAX_MEMBERS)
+}
+
 const LOCAL: [u8; 4] = *b"PK\x03\x04";
 const BREPS: &str = "Breps.BlobParts/";
 /// The Fusion design segment, where a design's components and features live.
@@ -34,7 +43,7 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// Whether the bytes open as a zip archive.
 pub(crate) fn opens(bytes: &[u8]) -> bool {
-    zip::ZipArchive::new(Cursor::new(bytes)).is_ok()
+    open(bytes).is_ok()
 }
 
 struct Entry {
@@ -55,6 +64,7 @@ struct Entry {
 fn whole_members(bytes: &[u8]) -> (Vec<Entry>, usize) {
     let mut entries = Vec::new();
     let mut at = 0usize;
+    let mut directory_bytes = 0usize;
     while bytes.get(at..at + 4) == Some(LOCAL.as_slice()) {
         let (Some(version), Some(flags), Some(method), Some(time), Some(date)) = (
             u16_at(bytes, at + 4),
@@ -86,6 +96,10 @@ fn whole_members(bytes: &[u8]) -> (Vec<Entry>, usize) {
         {
             break;
         }
+        directory_bytes = directory_bytes.saturating_add(46 + usize::from(name_len));
+        if entries.len() >= MAX_MEMBERS || directory_bytes > MAX_DIRECTORY_BYTES {
+            return (Vec::new(), 0);
+        }
         entries.push(Entry {
             header: at,
             name_len: usize::from(name_len),
@@ -106,8 +120,12 @@ fn whole_members(bytes: &[u8]) -> (Vec<Entry>, usize) {
 /// Rebuilds the archive's directory from the member headers, so a file whose end is missing
 /// opens with the members that are whole. `None` when no member is whole or nothing is missing.
 pub(crate) fn recover(bytes: &[u8]) -> Option<Recovered> {
-    if opens(bytes) {
-        return None;
+    match open(bytes) {
+        Ok(_) => return None,
+        Err(crate::zip_limits::Refusal::Members | crate::zip_limits::Refusal::DirectorySize) => {
+            return None;
+        }
+        Err(crate::zip_limits::Refusal::Unreadable) => {}
     }
     let (entries, end) = whole_members(bytes);
     if entries.is_empty() {
@@ -142,7 +160,7 @@ pub(crate) fn recover(bytes: &[u8]) -> Option<Recovered> {
     if !opens(&out) {
         return None;
     }
-    let kept = zip::ZipArchive::new(Cursor::new(out.as_slice()))
+    let kept = open(out.as_slice())
         .ok()?
         .file_names()
         .filter_map(Result::ok)
@@ -167,7 +185,7 @@ pub(crate) fn recovered_note(recovered: &Recovered) -> String {
 
 /// Reads the member names of an archive that opens.
 fn names(bytes: &[u8]) -> Option<Vec<String>> {
-    let archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let archive = open(bytes).ok()?;
     // A name that cannot be read is not a part the diagnosis can count on.
     Some(
         archive
@@ -181,7 +199,7 @@ fn names(bytes: &[u8]) -> Option<Vec<String>> {
 /// The distinct `.f3d` / `.f3z` file names the archive's root manifest links to: the designs
 /// a design built from other files refers to, which an export does not store. Counted, never named.
 fn linked_designs(bytes: &[u8]) -> usize {
-    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+    let Ok(mut archive) = open(bytes) else {
         return 0;
     };
     let Ok(file) = archive.by_name("Manifest.dat") else {
@@ -220,6 +238,16 @@ fn linked_designs(bytes: &[u8]) -> usize {
 /// it. `None` when the archive has a geometry part (so the cause is elsewhere), or is not a
 /// Fusion archive at all.
 pub(crate) fn missing_geometry(bytes: &[u8]) -> Option<String> {
+    match open(bytes) {
+        Err(
+            error @ (crate::zip_limits::Refusal::Members
+            | crate::zip_limits::Refusal::DirectorySize),
+        ) => {
+            return Some(format!("Fusion archive: {error}"));
+        }
+        Err(crate::zip_limits::Refusal::Unreadable) => return None,
+        Ok(_) => {}
+    }
     let names = names(bytes)?;
     let member = |part: &str| {
         names
@@ -251,6 +279,35 @@ pub(crate) fn missing_geometry(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn refuses_huge_directory_before_allocating_members() {
+        for (members, size, refusal, message) in [
+            (
+                60_000,
+                0,
+                crate::zip_limits::Refusal::Members,
+                "member count",
+            ),
+            (
+                0,
+                u32::MAX,
+                crate::zip_limits::Refusal::DirectorySize,
+                "16 MiB",
+            ),
+        ] {
+            let bytes = crate::zip_limits::declared_directory(members, size);
+            assert_eq!(bytes.len(), 22);
+            assert!(matches!(open(&bytes), Err(error) if error == refusal));
+            assert!(!opens(&bytes));
+            assert!(recover(&bytes).is_none());
+            assert!(names(&bytes).is_none());
+            assert_eq!(linked_designs(&bytes), 0);
+            let reason = missing_geometry(&bytes).unwrap();
+            assert!(reason.contains(message), "{reason}");
+            assert!(reason.contains("Choose a smaller archive"));
+        }
+    }
 
     fn archive(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

@@ -8,6 +8,8 @@
 //! needed, and nothing about the design leaves the machine: the downloads are plain GETs of
 //! public files.
 
+const MAX_READER_MEMBERS: usize = crate::choices::MAX_ARCHIVE_MEMBERS;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -364,7 +366,8 @@ pub fn fetch(build: &Build, cache: &Path) -> Result<PathBuf, String> {
 /// The bytes of the file called `program` in a zip archive's top folder.
 pub fn from_zip(bytes: &[u8], program: &str) -> Result<Vec<u8>, String> {
     let mut archive =
-        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        crate::choices::checked_archive(std::io::Cursor::new(bytes), MAX_READER_MEMBERS)
+            .map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
         // An entry whose name doesn't decode is not the program.
@@ -667,5 +670,18 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("bracket"), "{text}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        let error = from_zip(&bytes, "program").unwrap_err();
+        assert!(error.contains("limit"));
     }
 }

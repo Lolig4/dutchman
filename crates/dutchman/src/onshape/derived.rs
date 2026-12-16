@@ -1,4 +1,6 @@
 //! Capture pinned references from Derived features. This module fetches bytes only.
+const MAX_READER_MEMBERS: usize = 4096;
+
 use super::*;
 
 fn reference(
@@ -120,8 +122,10 @@ pub(super) fn capture_references<C: HttpClient>(
         };
         fetcher.hits += hits;
         let bytes = read_bounded(&output, MAX_TOTAL as u64)?;
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(io_error)?;
-        if archive.len() > 4096 {
+        let mut archive =
+            crate::choices::checked_archive(std::io::Cursor::new(bytes), MAX_READER_MEMBERS)
+                .map_err(io_error)?;
+        if archive.len() > MAX_READER_MEMBERS {
             return Err(response_error(Call::Derived, Problem::Size));
         }
         let mut sources = BTreeMap::new();
@@ -150,4 +154,19 @@ pub(super) fn capture_references<C: HttpClient>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        assert!(
+            crate::choices::checked_archive(std::io::Cursor::new(bytes), MAX_READER_MEMBERS,)
+                .is_err()
+        );
+    }
 }
