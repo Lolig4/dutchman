@@ -1,6 +1,6 @@
 pkgbase = dutchman-bin
 	pkgdesc = Converts CAD designs from other programs into editable SolidCraft designs (prebuilt release)
-	pkgver = 0.2.9
+	pkgver = 0.6.0
 	pkgrel = 1
 	url = https://github.com/dutchman-cad/dutchman
 	arch = x86_64
@@ -27,14 +27,13 @@ pkgbase = dutchman-bin
 	source = dutchman.svg
 	sha256sums = 90fabfb61237df80a1a28f752999834e6769978044470621b8b75c65ab48bdf1
 	sha256sums = 904c8d8ef916b46fd136eca1054a970318d63a3376b069d2571835245af36420
-	source_x86_64 = dutchman-0.2.9-x86_64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman/releases/download/v0.2.9/dutchman-0.2.9-x86_64-unknown-linux-gnu.tar.gz
-	sha256sums_x86_64 = 56f34583c3a966067e816bf25fff559b77add5f56a1bf25a0d8bd0e2d7dd1b2f
-	source_aarch64 = dutchman-0.2.9-aarch64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman/releases/download/v0.2.9/dutchman-0.2.9-aarch64-unknown-linux-gnu.tar.gz
-	sha256sums_aarch64 = 7a66f2214f9bc069af5d6d2a17e4ab206ae6c789eb747a1305e5c63a46793bc5
-
-	source_x86_64 = dutchman-electronics-0.1.0-x86_64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.1.0/dutchman-electronics-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-	sha256sums_x86_64 = PLACEHOLDER
-	source_aarch64 = dutchman-electronics-0.1.0-aarch64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.1.0/dutchman-electronics-0.1.0-aarch64-unknown-linux-gnu.tar.gz
-	sha256sums_aarch64 = PLACEHOLDER
+	source_x86_64 = dutchman-0.6.0-x86_64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman/releases/download/v0.6.0/dutchman-0.6.0-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = 4c56c7aa1a05c1664b6192be92667136ca72e2689cac4e423e2a4bc0014b9d72
+	source_x86_64 = dutchman-electronics-0.3.0-x86_64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.3.0/dutchman-electronics-0.3.0-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = 0e3a8a7583e43a1232115317ded55720fad45be8f9c11280e68339031bd51fb0
+	source_aarch64 = dutchman-0.6.0-aarch64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman/releases/download/v0.6.0/dutchman-0.6.0-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = 58a5add8e0b9f220401ac14052e102affb9c98e27475251babe70c4d2bf50060
+	source_aarch64 = dutchman-electronics-0.3.0-aarch64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.3.0/dutchman-electronics-0.3.0-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = f2e7e69bc3c96446de8ac1e0ec64ac8f2e2e030e00c61706bbcedc6d566c90b5
 
 pkgname = dutchman-bin
