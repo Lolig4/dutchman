@@ -91,6 +91,13 @@ every target down to SolidCraft 0.18.2. This preserves the geometry without a lo
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
 
+### Public parts checked
+
+Every SolidWorks part in cadmpeg's public corpus (`corpus/sldprt`, 21 CC0 parts, and the two
+NIST parts in `corpus/nist-pmi/sldprt`) converts with `--import-only` to closed solids, each
+with the same body count as its own STEP copy where the corpus has one, and the same volume and
+bounding box. The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
+
 ## What still stops history
 
 History replays in order and keeps every editable feature before the first one that doesn't
