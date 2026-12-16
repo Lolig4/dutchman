@@ -1582,6 +1582,30 @@ fn solidcraft_lofts_along_the_rail() {
 }
 
 #[test]
+fn a_loft_section_of_open_curves_is_refused_by_name() {
+    // A surface loft through two edges of the top square: an open chain, no profile.
+    let model = loft_history(4.0, |definition| {
+        definition["solid"] = json!(false);
+        definition["sections"][1] = json!({"kind": "sketch_entities", "value": {"sketch": TOP,
+            "entities": ["f3d:model:sketch-entity#11", "f3d:model:sketch-entity#12"]}});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "surface_loft"));
+    assert!(
+        history_line(&report).contains("open curve chain"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn ruled_and_surface_lofts_map_to_what_solidcraft_builds() {
     for (change, kind) in [
         (json!({"ruled": true}), "loft"),

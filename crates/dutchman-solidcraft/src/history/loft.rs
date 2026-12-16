@@ -19,6 +19,11 @@ use super::sketch::{Mapped, Shape};
 use super::sweep::curves;
 use super::{name, Context};
 
+/// Why a loft through an open section is refused: SolidCraft lofts closed profiles only.
+const OPEN_SECTION: &str =
+    "its loft section is an open curve chain; lofts through open curves are not \
+    supported yet";
+
 /// Why a loft over a spline written as exact pieces is refused: a loft runs its surface
 /// through each section's edges, so more edges would make another surface (and can stall
 /// SolidCraft), even though each piece is exact.
@@ -195,6 +200,11 @@ pub(crate) fn map(
         }
         if loops_selected(section, ctx) > 1 {
             return Err(SEVERAL_LOOPS.to_owned());
+        }
+        // A section of open curves (a surface loft through arcs, say) is no profile, and
+        // SolidCraft's loft takes closed profiles only.
+        if super::profile::open_chains(Some(section), ctx)?.is_some() {
+            return Err(OPEN_SECTION.to_owned());
         }
         // A face of the model as it was earlier is a section through the sketch of its
         // boundary; the replay proves that face exists, and which side the sketch faces
