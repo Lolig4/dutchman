@@ -4,7 +4,7 @@
   "updates": {"github": "dutchman-cad/dutchman"},
   "version": "0.6.0",
   "description": "Open Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs.",
-  "min_host_version": "0.52.0",
+  "min_host_version": "0.55.0",
   "capabilities": [
     "dialog@0.1",
     "evaluate@0.2",
@@ -31,7 +31,8 @@
           "psm",
           "asm",
           "fcstd",
-          "onshapebundle"
+          "onshapebundle",
+          "onshape-bundle"
         ],
         "file_first": true,
         "input_schema": {

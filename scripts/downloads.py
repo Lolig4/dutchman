@@ -62,8 +62,13 @@ def table(version: str) -> str:
             tuple(int(n) for n in version.split(".")[:3]) >= PLUGIN_SINCE):
         name = "dutchman-plugin.zip" if version == "latest" else f"dutchman-plugin-{version}.zip"
         url = f"{base}/{name}"
-        rows.append(f"| SolidCraft plugin (SolidCraft 0.52 or newer, any computer): use **Install plugin...** in SolidCraft "
+        rows.append(f"| SolidCraft plugin (SolidCraft 0.55 or newer, any computer): use **Install plugin...** in SolidCraft "
                     f"| [{name}]({url}) | [SHA-256]({url}.sha256) |")
+        if version != "latest":
+            name = f"dutchman-plugin-{version}-solidcraft-0.52-0.54.zip"
+            url = f"{base}/{name}"
+            rows.append(f"| SolidCraft plugin for SolidCraft 0.52 to 0.54 (updated by hand) "
+                        f"| [{name}]({url}) | [SHA-256]({url}.sha256) |")
     return "\n".join(rows) + "\n"
 
 

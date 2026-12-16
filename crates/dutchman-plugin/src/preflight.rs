@@ -96,7 +96,10 @@ fn check_with<R: Read + Seek>(
 ) -> Result<(), Error> {
     let (bytes, members, parts) = if matches!(
         format,
-        Format::FusionArchive | Format::FusionMultiDocument | Format::FreeCadDocument
+        Format::FusionArchive
+            | Format::FusionMultiDocument
+            | Format::FreeCadDocument
+            | Format::OnshapeBundle
     ) {
         let Ok((mut archive, _)) = bounded_archive(reader, 10_000) else {
             return Ok(());
@@ -112,9 +115,10 @@ fn check_with<R: Read + Seek>(
                 continue;
             };
             bytes = bytes.saturating_add(member.size());
-            if member
-                .name()
-                .is_ok_and(|n| n.to_ascii_lowercase().ends_with(".f3d"))
+            if format != Format::OnshapeBundle
+                && member
+                    .name()
+                    .is_ok_and(|n| n.to_ascii_lowercase().ends_with(".f3d"))
             {
                 parts = parts.saturating_add(1);
                 let start = member.data_start().ok_or_else(|| {
@@ -477,6 +481,54 @@ fn archive_directory<R: Read + std::io::Seek>(file: &mut R) -> Option<(u64, u64,
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    // Synthetic ZIP payloads only: padding models large feature/STEP text without CAD decoding.
+    #[test]
+    fn onshape_expanded_contents_bound_both_extension_spellings() {
+        use std::io::{Cursor, Write};
+        for size in [100_000, 2_000_000, 20_000_000, 50_000_000] {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file(
+                "partstudios/synthetic/features.json",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+            zip.write_all(&vec![b' '; size]).unwrap();
+            let data = zip.finish().unwrap().into_inner();
+            for extension in ["onshape-bundle", "onshapebundle"] {
+                let name = format!("synthetic.{extension}");
+                let format = Format::from_path(std::path::Path::new(&name)).unwrap();
+                assert_eq!(format, Format::OnshapeBundle);
+                // Neither format identification nor preflight applies Fusion's fuel formula.
+                assert_eq!(
+                    estimated_fuel(
+                        Sizes {
+                            format,
+                            bytes: size as u64,
+                            members: 1
+                        },
+                        1
+                    ),
+                    None
+                );
+                let result = check_with(
+                    format,
+                    data.len() as u64,
+                    Cursor::new(&data),
+                    true,
+                    PLUGIN_BUDGET,
+                );
+                if size <= 20_000_000 {
+                    assert!(result.is_ok(), "{name}: {result:?}");
+                } else {
+                    let message = result.unwrap_err().to_string();
+                    assert!(message.contains("memory"), "{message}");
+                    assert!(message.contains("Open it in the Dutchman app"));
+                }
+            }
+        }
+    }
 
     #[test]
     fn manifest_fuel_matches_estimate_budget() {

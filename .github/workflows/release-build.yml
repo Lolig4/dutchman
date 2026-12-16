@@ -474,6 +474,7 @@ jobs:
           path: |
             plugin-out/dutchman-plugin-${{ env.VERSION }}.zip
             plugin-out/dutchman-plugin-${{ env.VERSION }}.zip.sha256
+            plugin-out/*-solidcraft-0.52-0.54.zip*
             plugin-out/dutchman-${{ env.VERSION }}.zip
             plugin-out/dutchman-${{ env.VERSION }}.zip.sha256
           if-no-files-found: error

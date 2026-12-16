@@ -17,7 +17,7 @@ See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/)
 - **Linux:** download for [x86_64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz) or [ARM64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz), extract it, and open `dutchman-gui`; or `brew install dutchman-cad/tap/dutchman`.
 - **Arch Linux** (0.2.10 and later): download `dutchman-bin-<version>-x86_64.pkg.tar.zst` from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest) and run `sudo pacman -U dutchman-bin-<version>-x86_64.pkg.tar.zst`. Once the package is on the AUR: `yay -S dutchman-bin`.
 - **Linux AppImage** (0.2.10 and later): download `dutchman-<version>-x86_64.AppImage` (or `-aarch64`) from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest), run `chmod +x` on it, and run it. It works on any distribution and starts the desktop app. A launcher such as Gear Lever adds it to your menu and `PATH`; the command line programs are in it too ([how](docs/install.md#linux-the-appimage)).
-- **SolidCraft plugin:** install from the SolidCraft Workshop or the separate [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip); install it in SolidCraft 0.52 or newer with **Install plugin...** ([details](docs/solidcraft-plugin.md#install)). The app downloads above are not the plugin, and SolidCraft refuses them.
+- **SolidCraft plugin:** install from the SolidCraft Workshop or the separate [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip); install it in SolidCraft 0.55 or newer with **Install plugin...** ([details](docs/solidcraft-plugin.md#install)). The app downloads above are not the plugin, and SolidCraft refuses them.
 
 The Windows installer is unsigned. If SmartScreen says **Windows protected your PC**, click
 **More info**, then **Run anyway**. Windows 11's Smart App Control blocks it with no **Run anyway**
@@ -26,7 +26,7 @@ button; see [Smart App Control](docs/install.md#smart-app-control).
 Release packages include local `skills/`, Markdown `docs/`, and an `AGENTS.md` explaining
 commands and saved reports ([locations and omitted images](docs/install.md#included-guidance)).
 
-The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives, AppImage, and Arch package) hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server; the Mac command-line archive and Homebrew formula hold the command line only. The [SolidCraft plugin ZIP](docs/solidcraft-plugin.md) is separate and needs SolidCraft 0.52 or newer. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
+The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives, AppImage, and Arch package) hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server; the Mac command-line archive and Homebrew formula hold the command line only. The [SolidCraft plugin ZIP](docs/solidcraft-plugin.md) is separate and needs SolidCraft 0.55 or newer (0.52 to 0.54 have their own ZIP). On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
 
 <details>
 <summary>All downloads, with checksums</summary>
@@ -40,7 +40,7 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 | Windows, 64-bit: Dutchman Convert app, portable ZIP (not the SolidCraft plugin) | [dutchman-x86_64-pc-windows-msvc.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip.sha256) |
 | Linux, x86_64 | [dutchman-x86_64-unknown-linux-gnu.tar.gz](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz.sha256) |
 | Linux, ARM 64-bit (aarch64) | [dutchman-aarch64-unknown-linux-gnu.tar.gz](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz.sha256) |
-| SolidCraft plugin (SolidCraft 0.52 or newer, any computer): use **Install plugin...** in SolidCraft | [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip.sha256) |
+| SolidCraft plugin (SolidCraft 0.55 or newer, any computer): use **Install plugin...** in SolidCraft | [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip.sha256) |
 <!-- /downloads -->
 
 </details>
@@ -279,7 +279,7 @@ Dutchman is pure Rust, licensed under the [Apache License, Version 2.0](LICENSE)
 
 [Dutchman in SolidCraft](docs/solidcraft-plugin.md): a plugin that opens Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files, and downloaded Onshape `.onshape-bundle` files, in SolidCraft (SolidCraft 0.52 or newer, desktop only for now), keeping editable history where it maps; [how it is built](docs/plugin.md).
 
-Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). Solid Edge `.par` and `.psm` files open as geometry without part history; `.asm` files open the stored bodies without component placements.
+Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) for SolidCraft 0.55 or newer; for SolidCraft 0.52 to 0.54, download `dutchman-plugin-X.Y.Z-solidcraft-0.52-0.54.zip` from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest) (the Workshop installs the newest plugin your SolidCraft supports by itself). Solid Edge `.par` and `.psm` files open as geometry without part history; `.asm` files open the stored bodies without component placements.
 
 **Plugin or desktop app?**
 

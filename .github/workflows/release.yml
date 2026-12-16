@@ -168,6 +168,7 @@ jobs:
             "dutchman-$VERSION-x86_64-apple-darwin.tar.gz"
             "dutchman-$VERSION-macos-universal.tar.gz"
             "dutchman-$VERSION-macos-universal.dmg"
+            "dutchman-plugin-$VERSION-solidcraft-0.52-0.54.zip"
             "dutchman-plugin-$VERSION.zip"
             "dutchman-$VERSION.zip"
           )

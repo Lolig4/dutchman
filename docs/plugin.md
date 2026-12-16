@@ -31,19 +31,24 @@ design; the plugin never modifies the active design. `wit/craft-plugin.wit` is a
 SolidCraft's `crates/craft-plugin/wit/plugin.wit` (change it there first). No host checkout is
 needed to build or test this component, or to run its unit tests.
 
-Released SolidCraft refuses this package at install: a component's WIT imports are static, so
+SolidCraft releases older than the package's minimum refuse it at install: a component's WIT imports are static, so
 `folders` and `user-storage` cannot be optional, and a release without them (and without the
 `min_host_version` and `file_first` manifest fields) reports the capability or field it lacks.
-`min_host_version` is the oldest release that serves all of them, 0.52.0: 0.50.0 is the first release
+The legacy package's `min_host_version` is the oldest release that serves all of them, 0.52.0: 0.50.0 is the first release
 that includes #20425, and 0.52.0 the first that serves `craft:host/limits` (capability `host@0.1`,
 a copy of the WIT in `wit/deps/craft-host/`). The previous package, built against
 `craft:plugin@0.1.0`, is what SolidCraft 0.44 to 0.49.1 can install, and the 0.4.0 package is
 what 0.50.x and 0.51.x can install. This floor is the plugin's own; the writer's 0.18.2
 opens-in floor is separate and unchanged.
 
-SolidCraft's manifest allows no hyphen in an extension, so the Onshape bundle is registered as
-`onshapebundle`. A downloaded `x.onshape-bundle` opens in SolidCraft after it is renamed
-`x.onshapebundle`; Dutchman reads both names as the same format.
+SolidCraft 0.55 and newer register both `.onshape-bundle` and `.onshapebundle`.
+SolidCraft 0.52 and 0.54 reject the entire manifest containing a hyphenated extension
+(confirmed with each release's `solidcraft-cli plugin check`). Packaging also produces
+`dutchman-plugin[-X.Y.Z]-solidcraft-0.52-0.54.zip`, using the same component and a
+manifest with minimum host 0.52.0 and only the `onshapebundle` alias. Install that
+package on 0.52–0.54 and rename the download to `.onshapebundle`. It names no update
+repository, so those releases are not offered the 0.55 package as an update. The main package
+requires 0.55.0; no runtime capability changes.
 
 Open Fusion, Inventor, SolidWorks, or FreeCAD files, or designs exported from Onshape, with
 **File > Open**. Before reading
@@ -536,3 +541,11 @@ about description, but the current hook can patch only fields: SolidCraft must
 support localized manifest descriptions before that text can change. Until those
 host changes land, existing hosts continue showing English. No new capability or
 minimum host version is required by the preparation in Dutchman.
+
+Onshape preflight now uses the sum of expanded ZIP member sizes, including feature
+JSON and STEP exports, from the bounded index. It applies the existing provisional
+Onshape memory/time coefficients, without Fusion's fuel formula or native decoding.
+The 1 GiB input budget and assembly part checks remain in force. Synthetic 100 KB,
+2 MB and 20 MB contents exercise the size check; 50 MB contents exceed the fallback
+1,700 MB memory budget with editable history. These are estimates, not measurements
+of conversion memory or proof of the cause of a particular download's refusal.

@@ -220,7 +220,8 @@ It also publishes the identical `dutchman-X.Y.Z.zip` and `dutchman-X.Y.Z.zip.sha
 for SolidCraft updates. Each checksum uses `sha256sum` format (hex digest, two spaces,
 filename). The manifest must name `updates.github` as `dutchman-cad/dutchman`.
 The release check requires both versioned ZIP names and their checksums, and checks
-the update repository in every plugin ZIP. App archives have platform suffixes, so
+the update repository in every main plugin ZIP. The `solidcraft-0.52-0.54` ZIP names no update
+repository: SolidCraft picks the update by asset name alone, and that package needs 0.55. App archives have platform suffixes, so
 only the plugin matches the exact `dutchman-X.Y.Z.zip` update asset name. The
 candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull

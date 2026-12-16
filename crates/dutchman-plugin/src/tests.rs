@@ -482,6 +482,7 @@ fn convert_bundle(name: &str, bytes: &'static [u8]) -> (Vec<u8>, Value) {
 fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
     for (name, bytes) in [
         ("plate.onshape-bundle", PLATE),
+        ("plate.onshapebundle", PLATE),
         ("custom.onshape-bundle", CUSTOM),
     ] {
         let (design, report) = convert_bundle(name, bytes);
@@ -581,7 +582,8 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
             "psm",
             "asm",
             "fcstd",
-            "onshapebundle"
+            "onshapebundle",
+            "onshape-bundle"
         ]
     );
     // Each registered extension is a file the plugin converts, and the other way round.
@@ -640,6 +642,8 @@ fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
     let numbers: Vec<u32> = parts.iter().map(|p| p.parse().unwrap()).collect();
     // The static `craft:host/limits` import (capability `host@0.1`) first shipped in 0.52.0.
     assert!(numbers >= vec![0, 52, 0], "{minimum}");
+    // Hyphenated extension registration first shipped in 0.55.0.
+    assert_eq!(numbers, vec![0, 55, 0], "{minimum}");
     let capabilities: Vec<_> = manifest["capabilities"]
         .as_array()
         .unwrap()

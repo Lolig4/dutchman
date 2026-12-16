@@ -31,7 +31,8 @@ fn claimed_extensions_match_supported_formats_in_both_directions() {
             // The host requires alphanumeric suffixes; core also accepts the
             // original hyphenated bundle name for other front ends.
             if format == Format::OnshapeBundle {
-                vec!["onshapebundle".to_owned()]
+                // SolidCraft 0.55 and newer take the hyphenated name as well.
+                vec!["onshapebundle".to_owned(), "onshape-bundle".to_owned()]
             } else {
                 format
                     .extensions()
