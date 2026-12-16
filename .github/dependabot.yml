@@ -17,6 +17,9 @@ updates:
       # zip 9.8 needs Rust 1.89; the workspace builds with 1.88 (the msrv job).
       - dependency-name: "zip"
         versions: [">=9.8.0"]
+      # notify-rust 4.18 needs Rust 1.89 too.
+      - dependency-name: "notify-rust"
+        versions: [">=4.18.0"]
       # These majors change APIs we use; each moves in its own small pull request.
       - dependency-name: "getrandom"
         update-types: ["version-update:semver-major"]
