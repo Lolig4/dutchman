@@ -1,0 +1,49 @@
+{
+  "failure": {
+    "curve_kinds": {
+      "nurbs": 1
+    },
+    "findings": {
+      "parameter_domain": 1
+    },
+    "kind": "cadmpeg_checks",
+    "stage": "project"
+  },
+  "input": {
+    "format": "fusion_archive",
+    "size_class": "under_1_mib"
+  },
+  "narrowing": {
+    "from_diagnose": false,
+    "limits": [
+      "Component or occurrence structure is unavailable in the retained unit.",
+      "Feature or sketch history is unavailable in the retained unit; stored geometry cannot identify the operation that made it."
+    ],
+    "members": [],
+    "path": [
+      {
+        "ordinal": 2,
+        "total": 3,
+        "unit": "body"
+      }
+    ],
+    "signature": null,
+    "smallest_failing_unit_isolated": true
+  },
+  "retained_unit_kinds": {
+    "feature_kinds": {},
+    "finding_entity_kinds": {
+      "coedges": 1
+    },
+    "surface_kinds": {
+      "plane": 6
+    },
+    "use_curve_outside_carrier": 1
+  },
+  "schema": "dutchman.repro/1",
+  "status": "failure",
+  "versions": {
+    "cadmpeg": "<version>",
+    "dutchman": "<version>"
+  }
+}

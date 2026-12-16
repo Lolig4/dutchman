@@ -505,6 +505,12 @@ The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
 
+The repro JSON golden in `crates/dutchman/tests/golden/repro-anonymous.json` is generated
+by `repro::tests::repro_anonymous_json_golden` from `seam_model(1)`: copies of the
+synthetic `generated_unit_cube.f3d` with an in-memory periodic NURBS use-curve range
+crossing its carrier domain. No private design is used. Version strings alone are
+normalized. Refresh with `DUTCHMAN_UPDATE_GOLDEN=1` when running that test.
+
 The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.

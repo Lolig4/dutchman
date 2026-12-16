@@ -1764,6 +1764,31 @@ exact input byte lengths, or timings.
 | `narrowing.limits` | Fixed explanatory sentences for unavailable levels, unsuccessful trials, or a trial budget. |
 | `retained_unit_kinds` | Null when no checked subset is available; otherwise `surface_kinds`, `feature_kinds` (fixed enum categories; unlisted kinds become `other`), `finding_entity_kinds` (arena names cited by structured errors, or null when unavailable), and `use_curve_outside_carrier` (structurally detected coedge range/carrier-domain mismatch count). Counts cover the retained unit, without carrier values. |
 
+The object fields below make the nested shape explicit. Category maps may gain keys.
+
+| Field | Meaning |
+|---|---|
+| `input` | Anonymous format and coarse size information. |
+| `versions.dutchman` | Dutchman release string. |
+| `versions.cadmpeg` | Pinned cadmpeg version and commit string. |
+| `failure.stage` | Fixed conversion stage from diagnostics. |
+| `failure.kind` | Fixed error category from diagnostics. |
+| `failure.findings` | Map of structured error codes to counts. |
+| `failure.curve_kinds` | Map of referenced curve categories to counts. |
+| `narrowing` | Anonymous subset trials, selected path, signature, and limits. |
+| `narrowing.path.unit` | Fixed unit category listed above. |
+| `narrowing.path.ordinal` | One-based index within the preceding step's scope. |
+| `narrowing.path.total` | Number of units in that scope. |
+| `narrowing.path.kind` | Fixed feature category; present for feature steps. |
+| `narrowing.members.ordinal` | One-based archive member index. |
+| `narrowing.members.total` | Number of archive members. |
+| `narrowing.members.status` | `decoded` or `decode_failed`. |
+| `narrowing.members.trial_failure` | Null or an object with the same fields as `failure`. |
+| `retained_unit_kinds.surface_kinds` | Map of fixed surface categories to counts. |
+| `retained_unit_kinds.feature_kinds` | Map of fixed feature categories to counts. |
+| `retained_unit_kinds.finding_entity_kinds` | Map of referenced arena categories to counts, or null. |
+| `retained_unit_kinds.use_curve_outside_carrier` | Count of coedge ranges outside their carrier domain. |
+
 For model check failures, only cadmpeg's checks run again on the retained model. The full
 code set must match; counts may decrease. For F3Z, cadmpeg's bounded independent-member
 session decodes members before testing their models. Then dependency-closed component,
