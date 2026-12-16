@@ -3295,6 +3295,70 @@
     "source": "size unknown",
     "text": "Größe unbekannt"
   },
+  "check.summary": {
+    "source": "{count} designs need {memory} of memory at peak.",
+    "text": "{count} Konstruktionen benötigen {memory} Arbeitsspeicher in der Spitze."
+  },
+  "check.unknown": {
+    "source": "{name} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.",
+    "text": "{name} benötigt {memory} Arbeitsspeicher; die Konvertierung dauert {time}. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt."
+  },
+  "check.included": {
+    "source": "{memory}, about {minutes} minutes, including the SolidCraft check",
+    "text": "{memory}, etwa {minutes} Minuten, einschließlich der SolidCraft-Prüfung"
+  },
+  "check.file": {
+    "source": "{name} needs {details} to convert.",
+    "text": "{name} benötigt {details} für die Konvertierung."
+  },
+  "check.running": {
+    "source": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Prüfung von {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+  },
+  "check.still": {
+    "source": "Still checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+  },
+  "check.history": {
+    "source": "{name} (rebuilt history)",
+    "text": "{name} (rekonstruierter Verlauf)"
+  },
+  "check.limit": {
+    "source": "{name}: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+    "text": "{name}: Die SolidCraft-Prüfung hat ihr Zeitlimit von {limit} überschritten und wurde beendet; {outcome}."
+  },
+  "check.kept": {
+    "source": "the history is kept unverified",
+    "text": "der Verlauf bleibt ungeprüft erhalten"
+  },
+  "check.summary_one": {
+    "source": "1 design needs {memory} of memory at peak.",
+    "text": "1 Konstruktion benötigt {memory} Arbeitsspeicher in der Spitze."
+  },
+  "estimate.under_minute": {
+    "source": "under a minute",
+    "text": "unter einer Minute"
+  },
+  "estimate.about": {
+    "source": "about {value}",
+    "text": "etwa {value}"
+  },
+  "estimate.under": {
+    "source": "under {value}",
+    "text": "unter {value}"
+  },
+  "estimate.roughly": {
+    "source": "roughly {value}",
+    "text": "ungefähr {value}"
+  },
+  "estimate.up_to": {
+    "source": "up to {value}",
+    "text": "bis zu {value}"
+  },
+  "estimate.range": {
+    "source": "{low} to {high}",
+    "text": "{low} bis {high}"
+  },
   "send_to_app.design_unreadable": {
     "source": "Cannot read this file as a SolidCraft design. Check that the file exists, is readable, and was saved as a design in SolidCraft, then send it again.",
     "text": "Diese Datei lässt sich nicht als SolidCraft-Entwurf lesen. Prüfe, ob die Datei vorhanden und lesbar ist und in SolidCraft als Entwurf gespeichert wurde, und sende sie dann erneut."

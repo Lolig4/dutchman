@@ -1639,6 +1639,7 @@ pub fn progress(input: &Path, event: dutchman_core::ProgressEvent) -> Value {
         "job": event.job.as_ref().map(|j| json!({"done": j.done, "total": j.total, "work_done": j.work_done, "work_total": j.work_total})),
         "assembly": event.assembly.as_ref().map(|a| json!({"name": a.name, "done": a.done, "total": a.total})),
         "heartbeat": event.heartbeat,
+        "message": event.running_line(),
         "running": event.running.as_ref().map(|s| json!({"kind": s.kind.id(), "name": s.name, "elapsed_ms": s.elapsed_ms, "usual_ms": s.usual_ms, "limit_ms": s.limit_ms, "consequence": s.consequence,
             "feature": s.feature.as_ref().map(|f| json!({"index": f.index, "total": f.total, "name": f.name, "measured": f.measured}))})),
     })

@@ -5410,9 +5410,205 @@ fn the_guide_link_names_this_builds_version() {
 }
 
 #[cfg(feature = "test-support")]
+fn check_screenshot_language(test: &str, prefix: &str) -> Option<String> {
+    if let Ok(language) = std::env::var("DUTCHMAN_CHECK_SHOT_LANGUAGE") {
+        return Some(language);
+    }
+    let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let directory = std::fs::canonicalize(directory).unwrap();
+    for language in ["en", "de"] {
+        let state = tempfile::Builder::new()
+            .prefix(".check-state-")
+            .tempdir_in(&directory)
+            .unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--ignored", "--exact", test])
+            .env("DUTCHMAN_CHECK_SHOT_LANGUAGE", language)
+            .env("DUTCHMAN_LANGUAGE", language)
+            .env("DUTCHMAN_GUI_SCREENSHOTS", &directory)
+            .current_dir(state.path());
+        for name in [
+            "HOME",
+            "TMPDIR",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "DUTCHMAN_USER_DIR",
+        ] {
+            let path = state.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            command.env(name, path);
+        }
+        command.env("DUTCHMAN_SYNC_STATE", state.path().join("sync-state.json"));
+        assert!(command.status().unwrap().success());
+    }
+    // Each half stays at the app's normal landscape size. Keep the originals as well,
+    // so reviewers can inspect text at 1:1 rather than scaling a wide comparison down.
+    let mut index = String::from("# SolidCraft check: English (left), German (right)\n\n");
+    let mut english: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with(prefix) && name.contains("-en-") && name.ends_with(".png")
+        })
+        .collect();
+    english.sort();
+    assert!(
+        !english.is_empty(),
+        "{test} rendered no English screenshots"
+    );
+    for path in english {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let german = directory.join(name.replace("-en-", "-de-"));
+        let left = image::open(&path).unwrap().to_rgba8();
+        let right = image::open(german).unwrap().to_rgba8();
+        assert_eq!(left.dimensions(), (1280, 800));
+        assert_eq!(right.dimensions(), (1280, 800));
+        let mut pair = image::RgbaImage::new(2560, 800);
+        image::imageops::replace(&mut pair, &left, 0, 0);
+        image::imageops::replace(&mut pair, &right, 1280, 0);
+        let paired = name.replace("-en-", "-bilingual-");
+        pair.save(directory.join(&paired)).unwrap();
+        index.push_str(&format!("- [{paired}]({paired})\n"));
+    }
+    std::fs::write(directory.join(format!("{prefix}bilingual.md")), index).unwrap();
+    None
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders check-estimate GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn check_estimate_bilingual_screenshots() {
+    let Some(language) =
+        check_screenshot_language("check_estimate_bilingual_screenshots", "check-estimate-")
+    else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    for (theme, label) in [
+        (ThemePreference::Light, "Day"),
+        (ThemePreference::Dark, "Night"),
+    ] {
+        for count in [1, 2] {
+            let mut h = screenshot_harness(theme);
+            h.set_size(egui::vec2(1280.0, 800.0));
+            h.state_mut().preview_solidcraft(Some("0.50.0"));
+            h.state_mut().set_checker_for_test(true);
+            let inputs: Vec<_> = ["Bracket.ipt", "Plate.ipt"]
+                .into_iter()
+                .take(count)
+                .map(PathBuf::from)
+                .collect();
+            h.state_mut().add_inputs(inputs.clone());
+            h.state_mut().set_out_dir(PathBuf::from("converted"));
+            for input in inputs {
+                h.state_mut().set_sizes_for_test(
+                    input,
+                    dutchman::choices::Sizes {
+                        format: dutchman_core::Format::InventorPart,
+                        bytes: 8_000_000,
+                        members: 1,
+                    },
+                    16_000_000_000,
+                );
+            }
+            h.run_steps(16);
+            let expected = if language == "de" {
+                if count == 1 {
+                    "Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt."
+                } else {
+                    "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
+                }
+            } else if count == 1 {
+                "The SolidCraft check runs afterward; its elapsed time appears while it runs."
+            } else {
+                "2 designs need about 0.9 GB of memory at peak."
+            };
+            let estimate = h.get_by_label_contains(expected).rect();
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                    .contains_rect(estimate),
+                "{language} estimate extends beyond the window: {estimate:?}"
+            );
+            let image = h.render().unwrap();
+            assert_eq!(image.dimensions(), (1280, 800));
+            image
+                .save(dir.join(format!("check-estimate-{count}-{language}-{label}.png")))
+                .unwrap();
+        }
+    }
+    // Keep the active check beside the estimates in the same CI artifact/filter.
+    for (theme, label) in [
+        (ThemePreference::Light, "Day"),
+        (ThemePreference::Dark, "Night"),
+    ] {
+        let mut h = screenshot_harness(theme);
+        h.set_size(egui::vec2(1280.0, 800.0));
+        h.state_mut().preview_solidcraft(Some("0.50.0"));
+        h.state_mut().set_checker_for_test(true);
+        h.state_mut()
+            .preview_running_for_test(dutchman_gui::app::Row {
+                input: PathBuf::from("Bracket.ipt"),
+                output: None,
+                status: Status::Converting,
+                report: None,
+                job: None,
+                size: None,
+                progress: Some(dutchman_core::ProgressEvent {
+                    stage: dutchman_core::Stage::Map,
+                    elapsed_ms: 91_000,
+                    designs_read: 1,
+                    designs_total: Some(1),
+                    job: None,
+                    assembly: None,
+                    heartbeat: true,
+                    running: Some(dutchman_core::RunningStep {
+                        kind: dutchman_core::StepKind::CheckingHistory,
+                        name: Some("Bracket".into()),
+                        elapsed_ms: 61_000,
+                        usual_ms: dutchman_core::StepKind::Checking.usual_ms(),
+                        limit_ms: Some(dutchman_solidcraft::DEFAULT_TIMEOUT.as_secs() * 1000),
+                        consequence: Some(
+                            dutchman_core::progress_words::history_limit(false, false).into(),
+                        ),
+                        feature: None,
+                    }),
+                }),
+            });
+        h.run_steps(8);
+        let expected = if language == "de" {
+            "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min 1 s. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+        } else {
+            "Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step."
+        };
+        let progress = h.get_by_label_contains(expected).rect();
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                .contains_rect(progress)
+        );
+        let image = h.render().unwrap();
+        assert_eq!(image.dimensions(), (1280, 800));
+        image
+            .save(dir.join(format!("check-estimate-running-{language}-{label}.png")))
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders running-step GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn running_step_screenshots() {
+fn running_step_bilingual_screenshots() {
+    let Some(language) =
+        check_screenshot_language("running_step_bilingual_screenshots", "running-")
+    else {
+        return;
+    };
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     for (theme, label) in [
@@ -5421,6 +5617,7 @@ fn running_step_screenshots() {
     ] {
         for seconds in [0, 61, 120, 121] {
             let mut harness = screenshot_harness(theme);
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().preview_solidcraft(Some("0.50.0"));
             harness.state_mut().set_checker_for_test(true);
             harness
@@ -5463,13 +5660,28 @@ fn running_step_screenshots() {
                 .as_ref()
                 .unwrap()
                 .running_line();
-            assert!(harness.query_by_label(&caption).is_some());
+            let line = if language == "en" {
+                harness.get_by_label(&caption).rect()
+            } else {
+                harness
+                    .get_by_label_contains(if seconds >= 120 {
+                        "Zeitlimit"
+                    } else {
+                        "Prüfung"
+                    })
+                    .rect()
+            };
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                    .contains_rect(line),
+                "{language} running check extends beyond the window: {line:?}"
+            );
             assert!(harness.query_by_label("261 of 264 designs read").is_some());
             assert!(harness.query_by_label("Stop").is_some());
             harness
                 .render()
                 .unwrap()
-                .save(dir.join(format!("running-{seconds}s-{label}.png")))
+                .save(dir.join(format!("running-{seconds}s-{language}-{label}.png")))
                 .unwrap();
         }
     }
@@ -5538,8 +5750,8 @@ fn folder_run_keeps_the_oldest_file_visible_below_the_counts() {
             .preview_folder_running_for_test(PathBuf::from("Project"), rows);
         harness.run_steps(8);
         assert!(harness.query_by_label("1261 of 1293 done").is_some());
-        assert!(harness.query_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history): 1 min 1 s").is_some());
-        let line = harness.get_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history): 1 min 1 s").rect();
+        assert!(harness.query_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step.").is_some());
+        let line = harness.get_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step.").rect();
         let count = harness.get_by_label("1261 of 1293 done").rect();
         assert!(line.top() >= count.bottom());
         assert!(

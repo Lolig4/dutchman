@@ -43,7 +43,7 @@ paths or reports.
 Each file converts in its own process, so running low on memory or a crash ends that file and not the app, and closing the app ends what is still converting. A file stopped because it ran out of memory alongside others converts again on its own at the end of the run, and its card says so. On Windows these processes open no terminal windows.
 
 While a file converts, its card shows the design-read count and a separate running-step
-line beneath it: **Building history for Bracket: 12 s** or **Checking Bracket: 12 s**. The time belongs
+line beneath it: **Building history for Bracket: 12 s** or **Checking Bracket in SolidCraft: 12 s. Turn off "Check feature history in SolidCraft" to skip this step.**. The time belongs
 to that step and updates every five seconds, even while the count stays at, for example,
 261 of 264. Parallel conversion shows the current step that has run longest. Reading,
 checking the decoded model, and saving also have their own stage lines.
@@ -51,11 +51,11 @@ checking the decoded model, and saving also have their own stage lines.
 During a folder run, the bottom bar keeps the longest-running file visible below the
 completed-file count, even when its card is offscreen. It shows the filename, stage and
 current step on two lines, for example **Assembly.iam: building history (2 other files running)** above
-**Still checking Bracket (rebuilt history): 1 min 1 s**. The other-running count excludes queued and finished files;
+**Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off "Check feature history in SolidCraft" to skip this step.**. The other-running count excludes queued and finished files;
 selection follows total file time, even when a part's step clock resets.
 
 Times use one format throughout: **45 s**, **1 min 1 s**, **2 min**, **1 h 5 min**, or **1 h**.
-Past the usual duration the line says **Still checking Bracket: 1 min 1 s**.
+Past the usual duration the line says **Still checking Bracket in SolidCraft: 1 min 1 s. Turn off "Check feature history in SolidCraft" to skip this step.**.
 While a design's history is built, the card names the feature it is on, such as
 **Feature 29 of 37 · Extrude 1**, and, while SolidCraft checks that feature by measurement,
 adds a short note that features checked by measurement take longer.
@@ -863,8 +863,16 @@ Update failure cards state what happened, with recovery actions on their buttons
 release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
 buttons provide the next step. Standalone errors and logs retain recovery instructions.
 
+SolidCraft checking keeps the running progress bar below full until conversion finishes.
+Measured estimate uncertainty is displayed as a range. When checking time cannot be
+estimated, the conversion estimate excludes it: the check runs afterward and shows its
+elapsed time. Turn off **Check feature history in SolidCraft** to skip checking.
 The GUI screenshot workflow covers the Dutchman Sync first-screen explanation and the
 post-conversion offer in English and German at 1280×800, in Day and Night themes.
 Its artifacts include side-by-side language comparisons for checking text fit.
 
 Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.65. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+
+Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
+(**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
+Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.

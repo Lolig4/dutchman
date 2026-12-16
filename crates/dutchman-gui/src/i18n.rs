@@ -47,6 +47,22 @@ macro_rules! texts {
 }
 
 texts! {
+    EstimateUpTo => "estimate.up_to" [value],
+    EstimateRange => "estimate.range" [low, high],
+    EstimateUnderMinute => "estimate.under_minute",
+    EstimateAbout => "estimate.about" [value],
+    EstimateUnder => "estimate.under" [value],
+    EstimateRoughly => "estimate.roughly" [value],
+    CheckSummaryOne => "check.summary_one" [memory],
+    CheckSummary => "check.summary" [count, memory],
+    CheckUnknown => "check.unknown" [name, memory, time],
+    CheckIncluded => "check.included" [memory, minutes],
+    CheckFile => "check.file" [name, details],
+    CheckRunning => "check.running" [target, elapsed],
+    CheckStill => "check.still" [target, elapsed],
+    CheckHistory => "check.history" [name],
+    CheckLimit => "check.limit" [name, limit, outcome],
+    CheckKept => "check.kept",
     SolidCraftTitle => "solidcraft_panel.title",
     SolidCraftMissing => "solidcraft_panel.missing",
     SolidCraftPlaces => "solidcraft_panel.places",
@@ -1131,6 +1147,10 @@ fn lookup<'a>(catalogs: &'a Catalogs, locale: Locale, id: &'a str) -> &'a str {
 }
 
 /// A string in `locale`, or in English when it has no current translation.
+pub(crate) fn current_text(id: Text) -> &'static str {
+    text(current_locale(), id)
+}
+
 pub(crate) fn text(locale: Locale, text: Text) -> &'static str {
     lookup(catalogs(), locale, text.id())
 }
@@ -1239,9 +1259,114 @@ pub(crate) fn current_locale() -> Locale {
     }
 }
 
-/// Draw a catalog key using the explicit app language override.
-pub(crate) fn current_text(key: Text) -> &'static str {
-    text(current_locale(), key)
+/// Match the shared core's complete templates without translating file or design names.
+pub(crate) fn check_text(source: &str) -> String {
+    check_text_in(current_locale(), source)
+}
+
+fn check_text_in(locale: Locale, source: &str) -> String {
+    if source.contains('\n') {
+        return source
+            .lines()
+            .map(|line| check_text_in(locale, line))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    for id in [
+        Text::EstimateUpTo,
+        Text::EstimateRange,
+        Text::EstimateUnderMinute,
+        Text::EstimateAbout,
+        Text::EstimateUnder,
+        Text::EstimateRoughly,
+        Text::CheckSummaryOne,
+        Text::CheckSummary,
+        Text::CheckUnknown,
+        Text::CheckIncluded,
+        Text::CheckFile,
+        Text::CheckRunning,
+        Text::CheckStill,
+        Text::CheckHistory,
+        Text::CheckLimit,
+        Text::CheckKept,
+    ] {
+        // The core keeps CLI guidance; the app renders its own catalog wording.
+        let template = match id {
+            Text::CheckRunning => {
+                "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            Text::CheckStill => {
+                "Still checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            _ if locale == Locale::En => continue,
+            _ => text(Locale::En, id),
+        };
+        let mut pattern = template;
+        let mut rest = source;
+        let mut values = Vec::new();
+        let mut matched = true;
+        while let Some((literal, tail)) = pattern.split_once('{') {
+            let Some(after_literal) = rest.strip_prefix(literal) else {
+                matched = false;
+                break;
+            };
+            let Some((key, tail)) = tail.split_once('}') else {
+                matched = false;
+                break;
+            };
+            let delimiter = tail.split('{').next().unwrap_or(tail);
+            let end = if delimiter.is_empty() {
+                Some(after_literal.len())
+            } else {
+                after_literal.find(delimiter)
+            };
+            let Some(end) = end else {
+                matched = false;
+                break;
+            };
+            let Some(value) = after_literal.get(..end) else {
+                matched = false;
+                break;
+            };
+            let value = if key == "details" {
+                check_text_in(locale, &value.replacen(" of memory and ", ", ", 1)).replacen(
+                    ", ",
+                    " Arbeitsspeicher und ",
+                    1,
+                )
+            } else if key == "memory" || key == "time" {
+                check_text_in(locale, value)
+            } else if matches!(key, "value" | "low" | "high") {
+                // Reject sentence and name matches before localizing decimal punctuation.
+                let number = value.split_whitespace().next().unwrap_or_default();
+                let suffix = value.strip_prefix(number).unwrap_or_default().trim();
+                if number.is_empty()
+                    || !number.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    || number.parse::<f64>().is_err()
+                    || !matches!(suffix, "" | "GB" | "MB" | "min")
+                {
+                    matched = false;
+                    break;
+                }
+                value.replace('.', ",")
+            } else if matches!(key, "target" | "outcome") {
+                check_text_in(locale, value)
+            } else {
+                value.to_owned()
+            };
+            values.push((key, value));
+            rest = after_literal.get(end..).unwrap_or_default();
+            pattern = tail;
+        }
+        if matched && rest == pattern {
+            let values: Vec<_> = values
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            return format(locale, id, &values);
+        }
+    }
+    source.to_owned()
 }
 
 pub(crate) fn board_text(source: &str) -> String {
@@ -1301,6 +1426,50 @@ pub(crate) fn result_summary(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    #[test]
+    fn check_wording_preserves_design_names_and_translates_details() {
+        let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
+        let translated = super::check_text_in(super::Locale::De, source);
+        assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
+        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen.");
+        assert_eq!(super::check_text_in(super::Locale::En, source), "Checking Still checking (rebuilt history) in SolidCraft: 1 min. Turn off \"Check feature history in SolidCraft\" to skip this step.");
+        let file = "Bracket.ipt needs 0.5 to 2 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.";
+        let translated = super::check_text_in(super::Locale::De, file);
+        assert_eq!(translated, "Bracket.ipt benötigt 0,5 bis 2 GB Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt.");
+        assert_eq!(super::check_text_in(super::Locale::En, file), file);
+        for name in [
+            "Bracket.ipt",
+            "Bracket.0.5.ipt",
+            "0.5.ipt",
+            "Bracket to 2.ipt",
+        ] {
+            let source = format!("{name} needs up to 1.8 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.");
+            let translated = super::check_text_in(super::Locale::De, &source);
+            assert!(translated.starts_with(&format!("{name} benötigt bis zu 1,8 GB")));
+        }
+        for (source, expected) in [
+            ("1 to 3 min", "1 bis 3 min"),
+            ("up to 1.8 GB", "bis zu 1,8 GB"),
+            ("under 0.1 GB", "unter 0,1 GB"),
+            ("under 3 min", "unter 3 min"),
+            ("roughly 2 min", "ungefähr 2 min"),
+        ] {
+            assert_eq!(super::check_text_in(super::Locale::De, source), expected);
+        }
+        assert_eq!(
+            super::check_text_in(
+                super::Locale::De,
+                "2 designs need about 0.9 GB of memory at peak."
+            ),
+            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
+        );
+        assert!(super::check_text_in(
+            super::Locale::De,
+            "100 MB, about 3 minutes, including the SolidCraft check"
+        )
+        .contains("etwa 3 Minuten"));
+    }
 
     use std::collections::BTreeSet;
 

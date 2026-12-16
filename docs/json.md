@@ -2550,6 +2550,10 @@ request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
 
+Progress events (`dutchman.progress/1`, on stderr) also include `message`, the current
+human-readable step with elapsed time. During SolidCraft checking this names the check
+and explains that `--no-verify` skips it. This does not change the stdout report.
+
 ## Conversion schema stability
 
 `dutchman.convert/1` is a stable integration contract. Removing or renaming a

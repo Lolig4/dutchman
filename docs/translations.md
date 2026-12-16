@@ -89,6 +89,13 @@ this override in an isolated child process.
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
 
+SolidCraft check estimates and running-check messages use German catalog templates at the
+desktop boundary. Design names remain unchanged. The ignored `check_estimate_bilingual_screenshots`
+and `running_step_bilingual_screenshots` UI tests render English and German in both themes at 1280×800.
+
+These tests also save English-left/German-right comparisons (2560×800), with each
+app window at 1280×800, and Markdown indexes in the CI screenshot artifact. They
+assert that the estimate and running-check labels stay within the window.
 The Sync explanation, conversion offer, and About link have German catalog entries.
 `sync_explanation_screenshots` and `sync_conversion_offer_screenshots` render these views
 in English and German, in day and night themes at 1280×800. These ignored UI tests run in
@@ -101,6 +108,10 @@ images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons u
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
 run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+
+Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
+(**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
+Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.
 
 The SolidCraft plugin keeps its own dialog catalogs in
 `crates/dutchman-plugin/locales/en.json` and `de.json`. All option titles, help text,

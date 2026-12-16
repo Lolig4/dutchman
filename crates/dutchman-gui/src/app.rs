@@ -2266,10 +2266,17 @@ impl App {
                 minutes = minutes.saturating_add(stage.seconds.div_ceil(60).max(1));
                 under |= stage.seconds < 60;
             }
-            let details =
-                self.file_estimate_text(path, *estimate)
-                    .replacen(", ", " of memory and ", 1);
-            sentences.push(format!("{} needs {details} to convert.", file_name(path)));
+            let details = self.file_estimate_text(path, *estimate);
+            if let Some(details) =
+                details.strip_suffix("; SolidCraft check duration cannot be estimated")
+            {
+                if let Some((memory, time)) = details.split_once(", conversion ") {
+                    sentences.push(format!("{} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.", file_name(path)));
+                }
+            } else {
+                let details = details.replacen(", ", " of memory and ", 1);
+                sentences.push(format!("{} needs {details} to convert.", file_name(path)));
+            }
         }
         let single_file = self.inputs.len() == 1
             && self
@@ -2304,7 +2311,18 @@ impl App {
             } else {
                 subject
             };
-            format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            if estimates.iter().any(|(path, _)| {
+                self.sizes
+                    .iter()
+                    .find(|(input, _)| input == *path)
+                    .and_then(|(_, sizes)| *sizes)
+                    .and_then(|sizes| self.desktop_parts(sizes))
+                    .is_some_and(|parts| parts.check.is_some())
+            }) {
+                format!("{subject} {memory} of memory at peak.")
+            } else {
+                format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            }
         };
         let mut hover = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
         for sentence in sentences {
@@ -2316,7 +2334,11 @@ impl App {
             hover.push('\n');
             hover.push_str(LARGE_ESTIMATE);
         }
-        Some((text, hover, large))
+        Some((
+            crate::i18n::check_text(&text),
+            crate::i18n::check_text(&hover),
+            large,
+        ))
     }
 
     fn models_retry(&mut self, index: usize, folder: PathBuf) -> Option<PendingRun> {
@@ -5312,7 +5334,7 @@ impl App {
             ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
             if let Some(line) = running_file_line(&self.rows) {
-                ui.label(line);
+                ui.label(crate::i18n::check_text(&line));
             }
         }
         // What a copy button did is said on its own card in the report panel, not here.
@@ -6582,11 +6604,14 @@ fn row_ui(
                         ],
                     ));
                     ui.add(
-                        egui::ProgressBar::new(if job.work_total == 0 {
-                            1.0
-                        } else {
-                            job.work_done as f32 / job.work_total as f32
-                        })
+                        egui::ProgressBar::new(
+                            (if job.work_total == 0 {
+                                1.0
+                            } else {
+                                job.work_done as f32 / job.work_total as f32
+                            })
+                            .clamp(0.0, 0.95),
+                        )
                         .desired_width(ui.available_width()),
                     );
                 }
@@ -6601,11 +6626,14 @@ fn row_ui(
                         ],
                     ));
                     ui.add(
-                        egui::ProgressBar::new(if a.total == 0 {
-                            1.0
-                        } else {
-                            a.done as f32 / a.total as f32
-                        })
+                        egui::ProgressBar::new(
+                            (if a.total == 0 {
+                                1.0
+                            } else {
+                                a.done as f32 / a.total as f32
+                            })
+                            .clamp(0.0, 0.95),
+                        )
                         .desired_width(ui.available_width()),
                     );
                 }
@@ -6645,7 +6673,7 @@ fn row_ui(
                 ui.scope(|ui| {
                     ui.visuals_mut().extreme_bg_color = p.surface_2;
                     ui.add(
-                        egui::ProgressBar::new((current as f32 / total as f32).clamp(0.0, 1.0))
+                        egui::ProgressBar::new((current as f32 / total as f32).clamp(0.0, 0.95))
                             .desired_width(ui.available_width()),
                     );
                 });
@@ -6654,12 +6682,14 @@ fn row_ui(
             }
             if event.assembly.is_some() && event.feature_line().is_some() {
                 if let Some(step) = &event.running {
-                    ui.label(dutchman_core::progress_words::running_without_name(step));
+                    ui.label(crate::i18n::check_text(
+                        &dutchman_core::progress_words::running_without_name(step),
+                    ));
                 } else {
-                    ui.label(event.running_line());
+                    ui.label(crate::i18n::check_text(&event.running_line()));
                 }
             } else {
-                ui.label(event.running_line());
+                ui.label(crate::i18n::check_text(&event.running_line()));
             }
         } else {
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
@@ -9548,7 +9578,7 @@ mod tests {
         ];
         assert_eq!(
             running_file_line(&rows).unwrap(),
-            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history): 1 min 1 s"
+            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s (--no-verify skips this step)"
         );
         rows.push(row("another.iam", Status::Converting, 10_000, 10_000));
         assert!(running_file_line(&rows)

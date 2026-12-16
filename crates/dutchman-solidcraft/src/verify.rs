@@ -4885,6 +4885,46 @@ mod cli_tests {
     }
 
     #[test]
+    fn slow_solidcraft_emits_progress_while_the_child_runs() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_cli(dir.path(), "exec sleep 30");
+        let events = std::sync::Mutex::new(Vec::new());
+        let callback = |event| events.lock().unwrap().push(event);
+        let progress = dutchman_core::Progress::new(&callback);
+        progress.run(|| {
+            compare_with_progress(
+                &cli,
+                Duration::from_secs(6),
+                b"history",
+                b"original",
+                Expected::default(),
+                Some(&progress),
+                "Synthetic block",
+                dutchman_core::progress_words::history_limit(false, false),
+            )
+        });
+        let events = events.into_inner().unwrap();
+        let beats: Vec<_> = events
+            .iter()
+            .filter(|e| e.heartbeat && e.running.is_some())
+            .collect();
+        assert!(!beats.is_empty());
+        for event in beats {
+            let line = event.running_line();
+            let step = event.running.as_ref().unwrap();
+            if step.limit_ms.is_some_and(|limit| step.elapsed_ms >= limit) {
+                assert!(line.contains("limit and stopped;"));
+                assert!(!line.contains("--no-verify"));
+            } else {
+                assert!(line.contains("in SolidCraft:"));
+                assert!(line.ends_with("(--no-verify skips this step)"));
+            }
+            assert!(event.running.as_ref().unwrap().elapsed_ms >= 1000);
+        }
+    }
+
+    #[test]
     fn timeout_reports_the_part_and_the_unverified_outcome_before_step_ends() {
         let _turn = crate::testing::scripts();
         let dir = tempfile::tempdir().unwrap();
@@ -4911,7 +4951,7 @@ mod cli_tests {
                 && s.kind == dutchman_core::StepKind::CheckingOriginal
                 && s.elapsed_ms >= 20)
             && e.running_line().contains(
-                "the history is kept unverified and hidden beside the imported geometry."
+                "the history is kept, unverified and hidden, beside the imported geometry."
             )));
         assert!(events
             .last()

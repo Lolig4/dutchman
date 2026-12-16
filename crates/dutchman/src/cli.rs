@@ -1875,13 +1875,16 @@ fn memory_cli(input: &Path, options: &ConvertOptions, as_json: bool, quiet: bool
     match check {
         MemoryCheck::Ok(estimate) => {
             if let Some(estimate) = estimate {
-                println!("Estimate: {}", choices::estimate_text_with_bands(estimate));
+                println!(
+                    "Estimate: {}",
+                    choices::conversion_estimate_text(input, options, estimate)
+                );
             }
         }
         MemoryCheck::TooBig { conversion, .. } => {
             println!(
                 "Estimate: {}",
-                choices::estimate_text_with_bands(conversion)
+                choices::conversion_estimate_text(input, options, conversion)
             );
             if let Some(message) = check.warning() {
                 eprintln!("dutchman: {message}");

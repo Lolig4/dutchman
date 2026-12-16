@@ -13,6 +13,23 @@ pub fn total_elapsed(ms: u64) -> String {
 }
 
 pub fn summary(event: &ProgressEvent) -> String {
+    let checking = event
+        .running
+        .as_ref()
+        .map_or(event.stage == Stage::SolidCraft, |step| {
+            step.kind.is_check()
+        });
+    if checking {
+        let mut text = event.running_line();
+        let stopped = event.running.as_ref().is_some_and(check_stopped);
+        if !stopped && (event.designs_total.is_some() || event.designs_read > 0) {
+            text.push_str(&format!(
+                ". {}.",
+                counts(event.designs_read, event.designs_total)
+            ));
+        }
+        return text;
+    }
     let mut text = String::new();
     if let Some(job) = &event.job {
         text.push_str(&format!("Job: {} of {} designs; ", job.done, job.total));
@@ -83,6 +100,10 @@ pub fn running(step: &RunningStep) -> String {
     running_text(step, true)
 }
 
+fn check_stopped(step: &RunningStep) -> bool {
+    step.consequence.is_some() && step.limit_ms.is_some_and(|limit| step.elapsed_ms >= limit)
+}
+
 /// The part bar already identifies the target; keep just the step and elapsed time.
 pub fn running_without_name(step: &RunningStep) -> String {
     running_text(step, false)
@@ -103,6 +124,19 @@ fn running_text(step: &RunningStep, show_name: bool) -> String {
                     let upper = first.to_uppercase();
                     subject.replace_range(..1, &upper);
                 }
+            }
+            if step.kind.is_check() {
+                let outcome = if consequence == history_limit(false, true) {
+                    "the history is kept, unverified and hidden, beside the imported geometry"
+                } else {
+                    consequence
+                        .strip_prefix("the check stopped, and ")
+                        .unwrap_or(consequence)
+                };
+                return format!(
+                    "{subject}: SolidCraft's check passed its {} limit and stopped; {outcome}.",
+                    crate::elapsed(limit / 1000)
+                );
             }
             return format!(
                 "{subject} took longer than the {} {} limit: {consequence}.",
@@ -141,6 +175,12 @@ fn running_text(step: &RunningStep, show_name: bool) -> String {
         StepKind::CheckingGeometry => format!("{name} (converted geometry)"),
         _ => name.to_owned(),
     };
+    if step.kind.is_check() && show_name {
+        return format!(
+            "{verb} {target} in SolidCraft: {} (--no-verify skips this step)",
+            crate::elapsed(step.elapsed_ms / 1000)
+        );
+    }
     if !show_name {
         let detail = match step.kind {
             StepKind::CheckingOriginal => " (original geometry)",
@@ -150,6 +190,12 @@ fn running_text(step: &RunningStep, show_name: bool) -> String {
             StepKind::CheckingGeometry => " (converted geometry)",
             _ => "",
         };
+        if step.kind.is_check() {
+            return format!(
+                "{verb}{detail} in SolidCraft: {} (--no-verify skips this step)",
+                crate::elapsed(step.elapsed_ms / 1000)
+            );
+        }
         return format!("{verb}{detail}: {}", crate::elapsed(step.elapsed_ms / 1000));
     }
     format!(
@@ -194,7 +240,10 @@ mod tests {
             (StepKind::Preparing, "Building history: 0 s"),
             (StepKind::Reading, "Reading: 0 s"),
             (StepKind::Writing, "Writing: 0 s"),
-            (StepKind::CheckingHistory, "Checking (rebuilt history): 0 s"),
+            (
+                StepKind::CheckingHistory,
+                "Checking (rebuilt history) in SolidCraft: 0 s (--no-verify skips this step)",
+            ),
         ] {
             let mut step = RunningStep {
                 kind,
@@ -233,7 +282,7 @@ mod tests {
                 consequence: Some(consequence.into()),
                 feature: None,
             };
-            assert_eq!(running(&step), format!("Bracket took longer than the 2 min check limit: {expected}."));
+            assert_eq!(running(&step), format!("Bracket: SolidCraft's check passed its 2 min limit and stopped; {}.", if consequence == history_limit(false, true) { "the history is kept, unverified and hidden, beside the imported geometry" } else { expected.strip_prefix("the check stopped, and ").unwrap_or(expected) }));
         }
     }
 
@@ -259,8 +308,21 @@ mod tests {
         };
         assert_eq!(
             event.to_string(),
-            "Still checking Bracket: 1 min 1 s; 261 of 264 designs read; 1 min 1 s elapsed"
+            "Still checking Bracket in SolidCraft: 1 min 1 s (--no-verify skips this step). 261 of 264 designs read."
         );
+        event.designs_total = None;
+        event.designs_read = 0;
+        assert_eq!(
+            event.to_string(),
+            "Still checking Bracket in SolidCraft: 1 min 1 s (--no-verify skips this step)"
+        );
+        if let Some(step) = &mut event.running {
+            step.elapsed_ms = 120_000;
+            step.limit_ms = Some(120_000);
+            step.consequence = Some(history_limit(false, true).into());
+        }
+        event.designs_total = Some(264);
+        assert_eq!(event.to_string(), "Bracket: SolidCraft's check passed its 2 min limit and stopped; the history is kept, unverified and hidden, beside the imported geometry.");
         event.elapsed_ms = 120_000;
         assert_eq!(total_elapsed(event.elapsed_ms), "2 min elapsed");
         event.elapsed_ms = 3_900_000;
@@ -326,14 +388,17 @@ mod tests {
             consequence: Some(history_limit(false, true).into()),
             feature: None,
         };
-        assert_eq!(running(&step), "Checking Bracket: 12 s");
+        assert_eq!(
+            running(&step),
+            "Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)"
+        );
         step.elapsed_ms = 60_000;
         assert!(!running(&step).starts_with("Still"));
         step.elapsed_ms = 60_001;
-        assert!(running(&step).starts_with("Still checking Bracket:"));
+        assert!(running(&step).starts_with("Still checking Bracket in SolidCraft:"));
         step.elapsed_ms = 119_999;
         assert!(running(&step).starts_with("Still checking"));
         step.elapsed_ms = 120_000;
-        assert_eq!(running(&step), "Bracket took longer than the 2 min check limit: the check stopped, and the history is kept unverified and hidden beside the imported geometry.");
+        assert_eq!(running(&step), "Bracket: SolidCraft's check passed its 2 min limit and stopped; the history is kept, unverified and hidden, beside the imported geometry.");
     }
 }

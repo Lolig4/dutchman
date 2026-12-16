@@ -824,5 +824,21 @@
   "ui.helper_15": "Shape only; no feature history, sketches, parameters, or joints. Least memory.",
   "ui.helper_16": "Feature history, sketches, parameters, and joints that map; leaves history out if it would not fit in free memory.",
   "ui.helper_17": "Feature history, sketches, parameters, and joints that map. Most memory; keeps history regardless of free memory.",
-  "ui.helper_18": "size unknown"
+  "ui.helper_18": "size unknown",
+  "check.summary": "{count} designs need {memory} of memory at peak.",
+  "check.unknown": "{name} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.",
+  "check.included": "{memory}, about {minutes} minutes, including the SolidCraft check",
+  "check.file": "{name} needs {details} to convert.",
+  "check.running": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+  "check.still": "Still checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+  "check.history": "{name} (rebuilt history)",
+  "check.limit": "{name}: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+  "check.kept": "the history is kept unverified",
+  "check.summary_one": "1 design needs {memory} of memory at peak.",
+  "estimate.under_minute": "under a minute",
+  "estimate.about": "about {value}",
+  "estimate.under": "under {value}",
+  "estimate.roughly": "roughly {value}",
+  "estimate.up_to": "up to {value}",
+  "estimate.range": "{low} to {high}"
 }

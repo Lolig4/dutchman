@@ -278,8 +278,8 @@ Stage ids are `input` (opening the input and finding part files), `decode` (read
 The fallback keeps geometry and assembly structure and drops history, sketches, parameters, and what named them.
 A heartbeat confirms the worker is running; it does not measure decoder activity.
 
-A running step reads **Checking Bracket: 12 s**. Once it takes longer than its usual
-time it reads **Still checking Bracket: 1 min 1 s**. This is elapsed time,
+A running step reads **Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)**. Once it takes longer than its usual
+time it reads **Still checking Bracket in SolidCraft: 1 min 1 s (--no-verify skips this step)**. This is elapsed time,
 not an estimate of time left. With parallel workers the oldest current step is shown;
 a check takes the place of preparation on its worker until it ends. Completed-read counts
 can stay unchanged while parts are prepared or checked.
@@ -296,6 +296,9 @@ stages, including a named whole-design read or preparation. A whole-file estimat
 assigned to each assembly part or selected-part conversion. Without a matching estimate,
 usual-time thresholds are 10 s for opening, checking the decoded model, and writing;
 30 s for reading a design or preparing a part; and 60 s for a target-application check.
+SolidCraft progress reads **Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)**.
+Later notices use **Still checking** and show elapsed time once, followed by a sentence
+with the designs read when batch counts exist. The skip hint disappears after a timeout.
 These per-step thresholds apply when the existing whole-file estimates cannot describe an
 individual part or subprocess. They are notices, not deadlines.
 
@@ -306,8 +309,8 @@ history)**, so a fresh clock identifies the next evaluation. Blend proofs, retai
 history and converted geometry also identify their check. Blend proofs
 share that budget across their two runs; retained-prefix checking shares it across repair
 attempts. Past a limit the line names the consequence, for example:
-**Bracket took longer than the 2 min check limit: the check stopped, and the history is kept
-unverified.** Writers configured to hide unverified history keep it hidden beside the
+**Bracket: SolidCraft's check passed its 2 min limit and stopped; the history is kept,
+unverified and hidden, beside the imported geometry.** Writers configured to hide unverified history keep it hidden beside the
 visible import. A pattern that needs replay proof falls back to imported geometry, with
 any retained history kept separately. A timed-out blend proof
 leaves the unproven feature out of the editable history. A timed-out prefix check keeps
