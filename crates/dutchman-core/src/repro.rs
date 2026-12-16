@@ -11,7 +11,7 @@ use crate::{decode, Error, Model, Report};
 /// Re-run only cadmpeg's checks on the retained model, without decoding or recovery.
 pub fn check(model: &Model) -> Result<(), Error> {
     catch_unwind(AssertUnwindSafe(|| {
-        decode::validate_decoded(
+        decode::validate_decoded_whole(
             &mut model.ir.clone(),
             DecodeDepth::Design,
             &decode::policy(),

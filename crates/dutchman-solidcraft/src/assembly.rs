@@ -1517,6 +1517,7 @@ impl Builder<'_> {
                         let file = part.source_file.as_deref().unwrap_or(&part.name);
                         self.report
                             .push(Severity::Dropped, file, format!("left out: {err}"));
+                        crate::missing::left_out(part, self.report);
                         unwritten_appearances(part, self.report);
                         return Ok(None);
                     }

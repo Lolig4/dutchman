@@ -1692,6 +1692,15 @@ fn map_into(
             final_body: false,
             inferred: None,
         };
+        if source_losses.iter().any(|loss| {
+            loss.code.as_deref() == Some("history/omitted-solid")
+                && feature.get("id").and_then(Value::as_str) == Some(loss.subject.as_str())
+        }) {
+            let reason = "it makes a solid that is left out";
+            refusal::report(feature, reason, report);
+            out.push(outcome(FeatureStatus::Blocked, Some(reason.to_owned())));
+            continue;
+        }
         if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
             report.push(
                 Severity::Info,

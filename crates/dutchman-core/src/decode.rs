@@ -1824,6 +1824,29 @@ pub(crate) fn validate_decoded(
     input_bytes: u64,
     report: &mut Report,
 ) -> Result<(), Error> {
+    validate_decoded_with(ir, depth, policy, input_bytes, report, true)
+}
+
+/// The same checks without leaving out bodies that fail them: the model as it is passes or
+/// fails (the repro kit narrows a failure down instead).
+pub(crate) fn validate_decoded_whole(
+    ir: &mut cadmpeg_ir::CadIr,
+    depth: DecodeDepth,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+    report: &mut Report,
+) -> Result<(), Error> {
+    validate_decoded_with(ir, depth, policy, input_bytes, report, false)
+}
+
+fn validate_decoded_with(
+    ir: &mut cadmpeg_ir::CadIr,
+    depth: DecodeDepth,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+    report: &mut Report,
+    recover: bool,
+) -> Result<(), Error> {
     if depth == DecodeDepth::Geometry {
         geometry_only(ir);
     }
@@ -1837,6 +1860,27 @@ pub(crate) fn validate_decoded(
         validate_neutral_for_decode(&ctx, ir, Vec::new()).map_err(|err| decode_error(&err))?;
     ctx.finish_session().map_err(|err| decode_error(&err))?;
     omit_inconsistent_history_states(ir, &mut validation.findings, report);
+    if recover
+        && !validation.is_ok()
+        && (depth == DecodeDepth::Geometry || !check_facts(ir, &validation.findings).retry)
+    {
+        if let Some((candidate, losses)) =
+            recover_checked_bodies(ir, &validation.findings, policy, input_bytes)
+        {
+            *ir = candidate;
+            for (body, checks) in losses {
+                report.saw(&body);
+                report.push_coded_at(
+                    Stage::Project,
+                    Severity::Dropped,
+                    format!("body {body}"),
+                    "body.check-failed",
+                    format!("left out: {checks} failed; not supported yet"),
+                );
+            }
+            return validate_decoded(ir, depth, policy, input_bytes, report);
+        }
+    }
     if !validation.is_ok() {
         let first = validation
             .findings
@@ -1859,6 +1903,202 @@ pub(crate) fn validate_decoded(
     }
 
     Ok(())
+}
+
+/// Bounded ownership map shared by failed-check and STEP void recovery.
+pub fn body_owners(
+    ir: &cadmpeg_ir::CadIr,
+) -> Option<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+    fn strings(value: &Value, out: &mut BTreeSet<String>, budget: &mut usize) -> Option<()> {
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            *budget = budget.checked_sub(1)?;
+            match value {
+                Value::String(text) => {
+                    out.insert(text.clone());
+                }
+                Value::Array(values) => pending.extend(values),
+                Value::Object(values) => pending.extend(
+                    values
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "id")
+                        .map(|(_, value)| value),
+                ),
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    if ir.geometry.bodies.len() > 256 {
+        return None;
+    }
+    let geometry = serde_json::to_value(&ir.geometry).ok()?;
+    let mut edges = BTreeMap::new();
+    let mut scan_budget = 1_000_000usize;
+    for rows in geometry.as_object()?.values() {
+        for row in rows.as_array()? {
+            let id = row.get("id")?.as_str()?;
+            let mut refs = BTreeSet::new();
+            strings(row, &mut refs, &mut scan_budget)?;
+            // Duplicate identities cannot be attributed safely.
+            if edges.insert(id.to_owned(), refs).is_some() {
+                return None;
+            }
+        }
+    }
+    // Topology refers upwards (face to shell, shell to region, region to body), so a record
+    // belongs to the bodies its references reach. Carriers (surfaces, curves, edges, vertices,
+    // points) reach no body; they belong to the bodies of the records that use them.
+    let mut owners: BTreeMap<String, BTreeSet<String>> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| (body.id.to_string(), BTreeSet::from([body.id.to_string()])))
+        .collect();
+    let mut budget = 20_000_000usize;
+    let mut spread = |owners: &mut BTreeMap<String, BTreeSet<String>>,
+                      reached: Option<&BTreeSet<String>>|
+     -> Option<bool> {
+        let mut changed = false;
+        for (id, refs) in &edges {
+            for target in refs.iter().filter(|target| edges.contains_key(*target)) {
+                budget = budget.checked_sub(1)?;
+                let (from, to) = match reached {
+                    // Downwards: only into records that reach no body themselves.
+                    Some(reached) if reached.contains(target) => continue,
+                    Some(_) => (id, target),
+                    None => (target, id),
+                };
+                let Some(bodies) = owners.get(from).cloned() else {
+                    continue;
+                };
+                let entry = owners.entry(to.clone()).or_default();
+                let before = entry.len();
+                entry.extend(bodies);
+                changed |= entry.len() != before;
+            }
+        }
+        Some(changed)
+    };
+    let mut rounds = 0usize;
+    while spread(&mut owners, None)? {
+        rounds += 1;
+        if rounds > 64 {
+            return None;
+        }
+    }
+    let reached: BTreeSet<String> = owners.keys().cloned().collect();
+    while spread(&mut owners, Some(&reached))? {
+        rounds += 1;
+        if rounds > 128 {
+            return None;
+        }
+    }
+    Some(owners)
+}
+
+/// Remove exclusively omitted geometry and memberships before consumers inspect the model.
+pub fn omit_bodies(
+    ir: &mut cadmpeg_ir::CadIr,
+    owners: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    failed: &std::collections::BTreeSet<String>,
+) {
+    let keep = |id: &str| {
+        owners
+            .get(id)
+            .is_none_or(|bodies| bodies.iter().any(|body| !failed.contains(body)))
+    };
+    crate::ir_retain::retain_geometry(&mut ir.geometry, &keep);
+    for definition in &mut ir.model.product_definitions {
+        definition
+            .bodies
+            .retain(|body| !failed.contains(body.as_str()));
+    }
+    for configuration in &mut ir.model.configurations {
+        if let Some(bodies) = &mut configuration.bodies {
+            bodies.retain(|body| !failed.contains(body.as_str()));
+        }
+    }
+    ir.model
+        .appearance_bindings
+        .retain(|binding| match &binding.target.entity {
+            cadmpeg_ir::appearance::AppearanceTarget::Body(id) => keep(id.as_str()),
+            cadmpeg_ir::appearance::AppearanceTarget::Face(id) => keep(id.as_str()),
+            cadmpeg_ir::appearance::AppearanceTarget::Edge(id) => keep(id.as_str()),
+            _ => true,
+        });
+}
+
+/// Try only attributed failures, then check the entire retained document again.
+/// Bounds keep recovery work finite even for a document with many shared carriers.
+fn recover_checked_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+    policy: &DecodePolicy,
+    input_bytes: u64,
+) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if ir.geometry.bodies.len() < 2 {
+        return None;
+    }
+    let owners = body_owners(ir)?;
+    let mut failed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for finding in findings
+        .iter()
+        .filter(|f| f.severity >= CadmpegSeverity::Error)
+    {
+        let bodies = owners.get(finding.entity.as_ref()?)?;
+        for body in bodies {
+            failed
+                .entry(body.clone())
+                .or_default()
+                .insert(finding.check.to_string());
+        }
+    }
+    if failed.is_empty() || failed.len() == ir.geometry.bodies.len() {
+        return None;
+    }
+    let mut candidate = ir.clone();
+    omit_bodies(&mut candidate, &owners, &failed.keys().cloned().collect());
+    let arena = DecodeArena::new();
+    let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes).ok()?;
+    let validation = validate_neutral_for_decode(&ctx, &candidate, Vec::new()).ok()?;
+    ctx.finish_session().ok()?;
+    if !validation.is_ok() {
+        return None;
+    }
+    let losses = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter_map(|body| {
+            let checks = failed.get(body.id.as_str())?;
+            let name = body.name.clone().unwrap_or_else(|| body.id.to_string());
+            let part = ir
+                .model
+                .product_definitions
+                .iter()
+                .find(|definition| definition.bodies.contains(&body.id))
+                // Name the part only by the name people see; an internal id helps no one.
+                .and_then(|definition| {
+                    definition
+                        .label
+                        .as_deref()
+                        .or(definition.source_name.as_deref())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                });
+            Some((
+                part.map_or(name.clone(), |part| format!("{name} in part {part}")),
+                checks.iter().cloned().collect::<Vec<_>>().join(", "),
+            ))
+        })
+        .collect();
+    Some((candidate, losses))
 }
 
 /// Classify structured findings while the private model is still available.
@@ -2754,6 +2994,232 @@ mod tests {
                     .contains("sketches, and parameters are left out")
                 && loss.to_string().contains("HoleOffset")
         }));
+    }
+
+    // Two independent copies of generic synthetic geometry, with disjoint identities.
+    fn two_checked_bodies() -> cadmpeg_ir::CadIr {
+        let mut ir = cube().ir;
+        geometry_only(&mut ir);
+        let mut wire = serde_json::to_value(&ir.geometry).unwrap();
+        let original = wire.clone();
+        let ids: Vec<String> = original
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap())
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        fn rename(value: &mut serde_json::Value, ids: &[String]) {
+            match value {
+                serde_json::Value::String(s) if ids.contains(s) => s.push_str("-second"),
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        rename(value, ids);
+                    }
+                }
+                serde_json::Value::Object(values) => {
+                    for value in values.values_mut() {
+                        rename(value, ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut second = original;
+        rename(&mut second, &ids);
+        for (arena, rows) in second.as_object().unwrap() {
+            wire[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+        // cadmpeg requires every arena in id order.
+        for rows in wire.as_object_mut().unwrap().values_mut() {
+            rows.as_array_mut()
+                .unwrap()
+                .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
+        ir.geometry = serde_json::from_value(wire).unwrap();
+        // The copy belongs to whichever definition holds the original, so the document stays whole.
+        let mut definitions = serde_json::to_value(&ir.model.product_definitions).unwrap();
+        for definition in definitions.as_array_mut().unwrap() {
+            if let Some(bodies) = definition["bodies"].as_array_mut() {
+                let copies: Vec<_> = bodies
+                    .iter()
+                    .filter_map(|body| body.as_str())
+                    .filter(|body| ids.iter().any(|id| id == body))
+                    .map(|body| serde_json::json!(format!("{body}-second")))
+                    .collect();
+                bodies.extend(copies);
+            }
+        }
+        ir.model.product_definitions = serde_json::from_value(definitions).unwrap();
+        ir
+    }
+
+    // Point one face of body `at` at a surface that does not exist; the check names the face.
+    fn break_body(ir: &mut cadmpeg_ir::CadIr, at: usize) {
+        let owners = body_owners(ir).unwrap();
+        let body = ir.geometry.bodies[at].id.to_string();
+        let face = ir
+            .geometry
+            .faces
+            .iter_mut()
+            .find(|face| owners[face.id.as_str()].contains(&body))
+            .unwrap();
+        let mut wire = serde_json::to_value(&*face).unwrap();
+        let surface = wire["surface"].as_str().unwrap().to_owned();
+        wire["surface"] = serde_json::json!(format!("{surface}-missing"));
+        *face = serde_json::from_value(wire).unwrap();
+        // Drop the surface too when nothing else uses it, so the only failures are the face's.
+        if !ir
+            .geometry
+            .faces
+            .iter()
+            .any(|face| face.surface.as_str() == surface)
+        {
+            ir.geometry
+                .surfaces
+                .retain(|row| row.id.as_str() != surface);
+        }
+    }
+
+    #[test]
+    fn passing_checks_leave_the_document_unchanged() {
+        let mut ir = two_checked_bodies();
+        let geometry = serde_json::to_vec(&ir.geometry).unwrap();
+        let definitions = serde_json::to_vec(&ir.model.product_definitions).unwrap();
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report).unwrap();
+        assert_eq!(serde_json::to_vec(&ir.geometry).unwrap(), geometry);
+        assert_eq!(
+            serde_json::to_vec(&ir.model.product_definitions).unwrap(),
+            definitions
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| loss.code.as_deref() != Some("body.check-failed")));
+    }
+
+    #[test]
+    fn one_failed_body_keeps_the_other_and_reports_one_loss() {
+        let mut ir = two_checked_bodies();
+        break_body(&mut ir, 1);
+        let kept = serde_json::to_value(&ir.geometry.bodies[0]).unwrap();
+        let omitted = ir.geometry.bodies[1]
+            .name
+            .clone()
+            .unwrap_or_else(|| ir.geometry.bodies[1].id.to_string());
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report).unwrap();
+        assert_eq!(ir.geometry.bodies.len(), 1);
+        assert_eq!(serde_json::to_value(&ir.geometry.bodies[0]).unwrap(), kept);
+        let losses: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some("body.check-failed"))
+            .collect();
+        assert_eq!(losses.len(), 1);
+        assert!(losses[0].detail.contains("failed; not supported yet"));
+        assert_eq!(losses[0].subject, format!("body {omitted}"));
+        assert_eq!(losses[0].severity, Severity::Dropped);
+        assert_eq!(losses[0].stage, Stage::Project);
+        for check in [
+            crate::report::Check::Verified,
+            crate::report::Check::NotApplicable("no history".into()),
+        ] {
+            report.set_outcome(crate::report::Outcome {
+                mode: crate::report::Mode::Import,
+                check,
+                features: Vec::new(),
+            });
+            assert!(matches!(
+                report.outcome().map(|outcome| &outcome.check),
+                Some(crate::report::Check::Partial(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn failed_body_keeps_other_product_membership_and_placements() {
+        let mut ir = two_checked_bodies();
+        let first = ir.geometry.bodies[0].id.clone();
+        let second = ir.geometry.bodies[1].id.clone();
+        // These definitions replace the cube's own, so the document has one root.
+        ir.model.product_definitions.clear();
+        for (id, name, body) in [
+            ("test:product:definition#good", "Base", first.clone()),
+            ("test:product:definition#partial", "Bracket", second.clone()),
+        ] {
+            ir.model.product_definitions.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "source_name": name, "kind": "part", "bodies": [body],
+                    "bom_properties": {}, "storage": {"kind": "embedded"},
+                    "occurrences": [], "instance_bodies": []
+                }))
+                .unwrap(),
+            );
+        }
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id":"test:product:definition#root", "storage":{"kind":"file", "document":{}},
+                "occurrences":["test:model:occurrence#good", "test:model:occurrence#partial"]
+            }));
+        wire["model"]["occurrences"] = serde_json::json!([
+            {"id":"test:model:occurrence#good", "prototype":"test:product:definition#good", "transform":[[1.,0.,0.,12.],[0.,1.,0.,3.],[0.,0.,1.,5.]]},
+            {"id":"test:model:occurrence#partial", "prototype":"test:product:definition#partial", "transform":[[1.,0.,0.,27.],[0.,1.,0.,7.],[0.,0.,1.,2.]]}
+        ]);
+        ir = crate::test_products::read(&wire);
+        assert_eq!(ir.model.occurrences.len(), 2);
+        let occurrences = serde_json::to_vec(&ir.model.occurrences).unwrap();
+        break_body(&mut ir, 1);
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report).unwrap();
+        assert_eq!(ir.model.product_definitions[0].bodies, vec![first]);
+        assert!(ir.model.product_definitions[1].bodies.is_empty());
+        assert_eq!(
+            serde_json::to_vec(&ir.model.occurrences).unwrap(),
+            occurrences
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("body.check-failed")
+                && loss.subject.ends_with(" in part Bracket")
+                && !loss.subject.contains("test:product:definition")));
+    }
+
+    #[test]
+    fn all_failed_bodies_still_refuse() {
+        let mut ir = two_checked_bodies();
+        break_body(&mut ir, 0);
+        break_body(&mut ir, 1);
+        let mut report = Report::default();
+        assert!(matches!(
+            validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report),
+            Err(Error::Checks { .. })
+        ));
+        assert_eq!(ir.geometry.bodies.len(), 2);
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn unattributed_check_does_not_remove_bodies() {
+        use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+        let ir = two_checked_bodies();
+        let finding = Finding {
+            check: Check::ParameterDomain,
+            rule: RuleName::from_static("eval.parameter-domain"),
+            severity: CadmpegSeverity::Error,
+            entity: None,
+            related: Vec::new(),
+            message: "a document-wide failure".into(),
+        };
+        assert!(recover_checked_bodies(&ir, &[finding], &policy(), 0).is_none());
     }
 
     #[test]

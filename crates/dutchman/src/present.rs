@@ -337,7 +337,7 @@ impl FileView {
         };
         let input = path("/input/path").unwrap_or_default();
         let progress = if report.get("ok").and_then(Value::as_bool) == Some(true)
-            || (json::unplaced_message(report).is_some() && report.get("error").is_none())
+            || (json::incomplete_message(report).is_some() && report.get("error").is_none())
         {
             Progress::Converted
         } else {
@@ -657,7 +657,7 @@ impl RunView {
 /// Whether an assembly converted with placements left out or placed empty, or with linked
 /// components the file doesn't contain.
 pub fn incomplete(report: &Value) -> bool {
-    if json::unplaced_message(report).is_some() || json::missing_links_message(report).is_some() {
+    if json::incomplete_message(report).is_some() || json::missing_links_message(report).is_some() {
         return true;
     }
     report
@@ -785,7 +785,7 @@ pub fn outcome(report: &Value) -> String {
             text.push_str(&format!(" {message}"));
         }
     }
-    if let Some(message) = json::unplaced_message(report) {
+    if let Some(message) = json::incomplete_message(report) {
         text.push_str(&format!(" {message}"));
     }
     if report.get("retried_after_low_memory") == Some(&Value::Bool(true))

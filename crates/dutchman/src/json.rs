@@ -684,6 +684,7 @@ pub fn ensure_reason(report: &mut Value) {
     }
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
+    let geometry = missing_geometry_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -696,10 +697,11 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(why) = missing {
             // Linked components absent from the file are the cause; its sentence already
             // carries the count and what to do.
-            let message = match unplaced {
-                Some(unplaced) => format!("{why} {unplaced}"),
-                None => why,
-            };
+            let message = [Some(why), unplaced, geometry]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
             fields.insert(
                 "reason".into(),
                 json!({"stage": "project", "kind": "incomplete",
@@ -717,9 +719,20 @@ pub fn ensure_reason(report: &mut Value) {
             if let (Some(placed), Some(placements)) = (count("placed"), count("placements")) {
                 message = format!("{placed} of {placements} parts placed: {message}");
             }
+            if let Some(geometry) = geometry {
+                message = format!("{message} {geometry}");
+            }
             fields.insert(
                 "reason".into(),
                 json!({"stage": "project", "kind": "incomplete", "code": "unplaced_parts",
+                       "message": message}),
+            );
+            return;
+        }
+        if let Some(message) = geometry {
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
                        "message": message}),
             );
             return;
@@ -784,9 +797,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     out.insert("schema".to_owned(), json!(schema));
     out.insert(
         "ok".to_owned(),
-        json!(report
-            .completeness()
-            .is_none_or(|counts| counts.unplaced_count() == 0)),
+        json!(report.incomplete_message().is_none()),
     );
     out.insert("input".to_owned(), input);
     if let Some(note) = report.result_note() {
@@ -884,15 +895,31 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"count": count, "message": message, "names": report.missing_link_names()}),
         );
     }
-    if let Some(message) = report
-        .completeness()
-        .and_then(Completeness::unplaced_message)
-    {
-        // Designs missing from the file are the larger cause: say so first.
-        let reason = match report.missing_links_message() {
-            Some(why) => format!("{why} {message}"),
-            None => message,
-        };
+    if let Some(message) = report.missing_geometry_message() {
+        let parts: Vec<Value> = report
+            .missing_geometry()
+            .map(|part| {
+                json!({
+                    "name": part.name,
+                    "message": part.message(),
+                    "faces": part.faces,
+                    "faces_missing": part.faces_missing,
+                    "edges_unread": part.edges_unread,
+                    "solids": part.solids,
+                    "open_solids": part.open_solids,
+                    "solids_without_volume": part.no_volume,
+                    "bodies": part.bodies,
+                    "bodies_missing": part.bodies_missing,
+                    "checked": !part.unchecked,
+                })
+            })
+            .collect();
+        out.insert(
+            "missing_geometry".to_owned(),
+            json!({"message": message, "parts": parts}),
+        );
+    }
+    if let Some(reason) = report.incomplete_message() {
         out.insert(
             "verification".to_owned(),
             json!({"status": "partial", "reason": reason}),
@@ -979,6 +1006,61 @@ pub fn unplaced_message(report: &Value) -> Option<String> {
             "{n} parts couldn't be placed (their position in the archive couldn't be read)."
         )),
     }
+}
+
+/// What the written design lacks of the source's geometry, in words.
+pub fn missing_geometry_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/missing_geometry/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: parts without a place, or missing geometry.
+pub fn incomplete_message(report: &Value) -> Option<String> {
+    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// Names the parts an assembly was written without, when nothing else makes it incomplete: a
+/// part file that was not supplied. The exit code stays 0, so the text has to say it.
+pub fn missing_parts_message(report: &Value) -> Option<String> {
+    const NAMED: usize = 5;
+    if incomplete_message(report).is_some() || missing_links_message(report).is_some() {
+        return None;
+    }
+    let groups = report.pointer("/completeness/left_out")?.as_array()?;
+    let mut names: Vec<String> = Vec::new();
+    let mut unnamed = 0u64;
+    for group in groups {
+        match group.get("file").and_then(Value::as_str) {
+            Some(file) if names.iter().any(|known| known == file) => {}
+            Some(file) => names.push(file.to_owned()),
+            None => {
+                let count = group.get("count").and_then(Value::as_u64).unwrap_or(1);
+                unnamed = unnamed.saturating_add(count);
+            }
+        }
+    }
+    let total = (names.len() as u64).saturating_add(unnamed);
+    if total == 0 {
+        return None;
+    }
+    let mut text = format!("The assembly is missing {total} part{}", plural(total));
+    if !names.is_empty() {
+        let mut shown: Vec<String> = names.iter().take(NAMED).cloned().collect();
+        let more = total.saturating_sub(shown.len() as u64);
+        if more > 0 {
+            shown.push(format!("{more} more"));
+        }
+        let listed = dutchman_core::join_list(&shown, dutchman_core::Conjunction::And);
+        text.push_str(&format!(": {listed}"));
+    }
+    text.push('.');
+    Some(text)
 }
 
 /// What a report's assembly brought across, in words, when it is of an assembly: `41

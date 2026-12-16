@@ -175,10 +175,7 @@ fn summary(report: &Report) -> String {
     if let Some(why) = report.missing_links_message() {
         return format!("Incomplete. {why}");
     }
-    if let Some(message) = report
-        .completeness()
-        .and_then(dutchman_core::Completeness::unplaced_message)
-    {
+    if let Some(message) = report.incomplete_message() {
         return format!("Incomplete. {message}");
     }
     let counts: Vec<_> = [

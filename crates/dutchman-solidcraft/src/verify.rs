@@ -2351,18 +2351,78 @@ pub(crate) fn check_import(
     timeout: Duration,
     design: &[u8],
     expected: Expected,
-) -> Shown {
+) -> (Shown, Option<Opened>) {
     let eval = match evaluate(cli, timeout, "import", design) {
         Ok(Evaluation::Done(eval)) => eval,
         Ok(Evaluation::Failed(why)) => {
-            return Shown::Unchecked(format!("SolidCraft could not evaluate it: {why}"))
+            let why = format!("SolidCraft could not evaluate it: {why}");
+            return (Shown::Unchecked(why), None);
         }
-        Err(why) => return Shown::Unchecked(why),
+        Err(why) => return (Shown::Unchecked(why), None),
     };
     if let Some(Outcome::Unverified(why)) = timeline_outcome(&eval) {
-        return Shown::Unchecked(why);
+        return (Shown::Unchecked(why), None);
     }
-    shown(&eval, expected)
+    (shown(&eval, expected), Some(Opened::of(&eval)))
+}
+
+/// What SolidCraft opens of a written design, without comparing it with anything; `None` when
+/// it can't say.
+pub(crate) fn opened(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+) -> Option<Opened> {
+    // The same run as the opening check of these bytes, which reuses its answer.
+    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "opening", design) else {
+        return None;
+    };
+    eval.errors.is_empty().then(|| Opened::of(&eval))
+}
+
+/// How much of a design SolidCraft opens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Opened {
+    /// Its bodies, of any kind.
+    pub bodies: u64,
+    /// The bodies with a finite, positive volume.
+    pub with_volume: u64,
+    /// The bodies SolidCraft calls closed, but gives no valid volume.
+    pub closed_without_volume: u64,
+    /// The faces of all bodies; `None` when SolidCraft doesn't count them for every body.
+    pub faces: Option<u64>,
+    /// The valid volumes together, in cubic millimetres.
+    pub volume: f64,
+    /// SolidCraft says that it left out or couldn't import some of the geometry.
+    pub omitted: bool,
+}
+
+impl Opened {
+    fn of(eval: &Eval) -> Self {
+        let mut opened = Self {
+            faces: Some(0),
+            omitted: eval.warnings.iter().any(|warning| {
+                ["not imported:", "left out:", "could not be meshed"]
+                    .iter()
+                    .any(|loss| warning.contains(loss))
+            }),
+            ..Self::default()
+        };
+        for body in &eval.bodies {
+            opened.bodies = opened.bodies.saturating_add(1);
+            if body.volume.is_finite() && body.volume > NO_VOLUME {
+                opened.with_volume = opened.with_volume.saturating_add(1);
+                opened.volume += body.volume;
+            } else if body.closed == Some(true) {
+                opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
+            }
+            opened.faces = opened
+                .faces
+                .zip(body.faces)
+                .map(|(all, faces)| all.saturating_add(faces));
+        }
+        opened
+    }
 }
 
 fn shown(eval: &Eval, expected: Expected) -> Shown {
@@ -2560,6 +2620,10 @@ fn mesh_slack(a: &Measured, b: &Measured) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 struct Measured {
     volume: f64,
+    /// Whether its shell is closed, when SolidCraft says.
+    closed: Option<bool>,
+    /// How many faces it has, when SolidCraft says.
+    faces: Option<u64>,
     /// Its area, when SolidCraft gives it.
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
@@ -3428,6 +3492,8 @@ fn parse(value: &Value) -> Result<Eval, String> {
             });
             Ok(Measured {
                 volume,
+                closed: body.get("closed").and_then(Value::as_bool),
+                faces: body.get("faces").and_then(Value::as_u64),
                 area: body.get("area_mm2").and_then(Value::as_f64),
                 size: size.filter(|size| size.is_finite()),
                 center,
@@ -4035,6 +4101,8 @@ mod tests {
             .iter()
             .map(|&volume| Measured {
                 volume,
+                closed: None,
+                faces: None,
                 area: None,
                 size: None,
                 center: None,
@@ -4046,6 +4114,8 @@ mod tests {
     fn body(volume: f64, area: f64, size: f64) -> Vec<Measured> {
         vec![Measured {
             volume,
+            closed: None,
+            faces: None,
             area: Some(area),
             size: Some(size),
             center: None,
@@ -5049,6 +5119,35 @@ mod cli_tests {
                 ..Expected::default()
             },
         )
+        .0
+    }
+
+    #[test]
+    fn what_solidcraft_opens_is_counted_body_by_body() {
+        let eval = parse(&serde_json::json!({
+            "bodies": [
+                {"volume_mm3": 1000.0, "closed": true, "faces": 6},
+                {"volume_mm3": null, "closed": false, "faces": 5},
+                {"volume_mm3": null, "closed": true, "faces": 4},
+            ],
+            "timeline": [{"name": "Import", "error": null,
+                "warning": "solid #12: left out: face #9: synthetic edge failure"}],
+        }))
+        .unwrap();
+        assert_eq!(
+            super::Opened::of(&eval),
+            super::Opened {
+                bodies: 3,
+                with_volume: 1,
+                closed_without_volume: 1,
+                faces: Some(15),
+                volume: 1000.0,
+                omitted: true,
+            }
+        );
+        // An older SolidCraft that doesn't count faces leaves the count open.
+        let eval = parse(&serde_json::json!({"bodies": [{"volume_mm3": 1.0}]})).unwrap();
+        assert_eq!(super::Opened::of(&eval).faces, None);
     }
 
     #[test]

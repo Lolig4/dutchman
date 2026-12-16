@@ -20,6 +20,7 @@ pub mod drawing;
 mod evaluator;
 mod linked;
 mod mesh;
+mod missing;
 mod opening;
 mod openscad;
 mod output_links;
@@ -479,6 +480,8 @@ impl SolidCraftWriter {
     /// with, when it has no geometry SolidCraft can import (for an assembly, when none of its
     /// parts has). Plans the STEP restatement without writing anything.
     pub fn convertible(&self, model: &Model) -> Result<(), String> {
+        let recovered = step::recover_voids(model, &mut Report::default());
+        let model = recovered.as_ref().unwrap_or(model);
         if model.openscad.is_some() {
             return Ok(());
         }
@@ -525,6 +528,8 @@ impl SolidCraftWriter {
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
+        let recovered = step::recover_voids(model, report);
+        let model = recovered.as_ref().unwrap_or(model);
         if self.import_only {
             report.mark_history_not_asked();
         }
@@ -2152,6 +2157,14 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// How many of the model's bodies are solids, each of which should have a volume.
+pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
+    verify::Expected {
+        solids: solid_bodies(model).max(single_body_regions(model)),
+        sheets: sheet_bodies(model),
+        single_body_regions: single_body_regions(model),
+    }
+}
+
 fn solid_bodies(model: &Model) -> usize {
     model
         .ir
@@ -2188,12 +2201,91 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) {
-        let expected = verify::Expected {
-            solids: solid_bodies(model).max(single_body_regions(model)),
-            sheets: sheet_bodies(model),
-            single_body_regions: single_body_regions(model),
+        let opened = self.check_geometry(
+            design,
+            expected_bodies(model),
+            report,
+            progress,
+            &model.name,
+            evaluator,
+        );
+        match opened {
+            Some(opened) => missing::opened(model, &opened, report),
+            None => missing::unchecked(model, report),
+        }
+    }
+
+    /// Judges a part's history that SolidCraft verified. It matches the original, and the
+    /// original itself may be incomplete.
+    fn check_verified(
+        &self,
+        model: &Model,
+        design: &[u8],
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) {
+        if self.memory_refusal().is_some() {
+            return;
+        }
+        if let Some(opened) =
+            evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
+        {
+            missing::opened(model, &opened, report);
+        }
+    }
+
+    /// Judges the parts of an assembly one by one, when the opened design leaves a doubt.
+    /// Each distinct part is opened once, within the time of the opening check.
+    fn check_parts(
+        &self,
+        assembly: &dutchman_core::Assembly,
+        opened: Option<&verify::Opened>,
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) {
+        let repeats = repeats::find(assembly);
+        let mut parts = Vec::new();
+        repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
+        parts.retain(|part| !part.ir.geometry.bodies.is_empty());
+        let (Some(opened), Some(cli)) = (opened, evaluator) else {
+            for part in parts {
+                missing::unchecked(part, report);
+            }
+            return;
         };
-        self.check_geometry(design, expected, report, progress, &model.name, evaluator);
+        if !missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report) {
+            return;
+        }
+        let started = dutchman_core::time::Instant::now();
+        let budget = self.opening_budget();
+        for part in parts {
+            // The original of a partly kept history was opened when the part was prepared.
+            let judged = report
+                .parts()
+                .iter()
+                .any(|known| known.name == part.name && matches!(known.check, Check::Partial(_)));
+            if judged {
+                continue;
+            }
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() || self.memory_refusal().is_some() {
+                missing::unchecked(part, report);
+                continue;
+            }
+            let mut notes = Report::default();
+            let design = step::restate_for_imports(part, &mut notes)
+                .and_then(|step| self.import_design(part, &step, None, &mut notes));
+            match design {
+                Ok(design) => {
+                    match verify::opened(cli.as_ref(), self.timeout.min(remaining), &design) {
+                        Some(opened) => missing::opened(part, &opened, report),
+                        None => missing::unchecked(part, report),
+                    }
+                }
+                // It could not be written, so the assembly lacks it.
+                Err(_) => missing::left_out(part, report),
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2205,10 +2297,10 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         name: &str,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
-    ) {
+    ) -> Option<verify::Opened> {
         if let Some(why) = self.memory_refusal() {
             report.push(Severity::Info, HISTORY, why);
-            return;
+            return None;
         }
         let cli = match evaluator
             .cloned()
@@ -2224,13 +2316,13 @@ impl SolidCraftWriter {
                     GEOMETRY,
                     format!("not checked: {why}"),
                 );
-                return;
+                return None;
             }
-            Err(verify::NoCli::NotFound(_)) => return,
+            Err(verify::NoCli::NotFound(_)) => return None,
         };
         if let Some(why) = self.memory_refusal() {
             report.push(Severity::Info, HISTORY, why);
-            return;
+            return None;
         }
         let _checking = progress.map(|p| {
             p.step(
@@ -2240,7 +2332,7 @@ impl SolidCraftWriter {
                 Some(dutchman_core::progress_words::geometry_limit()),
             )
         });
-        let shown = verify::check_import(cli.as_ref(), self.timeout, design, expected);
+        let (shown, opened) = verify::check_import(cli.as_ref(), self.timeout, design, expected);
         if expected.sheets > 0 && !matches!(shown, verify::Shown::Unchecked(_)) {
             report.push_at(
                 Stage::SolidCraft,
@@ -2268,6 +2360,7 @@ impl SolidCraftWriter {
                 );
             }
         }
+        opened
     }
 }
 
@@ -2302,6 +2395,8 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
+        let recovered = step::recover_voids(model, report);
+        let model = recovered.as_ref().unwrap_or(model);
         if self.import_only {
             report.mark_history_not_asked();
         }
@@ -2357,7 +2452,7 @@ impl Writer for SolidCraftWriter {
                 sheets: placed_sheets(assembly, 0),
                 ..verify::Expected::default()
             };
-            self.check_geometry(
+            let opened = self.check_geometry(
                 &bytes,
                 expected,
                 report,
@@ -2365,6 +2460,7 @@ impl Writer for SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
+            self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
             let bytes = self.with_thumbnail(bytes, report);
             let result = out
                 .write_all(&bytes)
@@ -2733,6 +2829,10 @@ impl Writer for SolidCraftWriter {
         drop(step);
         if outcome.mode == Mode::Import {
             self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
+        } else if outcome.check == Check::Verified {
+            self.check_verified(model, &bytes, report, final_evaluator.as_ref());
+        } else if matches!(outcome.check, Check::Unverified(_)) {
+            missing::unchecked(model, report);
         }
         state_tolerances(report, &outcome);
         report.set_outcome(outcome);

@@ -682,7 +682,7 @@ fn line_of(result: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("?");
     if result.get("ok") == Some(&json!(true))
-        || (report::unplaced_message(result).is_some() && result.get("error").is_none())
+        || (report::incomplete_message(result).is_some() && result.get("error").is_none())
     {
         if let Some(pages) = result.get("pages").and_then(Value::as_array) {
             let paths = pages
@@ -751,7 +751,8 @@ fn line_of(result: &Value) -> String {
         // Designs missing from the file are the larger cause: say so first.
         let message = [
             report::missing_links_message(result),
-            report::unplaced_message(result),
+            report::incomplete_message(result),
+            report::missing_parts_message(result),
         ]
         .into_iter()
         .flatten()
@@ -2345,6 +2346,21 @@ mod tests {
             message.contains("a design inside the archive could not be read: Part 7"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn a_part_file_that_was_not_supplied_is_named_in_the_result_line() {
+        let mut result = json!({"ok": true, "mode": "import",
+            "input": {"path": "frame.iam"}, "output": {"path": "frame.sc"},
+            "completeness": {"placed": 18, "placements": 20, "left_out": [
+                {"file": "pin.ipt", "reason": "pin.ipt: not found", "count": 2}]}});
+        assert_eq!(
+            line_of(&result),
+            "incomplete frame.iam -> frame.sc (geometry without history). \
+             The assembly is missing 1 part: pin.ipt."
+        );
+        result["completeness"]["left_out"] = json!([]);
+        assert!(line_of(&result).starts_with("converted "));
     }
 
     #[test]

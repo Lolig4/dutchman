@@ -3133,6 +3133,81 @@ mod command_line_docs_tests {
 }
 
 #[cfg(test)]
+mod partial_body_exit_tests {
+    #[test]
+    fn omitted_bodies_return_exit_code_three() {
+        for code in ["body.check-failed", "body.voids-not-closed"] {
+            let mut report = dutchman_core::Report::default();
+            report.push_coded(
+                dutchman_core::Severity::Dropped,
+                "body Synthetic in part Synthetic",
+                code,
+                "left out; not supported yet",
+            );
+            report.set_outcome(dutchman_core::Outcome {
+                mode: dutchman_core::Mode::Import,
+                check: dutchman_core::Check::Verified,
+                features: vec![],
+            });
+            assert!(matches!(
+                report.outcome().map(|outcome| &outcome.check),
+                Some(dutchman_core::Check::Partial(_))
+            ));
+            assert_partial(&report, "1 solid is left out; the report names it.");
+        }
+    }
+
+    /// The report a person gets: not `ok`, partial, with a reason, and exit code 3.
+    fn assert_partial(report: &dutchman_core::Report, message: &str) {
+        let fields = crate::json::success("dutchman.convert/1", serde_json::json!({}), report);
+        let mut json = serde_json::Value::Object(fields);
+        crate::json::ensure_reason(&mut json);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["verification"]["status"], "partial");
+        assert_eq!(json["verification"]["reason"], message);
+        assert_eq!(json["missing_geometry"]["message"], message);
+        assert_eq!(json["reason"]["code"], "missing_geometry");
+        assert!(json.get("error").is_none());
+        assert!(crate::present::incomplete(&json));
+        assert_eq!(super::exit(&json), std::process::ExitCode::from(3));
+    }
+
+    #[test]
+    fn missing_faces_return_exit_code_three_and_a_complete_result_zero() {
+        let part = dutchman_core::MissingGeometry {
+            name: "Cover".to_owned(),
+            faces: 27,
+            solids: 1,
+            bodies: 1,
+            ..dutchman_core::MissingGeometry::default()
+        };
+        let mut report = dutchman_core::Report::default();
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            faces_missing: 5,
+            open_solids: 1,
+            ..part.clone()
+        });
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(
+            &report,
+            "5 of 27 faces are missing from \"Cover\"; it opens as an open surface, not a solid.",
+        );
+        // SolidCraft opens it whole after all.
+        report.record_missing_geometry(part);
+        let fields = crate::json::success("dutchman.convert/1", serde_json::json!({}), &report);
+        let json = serde_json::Value::Object(fields);
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["verification"]["status"], "verified");
+        assert!(json.get("missing_geometry").is_none());
+        assert_eq!(super::exit(&json), std::process::ExitCode::from(0));
+    }
+}
+
+#[cfg(test)]
 mod help_contract_tests {
     use clap::CommandFactory;
 

@@ -308,6 +308,10 @@ pub struct Report {
     outcome: Option<Outcome>,
     parts: Vec<PartHistory>,
     completeness: Option<Completeness>,
+    /// Parts whose written geometry lacks something the source has, one entry per part.
+    missing_geometry: Vec<MissingGeometry>,
+    /// The check the writer gave, before anything missing made it partial.
+    written_check: Option<Check>,
     joints: std::collections::BTreeMap<String, u64>,
     names: std::collections::BTreeSet<String>,
     /// Linked components the source file places but doesn't contain: how many, and why the
@@ -385,6 +389,147 @@ impl Completeness {
     /// Whether every placement has geometry or holds child placements.
     pub fn is_complete(&self) -> bool {
         self.placed_empty == 0 && self.left_out.is_empty() && self.unplaced.is_empty()
+    }
+}
+
+/// What a written part lacks of the source's geometry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MissingGeometry {
+    /// The body's name when the part is one body, and the part's name otherwise.
+    pub name: String,
+    /// Source faces that the result does not show, the unread ones included.
+    pub faces_missing: u64,
+    /// Every face the source holds.
+    pub faces: u64,
+    /// Edges whose curve could not be read, when nothing checked the result.
+    pub edges_unread: u64,
+    /// Source solids that open as open surfaces.
+    pub open_solids: u64,
+    /// Source solids that open closed, but without a valid volume.
+    pub no_volume: u64,
+    /// Source solids in the part.
+    pub solids: u64,
+    /// Source bodies that the result does not show.
+    pub bodies_missing: u64,
+    /// Source bodies in the part.
+    pub bodies: u64,
+    /// SolidCraft did not open the result, so only what was read is known.
+    pub unchecked: bool,
+}
+
+impl MissingGeometry {
+    /// Whether the part is complete.
+    pub fn is_none(&self) -> bool {
+        self.faces_missing == 0
+            && self.edges_unread == 0
+            && self.open_solids == 0
+            && self.no_volume == 0
+            && self.bodies_missing == 0
+    }
+
+    /// Whether both describe the same part of the design.
+    pub fn same_part(&self, other: &Self) -> bool {
+        (&self.name, self.faces, self.solids, self.bodies)
+            == (&other.name, other.faces, other.solids, other.bodies)
+    }
+
+    /// Says what is missing, for the person who converted the file.
+    pub fn message(&self) -> String {
+        let name = if self.name.trim().is_empty() {
+            "the part".to_owned()
+        } else {
+            format!("\"{}\"", self.name)
+        };
+        let are = |n: u64| if n == 1 { "is" } else { "are" };
+        // The part is named once, in the first clause.
+        let mut said: Vec<String> = Vec::new();
+        if self.bodies_missing > 0 {
+            said.push(if self.bodies == 0 {
+                format!("a body is missing from {name}")
+            } else {
+                format!(
+                    "{} of {} bodies {} missing from {name}",
+                    self.bodies_missing,
+                    self.bodies,
+                    are(self.bodies_missing)
+                )
+            });
+        }
+        if self.faces_missing > 0 {
+            let from = if said.is_empty() {
+                format!(" from {name}")
+            } else {
+                String::new()
+            };
+            said.push(format!(
+                "{} of {} faces {} missing{from}",
+                self.faces_missing,
+                self.faces,
+                are(self.faces_missing)
+            ));
+        }
+        if self.edges_unread > 0 {
+            let of = if said.is_empty() {
+                format!(" of {name}")
+            } else {
+                String::new()
+            };
+            let (edges, curves) = if self.edges_unread == 1 {
+                ("edge", "its curve")
+            } else {
+                ("edges", "their curves")
+            };
+            said.push(format!(
+                "{} {edges}{of} {} incomplete: we can't read {curves} yet",
+                self.edges_unread,
+                are(self.edges_unread)
+            ));
+        }
+        if self.open_solids > 0 {
+            said.push(match (self.solids <= 1, said.is_empty()) {
+                (true, true) => format!("{name} opens as an open surface, not a solid"),
+                (true, false) => "it opens as an open surface, not a solid".to_owned(),
+                (false, first) => {
+                    let (of, within) = if first {
+                        ("of", format!(" in {name}"))
+                    } else {
+                        ("of its", String::new())
+                    };
+                    let opens = if self.open_solids == 1 {
+                        "opens as an open surface"
+                    } else {
+                        "open as open surfaces"
+                    };
+                    format!(
+                        "{} {of} {} solids{within} {opens}",
+                        self.open_solids, self.solids
+                    )
+                }
+            });
+        }
+        if self.no_volume > 0 {
+            said.push(match (self.solids <= 1, said.is_empty()) {
+                (true, true) => format!(
+                    "SolidCraft can't measure a volume for {name}, so it isn't a complete solid"
+                ),
+                (true, false) => "SolidCraft can't measure its volume".to_owned(),
+                (false, first) => {
+                    let (of, within) = if first {
+                        ("of the", format!(" in {name}"))
+                    } else {
+                        ("of its", String::new())
+                    };
+                    format!(
+                        "SolidCraft can't measure a volume for {} {of} {} solids{within}",
+                        self.no_volume, self.solids
+                    )
+                }
+            });
+        }
+        if self.unchecked {
+            said.push("SolidCraft didn't check the result".to_owned());
+        }
+        format!("{}.", said.join("; "))
     }
 }
 
@@ -1045,6 +1190,8 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        self.missing_geometry
+            .extend(other.missing_geometry.iter().cloned());
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
         if let Some(note) = &other.result_note {
@@ -1099,6 +1246,17 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        for missing in &other.missing_geometry {
+            let name = if missing.name == prefix || missing.name.is_empty() {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}: {}", missing.name)
+            };
+            self.missing_geometry.push(MissingGeometry {
+                name,
+                ..missing.clone()
+            });
+        }
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
         if let Some(up) = other.up_axis.clone() {
@@ -1185,18 +1343,99 @@ impl Report {
         if let (Some((_, why)), Check::Verified) = (&self.missing_links, &outcome.check) {
             outcome.check = Check::Unverified(why.clone());
         }
-        if let Some(message) = self
+        self.written_check = Some(outcome.check.clone());
+        self.outcome = Some(outcome);
+        self.refresh_check();
+    }
+
+    /// Makes the outcome's check say what is missing now: partial while something is, and the
+    /// writer's own check otherwise.
+    fn refresh_check(&mut self) {
+        let message = self.incomplete_message();
+        if let (Some(outcome), Some(written)) = (&mut self.outcome, &self.written_check) {
+            outcome.check = message.map_or_else(|| written.clone(), Check::Partial);
+        }
+    }
+
+    /// Why the written design lacks parts or geometry of the source, when it does. The result
+    /// is then partial, whatever the history's check says.
+    pub fn incomplete_message(&self) -> Option<String> {
+        let unplaced = self
             .completeness
             .as_ref()
-            .and_then(Completeness::unplaced_message)
-        {
-            // The missing designs are the larger cause: say so first.
-            outcome.check = Check::Partial(match &self.missing_links {
-                Some((_, why)) => format!("{why} {message}"),
-                None => message,
-            });
+            .and_then(Completeness::unplaced_message);
+        let geometry = self.missing_geometry_message();
+        if unplaced.is_none() && geometry.is_none() {
+            return None;
         }
-        self.outcome = Some(outcome);
+        // The missing designs are the larger cause: say so first.
+        let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
+        let said: Vec<String> = [links, unplaced, geometry].into_iter().flatten().collect();
+        Some(said.join(" "))
+    }
+
+    /// Records what a part's written geometry lacks. A later record of the same part replaces
+    /// the earlier one, and a complete one withdraws it: what SolidCraft opens says more than
+    /// what was read.
+    pub fn record_missing_geometry(&mut self, missing: MissingGeometry) {
+        self.missing_geometry
+            .retain(|known| !known.same_part(&missing));
+        if !missing.is_none() {
+            self.missing_geometry.push(missing);
+        }
+        self.refresh_check();
+    }
+
+    /// The parts whose written geometry lacks something the source has.
+    pub fn missing_geometry(&self) -> impl Iterator<Item = &MissingGeometry> {
+        self.missing_geometry.iter()
+    }
+
+    /// What is missing of the geometry, in words: the first parts by name, and solids left out.
+    pub fn missing_geometry_message(&self) -> Option<String> {
+        const NAMED: usize = 3;
+        let mut said: Vec<String> = self
+            .missing_geometry
+            .iter()
+            .take(NAMED)
+            .map(MissingGeometry::message)
+            .collect();
+        match self.missing_geometry.len().saturating_sub(NAMED) {
+            0 => {}
+            1 => said.push("1 more part is incomplete.".to_owned()),
+            n => said.push(format!("{n} more parts are incomplete.")),
+        }
+        let left_out = self
+            .losses
+            .iter()
+            .filter(|loss| {
+                loss.severity == Severity::Dropped
+                    && matches!(
+                        loss.code.as_deref(),
+                        Some("body.check-failed" | "body.voids-not-closed")
+                    )
+            })
+            .count();
+        match left_out {
+            0 => {}
+            1 => said.push("1 solid is left out; the report names it.".to_owned()),
+            n => said.push(format!("{n} solids are left out; the report names them.")),
+        }
+        // A part file that was not found is not part of the source we were given, and linked
+        // components have their own sentence. Every other part left out is missing.
+        let links = self.missing_links.as_ref().map(|(_, why)| why);
+        let parts = self
+            .completeness
+            .iter()
+            .flat_map(|known| &known.left_out)
+            .filter(|group| group.stage != Stage::Input && Some(&group.reason) != links)
+            .fold(0u64, |total, group| total.saturating_add(group.count));
+        match parts {
+            0 => {}
+            1 => said.push("1 part is left out; the report says why.".to_owned()),
+            n => said.push(format!("{n} parts are left out; the report says why.")),
+        }
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     /// The source places linked components whose designs aren't in the file. The written

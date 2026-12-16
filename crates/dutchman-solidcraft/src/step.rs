@@ -143,6 +143,13 @@ pub(crate) fn geometry_restatable(model: &Model) -> Result<(), Error> {
 }
 
 fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
+    geometry_plan_checked(model, true)
+}
+
+fn geometry_plan_checked(
+    model: &Model,
+    check_voids: bool,
+) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
     // With no bodies at all, cadmpeg plans an empty file rather than saying so. Without a face,
     // cadmpeg writes what is left (wire edges, points), none of it a solid or a surface.
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {
@@ -175,7 +182,8 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
     // solid with its cavities. When it cannot (a shell with no writable faces, or open shells
     // written as a surface model), the shells would import separately and lose the solid/void
     // relationship; refuse before writing a wrong shape.
-    if is_solidworks_part(model)
+    if check_voids
+        && is_solidworks_part(model)
         && has_multi_shell_solid_region(model)
         && losses
             .iter()
@@ -186,6 +194,246 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
         ));
     }
     Ok(plan)
+}
+
+/// Attribute each void loss; an unknown subject conservatively selects all cavity bodies.
+pub(crate) fn void_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    losses: &[cadmpeg_ir::report::loss::LossNote],
+) -> std::collections::BTreeSet<String> {
+    let candidates: std::collections::BTreeSet<_> = ir
+        .geometry
+        .regions
+        .iter()
+        .filter(|region| region.stated_shells().count() > 1)
+        .filter(|region| {
+            ir.geometry.bodies.iter().any(|body| {
+                body.id == region.body && body.kind == cadmpeg_ir::topology::BodyKind::Solid
+            })
+        })
+        .map(|region| region.body.to_string())
+        .collect();
+    let Some(owners) = dutchman_core::body_owners(ir) else {
+        return candidates;
+    };
+    let mut budget = 1_000_000usize;
+    let mut omitted = std::collections::BTreeSet::new();
+    for loss in losses
+        .iter()
+        .filter(|loss| loses_void_relationship(&loss.code.to_string()))
+    {
+        let Ok(value) = serde_json::to_value(loss) else {
+            return candidates;
+        };
+        let mut attributed = std::collections::BTreeSet::new();
+        // Subject and entity may be a typed identity wrapper. Never attribute from message text.
+        for key in ["subject", "entity"] {
+            if let Some(value) = value.get(key) {
+                let text = value.to_string();
+                for (id, bodies) in &owners {
+                    let Some(left) = budget.checked_sub(1) else {
+                        return candidates;
+                    };
+                    budget = left;
+                    if text.split('"').any(|token| token == id) {
+                        attributed.extend(bodies.iter().cloned());
+                    }
+                }
+            }
+        }
+        if attributed.is_empty() {
+            return candidates;
+        }
+        omitted.extend(attributed);
+    }
+    omitted
+}
+
+/// Prepare a single consistent source for geometry, history and replay. Successful designs
+/// retain their original model. The second plan must preserve every remaining void.
+pub(crate) fn recover_voids(model: &Model, report: &mut Report) -> Option<Model> {
+    fn visit(
+        model: &Model,
+        report: &mut Report,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Option<Model> {
+        *budget = budget.checked_sub(1)?;
+        if depth >= dutchman_core::MAX_DEPTH {
+            return None;
+        }
+        let mut reduced = recover_part_voids(model, report);
+        if let Some(assembly) = &model.assembly {
+            for (index, part) in assembly
+                .parts
+                .iter()
+                .take(dutchman_core::MAX_PARTS)
+                .enumerate()
+            {
+                if let Some(part) = visit(part, report, depth + 1, budget) {
+                    let target = reduced.get_or_insert_with(|| model.clone());
+                    if let Some(slot) = target
+                        .assembly
+                        .as_mut()
+                        .and_then(|assembly| assembly.parts.get_mut(index))
+                    {
+                        *slot = part;
+                    }
+                }
+            }
+        }
+        reduced
+    }
+    let mut budget = dutchman_core::MAX_PARTS;
+    visit(model, report, 0, &mut budget)
+}
+
+fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
+    if !is_solidworks_part(model) || !has_multi_shell_solid_region(model) {
+        return None;
+    }
+    let probe = geometry_plan_checked(model, false).ok()?;
+    if !probe
+        .report()
+        .losses
+        .iter()
+        .any(|loss| loses_void_relationship(&loss.code.to_string()))
+    {
+        return None;
+    }
+    let omitted = void_bodies(&model.ir, &probe.report().losses);
+    let owners = dutchman_core::body_owners(&model.ir)?;
+    let mut reduced = model.clone();
+    dutchman_core::omit_bodies(&mut reduced.ir, &owners, &omitted);
+    // A retained configuration snapshot must not reintroduce the omitted source bodies.
+    for snapshot in reduced.configuration_geometry.values_mut() {
+        let snapshot = std::sync::Arc::make_mut(snapshot);
+        let snapshot_owners = dutchman_core::body_owners(snapshot)?;
+        dutchman_core::omit_bodies(snapshot, &snapshot_owners, &omitted);
+        snapshot.model.history_bodies.clear();
+    }
+    if !reduced
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .any(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+    {
+        return None;
+    }
+    let second = geometry_plan(&reduced).ok()?;
+    if second
+        .report()
+        .losses
+        .iter()
+        .any(|loss| loses_void_relationship(&loss.code.to_string()))
+    {
+        return None;
+    }
+    // Retain history only when every output names a final body and retained features
+    // have no references into omitted geometry. Unknown intermediate states take the
+    // geometry-only path rather than guessing independence.
+    let final_ids: std::collections::BTreeSet<_> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    let omitted_features: std::collections::BTreeSet<_> = model
+        .ir
+        .model
+        .features
+        .iter()
+        .filter(|feature| {
+            feature
+                .evaluation
+                .outputs()
+                .iter()
+                .any(|id| omitted.contains(id.as_str()))
+        })
+        .map(|feature| feature.id.as_str())
+        .collect();
+    let independent = model.ir.model.features.len() <= 10_000
+        && model.ir.model.history_bodies.is_empty()
+        && model.ir.model.features.iter().all(|feature| {
+            let outputs = feature.evaluation.outputs();
+            if outputs.iter().any(|id| !final_ids.contains(id.as_str())) {
+                return false;
+            }
+            let gone = outputs
+                .iter()
+                .filter(|id| omitted.contains(id.as_str()))
+                .count();
+            if gone > 0 && gone != outputs.len() {
+                return false;
+            }
+            let Ok(value) = serde_json::to_value(feature) else {
+                return false;
+            };
+            let text = value.to_string();
+            text.len() <= 1_000_000
+                && !text.contains("unresolved")
+                && !text.split('"').any(|id| {
+                    (gone == 0 && omitted_features.contains(id))
+                        || owners.get(id).is_some_and(|bodies| {
+                            bodies
+                                .iter()
+                                .any(|body| omitted.contains(body) != (gone > 0))
+                        })
+                })
+        });
+    if independent {
+        for feature in &model.ir.model.features {
+            if feature
+                .evaluation
+                .outputs()
+                .iter()
+                .any(|id| omitted.contains(id.as_str()))
+            {
+                report.push_coded(
+                    Severity::Dropped,
+                    feature.id.to_string(),
+                    "history/omitted-solid",
+                    "it makes a solid that is left out",
+                );
+            }
+        }
+    } else if !reduced.ir.model.features.is_empty() {
+        reduced.ir.model.features.clear();
+        reduced.ir.model.history_bodies.clear();
+        reduced.ir.model.feature_input_topologies.clear();
+        reduced.ir.model.feature_result_topologies.clear();
+        reduced.ir.design = Default::default();
+        report.push(Severity::Degraded, "history", "written without history: one solid is left out, and we can't tell which features depend on it");
+    }
+    for body in model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| omitted.contains(body.id.as_str()))
+    {
+        let name = body.name.as_deref().unwrap_or(body.id.as_str());
+        let part = model
+            .ir
+            .model
+            .product_definitions
+            .iter()
+            .find(|part| part.bodies.contains(&body.id))
+            .and_then(|part| {
+                serde_json::to_value(part).ok().map(|value| {
+                    value
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(part.id.as_str())
+                        .to_owned()
+                })
+            })
+            .unwrap_or_else(|| model.name.clone());
+        report.push_coded_at(Stage::Project, Severity::Dropped, format!("body {name} in part {part}"), "body.voids-not-closed", "left out because STEP cannot preserve its solid/void relationship as closed shells; not supported yet");
+    }
+    Some(reduced)
 }
 
 fn is_solidworks_part(model: &Model) -> bool {
@@ -259,9 +507,10 @@ fn restate_with_limit(
             Stage::Write,
             Severity::Degraded,
             "geometry",
-            format!("{reduced} {what}: solid shells are incomplete or open; check the source geometry and convert again"),
+            format!("{reduced} {what}: solid shells are incomplete or open"),
         );
     }
+    crate::missing::written(model, reduced, report);
     if plan
         .report()
         .losses
@@ -528,6 +777,8 @@ mod tests {
                 (wire["geometry"][key].as_array_mut(), values.as_array())
             {
                 target.extend(extra.iter().cloned());
+                // cadmpeg requires every arena in id order.
+                target.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
             }
         }
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
@@ -594,6 +845,173 @@ mod tests {
         assert!(restatable(&model).is_err());
         model.ir.geometry.bodies[0].kind = cadmpeg_ir::topology::BodyKind::Sheet;
         assert!(geometry_restatable(&model).is_ok());
+    }
+
+    fn with_bad_void(mut model: Model) -> Model {
+        model.source_file = Some("synthetic.sldprt".into());
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut shell = wire["geometry"]["shells"][0].clone();
+        shell["id"] = serde_json::json!("f3d:brep:shell#999999");
+        shell["members"] = serde_json::json!([]);
+        wire["geometry"]["shells"]
+            .as_array_mut()
+            .unwrap()
+            .push(shell);
+        wire["geometry"]["regions"][0]["shells"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("f3d:brep:shell#999999"));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        model
+    }
+
+    // The body whose region holds the cavity shell `with_bad_void` adds.
+    fn cavity_body(model: &Model) -> String {
+        model
+            .ir
+            .geometry
+            .regions
+            .iter()
+            .find(|region| {
+                region
+                    .stated_shells()
+                    .any(|shell| shell.as_str() == "f3d:brep:shell#999999")
+            })
+            .unwrap()
+            .body
+            .to_string()
+    }
+
+    #[test]
+    fn void_recovery_keeps_one_solid_and_reports_dropped_body() {
+        let model = with_bad_void(two_cubes());
+        let mut report = Report::default();
+        let reduced = recover_voids(&model, &mut report).unwrap();
+        assert_eq!(reduced.ir.geometry.bodies.len(), 1);
+        assert!(geometry_plan(&reduced).is_ok());
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("body.voids-not-closed")
+                    && loss.severity == Severity::Dropped)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn all_void_bodies_keep_the_original_refusal() {
+        let model = with_bad_void(crate::testing::cube());
+        assert!(recover_voids(&model, &mut Report::default()).is_none());
+        assert!(geometry_plan(&model).err().unwrap().to_string().contains("SolidWorks solid regions with voids that STEP cannot write as closed shells are not supported yet"));
+    }
+
+    #[test]
+    fn void_recovery_preserves_other_parts_and_every_placement() {
+        let bad = with_bad_void(two_cubes());
+        let good = crate::testing::cube();
+        let expected = restate(&good, &mut Report::default()).unwrap();
+        let placements: Vec<_> = [0, 1, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(index, part)| dutchman_core::Placement {
+                unproven: false,
+                name: Some(format!("Occurrence {index}")),
+                part,
+                transform: [
+                    [1.0, 0.0, 0.0, index as f64 * 10.0],
+                    [0.0, 1.0, 0.0, 7.0],
+                    [0.0, 0.0, 1.0, 3.0],
+                ],
+                hidden: false,
+            })
+            .collect();
+        let mut root = crate::testing::cube();
+        root.assembly = Some(dutchman_core::Assembly {
+            own_part: None,
+            parts: vec![bad, good],
+            definitions: vec![],
+            identities: vec![],
+            placements: placements.clone(),
+            joints: vec![],
+            left_out: vec![],
+            held: vec![],
+            joint_notes: vec![],
+            stored_placements: placements
+                .iter()
+                .map(|placement| placement.transform)
+                .collect(),
+        });
+        let reduced = recover_voids(&root, &mut Report::default()).unwrap();
+        let assembly = reduced.assembly.unwrap();
+        assert_eq!(assembly.placements, placements);
+        assert_eq!(assembly.parts[0].ir.geometry.bodies.len(), 1);
+        assert_eq!(
+            expected,
+            restate(&assembly.parts[1], &mut Report::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn unknown_void_loss_subject_omits_all_cavity_bodies() {
+        let model = with_bad_void(two_cubes());
+        let probe = geometry_plan_checked(&model, false).unwrap();
+        let mut losses = serde_json::to_value(&probe.report().losses).unwrap();
+        for loss in losses.as_array_mut().unwrap() {
+            loss.as_object_mut().unwrap().remove("subject");
+            loss.as_object_mut().unwrap().remove("entity");
+        }
+        let losses: Vec<cadmpeg_ir::report::loss::LossNote> =
+            serde_json::from_value(losses).unwrap();
+        let cavity = cavity_body(&model);
+        assert_eq!(
+            void_bodies(&model.ir, &losses),
+            [cavity].into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn independent_good_body_history_survives_an_omitted_feature() {
+        let mut model = with_bad_void(two_cubes());
+        let bad = cavity_body(&model);
+        let good = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .find(|body| body.id.to_string() != bad)
+            .unwrap()
+            .id
+            .to_string();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"] = serde_json::json!([
+            {"id":"test:model:feature#bad", "ordinal":0, "name":"Bad solid", "suppressed":false, "outputs":[bad], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]},
+            {"id":"test:model:feature#good", "ordinal":1, "name":"Good solid", "suppressed":false, "outputs":[good], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]}
+        ]);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = Report::default();
+        let reduced = recover_voids(&model, &mut report).unwrap();
+        assert_eq!(reduced.ir.model.features.len(), 2);
+        let outcome = crate::SolidCraftWriter::new().plan(&reduced, &mut report);
+        assert!(outcome
+            .features
+            .iter()
+            .any(|feature| feature.name.as_deref() == Some("Bad solid")
+                && feature.reason.as_deref() == Some("it makes a solid that is left out")));
+        assert!(outcome
+            .features
+            .iter()
+            .any(|feature| feature.name.as_deref() == Some("Good solid")
+                && feature.status == dutchman_core::FeatureStatus::Mapped));
+    }
+
+    #[test]
+    fn passing_design_retains_identical_step_bytes() {
+        let model = two_cubes();
+        let before = restate(&model, &mut Report::default()).unwrap();
+        assert!(recover_voids(&model, &mut Report::default()).is_none());
+        assert_eq!(before, restate(&model, &mut Report::default()).unwrap());
     }
 
     #[test]
