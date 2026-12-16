@@ -97,6 +97,8 @@ yet. The plugin converts models only and does not list drawings.
 
 ## Solid Edge
 
+Construction surfaces are kept hidden, with a note saying how many; show them in SolidCraft to use them.
+
 The desktop app’s Open and Add dialogs and the SolidCraft plugin’s File > Open offer
 `.par`, `.psm`, and `.asm`. Drawings (`.dft`) are separate and are not offered by the plugin.
 

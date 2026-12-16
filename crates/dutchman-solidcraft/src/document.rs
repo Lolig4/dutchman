@@ -94,6 +94,14 @@ pub(crate) fn import_design(model: &Model, step_blob: &str, stand_up: bool) -> V
 
 /// Applies explicit import body names and their definition-level looks.
 pub(crate) fn import_looks(doc: &mut Value, looks: &History) {
+    if !looks.hidden_bodies.is_empty() {
+        if let Some(fields) = doc.as_object_mut() {
+            let visibility = fields.entry("visibility").or_insert_with(|| json!({}));
+            if let Some(visibility) = visibility.as_object_mut() {
+                visibility.insert("hidden_bodies".to_owned(), json!(looks.hidden_bodies));
+            }
+        }
+    }
     if let Some(names) = looks.import_body_names() {
         if let Some(fields) = doc
             .get_mut("features")
@@ -117,6 +125,14 @@ pub(crate) fn import_looks(doc: &mut Value, looks: &History) {
 
 /// Names and colours the visible final shape beside an editable history copy.
 pub(crate) fn original_looks(doc: &mut Value, looks: &History) {
+    if !looks.hidden_bodies.is_empty() {
+        if let Some(fields) = doc.as_object_mut() {
+            let visibility = fields.entry("visibility").or_insert_with(|| json!({}));
+            if let Some(visibility) = visibility.as_object_mut() {
+                visibility.insert("hidden_bodies".to_owned(), json!(looks.hidden_bodies));
+            }
+        }
+    }
     if let Some(names) = looks.import_body_names() {
         if let Some(fields) = doc
             .get_mut("features")
@@ -196,7 +212,10 @@ pub(crate) fn keep_sketches(doc: &mut Value, references: &History, model: &Model
     if let Some(fields) = doc.as_object_mut() {
         fields.insert("params".to_owned(), json!(references.params));
         fields.insert("next_id".to_owned(), json!(references.next_id));
-        fields.insert("visibility".to_owned(), json!({"hidden_sketches": hidden}));
+        let visibility = fields.entry("visibility").or_insert_with(|| json!({}));
+        if let Some(visibility) = visibility.as_object_mut() {
+            visibility.insert("hidden_sketches".to_owned(), json!(hidden));
+        }
     }
 }
 
@@ -749,6 +768,56 @@ mod history_tests {
             rest_from: None,
             sources: Default::default(),
         }
+    }
+
+    #[test]
+    fn an_import_without_appearances_names_and_hides_a_source_hidden_body() {
+        let mut model = crate::testing::cube();
+        model.ir.geometry.bodies[0].visible = Some(false);
+        assert_eq!(crate::sheet_bodies(&model), 0);
+        let mut report = Report::default();
+        let step = crate::step::restate(&model, &mut report).unwrap();
+        let looks = crate::history::imported_restated(&model, &step, &mut report, false).unwrap();
+        assert_eq!(looks.hidden_bodies.len(), 1);
+        let mut doc = import_design(&model, "blobs/source.step", false);
+        import_looks(&mut doc, &looks);
+        assert_eq!(
+            doc["visibility"]["hidden_bodies"],
+            json!(looks.hidden_bodies)
+        );
+        assert!(doc["features"][0]["body_names"].is_array());
+    }
+
+    #[test]
+    fn imports_and_partial_originals_keep_hidden_bodies() {
+        let model = crate::testing::cube();
+        let looks = History {
+            hidden_bodies: vec!["Construction surface".into()],
+            features: vec![json!({"body_names": ["Solid", "Construction surface"]})],
+            ..Default::default()
+        };
+        for original in [false, true] {
+            let mut doc = import_design(&model, "blobs/source.step", false);
+            if original {
+                doc["features"][0]["name"] = json!(ORIGINAL);
+                original_looks(&mut doc, &looks);
+            } else {
+                import_looks(&mut doc, &looks);
+            }
+            assert_eq!(
+                doc["visibility"]["hidden_bodies"],
+                json!(["Construction surface"])
+            );
+            assert_eq!(
+                doc["features"][0]["body_names"],
+                json!(["Solid", "Construction surface"])
+            );
+        }
+        let mut doc = import_design(&model, "blobs/source.step", false);
+        let before = doc.clone();
+        import_looks(&mut doc, &History::default());
+        assert_eq!(doc, before);
+        assert!(doc.get("visibility").is_none());
     }
 
     #[test]

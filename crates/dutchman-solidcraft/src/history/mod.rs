@@ -399,7 +399,15 @@ pub(crate) fn imported_restated(
     report: &mut Report,
     name_all: bool,
 ) -> Result<History, dutchman_core::Error> {
-    if !name_all && model.ir.model.appearance_bindings.is_empty() {
+    if !name_all
+        && model.ir.model.appearance_bindings.is_empty()
+        && !model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| body.visible == Some(false))
+    {
         return Ok(History::default());
     }
     let wire = dutchman_core::ir_wire::to_value(&model.ir)
@@ -416,6 +424,7 @@ pub(crate) fn imported_restated(
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
     let face_looks = faces::looks(&mut ctx, report);
+    let hidden_bodies = hidden_bodies(&ctx);
     Ok(History {
         features: if names.is_empty() {
             Vec::new()
@@ -424,6 +433,7 @@ pub(crate) fn imported_restated(
         },
         looks: ctx.looks,
         face_looks,
+        hidden_bodies,
         default_bodies: ctx.default_bodies,
         ..History::default()
     })

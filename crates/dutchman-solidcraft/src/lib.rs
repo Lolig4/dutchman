@@ -1960,7 +1960,9 @@ fn sheet_bodies(model: &Model) -> usize {
         .geometry
         .bodies
         .iter()
-        .filter(|body| matches!(body.kind, BodyKind::Sheet | BodyKind::General))
+        .filter(|body| {
+            body.visible != Some(false) && matches!(body.kind, BodyKind::Sheet | BodyKind::General)
+        })
         .count()
 }
 

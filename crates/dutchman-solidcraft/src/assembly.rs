@@ -1582,6 +1582,12 @@ impl Builder<'_> {
                     ) {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
+                    self.hidden_bodies.extend(
+                        looks
+                            .hidden_bodies
+                            .iter()
+                            .map(|body| (component, body.clone())),
+                    );
                     self.looks.append(&mut looks.looks);
                     self.face_looks.append(&mut looks.face_looks);
                 }
