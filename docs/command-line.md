@@ -746,3 +746,71 @@ A forced kill, including Windows TerminateProcess, may leave a hidden
 `.dutchman-*.tmp` file, but never a half-written destination. A cancellation
 racing publication may leave a complete output. Companion outputs and reports
 are published individually, so cancellation is not a multi-file rollback.
+
+## Command inventory
+
+This list covers the built-in commands. Pilot has its own versioned command
+reference; run `dutchman pilot --help` for its options. Installed external tools
+are described above. Run `dutchman help COMMAND` or add `--help` for usage.
+
+| Command | Purpose |
+|---|---|
+| `dutchman version` | Print build identity, report schemas, and input formats. |
+| `dutchman from-solidcraft` | Open a received design in the desktop app. |
+| `dutchman batch-report` | Summarize saved reports as Markdown and CSV. |
+| `dutchman preflight` | Scan and plan an input within budgets without writing a design. |
+| `dutchman onshape` | Manage an Onshape connection and fetch snapshots. |
+| `dutchman onshape login` | Save and test your Onshape API keys. |
+| `dutchman onshape logout` | Forget saved Onshape API keys. |
+| `dutchman onshape status` | Show the connection status without revealing keys. |
+| `dutchman onshape fetch` | Save a private offline document snapshot. |
+| `dutchman report` | Review a local problem report and optionally send its anonymous summary. |
+| `dutchman doctor` | Check a folder or project ZIP locally and resume completed checks. |
+| `dutchman investigate` | Investigate a conversion and prepare a shareable summary. |
+| `dutchman repro` | Prepare a private reproduction kit. |
+| `dutchman diagnose` | Rank parts and isolate a conversion failure. |
+| `dutchman watch` | Convert settled files from an inbox. |
+| `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman pilot` | Run Pilot; see its own help for options. |
+| `dutchman convert` | Convert one design or project. |
+| `dutchman convert-all` | Convert several files or projects. |
+| `dutchman formats` | List supported native formats. |
+| `dutchman layers` | List board source layers and drawing roles. |
+| `dutchman contents` | List bodies, features, and parameters without converting. |
+| `dutchman inspect` | Preview what conversion would carry across. |
+| `dutchman help` | Show help for a command. |
+
+## Additional command options
+
+These options supplement the examples above. Options belong to the commands
+shown by their help; shared conversion options also apply to `doctor` and
+`investigate`. Global options can appear before or after a command.
+
+| Option | Meaning |
+|---|---|
+| `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
+| `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
+| `--board` | Select a named circuit board from the file. |
+| `--board-bodies` | Circuit board part bodies: file (default), standard packages, or none (needs module support). |
+| `--board-mask` | Solder mask shape: conformal or flat. |
+| `--board-variant` | Convert a named circuit board variant. |
+| `--folder` | Folder holding prepared.json, or a fresh folder for a summary-only report. |
+| `--host` | Company Onshape host or HTTPS address (Enterprise only). |
+| `--layer` | Map a board source layer to a drawing role (repeatable SOURCE=ROLE). |
+| `--markdown` | Print the listing as a Markdown table, as the README and docs/formats.md show it. |
+| `--max-calls` | Maximum HTTP attempts, including metadata, polling, retries, and downloads. Without it the limit grows with the document's elements and parts, up to a fixed ceiling. |
+| `--memory-mb` | Total converter memory budget in MiB, shared across jobs. |
+| `--models-dir` | Folder containing circuit board 3D models. |
+| `--output` | Output path (an alternative to the positional output). |
+| `--page` | Select one TechDraw page by object name (requires --to dxf). |
+| `--public-test` | Allow this report to be used in a public test case. |
+| `--report-id` | Reuse the anonymous file id from the diagnostic log or report key. |
+| `--send-summary` | Send only the anonymous summary after reviewing it; also requires --yes. |
+| `--signature` | Use converted-with-problem for a converted file with a wrong result. |
+| `--source-format` | Source CAD format for a new summary-only report. |
+| `--step` | Matching STEP for a project with one design; otherwise discovered beside each file. |
+| `--verify` | Check FreeCAD macro output by running FreeCAD headlessly. |
+| `-V` | Print the build version. |
+| `-h` | Show help for the command. |
+| `--bundle` | Used with `diagnose`: builds a private reproduction bundle to check; the bundle is not narrowed or sent. |
+| `--report-counts` | With `convert` or `convert-all`, write only counts and fixed categories to the anonymous report; requires `--report-anon` and conflicts with `--report-salt` and `--report-key`. |

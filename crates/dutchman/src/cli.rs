@@ -2996,6 +2996,100 @@ mod integration_exit_contract {
         assert!(value["formats"].is_array());
     }
 }
+#[cfg(test)]
+mod command_line_docs_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn flags(text: &str) -> BTreeSet<String> {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .filter(|word| {
+                word.strip_prefix("--")
+                    .or_else(|| word.strip_prefix('-'))
+                    .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn inventory(
+        command: &clap::Command,
+        path: &str,
+        commands: &mut BTreeSet<String>,
+        options: &mut BTreeSet<String>,
+    ) {
+        for arg in command.get_arguments() {
+            if let Some(names) = arg.get_long_and_visible_aliases() {
+                options.extend(names.into_iter().map(|name| format!("--{name}")));
+            }
+            if let Some(names) = arg.get_aliases() {
+                options.extend(names.into_iter().map(|name| format!("--{name}")));
+            }
+            if let Some(names) = arg.get_short_and_visible_aliases() {
+                options.extend(names.into_iter().map(|name| format!("-{name}")));
+            }
+        }
+        for child in command.get_subcommands() {
+            let name = format!("{path} {}", child.get_name());
+            // clap adds a `help` subcommand under any command that has subcommands on this
+            // platform; only the top-level one is documented.
+            if child.get_name() == "help" && path != "dutchman" {
+                continue;
+            }
+            commands.insert(name.clone());
+            // Pilot's arguments belong to its separately versioned CLI, not cli.rs.
+            // clap's generated help command mirrors the tree; do not walk it twice.
+            if !matches!(child.get_name(), "pilot" | "help") {
+                inventory(child, &name, commands, options);
+            }
+        }
+    }
+
+    #[test]
+    fn command_line_docs_cover_commands_and_flags() {
+        let docs = include_str!("../../../docs/command-line.md");
+        let mut cli = Cli::command();
+        cli.build();
+        let mut commands = BTreeSet::new();
+        let mut options = BTreeSet::new();
+        inventory(&cli, "dutchman", &mut commands, &mut options);
+        let documented_commands: BTreeSet<String> = docs
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `dutchman "))
+            .filter_map(|line| line.split_once('`'))
+            .map(|(name, _)| format!("dutchman {name}"))
+            // The dispatch command remains documented in builds without Pilot.
+            .filter(|name| cfg!(feature = "pilot") || name != "dutchman pilot")
+            .collect();
+        assert_eq!(
+            commands, documented_commands,
+            "Update the command inventory in docs/command-line.md"
+        );
+        // Shell script options and installed external tools have their own references.
+        let cli_docs = docs
+            .replace("scripts/solidcraft-window.sh --print", "window script")
+            .replace("--releases saved-releases.json", "saved release input")
+            .replace("dutchman print FILE --printer ID", "external print command")
+            // Other programs' options quoted in prose.
+            .replace("`cp -p`", "copy command")
+            .replace("`rsync -t`", "sync command");
+        let documented_options = flags(&cli_docs);
+        let missing: Vec<_> = options.difference(&documented_options).collect();
+        let stale: Vec<_> = documented_options.difference(&options).collect();
+        assert!(
+            missing.is_empty() && stale.is_empty(),
+            "Update docs/command-line.md: missing flags {missing:?}; unknown flags {stale:?}. CLI commands: {commands:?}; flags: {options:?}"
+        );
+    }
+
+    #[test]
+    fn flag_tokens_preserve_boundaries_and_short_options() {
+        assert_eq!(
+            flags("`--out-dir` --out --removed=FILE [-o FILE] -V -- -1"),
+            BTreeSet::from_iter(["--out-dir", "--out", "--removed", "-o", "-V"].map(str::to_owned))
+        );
+    }
+}
 
 #[cfg(test)]
 mod help_contract_tests {
