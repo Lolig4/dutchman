@@ -566,7 +566,8 @@ and duration. `--json` prints one `dutchman.watch-event/1` object per line inste
 `--once` scans once, drains all ready work, then exits 0 if no attempted conversions failed,
 or 1 otherwise. A previous failure remembered in state does not fail a new run. Ctrl-C or
 SIGTERM stops scanning and starting queued work, gives running conversions up to 30 seconds
-to finish (their per-file limits still apply), saves state and exits. Inputs changed during
+to finish (their per-file limits still apply), saves state, and exits 0 (with `--once`, 1 if a file failed). Conversions interrupted
+by the shutdown grace limit are retried on restart. Inputs changed during
 a conversion are skipped without recording that hash, then settled again on a later scan.
 
 ## Assembly workers

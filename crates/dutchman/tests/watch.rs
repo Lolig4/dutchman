@@ -336,7 +336,7 @@ fn polling_settles_changes_and_sigterm_saves_state() {
         .args(["-TERM", &service.child.id().to_string()])
         .status()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + FILE_WAIT;
     while service.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -346,7 +346,18 @@ fn polling_settles_changes_and_sigterm_saves_state() {
     }
     let result = service.output();
     assert!(converted, "{}", String::from_utf8_lossy(&result.stderr));
-    assert!(exited && result.status.success());
+    assert!(
+        exited,
+        "watch was still running {} s after SIGTERM\nstderr:\n{}",
+        FILE_WAIT.as_secs(),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        result.status.success(),
+        "watch exited with {} after SIGTERM\nstderr:\n{}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
     assert_eq!(events(&result).len(), 1);
     assert!(events(&watch(&inbox, &out, "0")).is_empty());
 }
@@ -472,4 +483,56 @@ fn a_published_design_gets_a_link_record_naming_its_inbox_file() {
     assert!(names
         .iter()
         .all(|name| !name.to_string_lossy().starts_with(".tmp")));
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_after_a_failed_conversion_exits_successfully() {
+    use std::time::Instant;
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir(&inbox).unwrap();
+    std::fs::write(inbox.join("broken.f3d"), b"synthetic unreadable archive").unwrap();
+    let mut service = Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(&inbox)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--interval", "1", "--settle", "0", "--json"]),
+    );
+    let deadline = Instant::now() + FILE_WAIT;
+    while !out.join("broken.failed.json").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let failed = out.join("broken.failed.json").exists();
+    assert!(Command::new("kill")
+        .args(["-TERM", &service.child.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    let deadline = Instant::now() + FILE_WAIT;
+    while service.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let exited = service.child.try_wait().unwrap().is_some();
+    if !exited {
+        service.child.kill().unwrap();
+    }
+    let result = service.output();
+    assert!(failed, "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(
+        exited,
+        "watch was still running {} s after SIGTERM\nstderr:\n{}",
+        FILE_WAIT.as_secs(),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        result.status.success(),
+        "watch exited with {} after SIGTERM\nstderr:\n{}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(events(&watch(&inbox, &out, "0")).is_empty());
 }
