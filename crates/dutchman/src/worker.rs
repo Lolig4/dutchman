@@ -1830,15 +1830,15 @@ mod left_out_tests {
         let none = Duration::ZERO;
         assert_eq!(reading.stuck(none), None);
         reading.stage(Stage::Decode);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         assert_eq!(reading.stuck(none), Some(None));
         reading.start("Part.f3d");
         assert_eq!(reading.stuck(Duration::from_secs(60)), None);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         assert_eq!(reading.stuck(none), Some(Some("Part.f3d".into())));
         // Memory that moves is work, not a stuck design; a small wobble is not.
         reading.memory(1 << 30);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         reading.memory((1 << 30) + (1 << 20));
         assert!(reading.stuck(Duration::from_millis(2)).is_some());
         reading.memory(2 << 30);
@@ -1849,58 +1849,33 @@ mod left_out_tests {
 
     #[test]
     fn a_design_that_keeps_moving_memory_still_stops_at_three_times_the_limit() {
-        // Long against the loop's 5 ms sleeps: a busy CI runner can stretch one sleep past a few
-        // tens of ms, which would read as "no progress" and stop an archive that is still moving.
-        let limit = Duration::from_millis(250);
+        let limit = Duration::from_secs(60);
         let mut reading = Reading::new(false);
         reading.stage(Stage::Decode);
         reading.start("Runaway.f3d");
-        let began = Instant::now();
-        let mut bytes = 1u64 << 30;
-        // Memory grows past the progress mark every few ms, as a runaway allocation would.
-        let stopped = loop {
-            bytes += PROGRESS_BYTES;
-            reading.memory(bytes);
-            if let Some(design) = reading.stuck(limit) {
-                break (design, began.elapsed());
-            }
-            assert!(began.elapsed() < Duration::from_secs(5), "never stopped");
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        assert_eq!(stopped.0.as_deref(), Some("Runaway.f3d"));
-        assert!(stopped.1 >= limit * 3, "{:?}", stopped.1);
-        // A new design starts its own allowance.
+        reading.memory(1 << 30);
+        // Move only the stored clock: scheduling cannot masquerade as stalled memory.
+        reading.designs[0].1 = Instant::now() - limit * 2;
+        reading.memory((1 << 30) + PROGRESS_BYTES);
+        assert_eq!(reading.stuck(limit), None);
+        reading.designs[0].1 = Instant::now() - limit * 4;
+        reading.memory((1 << 30) + PROGRESS_BYTES * 2);
+        assert_eq!(reading.stuck(limit), Some(Some("Runaway.f3d".into())));
         reading.end("Runaway.f3d");
         reading.start("Next.f3d");
         assert_eq!(reading.stuck(limit), None);
 
-        // An archive's preparation before its first design, memory moving all the while, runs
-        // past the ceiling without being stopped (a 396 MB archive took 54 minutes); a single
-        // file's decode does not get that pass.
         for archive in [true, false] {
             let mut reading = Reading::new(archive);
             reading.stage(Stage::Decode);
-            let began = Instant::now();
-            let mut bytes = 1u64 << 30;
-            while began.elapsed() < limit * 4 {
-                bytes += PROGRESS_BYTES;
-                reading.memory(bytes);
-                if !archive && reading.stuck(limit).is_some() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(
-                reading.stuck(limit).is_some(),
-                !archive,
-                "archive={archive}: {:?}",
-                began.elapsed()
-            );
+            reading.began = Instant::now() - limit * 4;
+            reading.memory(1 << 30);
+            reading.memory((1 << 30) + PROGRESS_BYTES);
+            assert_eq!(reading.stuck(limit).is_some(), !archive);
             if archive {
-                // Its first design gets the ceiling from the moment it starts.
                 reading.start("Heavy.f3d");
-                std::thread::sleep(limit * 3 + Duration::from_millis(10));
-                reading.memory(bytes + PROGRESS_BYTES);
+                reading.designs[0].1 = Instant::now() - limit * 4;
+                reading.memory((1 << 30) + PROGRESS_BYTES * 2);
                 assert_eq!(reading.stuck(limit), Some(Some("Heavy.f3d".into())));
             }
         }
@@ -1908,18 +1883,15 @@ mod left_out_tests {
 
     #[test]
     fn designs_read_at_once_keep_their_own_allowance() {
-        let limit = Duration::from_millis(250);
+        let limit = Duration::from_secs(60);
         let mut reading = Reading::new(true);
         reading.stage(Stage::Decode);
         reading.start("Slow.f3d");
-        std::thread::sleep(limit * 2);
-        // A design read alongside finishes: the slow one keeps its start and its name.
+        reading.designs[0].1 = Instant::now() - limit * 4;
         reading.start("Quick.f3d");
         reading.end("Quick.f3d");
-        std::thread::sleep(limit + Duration::from_millis(10));
         reading.progress();
         assert_eq!(reading.stuck(limit), Some(Some("Slow.f3d".into())));
-        // With every design finished, the archive is between designs again: no ceiling.
         reading.end("Slow.f3d");
         assert_eq!(reading.stuck(limit), None);
     }

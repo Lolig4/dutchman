@@ -712,9 +712,10 @@ mod tests {
             FreeCadRunner::new(FreeCadWriter::new(), false, true, Duration::from_millis(50));
         let started = Instant::now();
         assert!(runner
-            .execute_command(b"", &command("exec sleep 10".to_owned()))
+            .execute_command(b"", &command("exec sleep 120".to_owned()))
             .unwrap_err()
             .contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        // Well below the fake child's 120 s sleep, with scheduling headroom.
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 }

@@ -7764,7 +7764,6 @@ mod tests {
         let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
         harness.state_mut().onshape.set_store(factory);
         harness.run_steps(6);
-        std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(count.load(Ordering::SeqCst), 0);
         // Nothing saved: the marker is off.
         let mut storage = Storage::default();

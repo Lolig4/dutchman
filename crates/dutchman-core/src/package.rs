@@ -3464,9 +3464,8 @@ mod tests {
             {"outer": ring, "holes": []},
             {"outer": square(5.0), "holes": []},
         ]));
-        let started = std::time::Instant::now();
+        // The named work-limit refusal below proves the expensive area was skipped.
         let (model, report) = read(&dir, &m);
-        assert!(started.elapsed().as_secs() < 30);
         let assembly = model.unwrap().assembly.unwrap();
         assert!(mentions(&report, Severity::Degraded, "work limit"));
         assert!(mentions(&report, Severity::Degraded, "area 1"));

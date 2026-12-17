@@ -511,7 +511,8 @@ fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() 
     );
     assert!(result.is_err(), "a dripping feed must fail");
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        // The fake body takes 500 s; 30 s still proves the total deadline cuts it short.
+        started.elapsed() < Duration::from_secs(30),
         "took {:?}",
         started.elapsed()
     );

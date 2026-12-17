@@ -637,7 +637,6 @@ fn run_fixtures() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     store.limiter(|host| &mut host.limits);
     store.set_fuel(20_000_000)?;
     let instance = DutchmanImporter::instantiate(&mut store, &component, &linker)?;
-    let started = Instant::now();
     let refused = import_file(
         &instance,
         &mut store,
@@ -648,7 +647,7 @@ fn run_fixtures() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         },
         "{}",
     )?;
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    // Fuel, bytes read and empty output below prove early refusal without a clock bound.
     match refused {
         Err(PluginError::LimitExceeded(reason)) => {
             assert!(

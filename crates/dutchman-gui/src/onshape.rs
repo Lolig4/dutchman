@@ -1267,7 +1267,6 @@ pub(crate) mod tests {
             });
             panel.poll();
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(count.load(Ordering::SeqCst), 0);
         assert!(panel.keys_marker());
     }

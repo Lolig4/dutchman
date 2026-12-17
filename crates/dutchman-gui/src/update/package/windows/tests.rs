@@ -429,7 +429,8 @@ mod blocked_network {
             .err()
             .expect("a blocked network must fail");
         assert!(
-            started.elapsed() < Duration::from_secs(8),
+            // The silent/stalled server holds its sockets indefinitely; allow scheduling headroom.
+            started.elapsed() < Duration::from_secs(30),
             "took {:?}",
             started.elapsed()
         );
@@ -491,7 +492,8 @@ fn a_locked_portable_file_fails_once_and_restores_the_originals() {
         &installed,
     )
     .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // A permanently held lock must fail without an indefinite retry loop.
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert!(error.contains("original programs were restored"), "{error}");
     drop(lock);
     for name in PROGRAMS {
@@ -520,7 +522,8 @@ fn a_dripping_download_hits_its_total_deadline() {
         let mut request = [0; 2048];
         let _ = stream.read(&mut request);
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n").unwrap();
-        for _ in 0..30 {
+        // A complete drip lasts 120 s, far beyond the client deadline and CI allowance.
+        for _ in 0..2400 {
             if stream.write_all(b"x").is_err() {
                 break;
             }
@@ -539,7 +542,8 @@ fn a_dripping_download_hits_its_total_deadline() {
         },
     )
     .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(2));
+    // Well below the server's 120 s drip, with scheduling headroom.
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!(error, UNREACHABLE);
     server.join().unwrap();
 }

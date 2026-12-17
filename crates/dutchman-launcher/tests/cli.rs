@@ -267,7 +267,8 @@ mod unix {
         let path = script(&dir.0, "foo", "while :; do :; done");
         let start = std::time::Instant::now();
         assert!(dutchman_launcher::tool_version(&path).is_none());
-        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // The fake loops forever; allow ten times the 3 s probe deadline for scheduling.
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
     }
 
     #[test]

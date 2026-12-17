@@ -56,6 +56,19 @@ fn env(dir: &Path) -> dutchman_telemetry::TelemetryEnv {
     }
 }
 
+// The viewer refreshes asynchronously; wait for its contents rather than one refresh period.
+fn wait_for_report(h: &mut Harness<'static, App>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.query_by_label_contains("\"install_id\"").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "report viewer never loaded"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+}
+
 fn window(
     dir: &Path,
     controls: (Option<String>, Option<String>),
@@ -226,9 +239,7 @@ fn the_viewer_shows_exactly_the_report_and_reset_id_replaces_the_id() {
     let day = dutchman_telemetry::day_string(e.today);
     let json = dutchman_telemetry::report_json(&e.peek_report(&day).unwrap().unwrap());
     h.get_by_label("Show the pending report").click_accesskit();
-    // The panel rereads the file every couple of seconds.
-    std::thread::sleep(std::time::Duration::from_millis(2100));
-    h.run_steps(6);
+    wait_for_report(&mut h);
     let shown = h
         .query_by_label_contains("\"install_id\"")
         .expect("the report text is shown");
@@ -348,8 +359,7 @@ fn privacy_screenshots() {
             );
             // 3. The pending-report viewer.
             h.get_by_label("Show the pending report").click_accesskit();
-            std::thread::sleep(std::time::Duration::from_millis(2100));
-            h.run_steps(8);
+            wait_for_report(&mut h);
             shot(
                 &mut h,
                 &dir,
