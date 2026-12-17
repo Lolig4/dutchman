@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::{auth::Auth, Error, ErrorKind, Result, MAX_RESPONSE};
 
@@ -126,18 +126,19 @@ impl<C: HttpClient> HttpClient for Paced<'_, C> {
     }
 }
 
+/// The longest wait for Onshape to send the next part of a reply.
+const STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// The longest time one reply may take while its data keeps arriving.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 pub struct NetworkClient {
     agent: ureq::Agent,
+    download_timeout: Duration,
 }
 
 impl Default for NetworkClient {
     fn default() -> Self {
-        Self {
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
-                .timeout(Duration::from_secs(120))
-                .build(),
-        }
+        Self::with_timeouts(STALL_TIMEOUT, DOWNLOAD_TIMEOUT)
     }
 }
 
@@ -148,6 +149,18 @@ impl HttpClient for NetworkClient {
 }
 
 impl NetworkClient {
+    fn with_timeouts(stall: Duration, download: Duration) -> Self {
+        Self {
+            agent: ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout_connect(Duration::from_secs(30))
+                .timeout_read(stall)
+                .timeout_write(stall)
+                .build(),
+            download_timeout: download,
+        }
+    }
+
     pub(super) fn send_to(&self, request: &Request, origin: &str) -> Result<Response> {
         let query = if request.query.is_empty() {
             String::new()
@@ -174,17 +187,10 @@ impl NetworkClient {
                     .map(|v| (name.to_lowercase(), v.to_owned()))
             })
             .collect();
-        let mut body = Vec::new();
-        response
-            .into_reader()
-            .take(MAX_RESPONSE + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| {
-                Error::new(
-                    ErrorKind::Transport,
-                    "Could not finish reading the Onshape response; retry.",
-                )
-            })?;
+        let body = read_body(
+            response.into_reader().take(MAX_RESPONSE + 1),
+            Instant::now() + self.download_timeout,
+        )?;
         if body.len() as u64 > MAX_RESPONSE {
             return Err(Error::new(
                 ErrorKind::Limit,
@@ -197,6 +203,35 @@ impl NetworkClient {
             body,
         })
     }
+}
+
+fn read_body(mut reader: impl Read, deadline: Instant) -> Result<Vec<u8>> {
+    use std::io::ErrorKind as Io;
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    let reason = loop {
+        if Instant::now() >= deadline {
+            break "the download took too long".to_owned();
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(body),
+            Ok(read) => body.extend(chunk.iter().take(read)),
+            Err(error) => match error.kind() {
+                Io::Interrupted => {}
+                Io::TimedOut | Io::WouldBlock => break "Onshape stopped sending data".to_owned(),
+                Io::UnexpectedEof | Io::ConnectionReset | Io::ConnectionAborted => {
+                    break "the connection closed early".to_owned()
+                }
+                kind => break kind.to_string(),
+            },
+        }
+    };
+    let mut error = Error::new(
+        ErrorKind::Transport,
+        "Could not finish reading the Onshape response; retry.",
+    );
+    error.detail = Some(format!("{reason} after {} bytes", body.len()));
+    Err(error)
 }
 
 /// Why the activity log says a request went to Onshape: checking the account's connection,
@@ -329,7 +364,9 @@ impl<C: HttpClient> Session<'_, C> {
                 Ok(response) => response,
                 Err(error) if error.kind == ErrorKind::Transport && method == "GET" => {
                     if transport_retries == 2 {
-                        return Err(self.error(ErrorKind::Transport, "Could not finish downloading the Onshape response after two retries; check the connection and retry using the cache."));
+                        let mut last = self.error(ErrorKind::Transport, "Could not finish downloading the Onshape response after two retries; check the connection and retry using the cache.");
+                        last.detail = error.detail;
+                        return Err(last);
                     }
                     if self.calls >= self.max_calls {
                         return Err(self.error(ErrorKind::Budget, "Onshape call budget reached; raise it with --max-calls (MCP: max_calls) to retry the download."));
@@ -682,10 +719,101 @@ mod bearer_tests {
                 assert_eq!(error.kind, ErrorKind::Transport);
                 assert_eq!(error.calls, 3);
                 assert!(error.message.contains("after two retries"));
+                assert!(error.to_string().contains("after 1 bytes"), "{error}");
                 assert!(error.message.contains("check the connection"));
                 assert!(!error.to_string().contains(TOKEN));
             }
         }
+    }
+
+    /// Yields one byte per read, `pause` apart, then ends the way `end` says.
+    struct Slow {
+        left: usize,
+        pause: Duration,
+        end: Option<std::io::ErrorKind>,
+    }
+    impl Read for Slow {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.left == 0 {
+                return self.end.map_or(Ok(0), |kind| Err(kind.into()));
+            }
+            thread::sleep(self.pause);
+            self.left -= 1;
+            *buffer.first_mut().unwrap() = b'x';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_body_read_names_why_and_where_it_stopped() {
+        use std::io::ErrorKind as Io;
+        for (end, reason) in [
+            (Io::TimedOut, "Onshape stopped sending data"),
+            (Io::WouldBlock, "Onshape stopped sending data"),
+            (Io::UnexpectedEof, "the connection closed early"),
+            (Io::ConnectionReset, "the connection closed early"),
+        ] {
+            let slow = Slow {
+                left: 3,
+                pause: Duration::ZERO,
+                end: Some(end),
+            };
+            let error = read_body(slow, Instant::now() + Duration::from_secs(60))
+                .err()
+                .unwrap();
+            assert_eq!(error.kind, ErrorKind::Transport);
+            assert_eq!(error.detail, Some(format!("{reason} after 3 bytes")));
+        }
+        let endless = Slow {
+            left: usize::MAX,
+            pause: Duration::from_millis(5),
+            end: None,
+        };
+        let error = read_body(endless, Instant::now() + Duration::from_millis(50))
+            .err()
+            .unwrap();
+        assert!(error
+            .detail
+            .unwrap()
+            .starts_with("the download took too long after "));
+    }
+
+    #[test]
+    fn a_download_that_keeps_arriving_outlives_the_stall_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut stream = crate::test_support::accept_blocking(&listener, deadline).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 Mock\r\nContent-Length: 6\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            for byte in b"[1, 2]" {
+                thread::sleep(Duration::from_millis(500));
+                stream.write_all(&[*byte]).unwrap();
+            }
+            close_after_reply(stream).unwrap();
+        });
+        // The reply takes three seconds in all, with half a second between its bytes.
+        let client = NetworkClient::with_timeouts(Duration::from_secs(2), Duration::from_secs(60));
+        let request = Request {
+            origin: origin.clone(),
+            method: "GET".into(),
+            path: "/api/synthetic".into(),
+            query: String::new(),
+            headers: Default::default(),
+            body: Vec::new(),
+        };
+        let response = client.send_to(&request, &origin).unwrap();
+        server.join().unwrap();
+        assert_eq!(response.body, b"[1, 2]");
     }
 
     #[test]
