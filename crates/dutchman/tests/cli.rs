@@ -5021,18 +5021,9 @@ fn a_folder_run_keeps_its_activity_log_beside_dutchman_log_only_when_asked() {
         has("process end", ") to convert the design: exit code 0"),
         "{activity}"
     );
-    assert!(
-        has("file read", &design.display().to_string()),
-        "{activity}"
-    );
-    assert!(
-        has("file write", &on.join("cube.sc").display().to_string()),
-        "{activity}"
-    );
-    assert!(
-        has("file write", &on.join("dutchman.log").display().to_string()),
-        "{activity}"
-    );
+    assert!(has("file read", "cube.f3d"), "{activity}");
+    assert!(has("file write", "cube.sc"), "{activity}");
+    assert!(has("file write", "dutchman.log"), "{activity}");
 }
 
 #[test]

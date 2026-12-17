@@ -5,8 +5,7 @@
 //! It never holds a file's contents, a command's arguments or environment, or a key. Recording
 //! never fails the work it records: a log that cannot be written is skipped.
 //!
-//! Off by default while the feature is built: it records only when
-//! `DUTCHMAN_FEATURE_ACTIVITY_LOG` is exactly `1`. The file is the one `DUTCHMAN_ACTIVITY_LOG`
+//! Recording requires a chosen destination. The file is the one `DUTCHMAN_ACTIVITY_LOG`
 //! names, else the one the program chose with [`set_default`] (the command line's next to
 //! `dutchman.log`, Sync's in its own folder). Processes Dutchman starts are told the same file
 //! with [`pass_on`], so the worker processes of a run write one log.
@@ -22,7 +21,7 @@ use std::time::SystemTime;
 /// The log's file name, next to `dutchman.log`.
 pub const FILE_NAME: &str = "activity.log";
 
-/// The setting that turns recording on, while the feature is off by default.
+/// An optional override for recording (`1` enables it, other values disable it).
 pub const FLAG: &str = "DUTCHMAN_FEATURE_ACTIVITY_LOG";
 
 /// The file the activity is appended to, inherited by the processes Dutchman starts.
@@ -35,9 +34,9 @@ const CAP: u64 = 4 << 20;
 /// The most bytes of one line's details; a longer path or message is cut there.
 const MAX_DETAILS: usize = 4096;
 
-/// Whether this value of [`FLAG`] turns recording on: exactly `1`.
+/// Recording defaults to on; an explicit flag enables it only when exactly `1`.
 pub fn enabled_from(flag: Option<&str>) -> bool {
-    flag == Some("1")
+    flag.is_none() || flag == Some("1")
 }
 
 /// Where activity goes for these values of [`FLAG`] and [`PATH_VAR`], if anywhere.
@@ -58,7 +57,7 @@ static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Chooses where this program's activity goes when [`PATH_VAR`] names no file: the command
 /// line's next to `dutchman.log`, Sync's in its own folder. The first choice stays. Records
-/// nothing unless [`FLAG`] turns recording on.
+/// nothing when [`FLAG`] explicitly disables recording.
 pub fn set_default(path: PathBuf) {
     let _ = DEFAULT.set(path);
 }
@@ -180,9 +179,9 @@ pub fn line(time: SystemTime, event: &Event<'_>) -> String {
             "process did not start",
             format!("{program} to {purpose}: {error}"),
         ),
-        Event::Read { path } => ("file read", path.display().to_string()),
-        Event::Write { path } => ("file write", path.display().to_string()),
-        Event::Replace { path } => ("file replace", path.display().to_string()),
+        Event::Read { path } => ("file read", program_name(path)),
+        Event::Write { path } => ("file write", program_name(path)),
+        Event::Replace { path } => ("file replace", program_name(path)),
         Event::Request { host, purpose } => ("network request", format!("{host} to {purpose}")),
     };
     format!("{} {kind}: {}\n", rfc3339(time), single_line(&details))
@@ -520,6 +519,20 @@ impl Drop for Process {
     }
 }
 
+/// The current log, bounded to the rotation size, for the Activity view.
+/// Reading the activity log itself does not produce another activity event.
+pub fn text() -> String {
+    use std::io::Read as _;
+    destination()
+        .and_then(|path| std::fs::File::open(path).ok())
+        .map(|file| {
+            let mut text = String::new();
+            let _ = file.take(4 << 20).read_to_string(&mut text);
+            text
+        })
+        .unwrap_or_default()
+}
+
 /// Everything left in `pipe`, if there is one.
 fn read_all(pipe: Option<impl std::io::Read>) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -548,23 +561,20 @@ mod tests {
     }
 
     #[test]
-    fn only_exactly_one_turns_recording_on() {
+    fn recording_is_on_by_default_and_can_be_disabled() {
         assert!(enabled_from(Some("1")));
-        for off in [
-            None,
-            Some(""),
-            Some("0"),
-            Some("true"),
-            Some(" 1"),
-            Some("yes"),
-        ] {
+        assert!(enabled_from(None));
+        for off in [Some(""), Some("0"), Some("true"), Some(" 1"), Some("yes")] {
             assert!(!enabled_from(off), "{off:?}");
         }
         assert_eq!(
             destination_from(Some("1"), Some("/logs/activity.log")),
             Some(PathBuf::from("/logs/activity.log"))
         );
-        assert_eq!(destination_from(None, Some("/logs/activity.log")), None);
+        assert_eq!(
+            destination_from(None, Some("/logs/activity.log")),
+            Some(PathBuf::from("/logs/activity.log"))
+        );
         assert_eq!(
             destination_from(Some("0"), Some("/logs/activity.log")),
             None
@@ -588,9 +598,13 @@ mod tests {
             destination_with(Some("1"), Some(" "), Some(chosen)),
             Some(chosen.to_path_buf())
         );
-        assert_eq!(destination_with(None, None, Some(chosen)), None);
+        assert_eq!(
+            destination_with(None, None, Some(chosen)),
+            Some(chosen.to_path_buf())
+        );
         assert_eq!(destination_with(Some("0"), None, Some(chosen)), None);
         assert_eq!(destination_with(Some("1"), None, None), None);
+        assert_eq!(destination_with(None, None, None), None);
     }
 
     #[test]
@@ -656,9 +670,9 @@ mod tests {
                 },
                 "process did not start: solidcraft-cli to check the written design: not found",
             ),
-            (Event::Read { path }, "file read: /designs/bracket.sc"),
-            (Event::Write { path }, "file write: /designs/bracket.sc"),
-            (Event::Replace { path }, "file replace: /designs/bracket.sc"),
+            (Event::Read { path }, "file read: bracket.sc"),
+            (Event::Write { path }, "file write: bracket.sc"),
+            (Event::Replace { path }, "file replace: bracket.sc"),
             (
                 Event::Request {
                     host: "example.com",
@@ -897,6 +911,32 @@ mod tests {
         );
         assert!(text.len() < MAX_DETAILS + 64);
         assert!(text.ends_with("...\n"));
+    }
+
+    #[test]
+    fn activity_private_paths_are_shortened_and_the_view_reads_the_same_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(FILE_NAME);
+        with_log(Some(log), || {
+            record(&Event::Read {
+                path: Path::new("/private/customer/bracket.step"),
+            });
+            record(&Event::Write {
+                path: Path::new("/private/customer/bracket.sc"),
+            });
+            request(
+                "https://secret@example.test/private?key=secret",
+                "download a design",
+            );
+            let view = text();
+            assert_eq!(view.lines().count(), 3);
+            assert!(view.contains("file read: bracket.step"));
+            assert!(view.contains("file write: bracket.sc"));
+            assert!(view.contains("network request: example.test to download a design"));
+            assert!(!view.contains("private"));
+            assert!(!view.contains("secret"));
+            assert_eq!(text(), view);
+        });
     }
 
     #[test]

@@ -1062,6 +1062,10 @@ texts! {
     FeatureHistorySketchesParametersAndJointsThat => "ui.helper_16",
     ConversionFeatureHistorySketchesParametersAndJointsThat => "ui.helper_17",
     SizeUnknown => "ui.helper_18",
+    Activity => "activity.title",
+    OpenActivityLog => "activity.open_file",
+    ActivityExplain => "activity.explain",
+    ShowActivity => "activity.show",
 }
 
 /// A language the app has a catalog for.

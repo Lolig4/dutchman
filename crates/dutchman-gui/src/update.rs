@@ -850,7 +850,9 @@ impl Updater {
         self.settings = true;
     }
 
-    pub fn windows(&mut self, ctx: &egui::Context, can_restart: bool, top: f32) {
+    /// Returns whether Settings requested the Activity window.
+    pub fn windows(&mut self, ctx: &egui::Context, can_restart: bool, top: f32) -> bool {
+        let mut activity_requested = false;
         if self.privacy.notice(ctx).is_some() {
             self.settings = true;
         }
@@ -971,6 +973,18 @@ impl Updater {
                 ui.add_space(12.0);
                 let updates_on = crate::telemetry_send::updates_allowed(self.automatic);
                 self.privacy.settings_ui(ui, updates_on);
+                ui.add_space(12.0);
+                // Its own heading, so the button doesn't read as a privacy control.
+                ui.heading(crate::i18n::current_text(crate::i18n::Text::Activity));
+                ui.label(crate::i18n::current_text(
+                    crate::i18n::Text::ActivityExplain,
+                ));
+                if ui
+                    .button(crate::i18n::current_text(crate::i18n::Text::ShowActivity))
+                    .clicked()
+                {
+                    activity_requested = true;
+                }
             });
         self.settings = settings;
         let locale = self.combined.locale;
@@ -1117,6 +1131,7 @@ impl Updater {
         if !self.open {
             self.click = Click::None;
         }
+        activity_requested
     }
     fn package_ui(&mut self, ui: &mut egui::Ui, release: &Release, can_restart: bool) {
         let can_restart = can_restart && !crate::updates::desktop::fusion_busy();

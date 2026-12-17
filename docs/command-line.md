@@ -803,6 +803,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 
 | Option | Meaning |
 |---|---|
+| `--activity-log` | Append timestamped process, file, and network activity to the specified file. Recording is off unless requested. |
 | `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
 | `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
 | `--board` | Select a named circuit board from the file. |

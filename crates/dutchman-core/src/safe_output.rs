@@ -323,6 +323,8 @@ fn write_with_mode(
     // Only looked at while the activity log records, so the usual write is unchanged.
     let replacing = replace && crate::activity::recording() && path.try_exists().unwrap_or(false);
     write_unrecorded(path, replace, retire_old, private, fill)?;
+    // Publish first, then record the user's destination exactly once. Never record the
+    // staging file created by write_unrecorded, or a write that failed to publish.
     crate::activity::record(&if replacing {
         crate::activity::Event::Replace { path }
     } else {
@@ -684,12 +686,20 @@ mod tests {
             write(&path, b"one", false).unwrap();
             write_own(&path, b"two").unwrap();
             assert!(write(&path, b"three", false).is_err());
+            let numbered = write_new(&path, b"three", false).unwrap();
+            assert_eq!(numbered, dir.path().join("a (2).txt"));
+            assert!(write_with(&dir.path().join("failed.txt"), false, |_| {
+                Err(std::io::Error::other("synthetic write failure"))
+            })
+            .is_err());
         });
         let lines = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = lines.lines().collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].ends_with(&format!(" file write: {}", path.display())));
-        assert!(lines[1].ends_with(&format!(" file replace: {}", path.display())));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].ends_with(" file write: a.txt"), "{lines:?}");
+        assert!(lines[1].ends_with(" file replace: a.txt"), "{lines:?}");
+        assert!(lines[2].ends_with(" file write: a (2).txt"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains(".dutchman-")));
     }
 }
 

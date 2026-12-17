@@ -218,6 +218,7 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    activity_open: bool,
     sent_report_bundle: Option<tempfile::TempDir>,
     design_inbox: Option<std::sync::mpsc::Receiver<PathBuf>>,
     sent_design: Option<crate::send_to_app::Design>,
@@ -734,6 +735,11 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        if let Some(path) = dutchman::sync_state::path() {
+            if let Some(folder) = path.parent() {
+                dutchman_core::activity::set_default(folder.join("activity.log"));
+            }
+        }
         cc.egui_ctx.request_repaint();
         cc.egui_ctx
             .request_repaint_after(std::time::Duration::from_millis(100));
@@ -778,6 +784,7 @@ impl App {
                 stored.as_ref().and_then(|v| v.get("update")),
                 stored.as_ref().and_then(|v| v.get("report_policy")),
             ),
+            activity_open: false,
             sent_report_bundle: None,
             design_inbox: None,
             sent_design: None,
@@ -2454,7 +2461,11 @@ impl App {
             }
             Pick::SaveLog(row) => {
                 if let Some(report) = self.rows.get(row).and_then(|row| row.report.as_ref()) {
-                    let text = dutchman::json::full_log(report, &dutchman::batch::line(report));
+                    let text = format!(
+                        "{}\nActivity\n{}",
+                        dutchman::json::full_log(report, &dutchman::batch::line(report)),
+                        dutchman_core::activity::text()
+                    );
                     if let Err(err) = std::fs::write(&first, text) {
                         self.notice = Some(format!("Cannot save {}: {err}", display(&first)));
                     }
@@ -3043,7 +3054,7 @@ impl App {
                 });
         }
 
-        egui::CentralPanel::default()
+        let content = egui::CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(ctx.style().visuals.panel_fill)
@@ -3055,12 +3066,41 @@ impl App {
                     }),
             )
             .show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
                 ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
                 if ui.available_width() + 2.0 * theme::SPACE_8 >= crate::WIDE_BREAKPOINT {
                     self.wide_page(ui, ctx, &view);
                 } else {
                     self.narrow_page(ui, ctx, &view);
                 }
+                rect
+            });
+
+        // Match the Results column, keeping the input controls clear on first open.
+        let rect = content.inner;
+        let left_width = ((rect.width() - theme::SPACE_8) * 0.54).round();
+        let activity_pos = egui::pos2(rect.left() + left_width + theme::SPACE_8, rect.top());
+        let activity_width = (rect.right() - activity_pos.x - 32.0).max(160.0);
+        egui::Window::new(crate::i18n::current_text(crate::i18n::Text::Activity))
+            .default_pos(activity_pos)
+            .default_width(activity_width)
+            .open(&mut self.activity_open)
+            .show(ctx, |ui| {
+                if ui
+                    .button(crate::i18n::current_text(
+                        crate::i18n::Text::OpenActivityLog,
+                    ))
+                    .clicked()
+                {
+                    if let Some(path) = dutchman_core::activity::destination() {
+                        let _ = crate::platform::open(&path);
+                    }
+                }
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.monospace(dutchman_core::activity::text());
+                    });
             });
         self.consent.poll();
         self.updater.report_ids = self.consent.ids.clone();
@@ -3084,7 +3124,9 @@ impl App {
             && self.diagnosis.is_none()
             && !self.fusion_export.update_busy()
             && !self.updater.combined.installing();
-        self.updater.windows(ctx, can_restart, self.header_bottom);
+        if self.updater.windows(ctx, can_restart, self.header_bottom) {
+            self.activity_open = true;
+        }
         // Usage statistics go out only while every kind of work is idle.
         let idle = !self.running()
             && self.diagnosis.is_none()
@@ -10243,6 +10285,126 @@ mod replace_screenshots {
                 } else {
                     "upfront.png"
                 }))
+                .unwrap();
+        }
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod activity_screenshots {
+    use super::*;
+    use dutchman_core::activity::{self, Event};
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn activity_window_screenshots() {
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        let scratch = tempfile::tempdir_in(&directory).unwrap();
+        let log = scratch.path().join("activity.log");
+        activity::with_log(Some(log.clone()), || {
+            activity::record(&Event::Start {
+                program: "solidcraft-cli",
+                purpose: "convert an example design",
+                pid: 1234,
+            });
+            activity::record(&Event::Write {
+                path: Path::new("~/Documents/example.sc"),
+            });
+            activity::request("https://example.com", "download an example design");
+            // Recording uses the wall clock. Keep the real recorded details, but fix
+            // the time before any frame reads the log.
+            let recorded = activity::text();
+            let fixed: String = recorded
+                .lines()
+                .map(|line| {
+                    let (_, details) = line.split_once(' ').unwrap();
+                    format!("2026-01-01T12:00:00Z {details}\n")
+                })
+                .collect();
+            assert_eq!(fixed.lines().count(), 3);
+            std::fs::write(&log, &fixed).unwrap();
+            for (name, theme) in [("light", egui::Theme::Light), ("dark", egui::Theme::Dark)] {
+                let mut settings = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(|cc| {
+                        let mut app = App::new(cc);
+                        app.sync_state_path = None;
+                        app.preview_solidcraft(Some("0.57.0"));
+                        app.updater.preview_settings();
+                        app
+                    });
+                settings.ctx.set_theme(theme);
+                settings.run_steps(16);
+                settings.get_by_label("Activity");
+                settings.get_by_label("What Dutchman ran, wrote, and downloaded on this computer.");
+                settings
+                    .render()
+                    .unwrap()
+                    .save(directory.join(format!("activity-settings-{name}.png")))
+                    .unwrap();
+                settings.get_by_label("Show activity").click_accesskit();
+                settings.run_steps(8);
+                assert!(settings.state().activity_open);
+
+                let mut harness = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(|cc| {
+                        let mut app = App::new(cc);
+                        app.sync_state_path = None;
+                        app.preview_solidcraft(Some("0.57.0"));
+                        app.activity_open = true;
+                        app
+                    });
+                harness.ctx.set_theme(theme);
+                harness.run_steps(16);
+                assert!(harness.state().activity_open);
+                assert_eq!(activity::text(), fixed);
+                let image = harness.render().unwrap();
+                assert_eq!(image.dimensions(), (1280, 800));
+                image
+                    .save(directory.join(format!("activity-{name}.png")))
+                    .unwrap();
+            }
+        });
+    }
+
+    /// The main window's header row at the widths where its buttons must stay on the title row.
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn activity_header_screenshots() {
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        for (width, name) in [(1280.0, "1280"), (760.0, "narrow")] {
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 800.0))
+                .build_eframe(|cc| {
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_solidcraft(Some("0.57.0"));
+                    app
+                });
+            harness.ctx.set_theme(egui::Theme::Light);
+            harness.run_steps(16);
+            harness
+                .render()
+                .unwrap()
+                .save(directory.join(format!("activity-header-{name}-light.png")))
                 .unwrap();
         }
     }
