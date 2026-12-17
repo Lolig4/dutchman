@@ -249,8 +249,9 @@ or designation does not block a known metric size: `3 mm` and `0.5 mm` become `M
 without rounding. A genuine contradiction names the designation's dimensions and the
 secondary numbers and asks you to check the source thread table.
 
-UNC/UNF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
-millimeters or threads per inch. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
+UNC/UNF/UNEF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
+millimeters or threads per inch. An explicit `UNEF` standard is accepted alongside
+`UNC` and `UNF`; the designation keeps its class and the resolved extent keeps its length. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
 SolidCraft's Unified form (`#2-56 UNC`, `1/4-20 UNC`), keeping a class the source names
 (`-2A` external, `-2B` internal), on SolidCraft 0.50 and newer. Earlier targets report "Unified threads need SolidCraft 0.50 or newer"
 rather than mislabeling the thread as ISO metric. Tapped-hole support is separate: a UNC/UNF tapped hole

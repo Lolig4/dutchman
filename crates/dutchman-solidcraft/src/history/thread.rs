@@ -69,7 +69,7 @@ pub(super) fn map(
         .map(|s| s.trim().to_ascii_lowercase());
     let unified = matches!(
         standard.as_deref(),
-        Some("unc" | "unf" | "ansi unified screw threads")
+        Some("unc" | "unf" | "unef" | "ansi unified screw threads")
     );
     if standard.as_deref().is_some_and(|s| {
         !matches!(s, "iso" | "metric" | "iso metric" | "iso metric profile") && !unified
@@ -98,7 +98,8 @@ pub(super) fn map(
         if unified {
             unified_gate(ctx)?;
             return Err(
-                "a UNC/UNF cosmetic thread requires a designation that names its size".to_owned(),
+                "a UNC/UNF/UNEF cosmetic thread requires a designation that names its size"
+                    .to_owned(),
             );
         }
         if pitch >= diameter {
@@ -1111,6 +1112,59 @@ mod tests {
         );
         let out = unified_result_for("0.50.0", "1/2-28 UNEF", 12.7, 25.4 / 28.0).unwrap();
         assert_eq!(out["designation"], "1/2-28 UNEF");
+    }
+
+    #[test]
+    fn explicit_unef_standard_keeps_pitch_class_and_length() {
+        let model = model();
+        for pitch in [25.4 / 32.0, 32.0] {
+            let mut d = unified_definition("3/8-32 UNEF-2A", 9.525, pitch);
+            d["standard"] = json!("UNEF");
+            for (extent, length) in [
+                (json!({"kind": "blind", "length": 5.0}), Some("5 mm")),
+                (json!({"kind": "through"}), None),
+            ] {
+                d["extent"] = extent;
+                let mut ctx = Context::testing(&model);
+                ctx.target_version = "0.63.0".parse().unwrap();
+                let out = map(&json!({}), &d, &mut ctx, &mut Report::default()).unwrap();
+                assert_eq!(out["designation"], "3/8-32 UNEF-2A");
+                assert_eq!(out["form"], "unified");
+                assert_eq!(out.get("length").and_then(Value::as_str), length);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_unef_standard_requires_a_designation() {
+        let model = model();
+        let mut d = unified_definition("3/8-32 UNEF-2A", 9.525, 32.0);
+        d["standard"] = json!("UNEF");
+        d.as_object_mut().unwrap().remove("designation");
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.63.0".parse().unwrap();
+        let reason = map(&json!({}), &d, &mut ctx, &mut Report::default()).unwrap_err();
+        assert_eq!(
+            reason,
+            "a UNC/UNF/UNEF cosmetic thread requires a designation that names its size"
+        );
+    }
+
+    #[test]
+    fn explicit_unef_standard_still_refuses_conflicts_and_older_targets() {
+        let model = model();
+        for (target, diameter, pitch, expected) in [
+            ("0.49.1", 9.525, 32.0, "Unified threads need"),
+            ("0.63.0", 10.0, 32.0, "specifies diameter"),
+            ("0.63.0", 9.525, 30.0, "specifies diameter"),
+        ] {
+            let mut d = unified_definition("3/8-32 UNEF-2A", diameter, pitch);
+            d["standard"] = json!("UNEF");
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            let reason = map(&json!({}), &d, &mut ctx, &mut Report::default()).unwrap_err();
+            assert!(reason.contains(expected), "{reason}");
+        }
     }
 
     fn unified_definition(designation: &str, diameter: f64, pitch: f64) -> Value {
