@@ -4615,12 +4615,12 @@ mod tests {
         }
         assert_eq!(
             shown(
-                &eval(3, Some("solid 'cube': 3 face(s) could not be meshed")),
+                &eval(3, Some("solid 'cube': 3 faces could not be meshed")),
                 six
             ),
-            Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
+            Shown::Short("solid 'cube': 3 faces could not be meshed".to_owned())
         );
-        let combined = format!("{open}; solid 'cube': 3 face(s) could not be meshed");
+        let combined = format!("{open}; solid 'cube': 3 faces could not be meshed");
         assert_eq!(
             shown(
                 &{
@@ -4630,13 +4630,13 @@ mod tests {
                 },
                 one_sheet
             ),
-            Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
+            Shown::Short("solid 'cube': 3 faces could not be meshed".to_owned())
         );
         assert_eq!(
             shown(&eval(3, Some(&combined)), six),
             Shown::Short(combined.clone())
         );
-        let combined = format!("{open}, 3 face(s) could not be meshed");
+        let combined = format!("{open}, 3 faces could not be meshed");
         assert_eq!(
             shown(&eval(3, Some(&combined)), six),
             Shown::Short(combined)
@@ -5294,10 +5294,10 @@ mod cli_tests {
         let whole =
             "echo '{\"bodies\":[{\"volume_mm3\":1000}],\"timeline\":[],\"total\":{\"faces\":6}}'";
         assert_eq!(import_check(whole), Shown::Whole);
-        let short = "echo '{\"bodies\":[{\"volume_mm3\":3.3}],\"timeline\":[{\"name\":\"cube\",\"error\":null,\"warning\":\"3 face(s) could not be meshed\"}],\"total\":{\"faces\":3}}'";
+        let short = "echo '{\"bodies\":[{\"volume_mm3\":3.3}],\"timeline\":[{\"name\":\"cube\",\"error\":null,\"warning\":\"3 faces could not be meshed\"}],\"total\":{\"faces\":3}}'";
         assert_eq!(
             import_check(short),
-            Shown::Short("3 face(s) could not be meshed".to_owned())
+            Shown::Short("3 faces could not be meshed".to_owned())
         );
         assert!(matches!(import_check("exit 3"), Shown::Unchecked(_)));
         assert!(matches!(import_check("echo nonsense"), Shown::Unchecked(_)));

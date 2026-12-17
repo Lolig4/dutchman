@@ -190,7 +190,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     // Folders in the timeline: a way the converted design is laid out, not something lost.
     uncoded(
         "timeline folders",
-        "feature(s) grouped",
+        " grouped",
         "The features of each part were grouped into a folder in the timeline.",
         Shown::No,
     ),
@@ -250,7 +250,7 @@ pub fn plain_view(
         // No sentence: the note keeps its own words and stays visible, unless it is a count
         // of nothing (every number zero), which says nothing to the person.
         return PlainView {
-            summary: message.to_owned(),
+            summary: crate::counted_text(message),
             rewritten: false,
             shown: severity != Severity::Info || !all_counts_zero(message),
         };
@@ -311,7 +311,7 @@ mod tests {
         let configuration = view(
             Some("f3d/configuration.active-row-unbound"),
             "f3d/configuration.active-row-unbound",
-            "1 Design configuration root record(s) were retained without an admitted active row of a unique table document.",
+            "1 Design configuration root record was retained without an admitted active row of a unique table document.",
         );
         assert!(configuration.shown && configuration.rewritten);
         assert!(configuration
@@ -320,7 +320,7 @@ mod tests {
         let dimension = view(
             Some("f3d/dimension.companion-untyped"),
             "f3d/dimension.companion-untyped",
-            "2 payload-bearing Design dimension companion(s) were retained without a typed locus frame.",
+            "2 payload-bearing Design dimension companions were retained without a typed locus frame.",
         );
         assert!(dimension.shown && dimension.rewritten);
         assert!(dimension.summary.starts_with("Some sketch dimensions"));
@@ -344,25 +344,21 @@ mod tests {
             "step/decode.opaque-record-preserved",
             "step/topology.metadata-not-represented",
         ] {
-            let note = view(Some(code), code, "7 record(s)");
+            let note = view(Some(code), code, "7 records");
             assert!(note.rewritten && !note.shown, "{code}");
         }
     }
 
     #[test]
     fn timeline_folder_notes_are_left_out() {
-        let folder = view(
-            None,
-            "timeline folders",
-            "\"model-1\": 1 feature(s) grouped",
-        );
+        let folder = view(None, "timeline folders", "\"model-1\": 1 feature grouped");
         assert!(folder.rewritten && !folder.shown);
         // A dropped note is never hidden, whatever its row says.
         let dropped = plain_view(
             Severity::Dropped,
             Some("step/decode.opaque-record-preserved"),
             "x",
-            "preserved 1 FOO instance(s) as named opaque STEP records",
+            "preserved 1 FOO instance as named opaque STEP records",
         );
         assert!(dropped.shown);
     }

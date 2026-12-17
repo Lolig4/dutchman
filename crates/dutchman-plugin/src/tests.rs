@@ -517,7 +517,12 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
     }
     let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
     assert!(
-        report.to_string().contains("onshape/history.not-supported"),
+        report["items"].as_array().unwrap().iter().any(|item| {
+            item["code"] == "dutchman.reader-notes"
+                && item["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("history not supported"))
+        }),
         "{report:#}"
     );
 }

@@ -19238,7 +19238,7 @@ fn a_partial_component_is_hidden_in_every_assembly_placement() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.detail == "2 editable-history component placement(s) are placed hidden"));
+        .any(|loss| loss.detail == "2 editable-history component placements are placed hidden"));
     assert!(!report
         .losses()
         .iter()
@@ -19257,8 +19257,8 @@ fn a_partial_component_is_hidden_in_every_assembly_placement() {
         3
     );
     for detail in [
-        "1 component placement(s) the source hides are placed hidden",
-        "2 editable-history component placement(s) are placed hidden",
+        "1 component placement the source hides is placed hidden",
+        "2 editable-history component placements are placed hidden",
     ] {
         assert!(report.losses().iter().any(|loss| loss.detail == detail));
     }
@@ -21790,7 +21790,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
                 "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
-                "warning": if self.warning { "1 face(s) could not be meshed" } else { "" }}],
+                "warning": if self.warning { "1 face could not be meshed" } else { "" }}],
             "total": {"faces": 6}
         }))
     }

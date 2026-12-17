@@ -1729,10 +1729,10 @@ mod plain_note_tests {
              "message": "The kernel carrier's delta_state chain does not frame or close."},
             {"level": "Degraded", "code": "inventor/rse.segment-pair-untyped",
              "subject": "inventor/rse.segment-pair-untyped",
-             "message": "Retained 1 structurally paired RSe segment(s) without record semantics."},
+             "message": "Retained 1 structurally paired RSe segment without record semantics."},
             {"level": "Info", "code": "step/native.source-record-omitted",
              "subject": "step/native.source-record-omitted",
-             "message": "67 source-native record(s) were not represented in STEP"},
+             "message": "67 source-native records were not represented in STEP"},
         ]})
     }
 

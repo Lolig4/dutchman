@@ -162,7 +162,7 @@ The advisory body comparison behind `dutchman diagnose` uses its own, looser num
 volume and area, 0.1 mm to 0.5 mm for position) and does not decide whether a history verifies.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
@@ -194,7 +194,7 @@ does not move with the component.
 Assemblies with multiple top-level designs put each design's features in a uniquely named
 timeline folder, including the root's own features when present. Feature order stays the
 same, and joints stay outside folders. Each folder added produces an Info note with subject
-`timeline folders`: `"Name": N feature(s) grouped`. Parts and assemblies with one top-level
+`timeline folders`: `"Name": N features grouped`. Parts and assemblies with one top-level
 design get no folders.
 Root-owned bodies and adjacent root reference sketches share a folder. If another design's
 features separate them, they use numbered folders so timeline order stays unchanged.
@@ -202,7 +202,7 @@ features separate them, they use numbered folders so timeline order stays unchan
 When the design is written as geometry, the same `solidcraft-cli` opens it too. Faces it
 cannot mesh, bodies inside out, solids without volume, and timeline errors still produce a
 `Degraded: geometry: …` loss, such as
-`Degraded: geometry: solid 'unit cube': 3 face(s) could not be meshed and are not shown`.
+`Degraded: geometry: solid 'unit cube': 3 faces could not be meshed and are not shown`.
 Look over those bodies in SolidCraft before relying on them. SolidCraft can merge faces that
 share a surface, so a face-count difference alone produces no loss. The history comparison
 uses position, box, area, and volume, so an open-shell warning there produces no loss when

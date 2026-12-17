@@ -152,7 +152,7 @@ pub(crate) fn help() -> String {
 
 /// Keep readable feature names while replacing archive paths and opaque byte records.
 pub(crate) fn plain(text: &str) -> String {
-    dutchman_core::clean_refusal(text)
+    dutchman_core::counted_text(&dutchman_core::clean_refusal(text))
         .split_whitespace()
         .map(|word| {
             if word.contains('/')

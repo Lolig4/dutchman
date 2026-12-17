@@ -607,7 +607,7 @@ mod tests {
         harness.get_by_label("Matching STEP");
         harness.get_by_label("Body 1: Review difference");
         harness.get_by_label("Volume difference 1.25%; position difference 0.040 mm");
-        harness.get_by_label("3 occurrence(s): Conversion stopped");
+        harness.get_by_label("Occurrences: 3 (Conversion stopped)");
     }
 
     #[test]

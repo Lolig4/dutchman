@@ -237,9 +237,9 @@ fn finish_recovered(
             Ok(model)
         }
         Err(Error::EmptyExport(message)) => Err(Error::EmptyExport(format!(
-            "{message} The file also ends early: its zip end record is missing, so only the {} part(s) before that point could be read.",
-            recovered.kept
-        ))),
+            "{message} The file also ends early: its zip end record is missing, so only the {} {word_part} before that point could be read.",
+            recovered.kept,
+                word_part = if recovered.kept == 1 { "part" } else { "parts" }))),
         Err(error @ Error::Decode(_)) => Err(Error::EmptyExport(format!(
             "{error}. {}",
             incomplete_sentence(&note)

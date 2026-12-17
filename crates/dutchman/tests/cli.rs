@@ -1224,7 +1224,7 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     // Records STEP has no place for change nothing the person sees: they wait for --verbose.
     assert!(!stderr.contains("step/native."), "{stderr}");
     assert!(!stderr.contains("export/native."), "{stderr}");
-    assert!(!stderr.contains("source-native record(s)"), "{stderr}");
+    assert!(!stderr.contains("source-native records"), "{stderr}");
     assert!(
         stderr.contains("Developer details (")
             && !stderr.contains("so no declared identity was verified"),

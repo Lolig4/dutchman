@@ -928,7 +928,7 @@ impl Report {
             severity: Severity::Dropped,
             subject: "appearance".to_owned(),
             code: Some(cause.code().to_owned()),
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage: Stage::Map,
         });
     }
@@ -945,7 +945,7 @@ impl Report {
             severity,
             subject: subject.into(),
             code: Some(code.to_owned()),
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage: Stage::Map,
         });
     }
@@ -992,7 +992,7 @@ impl Report {
             severity,
             subject: subject.into(),
             code: Some(code.to_owned()),
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage,
         });
     }
@@ -1008,7 +1008,7 @@ impl Report {
             severity,
             subject: subject.into(),
             code: None,
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage,
         });
     }
@@ -1045,7 +1045,7 @@ impl Report {
                     note.message
                 )
             } else {
-                note.message.clone()
+                crate::counted_text(&note.message)
             },
             stage,
         });

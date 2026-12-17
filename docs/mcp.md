@@ -364,7 +364,7 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
@@ -847,7 +847,7 @@ Inspect a file:
   "history":{"features":[],"mapped":0,"total":0},
   "losses":[
     {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/source.dialect-unverified","subject":"sldprt/source.dialect-unverified","message":"the document carries no swSolidWorks swVersion declaration, …"},
-    {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/config.inferred-without-native","subject":"sldprt/config.inferred-without-native","message":"1 configuration state(s) are inferred from geometry partitions without native configuration definitions."}]}}}
+    {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/config.inferred-without-native","subject":"sldprt/config.inferred-without-native","message":"1 configuration state is inferred from geometry partitions without native configuration definitions."}]}}}
 ```
 
 List what a file holds (shortened):
@@ -886,9 +886,9 @@ Convert one file:
   "verification":{"status":"not_applicable","reason":"the design carries no feature history"},
   "history":{"features":[],"mapped":0,"total":0},
   "losses":[
-    {"level":"Degraded","code":"inventor/rse.segment-pair-untyped","subject":"inventor/rse.segment-pair-untyped","message":"Retained 1 structurally paired RSe segment(s) without record semantics."},
-    {"level":"Info","code":"step/attribute.source-record-not-written","subject":"step/attribute.source-record-not-written","message":"7 source attribute record(s) were not written to STEP"},
-    {"level":"Info","code":"step/native.source-record-omitted","subject":"step/native.source-record-omitted","message":"67 source-native record(s) were not represented in STEP"},
+    {"level":"Degraded","code":"inventor/rse.segment-pair-untyped","subject":"inventor/rse.segment-pair-untyped","message":"Retained 1 structurally paired RSe segment without record semantics."},
+    {"level":"Info","code":"step/attribute.source-record-not-written","subject":"step/attribute.source-record-not-written","message":"7 source attribute records were not written to STEP"},
+    {"level":"Info","code":"step/native.source-record-omitted","subject":"step/native.source-record-omitted","message":"67 source-native records were not represented in STEP"},
     {"level":"Info","code":null,"subject":"history","message":"flattened: the design carries no feature history"}]}}}
 ```
 
@@ -1033,7 +1033,7 @@ sketches. Use `sketches: false` as well, or `preset: "fast"`, for geometry alone
 SolidCraft assemblies with multiple top-level designs group each design's features in a
 uniquely named timeline folder, keeping feature order and leaving joints outside folders.
 Each folder added is listed in an Info loss with subject `timeline folders` and message
-`"Name": N feature(s) grouped`. Parts and assemblies with one top-level design get no folders.
+`"Name": N features grouped`. Parts and assemblies with one top-level design get no folders.
 
 ### FreeCAD output (experimental)
 

@@ -19,7 +19,81 @@ fn shown(report: &Report) -> Vec<&Loss> {
         .filter(|loss| view(loss).shown)
         .collect()
 }
-/// The loss report SolidCraft shows: a one-line summary, one item per loss, and plain-language
+/// Reader notes without a plain-language row belong together in the visible list.
+fn folded(loss: &Loss) -> bool {
+    loss.severity != Severity::Dropped
+        && loss.code.as_deref().is_some_and(|code| code.contains('/'))
+        && !view(loss).rewritten
+}
+
+fn visible_count(report: &Report) -> usize {
+    let losses = shown(report);
+    losses.iter().filter(|loss| !folded(loss)).count()
+        + usize::from(losses.iter().any(|loss| folded(loss)))
+}
+
+/// Within a severity, put missing shapes before history, then parameters.
+fn priority(loss: &Loss) -> u8 {
+    let subject = loss.subject.rsplit(": ").next().unwrap_or_default();
+    let code = loss.code.as_deref().unwrap_or_default();
+    if matches!(subject, "geometry" | "body")
+        || loss.detail.contains("SolidCraft reported geometry loss")
+    {
+        0
+    } else if subject.contains("feature")
+        || subject.contains("history")
+        || code.starts_with("history/")
+    {
+        1
+    } else if subject.contains("parameter") || code.contains("parameter") {
+        2
+    } else {
+        3
+    }
+}
+
+fn reader_notes(losses: &[&Loss]) -> Value {
+    let mut families = std::collections::BTreeMap::<String, usize>::new();
+    for loss in losses {
+        let code = loss.code.as_deref().unwrap_or_default();
+        let family = code.split_once('/').map_or(code, |(_, family)| family);
+        let label = match family {
+            "geometry.carrier-approximated" => "approximate curve carriers".to_owned(),
+            "sketch.listed-curve-relation-dropped" => "sketch relations not read".to_owned(),
+            "appearance.native-scope-unresolved" => "appearance scopes not resolved".to_owned(),
+            _ => family.replace(['.', '-', '_'], " "),
+        };
+        let count = families.entry(label).or_default();
+        *count = count.saturating_add(1);
+    }
+    let suffix = ". Full list under Details.";
+    let mut message = String::new();
+    for (family, count) in families {
+        let entry = format!("{count} {family}");
+        let separator = if message.is_empty() { "" } else { ", " };
+        if message
+            .len()
+            .saturating_add(separator.len())
+            .saturating_add(entry.len())
+            > 1023 - suffix.len() - ", …".len()
+        {
+            message.push_str(", …");
+            break;
+        }
+        message.push_str(separator);
+        message.push_str(&entry);
+    }
+    message.push_str(suffix);
+    json!({
+        "severity": "degraded",
+        "title": format!("{} technical notes from the file reader", losses.len()),
+        "code": "dutchman.reader-notes",
+        "subject": "file reader",
+        "message": message,
+    })
+}
+
+/// The loss report SolidCraft shows: a one-line summary, prioritized items, and plain-language
 /// conversion details.
 ///
 /// A plugin limit the person has reached gets one more item, first in the list, with the line
@@ -30,16 +104,21 @@ pub(crate) fn host(report: &Report, onshape: bool) -> Value {
     let app = app_line(report, onshape);
     let reserved = usize::from(app.is_some());
     let mut losses = shown(report);
-    // Stable sorting retains source order within each severity.
-    losses.sort_by_key(|loss| match loss.severity {
-        Severity::Dropped => 0,
-        Severity::Degraded => 1,
-        Severity::Info => 2,
+    // Stable sorting retains source order within each severity and subject group.
+    losses.sort_by_key(|loss| {
+        let severity = match loss.severity {
+            Severity::Dropped => 0,
+            Severity::Degraded => 1,
+            Severity::Info => 2,
+        };
+        (severity, priority(loss))
     });
-    let truncated = losses.len() > MAX_ITEMS - reserved;
+    let technical: Vec<_> = losses.iter().copied().filter(|loss| folded(loss)).collect();
+    let total = losses.len() - technical.len() + usize::from(!technical.is_empty());
     let mut items: Vec<_> = losses
         .into_iter()
-        .take(MAX_ITEMS - reserved - usize::from(truncated))
+        .filter(|loss| !folded(loss))
+        .take(MAX_ITEMS - reserved)
         .map(|loss| {
             let code = loss.code.as_deref().unwrap_or_default();
             // A cadmpeg loss's subject is its code: say it once, under the code.
@@ -55,6 +134,15 @@ pub(crate) fn host(report: &Report, onshape: bool) -> Value {
             })
         })
         .collect();
+    if !technical.is_empty() {
+        let after_dropped = items
+            .iter()
+            .take_while(|item| item.get("severity").and_then(Value::as_str) == Some("dropped"))
+            .count();
+        items.insert(after_dropped, reader_notes(&technical));
+    }
+    let truncated = total > MAX_ITEMS - reserved;
+    items.truncate(MAX_ITEMS - reserved - usize::from(truncated));
     let mut details = readable(report);
     if let Some(line) = &app {
         items.insert(
@@ -68,7 +156,7 @@ pub(crate) fn host(report: &Report, onshape: bool) -> Value {
     let mut host =
         json!({"summary": clip(&summary(report), 240), "items": items, "details": details});
     if truncated {
-        truncation(&mut host, shown(report).len(), false);
+        truncation(&mut host, total, false);
     }
     host
 }
@@ -136,7 +224,7 @@ pub(crate) fn encode(report: &Report, onshape: bool) -> Result<String, dutchman_
         details.remove("losses");
     }
     loop {
-        truncation(&mut host, shown(report).len(), true);
+        truncation(&mut host, visible_count(report), true);
         let text = encode(&host)?;
         if text.len() <= crate::MAX_REPORT_BYTES {
             return Ok(text);
@@ -256,6 +344,116 @@ mod tests {
     use super::*;
 
     #[test]
+    fn geometry_precedes_parameters_and_preserves_source_order_within_groups() {
+        let mut report = Report::default();
+        report.push(
+            Severity::Dropped,
+            "parameters",
+            "First parameter expression",
+        );
+        report.push(
+            Severity::Dropped,
+            "parameters",
+            "Second parameter expression",
+        );
+        report.push(Severity::Dropped, "feature history", "History left out");
+        report.push(
+            Severity::Dropped,
+            "geometry",
+            "SolidCraft reported geometry loss: not imported",
+        );
+        report.push(Severity::Dropped, "Part: body", "Another body left out");
+        let value = host(&report, false);
+        let items = value["items"].as_array().unwrap();
+        assert_eq!(items[0]["subject"], "geometry");
+        assert_eq!(items[1]["subject"], "Part: body");
+        assert_eq!(items[2]["subject"], "feature history");
+        assert_eq!(items[3]["message"], "First parameter expression");
+        assert_eq!(items[4]["message"], "Second parameter expression");
+    }
+
+    #[test]
+    fn unrewritten_reader_notes_fold_but_all_details_remain() {
+        let mut report = Report::default();
+        let codes = [
+            "sldprt/geometry.carrier-approximated",
+            "sldprt/sketch.listed-curve-relation-dropped",
+            "sldprt/appearance.native-scope-unresolved",
+        ];
+        for code in codes {
+            report.push_coded(Severity::Degraded, code, code, "Reader detail");
+        }
+        let value = host(&report, false);
+        let items = value["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["severity"], "degraded");
+        assert_eq!(items[0]["title"], "3 technical notes from the file reader");
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(message.contains("1 approximate curve carriers"));
+        assert!(message.contains("1 sketch relations not read"));
+        assert!(message.contains("Full list under Details"));
+        assert!(message.len() < 1024);
+        let details = value["details"]["losses"].as_array().unwrap();
+        assert_eq!(details.len(), 3);
+        for detail in details {
+            assert_eq!(detail["part_or_feature"], "a part of the design");
+            assert_eq!(detail["reason"], "Reader detail");
+        }
+    }
+
+    #[test]
+    fn rewritten_and_dropped_reader_losses_stay_individual() {
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Info,
+            "reader",
+            "sldprt/unknown.note",
+            "Technical detail",
+        );
+        report.push_coded(
+            Severity::Degraded,
+            "feature",
+            "history/body-fallback-imported",
+            "Stored result imported",
+        );
+        report.push_coded(
+            Severity::Dropped,
+            "body",
+            "sldprt/unknown.dropped",
+            "Body left out",
+        );
+        let value = host(&report, false);
+        let items = value["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["code"], "sldprt/unknown.dropped");
+        assert_eq!(items[1]["title"], "1 technical notes from the file reader");
+        assert_eq!(items[2]["code"], "history/body-fallback-imported");
+    }
+
+    #[test]
+    fn folded_row_counts_once_toward_truncation() {
+        let mut report = Report::default();
+        for _ in 0..4096 {
+            report.push(Severity::Dropped, "parameter", "Expression left out");
+        }
+        for _ in 0..3 {
+            report.push_coded(
+                Severity::Degraded,
+                "reader",
+                "sldprt/unknown.note",
+                "Detail",
+            );
+        }
+        let value = host(&report, true);
+        let items = value["items"].as_array().unwrap();
+        assert_eq!(items.len(), 4096);
+        assert_eq!(items[0]["code"], APP_CODE);
+        assert_eq!(items.last().unwrap()["code"], "dutchman.report.truncated");
+        assert_eq!(value["details"]["truncation"]["omitted_items"], 3);
+        assert_eq!(value["details"]["losses"].as_array().unwrap().len(), 4099);
+    }
+
+    #[test]
     fn unproven_positions_make_the_import_report_incomplete() {
         let mut report = Report::default();
         report.set_completeness(dutchman_core::Completeness {
@@ -298,11 +496,11 @@ mod tests {
         for (code, message) in [
             (
                 "f3d/configuration.active-row-unbound",
-                "1 Design configuration root record(s) were retained without an admitted active row of a unique table document.",
+                "1 Design configuration root record was retained without an admitted active row of a unique table document.",
             ),
             (
                 "f3d/dimension.companion-untyped",
-                "2 payload-bearing Design dimension companion(s) were retained without a typed locus frame.",
+                "2 payload-bearing Design dimension companions were retained without a typed locus frame.",
             ),
         ] {
             report.push_coded(Severity::Degraded, code, code, message);

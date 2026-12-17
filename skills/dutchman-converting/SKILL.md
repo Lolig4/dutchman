@@ -214,7 +214,7 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
@@ -687,7 +687,7 @@ Never remove or change the quarantine attribute.
   convert again. Joints touching mirrored components are left out with their pose retained.
 - Assemblies with multiple top-level designs group each design's features in uniquely named
   timeline folders, keeping feature order and leaving joints outside folders. Each folder
-  added has an Info `timeline folders` note: `"Name": N feature(s) grouped`. Parts and
+  added has an Info `timeline folders` note: `"Name": N features grouped`. Parts and
   assemblies with one top-level design get no folders.
 - Open the design and look at it: `solidcraft-cli eval /abs/path/design.sc`, or with
   SolidCraft's MCP server, start it on the design (`solidcraft-cli mcp --in

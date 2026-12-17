@@ -1537,9 +1537,10 @@ fn overlays(
                 Severity::Degraded,
                 subject.clone(),
                 format!(
-                    "{bad_count} area(s) left out ({}{})",
+                    "{bad_count} {word_area} left out ({}{})",
                     bad.join("; "),
-                    if bad_count > bad.len() { "; ..." } else { "" }
+                    if bad_count > bad.len() { "; ..." } else { "" },
+                    word_area = if bad_count == 1 { "area" } else { "areas" }
                 ),
             );
         }
@@ -3392,7 +3393,7 @@ mod tests {
             "only the good area is drawn"
         );
         assert!(mentions(&report, Severity::Degraded, "Copper top"));
-        assert!(mentions(&report, Severity::Degraded, "6 area(s) left out"));
+        assert!(mentions(&report, Severity::Degraded, "6 areas left out"));
         assert!(mentions(&report, Severity::Degraded, "crosses or touches"));
         assert!(mentions(&report, Severity::Degraded, "two loops cross"));
         assert!(mentions(&report, Severity::Degraded, "clockwise"));
@@ -3582,7 +3583,7 @@ mod tests {
             .expect("the good area is drawn");
         let step = assembly.parts[sheet.part].source_step.as_deref().unwrap();
         assert!(!step.contains("NaN") && !step.contains("inf"));
-        assert!(mentions(&report, Severity::Degraded, "1 area(s) left out"));
+        assert!(mentions(&report, Severity::Degraded, "1 area left out"));
         assert!(mentions(
             &report,
             Severity::Degraded,
@@ -3690,7 +3691,7 @@ mod tests {
         let (model, report) = read(&dir, &m);
         let assembly = model.unwrap().assembly.unwrap();
         assert_eq!(sheet_faces(&assembly, "Copper top"), 1);
-        assert!(!mentions(&report, Severity::Degraded, "area(s) left out"));
+        assert!(!mentions(&report, Severity::Degraded, "left out (area"));
         assert!(report
             .losses()
             .iter()
@@ -3710,7 +3711,7 @@ mod tests {
         let (model, report) = read(&dir, &m);
         let assembly = model.unwrap().assembly.unwrap();
         assert_eq!(sheet_faces(&assembly, "Copper top"), 2);
-        assert!(!mentions(&report, Severity::Degraded, "area(s) left out"));
+        assert!(!mentions(&report, Severity::Degraded, "left out (area"));
         assert!(report
             .losses()
             .iter()

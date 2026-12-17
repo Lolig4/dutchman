@@ -50,7 +50,7 @@
   {% endif %}
   {% if !card.blocked.is_empty() %}
   <details>
-    <summary>{{ card.blocked.len() }} feature(s) did not map</summary>
+    <summary>{{ card.blocked.len() }} {% if card.blocked.len() == 1 %}feature{% else %}features{% endif %} did not map</summary>
     <ul>{% for (name, reason) in card.blocked %}<li>{{ name }}: {{ reason }}</li>{% endfor %}</ul>
   </details>
   {% endif %}

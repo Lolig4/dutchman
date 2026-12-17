@@ -1206,8 +1206,9 @@ fn cutting_data(
     }
     if extra_defaults > 0 {
         notes.push(format!(
-            "{extra_defaults} further preset(s) for all materials are not carried: CamCraft keeps one default"
-        ));
+            "{extra_defaults} further {word_preset} for all materials {verb_preset} not carried: CamCraft keeps one default",
+                word_preset = if extra_defaults == 1 { "preset" } else { "presets" },
+                verb_preset = if extra_defaults == 1 { "is" } else { "are" }));
     }
     Ok(())
 }

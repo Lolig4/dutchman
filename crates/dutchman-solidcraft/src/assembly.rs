@@ -167,8 +167,13 @@ pub(crate) fn write(
             Severity::Info,
             "assembly",
             format!(
-                "{} repeated component(s) written once: each places the definition it repeats",
-                repeats.len()
+                "{} repeated {word_component} written once: each places the definition it repeats",
+                repeats.len(),
+                word_component = if repeats.len() == 1 {
+                    "component"
+                } else {
+                    "components"
+                }
             ),
         );
     }
@@ -308,9 +313,9 @@ pub(crate) fn write(
     );
     if left_shown != 0 {
         let kind = if builder.partial_hidden.is_empty() {
-            "placement(s) the source hides"
+            "placements the source hides"
         } else {
-            "source-hidden or editable-history placement(s)"
+            "source-hidden or editable-history placements"
         };
         builder.report.push(
             Severity::Degraded,
@@ -333,14 +338,18 @@ pub(crate) fn write(
         builder.report.push(
             Severity::Info,
             "visibility",
-            format!("{source_count} component placement(s) the source hides are placed hidden"),
+            format!("{source_count} component {word_placement} the source hides {verb_placement} placed hidden",
+                word_placement = if source_count == 1 { "placement" } else { "placements" },
+                verb_placement = if source_count == 1 { "is" } else { "are" }),
         );
     }
     if partial_count != 0 {
         builder.report.push(
             Severity::Info,
             "visibility",
-            format!("{partial_count} editable-history component placement(s) are placed hidden"),
+            format!("{partial_count} editable-history component {word_placement} {verb_placement} placed hidden",
+                word_placement = if partial_count == 1 { "placement" } else { "placements" },
+                verb_placement = if partial_count == 1 { "is" } else { "are" }),
         );
     }
     let mut visibility = serde_json::Map::new();
@@ -1299,7 +1308,15 @@ impl Builder<'_> {
             self.report.push(
                 Severity::Info,
                 "timeline folders",
-                format!("\"{name}\": {} feature(s) grouped", features.len()),
+                format!(
+                    "\"{name}\": {} {word_feature} grouped",
+                    features.len(),
+                    word_feature = if features.len() == 1 {
+                        "feature"
+                    } else {
+                        "features"
+                    }
+                ),
             );
             groups.push(json!({"id": id, "name": name, "features": features, "parent": null}));
         }
@@ -1370,9 +1387,10 @@ impl Builder<'_> {
                 Severity::Info,
                 "joints",
                 format!(
-                    "{} joint(s) written as built ({}), holding their parts as placed",
+                    "{} {word_joint} written as built ({}), holding their parts as placed",
                     out.len(),
-                    kinds.join(", ")
+                    kinds.join(", "),
+                    word_joint = if out.len() == 1 { "joint" } else { "joints" }
                 ),
             );
         }

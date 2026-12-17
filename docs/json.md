@@ -379,7 +379,7 @@ default material: the decoded model does not establish that no source appearance
   },
   "losses": [
     {"level": "Info", "code": "step/native.source-record-omitted", "subject": "step/native.source-record-omitted",
-     "message": "45 source-native record(s) were not represented in STEP"}
+     "message": "45 source-native records were not represented in STEP"}
   ]
 }
 ```
@@ -1445,7 +1445,7 @@ they do not change the body comparison or the report's `mode` and verification s
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
 
 Assembly timeline folders are reported as Info losses with subject `timeline folders`,
-`code: null`, and message `"Name": N feature(s) grouped`, one per folder added. Assemblies
+`code: null`, and message `"Name": N features grouped`, one per folder added. Assemblies
 with multiple top-level designs group each design's features, including the root's own
 features when present; joints remain outside folders, and feature order is unchanged.
 Parts and assemblies with one top-level design have no folders and no such notes.
@@ -1612,14 +1612,14 @@ the reason identifies each affected part. Hidden bodies are included in SolidCra
 evaluation, so evaluating the whole saved design is not a visible-body comparison.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
 
 Assembly placement validation uses the existing `losses` and `completeness` fields.
 No placement-specific schema fields are added. An Info loss with subject `placements`
-says `N occurrence(s) placed by a reflection were written with a mirrored copy of their
+says `N occurrences placed by a reflection were written with a mirrored copy of their
 component`; the count covers occurrence records in the written component definitions.
 Mirrored definitions share reflected geometry and keep imported geometry only; a Degraded
 `history` loss explains discarded history, and a Dropped `joints` loss explains joints
@@ -2351,6 +2351,11 @@ The plugin assembly details add `unplaced_parts` (rows with `part` and `placemen
 and nullable `placement_summary` for unreadable archive positions. Its result is
 `Incomplete` when any position is unreadable.
 
+Visible items prioritize geometry/body losses within each severity, then features/history,
+then parameters. Unrewritten degraded or informational reader notes share one technical-note
+item after dropped losses; Details keeps every original loss. Truncation counts that group
+as one visible row.
+
 See [the plugin report](plugin.md#loss-report) for field shapes and truncation bounds.
 Internal archive paths are omitted from this host-facing report and failure notices.
 CLI and MCP `dutchman.convert/1` schemas are unchanged. The plugin checks its memory and
@@ -2806,6 +2811,9 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+Human report messages use singular or plural nouns according to their counts; JSON field
+names and structured counts are unchanged.
 
 A `verification_checks` entry with `kind: "saved_design_replay"` describes report-only
 verification of the finished SolidCraft archive. `status` is `complete` or `incomplete`;

@@ -66,7 +66,7 @@
   "doctor.measurements_incomplete": "Measurements incomplete",
   "doctor.within_thresholds": "Within thresholds",
   "doctor.differences": "Volume difference {volume}%; position difference {placement} mm",
-  "doctor.occurrences": "{count} occurrence(s): {codes}",
+  "doctor.occurrences": "Occurrences: {count} ({codes})",
   "doctor.conversion_stopped": "Conversion stopped",
   "doctor.report_details": "Anonymous report details",
   "doctor.preview_file": "File {number}",

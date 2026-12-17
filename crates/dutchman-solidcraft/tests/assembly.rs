@@ -139,7 +139,7 @@ fn folders_hold_each_top_designs_features_including_nested_parts() {
     assert!(notes
         .iter()
         .all(|note| note.severity == dutchman_core::Severity::Info));
-    assert_eq!(notes[0].detail, "\"pair\": 1 feature(s) grouped");
+    assert_eq!(notes[0].detail, "\"pair\": 1 feature grouped");
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 5);
     }
@@ -1271,7 +1271,7 @@ fn fixed_joints_become_rigid_joints_that_hold_the_parts_as_placed() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joint(s)")));
+        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joints")));
 }
 
 #[test]
@@ -1497,7 +1497,7 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
         serde_json::json!([-10.0, 0.0, 0.0])
     );
     assert!(report.losses().iter().any(|loss| loss.detail
-        == "2 joint(s) written as built (1 revolute, 1 rigid), holding their parts as placed"));
+        == "2 joints written as built (1 revolute, 1 rigid), holding their parts as placed"));
     let kinds: Vec<(&str, u64)> = report
         .joints()
         .iter()
@@ -2611,7 +2611,7 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
         &placed_points(&original, &source),
         &placed_points(&mirrored, &occurrence_rows(&occurrences[1])),
     );
-    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrence(s) placed by a reflection were written with a mirrored copy of their component"));
+    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrences placed by a reflection were written with a mirrored copy of their component"));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         let bodies = evaluate(&cli, &bytes);
         assert_eq!(bodies.len(), 3);
@@ -3121,7 +3121,7 @@ fn a_part_repeated_across_layouts_is_one_definition_placed_in_each() {
     assert_eq!(placed_in(&carriage), [(cube, json!("Block"))]);
     assert!(report.losses().iter().any(|loss| {
         loss.detail
-            .starts_with("3 repeated component(s) written once")
+            .starts_with("3 repeated components written once")
     }));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 4);

@@ -916,7 +916,7 @@ mod tests {
                 "source",
                 "f3d/feature.extrude-profile-sketch-absent",
                 format!(
-                    "xref Panel: 1 Sketch-profile operand(s) of Extrude scope record {record} \
+                    "xref Panel: 1 Sketch-profile operand of Extrude scope record {record} \
                      name a Sketch that the Design stream does not register; the profile stays native."
                 ),
             );

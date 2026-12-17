@@ -297,8 +297,8 @@ dutchman convert solidworks_cube.sldprt cube.sc
 SolidWorks .sldprt: reads geometry
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
 dutchman: Degraded: sldprt/source.dialect-unverified: the document carries no swSolidWorks swVersion declaration, so no declared identity was verified. …
-dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state(s) are inferred from geometry partitions without native configuration definitions.
-dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record(s) were not represented in STEP: configuration=1
+dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state is inferred from geometry partitions without native configuration definitions.
+dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record was not represented in STEP: configuration=1
 dutchman: Info: history: flattened: the design carries no feature history
 dutchman: (notes are summarized in plain words, repeated ones grouped and long ones shortened; --verbose prints every note in full)
 Want to help Dutchman read SolidWorks better? If you have SolidWorks, you can make a few small test files from short recipes: https://dutchmancad.xyz/fixtures/ or type /volunteer in our Discord (https://discord.gg/yTcseBEdeu).
@@ -339,8 +339,8 @@ dutchman convert --json generated_unit_cube.f3d cube.sc
  "input":{"format":"fusion_archive","format_name":"Fusion archive (.f3d)","path":"generated_unit_cube.f3d"},
  "losses":[
   {"code":"f3d/material.not-transferred","level":"Degraded","message":"Materials and appearances were not carried over.","subject":"f3d/material.not-transferred"},
-  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute record(s) were not written to STEP","subject":"step/attribute.source-record-not-written"},
-  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native record(s) were not represented in STEP","subject":"step/native.source-record-omitted"},
+  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute records were not written to STEP","subject":"step/attribute.source-record-not-written"},
+  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native records were not represented in STEP","subject":"step/native.source-record-omitted"},
   {"code":null,"level":"Info","message":"flattened: the design carries no feature history","subject":"history"}],
  "mode":"import","ok":true,
  "output":{"format":"solidcraft/23","path":"cube.sc"},
@@ -529,13 +529,13 @@ Lines from the examples above, in plain words:
 
 - `Info: history: flattened: the design carries no feature history`: the file has no
   history to convert, so the design is the solid geometry alone.
-- `Info: step/native.source-record-omitted: 45 source-native record(s) were not represented
+- `Info: step/native.source-record-omitted: 45 source-native records were not represented
   in STEP`: internal records of the native file that have no place in the converted geometry.
   The shape is not affected.
 - `Degraded: f3d/material.not-transferred: Materials and appearances were not carried over.`:
   the decoder could not confirm that materials carried over. Set any missing materials
   again in SolidCraft.
-- `Degraded: f3d/sketch.dimension-native: 1 sketch dimension(s) retain native operands …`:
+- `Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains native operands …`:
   a sketch dimension could not be tied to the sketch geometry it measures. The sketch is at
   the right size, but that dimension may not drive it.
 

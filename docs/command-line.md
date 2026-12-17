@@ -214,9 +214,9 @@ dutchman inspect design_sketch_constraints.f3d
 Fusion archive (.f3d): 1 body, 1 face
 would write: nothing; converting it fails: the model has no solids or surfaces SolidCraft can import
   mapped     sketch "Sketch 1"
-dutchman: Degraded: f3d/feature.edge-reference-lost: 1 source parametric edge reference(s) were marked EDGE_REFERENCE_LOST and have no independent complete selection proof.
-dutchman: Degraded: f3d/sketch.relation-native: 2 sketch relation(s) retain native operands because no unique neutral relation was resolved.
-dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension(s) retain native operands because no unique neutral dimension was resolved.
+dutchman: Degraded: f3d/feature.edge-reference-lost: 1 source parametric edge reference was marked EDGE_REFERENCE_LOST and has no independent complete selection proof.
+dutchman: Degraded: f3d/sketch.relation-native: 2 sketch relations retain native operands because no unique neutral relation was resolved.
+dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains native operands because no unique neutral dimension was resolved.
 ```
 
 The first line counts the bodies and faces read. The second says whether the design would keep
@@ -393,16 +393,16 @@ dutchman convert-all --jobs 2 --out-dir converted project
 Fusion .f3d: reads geometry
 converted  project/generated_unit_cube.f3d -> converted/generated_unit_cube.sc (geometry without history)
            Degraded: f3d/material.not-transferred: Materials and appearances were not carried over.
-           Info: step/attribute.source-record-not-written: 7 source attribute record(s) were not written to STEP
-           Info: step/native.source-record-omitted: 45 source-native record(s) were not represented in STEP
+           Info: step/attribute.source-record-not-written: 7 source attribute records were not written to STEP
+           Info: step/native.source-record-omitted: 45 source-native records were not represented in STEP
            Info: history: flattened: the design carries no feature history
 Fusion .f3d: reads geometry
 failed     project/sub/container_metadata_only.f3d: cannot read this design: no geometry could be read from this Fusion archive (.f3d) file
 Inventor .ipt: reads geometry
 converted  project/sub/synthetic_cube.ipt -> converted/sub/synthetic_cube.sc (geometry without history)
-           Degraded: inventor/rse.segment-pair-untyped: Retained 1 structurally paired RSe segment(s) without record semantics.
-           Info: step/attribute.source-record-not-written: 7 source attribute record(s) were not written to STEP
-           Info: step/native.source-record-omitted: 67 source-native record(s) were not represented in STEP
+           Degraded: inventor/rse.segment-pair-untyped: Retained 1 structurally paired RSe segment without record semantics.
+           Info: step/attribute.source-record-not-written: 7 source attribute records were not written to STEP
+           Info: step/native.source-record-omitted: 67 source-native records were not represented in STEP
            Info: history: flattened: the design carries no feature history
 2 converted, 1 failed, 1 skipped (not in a format Dutchman knows)
 Want to help Dutchman read Fusion, Inventor better? If you have Fusion, Inventor, you can make a few small test files from short recipes: https://dutchmancad.xyz/fixtures/ or type /volunteer in our Discord (https://discord.gg/yTcseBEdeu).

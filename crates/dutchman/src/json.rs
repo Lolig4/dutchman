@@ -2890,7 +2890,7 @@ mod tests {
                 true
             )
         );
-        let short = "1 record(s) were not written to STEP: configuration=1";
+        let short = "1 record was not written to STEP: configuration=1";
         assert_eq!(first_sentence(short), (short.to_owned(), false));
         let abbreviated = "a frame, e.g. the origin. Then more";
         assert_eq!(first_sentence(abbreviated).0, "a frame, e.g. the origin. …");
@@ -3433,12 +3433,12 @@ mod plain_note_tests {
                 "The kernel carrier's delta_state chain does not frame or close; features have no history states."),
             note("Degraded", Some("inventor/rse.segment-pair-untyped"),
                 "inventor/rse.segment-pair-untyped",
-                "Retained 1 structurally paired RSe segment(s) without record semantics."),
+                "Retained 1 structurally paired RSe segment without record semantics."),
             note("Info", None, "part positions",
                 "0 parts placed as last shown in the original program (0 directly bound, 0 holders derived from displayed children), 0 at current poses, 0 as first placed (smart); first-placement reasons: 0 without a current pose, 0 ambiguous, 0 unsupported, 0 joint checks, 0 bounds checks, 0 inserted-design checks; 0 holder conflicts"),
             note("Info", Some("step/native.source-record-omitted"),
                 "step/native.source-record-omitted",
-                "67 source-native record(s) were not represented in STEP"),
+                "67 source-native records were not represented in STEP"),
             note("Info", Some("f3d/new.thing"), "f3d/new.thing", "Words nobody has translated."),
         ]})
     }
@@ -3486,7 +3486,7 @@ mod plain_note_tests {
             Severity::Info,
             "step/native.source-record-omitted",
             "step/native.source-record-omitted",
-            "67 source-native record(s) were not represented in STEP",
+            "67 source-native records were not represented in STEP",
         );
         report.push(Severity::Info, "joints", "3 joints kept");
         let rows = losses(&report);
