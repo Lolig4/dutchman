@@ -405,12 +405,14 @@ fn cli_preflight_budget_options_report_usage_without_writing() {
             "0 features observed",
         ),
     ] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
-            .arg("preflight")
-            .arg(&input)
-            .args([option, value, "--json"])
-            .output()
-            .unwrap();
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"));
+        command.arg("preflight").arg(&input);
+        // The default 750 ms deadline can pass first on a busy machine, so the other budgets
+        // get a minute and only the option under test can stop the scan.
+        if option != "--time-limit" {
+            command.args(["--time-limit", "60000"]);
+        }
+        let output = command.args([option, value, "--json"]).output().unwrap();
         assert!(output.status.success());
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["stop_reason"], reason);
