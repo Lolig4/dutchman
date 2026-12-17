@@ -1909,6 +1909,10 @@ Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
 
+Assembly summaries include every omitted placement in the left-out total, including
+unreadable positions, with counts for each reason below it. Missing linked designs
+are listed once each, with copy counts; at most ten design names are shown.
+
 If a CATPart file looks incomplete, open it in CATIA and save it again, then retry
 conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
 container; unsupported capabilities still retain cadmpeg's explanation.

@@ -1320,6 +1320,25 @@ mod tests {
     }
 
     #[test]
+    fn missing_design_counts_reach_mcp_text() {
+        let mut source = dutchman_core::Report::default();
+        source.record_missing_links(&["Spacer".into(), "Spacer".into(), "Plate".into()]);
+        let report = Value::Object(crate::json::success(
+            "dutchman.convert/1",
+            json!({}),
+            &source,
+        ));
+        let reply = result(&report);
+        let text: Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text["missing_linked_components"]["design_count"], 2);
+        assert_eq!(text["missing_linked_components"]["designs"][0]["copies"], 2);
+        assert!(crate::present::linked_components_headline(&text)
+            .unwrap()
+            .ends_with("Missing: Spacer (2 copies), Plate"));
+    }
+
+    #[test]
     fn an_unreadable_archive_has_recovery_advice_and_no_output() {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("incomplete.f3d");

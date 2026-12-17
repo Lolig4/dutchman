@@ -731,21 +731,70 @@ pub fn linked_components_headline(report: &Value) -> Option<String> {
         if count == 1 { "" } else { "s" },
         if count == 1 { "isn't" } else { "aren't" },
     );
-    let names: Vec<&str> = missing
-        .get("names")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|name| !name.is_empty())
+    let mut designs = Vec::<(String, u64)>::new();
+    if let Some(rows) = missing.get("designs").and_then(Value::as_array) {
+        for row in rows.iter().take(200) {
+            if let (Some(name), Some(copies)) = (
+                row.get("name").and_then(Value::as_str),
+                row.get("copies").and_then(Value::as_u64),
+            ) {
+                designs.push((name.to_owned(), copies));
+            }
+        }
+    } else {
+        // Older saved reports only contain a capped list of occurrences.
+        for name in missing
+            .get("names")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|name| !name.is_empty())
+        {
+            if let Some((_, copies)) = designs.iter_mut().find(|(design, _)| design == name) {
+                *copies = copies.saturating_add(1);
+            } else {
+                designs.push((name.to_owned(), 1));
+            }
+        }
+    }
+    let names: Vec<String> = designs
+        .iter()
         .take(10)
+        .map(|(name, copies)| {
+            if *copies > 1 {
+                format!("{name} ({copies} copies)")
+            } else {
+                name.clone()
+            }
+        })
         .collect();
     if !names.is_empty() {
         text.push_str("\nMissing: ");
         text.push_str(&names.join(", "));
-        let remaining = count.saturating_sub(u64::try_from(names.len()).unwrap_or(0));
-        if remaining > 0 {
+        let total = missing
+            .get("design_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::try_from(designs.len()).unwrap_or(0));
+        let incomplete_names = missing.get("design_count").is_none()
+            && count
+                > missing
+                    .get("names")
+                    .and_then(Value::as_array)
+                    .map_or(0, |rows| u64::try_from(rows.len()).unwrap_or(0));
+        let remaining = total.saturating_sub(u64::try_from(names.len()).unwrap_or(0));
+        if remaining > 0 && incomplete_names {
+            text.push_str(&format!(" … and at least {remaining} more designs"));
+        } else if remaining > 0 {
             text.push_str(&format!(" … and {remaining} more"));
+        } else if missing.get("design_count").is_none()
+            && count
+                > missing
+                    .get("names")
+                    .and_then(Value::as_array)
+                    .map_or(0, |rows| u64::try_from(rows.len()).unwrap_or(0))
+        {
+            text.push_str(" … (more designs may be missing)");
         }
     }
     Some(text)
@@ -2043,6 +2092,53 @@ mod board_models_tests {
 mod linked_headline_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn copies_are_grouped_and_complete_counts_survive_the_occurrence_cap() {
+        let mut source = dutchman_core::Report::default();
+        let mut names = vec!["Spacer".to_owned(); 205];
+        names.push("Plate".to_owned());
+        source.record_missing_links(&names);
+        let report = Value::Object(crate::json::success(
+            "dutchman.convert/1",
+            json!({}),
+            &source,
+        ));
+        let text = linked_components_headline(&report).unwrap();
+        assert!(text.starts_with("206 linked components"));
+        assert!(
+            text.ends_with("Missing: Spacer (205 copies), Plate"),
+            "{text}"
+        );
+        assert_eq!(source.missing_link_names().len(), 200);
+        assert_eq!(source.missing_link_design_count(), 2);
+    }
+
+    #[test]
+    fn one_or_no_missing_component() {
+        let report = json!({"missing_linked_components":{"count":1,"names":["Spacer"]}});
+        assert!(linked_components_headline(&report)
+            .unwrap()
+            .ends_with("Missing: Spacer"));
+        assert!(linked_components_headline(&json!({})).is_none());
+        assert!(
+            linked_components_headline(&json!({"missing_linked_components":{"count":0}})).is_none()
+        );
+    }
+
+    #[test]
+    fn distinct_design_limit_is_honest_after_the_report_cap() {
+        let mut source = dutchman_core::Report::default();
+        source.record_missing_links(&(0..205).map(|i| format!("Part {i}")).collect::<Vec<_>>());
+        let report = Value::Object(crate::json::success(
+            "dutchman.convert/1",
+            json!({}),
+            &source,
+        ));
+        assert!(linked_components_headline(&report)
+            .unwrap()
+            .ends_with("… and 195 more"));
+    }
 
     #[test]
     fn three_names_have_a_label_and_the_sentence_ends_with_a_period() {

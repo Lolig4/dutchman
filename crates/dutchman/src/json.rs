@@ -892,7 +892,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some((count, message)) = report.missing_links() {
         out.insert(
             "missing_linked_components".to_owned(),
-            json!({"count": count, "message": message, "names": report.missing_link_names()}),
+            json!({"count": count, "message": message, "names": report.missing_link_names(), "designs": report.missing_link_designs().iter().map(|(name, copies)| json!({"name": name, "copies": copies})).collect::<Vec<_>>(), "design_count": report.missing_link_design_count()}),
         );
     }
     if let Some(message) = report.missing_geometry_message() {
@@ -1133,20 +1133,7 @@ pub fn completeness_lines(report: &Value) -> Vec<String> {
         .flatten()
         .collect();
     let empty = count("placed_empty");
-    if causes.is_empty() && empty == 0 && unplaced_message(report).is_none() {
-        return vec![format!("assembly: all {placements} placements placed")];
-    }
-    let mut summary = format!("assembly: {placed} of {placements} placements placed");
-    if empty > 0 {
-        summary.push_str(&format!("; {empty} placed empty"));
-    }
-    let left_out = causes
-        .iter()
-        .filter_map(|c| c.get("count").and_then(Value::as_u64))
-        .fold(0u64, u64::saturating_add);
-    if !causes.is_empty() {
-        summary.push_str(&format!("; {left_out} left out:"));
-    }
+    let summary = Completeness::summary_headline(placed, placements, empty);
     let mut lines = vec![summary];
     if let Some(message) = unplaced_message(report) {
         lines.push(message);
@@ -2651,7 +2638,11 @@ mod tests {
         assert!(report.get("completeness").is_none());
         assert_eq!(
             report["missing_linked_components"],
-            json!({"count": 2, "message": sentence, "names": ["Pin", "Bracket"]})
+            json!({
+                "count": 2, "message": sentence, "names": ["Pin", "Bracket"],
+                "designs": [{"name": "Pin", "copies": 1}, {"name": "Bracket", "copies": 1}],
+                "design_count": 2
+            })
         );
         assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
         assert_eq!(completeness_lines(&report), [sentence]);
@@ -2779,6 +2770,20 @@ mod tests {
             ["assembly: all 3 placements placed"]
         );
         assert!(completeness_lines(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn both_omission_reasons_share_one_total() {
+        let report = json!({
+            "missing_linked_components": {"count": 2, "message": "Two linked designs are missing"},
+            "completeness": {"placed": 4, "placements": 9, "placed_empty": 0,
+                "unplaced": {"Spacer": 3},
+                "left_out": [{"file": "Plate", "count": 2, "reason": "not found"}]}
+        });
+        let lines = completeness_lines(&report);
+        assert_eq!(lines[0], "assembly: 4 of 9 placements placed; 5 left out:");
+        assert!(lines[1].starts_with("3 parts couldn't be placed"));
+        assert_eq!(lines[2], "  Plate ×2: not found");
     }
 
     #[test]
