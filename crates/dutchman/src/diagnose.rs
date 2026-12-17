@@ -524,8 +524,19 @@ impl State {
     /// parts it finished. A part it was on when it stopped runs again.
     fn restore(&mut self) {
         let Ok(report) = report_from(&self.out) else {
+            if self.out.join("report.json").exists() {
+                eprintln!("The saved check could not be read. Rechecking this design; run the same command again if interrupted.");
+            }
             return;
         };
+        if report.pointer("/versions/dutchman").and_then(Value::as_str)
+            != Some(crate::BUILD_VERSION)
+            || report.pointer("/versions/cadmpeg").and_then(Value::as_str)
+                != Some(crate::anon::CADMPEG_VERSION)
+        {
+            eprintln!("The saved check is from another version. Rechecking this design; run the same command again if interrupted.");
+            return;
+        }
         self.geometry_checks = report
             .get("geometry_checks")
             .cloned()

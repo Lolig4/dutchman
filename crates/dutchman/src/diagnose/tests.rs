@@ -345,3 +345,43 @@ fn selecting_a_report_target_keeps_it_local_and_validates_the_number() {
         .unwrap()
         .contains(PRIVATE_NAME));
 }
+
+#[test]
+fn truncated_resume_state_rechecks_without_restoring_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("report.json"),
+        br#"{"schema":"dutchman.diagnose/1","parts":["#,
+    )
+    .unwrap();
+    let mut resumed = State::new(
+        dir.path().to_path_buf(),
+        Path::new(PRIVATE_PATH),
+        &Settings::default(),
+    );
+    resumed.restore();
+    assert!(resumed.results.is_empty());
+    assert!(resumed.listed.is_empty());
+}
+
+#[test]
+fn older_resume_state_rechecks_instead_of_reusing_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut original = state(dir.path());
+    original.results.insert(1, run(Outcome::Ok, 10));
+    let mut report = original.report("complete");
+    report["versions"]["dutchman"] = json!("0.0.1");
+    std::fs::write(
+        dir.path().join("report.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let mut resumed = State::new(
+        dir.path().to_path_buf(),
+        Path::new(PRIVATE_PATH),
+        &Settings::default(),
+    );
+    resumed.restore();
+    assert!(resumed.results.is_empty());
+    assert!(resumed.listed.is_empty());
+}

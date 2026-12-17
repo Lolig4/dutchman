@@ -677,3 +677,116 @@ fn watcher_stress_50_serial_and_parallel() {
         eprintln!("Sync parallel round {round}/50 passed");
     }
 }
+
+#[test]
+fn link_record_moved_source_explains_how_to_recover() {
+    let (dir, input, output) = converted();
+    let record = dutchman::link::path_for(&output);
+    let before = (
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&record).unwrap(),
+    );
+    std::fs::rename(&input, input.with_file_name("moved.f3d")).unwrap();
+    let result = sync(&dir, &["--json"]);
+    assert!(result.status.success());
+    let event: Value = serde_json::from_str(text(&result).trim()).unwrap();
+    assert_eq!(event["event"], "source_missing");
+    let message = event["message"].as_str().unwrap();
+    assert!(message.contains("part.f3d"), "{message}");
+    assert!(message.contains("Restore the source there or convert it again"));
+    assert_eq!(std::fs::read(&output).unwrap(), before.0);
+    assert_eq!(std::fs::read(&record).unwrap(), before.1);
+}
+
+#[test]
+fn link_record_older_schema_can_update_a_design() {
+    let (dir, input, output) = converted();
+    let record = dutchman::link::path_for(&output);
+    // Synthetic predecessor: only the path and digest are needed for comparison.
+    let mut value = read_record(&record);
+    value["schema"] = "dutchman.link/0".into();
+    for field in ["size", "modified", "read_at", "original_path"] {
+        value["source"].as_object_mut().unwrap().remove(field);
+    }
+    std::fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(text(&sync(&dir, &[])).starts_with("unchanged part.sc"));
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(saved, &input).unwrap();
+    let result = sync(&dir, &[]);
+    assert!(result.status.success(), "{}", text(&result));
+    assert!(text(&result).starts_with("updated part.sc"));
+    assert_source_mark(&output, &input);
+    assert_eq!(read_record(&record)["schema"], dutchman::link::SCHEMA);
+}
+
+#[cfg(unix)]
+#[test]
+fn link_record_unreadable_source_preserves_design_and_explains_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, input, output) = converted();
+    let record = dutchman::link::path_for(&output);
+    let before = (
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&record).unwrap(),
+    );
+    let permissions = std::fs::metadata(&input).unwrap().permissions();
+    std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Privileged runners bypass mode bits; do not claim to exercise a denial there.
+    let denied = std::fs::File::open(&input).is_err();
+    let result = sync(&dir, &["--json"]);
+    std::fs::set_permissions(&input, permissions).unwrap();
+    if !denied {
+        eprintln!("Permission-denial case requires a runner without read bypass privileges");
+        return;
+    }
+    assert!(!result.status.success());
+    let event: Value = serde_json::from_str(text(&result).trim()).unwrap();
+    assert_eq!(event["event"], "failed");
+    let message = event["message"].as_str().unwrap();
+    assert!(message.contains("Cannot read source"), "{message}");
+    assert!(message.contains("Check its permissions and try sync again"));
+    assert_eq!(std::fs::read(&output).unwrap(), before.0);
+    assert_eq!(std::fs::read(&record).unwrap(), before.1);
+    assert!(text(&sync(&dir, &[])).starts_with("unchanged part.sc"));
+}
+
+#[test]
+fn link_records_sharing_a_source_both_update() {
+    let (dir, input, output) = converted();
+    let second = output.with_file_name("second.sc");
+    let result = dutchman(&[
+        "convert",
+        "--no-verify",
+        "--solidcraft-version",
+        "0.44.1",
+        input.to_str().unwrap(),
+        second.to_str().unwrap(),
+    ]);
+    assert!(result.status.success(), "{}", text(&result));
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(saved, &input).unwrap();
+    let result = sync(&dir, &["--json"]);
+    assert!(result.status.success(), "{}", text(&result));
+    let events: Vec<Value> = text(&result)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2);
+    let mut paths = Vec::new();
+    for event in events {
+        assert_eq!(event["event"], "updated");
+        paths.push(event["path"].as_str().unwrap().to_owned());
+    }
+    paths.sort();
+    assert_eq!(paths, ["part.sc", "second.sc"]);
+    for design in [&output, &second] {
+        assert_source_mark(design, &input);
+        assert_eq!(
+            read_record(&dutchman::link::path_for(design))["source"]["sha256"],
+            sha256(&input)
+        );
+    }
+}

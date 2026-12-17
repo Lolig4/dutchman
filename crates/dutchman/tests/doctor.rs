@@ -83,16 +83,44 @@ fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
         .unwrap()
         .path()
         .join("complete.json");
-    let changed = std::fs::metadata(&checkpoint).unwrap().modified().unwrap();
+    let checkpoint_time = std::fs::metadata(&checkpoint).unwrap().modified().unwrap();
     assert_eq!(run()["files"], first["files"]);
     assert_eq!(
         std::fs::metadata(&checkpoint).unwrap().modified().unwrap(),
-        changed
+        checkpoint_time
     );
-    std::fs::write(input.join("second.f3d"), b"synthetic refused input").unwrap();
+    std::fs::copy(fixture(), input.join("second.f3d")).unwrap();
     let changed = run();
     assert_eq!(changed["files"].as_array().unwrap().len(), 2);
-    assert!(!changed["findings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        std::fs::metadata(&checkpoint).unwrap().modified().unwrap(),
+        checkpoint_time
+    );
+    let key: Value =
+        serde_json::from_slice(&std::fs::read(out.join("local-key.json")).unwrap()).unwrap();
+    let unchanged = key["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"].as_str().unwrap().ends_with("second.f3d"))
+        .unwrap()["checkpoint"]
+        .as_str()
+        .unwrap();
+    let unchanged = Path::new(unchanged).join("complete.json");
+    let before = std::fs::read(&unchanged).unwrap();
+    let before_time = std::fs::metadata(&unchanged).unwrap().modified().unwrap();
+    std::fs::write(input.join("private-file.f3d"), b"synthetic refused input").unwrap();
+    let rechecked = run();
+    assert!(rechecked["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|file| file["converted"] == false));
+    assert_eq!(std::fs::read(&unchanged).unwrap(), before);
+    assert_eq!(
+        std::fs::metadata(&unchanged).unwrap().modified().unwrap(),
+        before_time
+    );
 }
 
 #[cfg(unix)]

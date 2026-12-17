@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a running service may take to write a file. The wait ends as soon as the file is
 /// there, so a long cap only matters on a busy machine, where 15 s was not always enough.
@@ -22,22 +22,23 @@ fn cube(path: &Path) {
 }
 
 fn watch(input: &Path, output: &Path, settle: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .arg("watch")
-        .arg(input)
-        .arg("--out-dir")
-        .arg(output)
-        .args([
-            "--once",
-            "--settle",
-            settle,
-            "--no-verify",
-            "--json",
-            "--jobs",
-            "2",
-        ])
-        .output()
-        .unwrap()
+    Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(input)
+            .arg("--out-dir")
+            .arg(output)
+            .args([
+                "--once",
+                "--settle",
+                settle,
+                "--no-verify",
+                "--json",
+                "--jobs",
+                "2",
+            ]),
+    )
+    .output()
 }
 
 /// A running service whose stdout and stderr are read while it runs. Read only at the end,
@@ -45,8 +46,10 @@ fn watch(input: &Path, output: &Path, settle: &str) -> Output {
 /// next progress line, so it never writes what the test waits for.
 struct Drained {
     child: std::process::Child,
-    stdout: std::thread::JoinHandle<Vec<u8>>,
-    stderr: std::thread::JoinHandle<Vec<u8>>,
+    stdout: Option<std::thread::JoinHandle<Vec<u8>>>,
+    stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
+    /// Stdout so far, for waiting on an event line before stopping the service.
+    seen: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 impl Drained {
@@ -58,31 +61,79 @@ impl Drained {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        fn read(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        fn read(
+            mut pipe: impl Read + Send + 'static,
+            seen: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        ) -> std::thread::JoinHandle<Vec<u8>> {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
-                pipe.read_to_end(&mut bytes).unwrap();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = pipe.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk[..n]);
+                    seen.lock().unwrap().extend_from_slice(&chunk[..n]);
+                }
                 bytes
             })
         }
-        let stdout = read(child.stdout.take().unwrap());
-        let stderr = read(child.stderr.take().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stdout = read(child.stdout.take().unwrap(), seen.clone());
+        let stderr = read(child.stderr.take().unwrap(), Default::default());
         Drained {
             child,
-            stdout,
-            stderr,
+            stdout: Some(stdout),
+            stderr: Some(stderr),
+            seen,
         }
+    }
+
+    /// How many stdout lines so far contain `text`.
+    fn stdout_lines_with(&self, text: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        String::from_utf8_lossy(&seen)
+            .lines()
+            .filter(|line| line.contains(text))
+            .count()
     }
 
     /// Waits for the service to end and returns everything it wrote.
     fn output(mut self) -> Output {
+        let exited = wait_until(FILE_WAIT, || self.child.try_wait().unwrap().is_some());
+        if !exited {
+            self.child.kill().unwrap();
+        }
         let status = self.child.wait().unwrap();
+        assert!(exited, "watch did not exit within {FILE_WAIT:?}");
         Output {
             status,
-            stdout: self.stdout.join().unwrap(),
-            stderr: self.stderr.join().unwrap(),
+            stdout: self.stdout.take().unwrap().join().unwrap(),
+            stderr: self.stderr.take().unwrap().join().unwrap(),
         }
     }
+}
+
+impl Drop for Drained {
+    fn drop(&mut self) {
+        // Also stop the service if an assertion or filesystem operation panics.
+        if self.child.try_wait().unwrap().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !ready() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 fn events(output: &Output) -> Vec<serde_json::Value> {
@@ -483,6 +534,113 @@ fn a_published_design_gets_a_link_record_naming_its_inbox_file() {
     assert!(names
         .iter()
         .all(|name| !name.to_string_lossy().starts_with(".tmp")));
+}
+
+// These inputs are built here; no external CAD files are needed for inbox lifecycle tests.
+fn small_design(path: &Path) {
+    std::fs::write(path, b"cube([2, 3, 4]);\n").unwrap();
+}
+
+#[test]
+fn inbox_polling_waits_for_size_changes_and_handles_rename_and_deletion() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir(&inbox).unwrap();
+    let growing = inbox.join("growing.scad");
+    let deleted = inbox.join("deleted.scad");
+    small_design(&growing);
+    small_design(&deleted);
+    let mut service = Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(&inbox)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--interval", "1", "--settle", "3", "--no-verify", "--json"]),
+    );
+    // Output creation precedes the first scan. Keep writing for several polls and preserve
+    // an old mtime so size changes, rather than file age, must restart the settle timer.
+    assert!(wait_until(FILE_WAIT, || out.is_dir()));
+    for n in 0..8 {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&growing)
+            .unwrap()
+            .write_all(b"// still writing\n")
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&growing)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        if n == 1 {
+            std::fs::remove_file(&deleted).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!out.join("growing.sc").exists());
+        assert!(!out.join("growing.failed.json").exists());
+    }
+    // A completed file enters through a rename; its name must survive in paths and events.
+    let staged = root.path().join("upload.part");
+    small_design(&staged);
+    let name = "pièce 日本語 with spaces.scad";
+    std::fs::rename(&staged, inbox.join(name)).unwrap();
+    let finished = wait_until(FILE_WAIT, || {
+        out.join("growing.report.json").exists()
+            && out.join("pièce 日本語 with spaces.report.json").exists()
+    });
+    // The report file can appear before its event line reaches stdout; on Windows a kill
+    // right then loses the line. Wait for both events before stopping the service.
+    let announced = wait_until(FILE_WAIT, || {
+        service.stdout_lines_with("\"event\":\"converted\"") >= 2
+    });
+    service.child.kill().unwrap();
+    let result = service.output();
+    assert!(finished, "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(announced, "{}", String::from_utf8_lossy(&result.stderr));
+    let lines = events(&result);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for path in ["growing.scad", name] {
+        assert!(lines
+            .iter()
+            .any(|e| e["path"] == path && e["event"] == "converted"));
+    }
+    assert!(!out.join("deleted.sc").exists());
+    assert!(!out.join("deleted.failed.json").exists());
+    assert!(!out.join("deleted.report.json").exists());
+    assert!(events(&watch(&inbox, &out, "0")).is_empty());
+}
+
+#[test]
+fn inbox_same_stem_different_extensions_keep_separate_results() {
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir(&inbox).unwrap();
+    // One succeeds and one fails: neither result may overwrite the other's sidecars.
+    small_design(&inbox.join("part.scad"));
+    std::fs::write(inbox.join("part.f3d"), b"synthetic unreadable archive").unwrap();
+    let result = watch(&inbox, &out, "0");
+    assert_eq!(result.status.code(), Some(1));
+    let lines = events(&result);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines
+        .iter()
+        .any(|e| e["path"] == "part.scad" && e["event"] == "converted"));
+    assert!(lines
+        .iter()
+        .any(|e| e["path"] == "part.f3d" && e["event"] == "failed"));
+    assert!(out.join("part.failed.json").exists());
+    assert!(out.join("part-2.sc").exists());
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("part-2.report.json")).unwrap()).unwrap();
+    assert_eq!(report["ok"], true);
+    let again = watch(&inbox, &out, "0");
+    assert!(again.status.success());
+    assert!(events(&again).is_empty());
 }
 
 #[cfg(unix)]

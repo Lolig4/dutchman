@@ -4916,3 +4916,99 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+#[test]
+fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(first.join("A.f3d"), &bytes).unwrap();
+    std::fs::write(second.join("A.f3d"), &bytes).unwrap();
+    let archive = dir.path().join("project.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    zip.start_file("A.f3d", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&bytes).unwrap();
+    zip.finish().unwrap();
+    // Loose files in a zip go into a folder named after the zip, so they collide with a folder
+    // input that holds a subfolder of that name.
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join("project")).unwrap();
+    std::fs::write(tree.join("project").join("A.f3d"), &bytes).unwrap();
+    // Separate source folders also work on case-insensitive source filesystems.
+    let lower = dir.path().join("lower");
+    std::fs::create_dir(&lower).unwrap();
+    std::fs::write(lower.join("a.f3d"), &bytes).unwrap();
+    for (case, inputs, folder, requested, expected) in [
+        ("folders", vec![first.clone(), second], "", "A.sc", "A-2.sc"),
+        ("zip", vec![tree, archive], "project", "A.sc", "A-2.sc"),
+        (
+            "case",
+            vec![first.join("A.f3d"), lower.join("a.f3d")],
+            "",
+            "a.sc",
+            "a-2.sc",
+        ),
+    ] {
+        for replace in [false, true] {
+            let out = dir.path().join(format!("{case}-{replace}"));
+            let mut args = vec![
+                "convert-all",
+                "--json",
+                "--no-verify",
+                "--out-dir",
+                out.to_str().unwrap(),
+            ];
+            if replace {
+                args.push("--replace");
+            }
+            args.extend(inputs.iter().map(|path| path.to_str().unwrap()));
+            let result = dutchman(&args);
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let report = json_of(&result);
+            assert_eq!(report["converted"], 2, "{report}");
+            let results = report["results"].as_array().unwrap();
+            let paths: std::collections::BTreeSet<_> = results
+                .iter()
+                .map(|r| {
+                    let path = r["output"]["path"].as_str().unwrap();
+                    assert!(std::path::Path::new(path).is_file());
+                    dutchman_core::safe_output::portable_path_key(std::path::Path::new(path))
+                })
+                .collect();
+            assert_eq!(paths.len(), 2);
+            let saved = out.join(folder);
+            let listing: Vec<_> = std::fs::read_dir(&saved)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert!(
+                saved.join("A.sc").is_file(),
+                "{case} replace={replace}: {listing:?} {report}"
+            );
+            assert!(
+                saved.join(expected).is_file(),
+                "{case} replace={replace}: expected {expected} in {listing:?} {report}"
+            );
+            let renamed = results
+                .iter()
+                .find(|r| r["output"]["note"].is_string())
+                .unwrap();
+            let requested = saved.join(requested);
+            assert_eq!(
+                renamed["output"]["requested_path"],
+                requested.to_str().unwrap()
+            );
+            assert!(dutchman::batch::text(&report, false).contains("saved as"));
+        }
+    }
+}

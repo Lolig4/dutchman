@@ -20,38 +20,52 @@ const PRERELEASE: &str = match option_env!("DUTCHMAN_PRERELEASE") {
     Some(pre) => pre,
     None => "",
 };
-const JOINED: [u8; env!("CARGO_PKG_VERSION").len() + 1 + PRERELEASE.len()] =
+const JOINED: Option<[u8; env!("CARGO_PKG_VERSION").len() + 1 + PRERELEASE.len()]> =
     joined(env!("CARGO_PKG_VERSION"), PRERELEASE);
-const RELEASE_VERSION: &str = if PRERELEASE.is_empty() {
-    env!("CARGO_PKG_VERSION")
-} else {
-    match std::str::from_utf8(&JOINED) {
+const RELEASE_VERSION: &str = match &JOINED {
+    Some(bytes) => match std::str::from_utf8(bytes) {
         Ok(version) => version,
         Err(_) => env!("CARGO_PKG_VERSION"),
-    }
+    },
+    None => env!("CARGO_PKG_VERSION"),
 };
 
 /// `base-pre` as bytes, at compile time (a const cannot `format!`).
-#[allow(clippy::indexing_slicing)]
-const fn joined<const N: usize>(base: &str, pre: &str) -> [u8; N] {
-    let mut out = [0u8; N];
-    // without a pre-release the array is one byte longer than base; it is not read then
+/// Return `None` without a suffix or when the output buffer is not exactly large enough.
+const fn joined<const N: usize>(base: &str, pre: &str) -> Option<[u8; N]> {
     if pre.is_empty() {
-        return out;
+        return None;
     }
-    let (base, pre) = (base.as_bytes(), pre.as_bytes());
-    let mut i = 0;
-    while i < base.len() {
-        out[i] = base[i];
-        i += 1;
+    let mut out = [0u8; N];
+    let mut remaining: &mut [u8] = &mut out;
+    let mut source = base.as_bytes();
+    while let Some((byte, rest)) = source.split_first() {
+        let Some((slot, tail)) = remaining.split_first_mut() else {
+            return None;
+        };
+        *slot = *byte;
+        remaining = tail;
+        source = rest;
     }
-    out[i] = b'-';
-    let mut j = 0;
-    while j < pre.len() {
-        out[i + 1 + j] = pre[j];
-        j += 1;
+    let Some((slot, tail)) = remaining.split_first_mut() else {
+        return None;
+    };
+    *slot = b'-';
+    remaining = tail;
+    source = pre.as_bytes();
+    while let Some((byte, rest)) = source.split_first() {
+        let Some((slot, tail)) = remaining.split_first_mut() else {
+            return None;
+        };
+        *slot = *byte;
+        remaining = tail;
+        source = rest;
     }
-    out
+    if remaining.is_empty() {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 /// Parses `1.2.3`, `v1.2.3` or `1.2.3-rc.1` (an optional leading `v`, semver rules otherwise,
@@ -77,8 +91,25 @@ pub fn is_final(text: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn join_version_checks_buffer_boundaries_at_compile_time() {
+        const EXACT: Option<[u8; 10]> = joined("1.2.3", "rc.1");
+        const SHORT_BASE: Option<[u8; 2]> = joined("1.2.3", "rc.1");
+        const SHORT_SEPARATOR: Option<[u8; 5]> = joined("1.2.3", "rc.1");
+        const SHORT_SUFFIX: Option<[u8; 9]> = joined("1.2.3", "rc.1");
+        const LONG: Option<[u8; 11]> = joined("1.2.3", "rc.1");
+        const NO_SUFFIX: Option<[u8; 6]> = joined("1.2.3", "");
+        assert_eq!(EXACT, Some(*b"1.2.3-rc.1"));
+        assert_eq!(SHORT_BASE, None);
+        assert_eq!(SHORT_SEPARATOR, None);
+        assert_eq!(SHORT_SUFFIX, None);
+        assert_eq!(LONG, None);
+        assert_eq!(NO_SUFFIX, None);
+    }
 
     #[test]
     fn candidates_sort_below_their_final_release() {

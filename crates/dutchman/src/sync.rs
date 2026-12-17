@@ -327,9 +327,19 @@ fn inspect(design: &Design) -> Standing {
         Ok(_) => return Standing::Missing,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Standing::Missing,
         Err(e) => {
-            return Standing::Unreadable(format!("cannot read {}: {e}", design.source.display()));
+            return Standing::Unreadable(format!(
+                "Cannot read source {}: {e}. Check its permissions and try sync again.",
+                design.source.display()
+            ));
         }
     };
+    // Metadata alone can still match after read permission is removed.
+    if let Err(e) = std::fs::File::open(&design.source) {
+        return Standing::Unreadable(format!(
+            "Cannot read source {}: {e}. Check its permissions and try sync again.",
+            design.source.display()
+        ));
+    }
     let has_output = design.output.is_file();
     // A board is also built from other files; one that changed or went missing counts as a
     // change even when the chosen file did not.
@@ -340,7 +350,10 @@ fn inspect(design: &Design) -> Standing {
     let digest = match watch::hash(&design.source) {
         Ok(digest) => digest,
         Err(e) => {
-            return Standing::Unreadable(format!("cannot read {}: {e}", design.source.display()));
+            return Standing::Unreadable(format!(
+                "Cannot read source {}: {e}. Check its permissions and try sync again.",
+                design.source.display()
+            ));
         }
     };
     let recorded = design
@@ -487,7 +500,10 @@ pub fn update(
         .ok_or_else(|| (format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()), None))?;
     let digest = watch::hash(&design.source).map_err(|e| {
         (
-            format!("cannot read {}: {e}", design.source.display()),
+            format!(
+                "Cannot read source {}: {e}. Check its permissions and try sync again.",
+                design.source.display()
+            ),
             None,
         )
     })?;

@@ -190,6 +190,13 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             } else {
                 extension
             });
+        if let Some(requested) = &mut job.requested {
+            let _ = requested.set_extension(if crate::tool_library::is_library(&job.input) {
+                dutchman_core::camtools::EXTENSION
+            } else {
+                extension
+            });
+        }
         job.replace = options.replace && Format::part_revision(&job.input).is_none();
         if options.project.is_some() {
             job.search.project.clone_from(&options.project);
@@ -963,19 +970,18 @@ fn plan_with_zip_detection(
             } else {
                 relative.clone()
             };
-            let output = unique(
-                out_dir
-                    .join(
-                        Format::part_revision(&relative_named)
-                            .map_or_else(|| relative_named.clone(), |(part, _)| part),
-                    )
-                    .with_extension(if crate::tool_library::is_library(&path) {
-                        dutchman_core::camtools::EXTENSION
-                    } else {
-                        crate::OutputFormat::Solidcraft.extension()
-                    }),
-                &mut outputs,
-            );
+            let requested = out_dir
+                .join(
+                    Format::part_revision(&relative_named)
+                        .map_or_else(|| relative_named.clone(), |(part, _)| part),
+                )
+                .with_extension(if crate::tool_library::is_library(&path) {
+                    dutchman_core::camtools::EXTENSION
+                } else {
+                    crate::OutputFormat::Solidcraft.extension()
+                });
+            let output = unique(requested.clone(), &mut outputs);
+            let requested = (output != requested).then_some(requested);
             let replace = false;
             jobs.push(Job {
                 checked_output: None,
@@ -986,7 +992,7 @@ fn plan_with_zip_detection(
                 input: path,
                 output,
                 replace,
-                requested: None,
+                requested,
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
@@ -1766,8 +1772,7 @@ pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
     }
 }
 
-/// Says in the report of `job` that its design was saved under a numbered name because the one
-/// planned held a file Dutchman did not make from this input.
+/// Reports a name change caused by another planned output or an existing file.
 fn note_numbered(job: &Job, report: &mut Value) {
     let Some(requested) = &job.requested else {
         return;
@@ -1779,7 +1784,11 @@ fn note_numbered(job: &Job, report: &mut Value) {
         );
         output.insert(
             "note".into(),
-            json!(crate::mark::numbered_note(requested, &job.output)),
+            json!(format!(
+                "{} was reserved or already existed; saved as {}",
+                requested.display(),
+                job.output.display()
+            )),
         );
     }
 }
@@ -2217,7 +2226,9 @@ mod tests {
             "{:?}",
             finished[0].1
         );
-        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        // The worker would sleep for 120 s: finishing well before that shows Stop ended it instead of
+        // waiting for the file. A tighter bound measures how busy the machine is, not the stop.
+        assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
     }
 
     /// Runs one isolated conversion with a fake worker script and returns its report.

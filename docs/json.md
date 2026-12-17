@@ -1294,6 +1294,13 @@ does not stop the others.
               {"schema": "dutchman.convert/1", "ok": false, "input": {"path": "empty.f3d", "format": "fusion_archive"}, "error": {"stage": "map", "message": "The design has no solids or surfaces to convert."}, "elapsed_ms": 96} ]}
 ```
 
+When a batch output is renamed to avoid another planned output or an existing file,
+its `output.requested_path` records the original planned path and `output.note`
+explains the saved name. `output.path` is the actual destination. These optional
+fields also appear in the per-file text summary. Planned names are reserved using
+case-insensitive comparisons; later collisions get `-2`, `-3`, and so on, even
+with `--replace`.
+
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
 folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
 counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
@@ -2076,6 +2083,12 @@ On an argument or I/O error, they return `ok: false`, null input, and a fixed an
 message in the corresponding schema, so even error responses do not reveal source names.
 
 ## `dutchman.doctor/1` and `dutchman.compare-step/1`
+
+Private doctor `complete.json` checkpoints include `checkpoint_schema`
+(`dutchman.doctor-checkpoint/2`). Earlier or unreadable checkpoints are rechecked.
+Reuse depends on source and referenced-file metadata rather than unrelated folder
+entries; project ZIPs are fingerprinted as a whole. These private files are not
+part of the anonymous report schema.
 
 `doctor` writes and returns an anonymous report. `ok` means orchestration completed
 without planning or checkpoint errors, not that every conversion succeeded or all
