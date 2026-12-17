@@ -251,6 +251,7 @@ fn response_error(call: Call, problem: Problem) -> Error {
     let hint = match problem {
         Problem::Status(_, Body::Html) | Problem::NotJson(Body::Html | Body::Text | Body::Other | Body::Unlabeled) => "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry",
         Problem::Status(400 | 404, _) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
+        Problem::Status(409, _) => "Onshape reported a conflict; stop editing the document and retry, or fetch an immutable version link (/v/) instead of the workspace link (/w/)",
         Problem::Status(500..=599, _) => "Onshape server error, retry later",
         Problem::NotJson(_) => "retry, and report it if it repeats",
         Problem::Size => "fetch a smaller element, update Dutchman, and retry",
@@ -278,8 +279,8 @@ fn id(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
-/// Guidance shared by link parsing and desktop feedback for links without a Part Studio.
-pub const LINK_HELP: &str = "Dutchman needs the Part Studio’s own address: open that tab in Onshape and copy the address from your browser (it contains /e/ followed by the tab’s ID).";
+/// Guidance shared by link parsing and desktop feedback for links without an element.
+pub const LINK_HELP: &str = "Dutchman needs the Part Studio’s own address or the Assembly tab’s address: open that tab in Onshape and copy the address from your browser (it contains /e/ followed by the tab’s ID).";
 
 pub const DEFAULT_HOST: &str = "cad.onshape.com";
 pub const HOST_HELP: &str = "Use cad.onshape.com or your company's <company>.onshape.com address, optionally as an https URL.";
