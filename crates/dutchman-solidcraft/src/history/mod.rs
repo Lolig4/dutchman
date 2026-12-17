@@ -2800,7 +2800,8 @@ pub(crate) fn prove_blends(
                     .unwrap_or(infer::Fit::Unknown);
                 let why = match fit {
                     infer::Fit::Matches(_) => None,
-                    infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
+                    infer::Fit::Exhausted(why) => Some(why),
+                infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
                     infer::Fit::Unknown => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
                 };
                 if let Some(why) = why {
@@ -2837,6 +2838,7 @@ pub(crate) fn prove_blends(
                         deviation.max
                     ))
                 }
+                infer::Fit::Exhausted(why) => Some(why),
                 infer::Fit::Differs(why) => Some(format!(
                     "a face extrude on an imported base is not supported yet without a matching source result check: {why}"
                 )),

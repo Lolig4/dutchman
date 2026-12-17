@@ -188,6 +188,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn repeated_equal_ranked_profile_recovery_has_identical_history() {
+        let model = model();
+        let writer = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
+            tie: false,
+            unavailable: false,
+        }));
+        let baseline = writer
+            .confirm_historical_profile(&model, "", None, &[])
+            .unwrap()
+            .0
+            .result
+            .unwrap()
+            .features;
+        for _ in 0..64 {
+            let history = writer
+                .confirm_historical_profile(&model, "", None, &[])
+                .unwrap()
+                .0
+                .result
+                .unwrap();
+            assert_eq!(history.features, baseline);
+            let tied = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
+                tie: true,
+                unavailable: false,
+            }));
+            assert!(tied
+                .confirm_historical_profile(&model, "", None, &[])
+                .is_none());
+        }
+    }
+
+    #[test]
     fn historical_profiles_require_a_unique_complete_shape_match() {
         let model = model();
         assert_eq!(candidates(&model).len(), 3);

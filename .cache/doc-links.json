@@ -1,274 +1,306 @@
 {
  "https://dutchmancad.xyz/demo/": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
+ },
+ "https://dutchmancad.xyz/download": {
+  "state": "ok",
+  "time": 1797382727.313234
  },
  "https://dutchmancad.xyz/fixtures/": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
+ },
+ "https://dutchmancad.xyz/plugin": {
+  "state": "ok",
+  "time": 1797382727.313234
  },
  "https://dutchmancad.xyz/report-policy.json": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-drop-day.png&alt=Start%20screen%20with%20the%20drop%20area%20and%20Add%20files%20button": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-preset-day.png&alt=A%20CC0%20bracket%20queued%20with%20Standard%20selected%20and%20a%20live%20memory%20and%20time%20estimate": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-day.png&alt=Dutchman%20Convert%20in%20Day%20theme%3A%20a%20CC0%20FreeCAD%20bracket%20converted%2C%20with%20its%20mapped%20feature%20history%20and%20Open%20in%20SolidCraft": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-day.png&alt=The%20CC0%20bracket%27s%20result%3A%20mapped%20feature%20history%20and%20Open%20in%20SolidCraft": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-night.png&alt=Dutchman%20Convert%20in%20Night%20theme%3A%20the%20same%20CC0%20bracket%20conversion%20and%20its%20result%20card": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://fixtures.dutchmancad.xyz/booklet.pdf": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman-electronics/releases": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman-electronics/releases/latest/download/release.json": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
+ },
+ "https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0": {
+  "state": "ok",
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/487": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/787": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/788": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/789": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/840": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/841": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/842": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/843": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/844": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/845": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/846": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/847": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/848": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/849": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/850": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/851": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/852": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/854": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/866": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/867": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/868": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/869": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/870": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/871": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/872": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/873": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/891": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/908": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues/new?template=file-did-not-convert.yml": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases.atom": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/download/v0.2.6/dutchman-0.2.6-x86_64-unknown-linux-gnu.tar.gz": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/download/v0.2.6/dutchman-0.2.6-x86_64-unknown-linux-gnu.tar.gz.sha256": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
+ },
+ "https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst": {
+  "state": "ok",
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz.sha256": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.dmg": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.dmg.sha256": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.tar.gz": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.tar.gz.sha256": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
+ },
+ "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip": {
+  "state": "ok",
+  "time": 1797382727.313234
+ },
+ "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip.sha256": {
+  "state": "ok",
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.msi": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.msi.sha256": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip.sha256": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz.sha256": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/dutchman/releases/tag/nightly": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
+ },
+ "https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1": {
+  "state": "ok",
+  "time": 1797382727.313234
+ },
+ "https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.3": {
+  "state": "ok",
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/freecad-addon": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/freecad-addon/issues": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/pilot": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/print": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://github.com/dutchman-cad/scoop-bucket": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  },
  "https://progress.dutchmancad.xyz/scoreboard/public-files.json": {
   "state": "ok",
-  "time": 1796152879.5678313
+  "time": 1797382727.313234
  }
 }

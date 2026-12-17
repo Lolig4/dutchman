@@ -112,16 +112,17 @@ fn compare(model: &Model, import_only: bool, repair: bool, sketches: bool, expec
                 .iter()
                 .any(|loss| loss.detail.contains("Synthetic measurement warning")));
         }
+        // The immutable saved archive gets one additional report-only evaluation.
         let calls = host.calls.lock().unwrap();
         if reuse {
-            assert_eq!(calls.len(), expected);
+            assert_eq!(calls.len(), expected + 1);
             if repair {
                 assert_ne!(calls[1], calls[2]);
             }
         } else if repair {
-            assert_eq!(calls.len(), expected);
+            assert_eq!(calls.len(), expected + 1);
         } else {
-            assert_eq!(calls.len(), 2);
+            assert_eq!(calls.len(), 3);
         }
         outputs.push(bytes);
         reports.push(report_json(&report));
@@ -177,8 +178,9 @@ fn assembly_repair_evaluates_changed_bytes_again() {
         let mut report = Report::default();
         let mut bytes = Vec::new();
         writer.write(&model, &mut bytes, &mut report).unwrap();
+        // The immutable saved archive gets one additional report-only evaluation.
         let calls = host.calls.lock().unwrap();
-        assert_eq!(calls.len(), if reuse { 2 } else { 3 });
+        assert_eq!(calls.len(), if reuse { 3 } else { 4 });
         assert_ne!(calls[0], calls[1]);
         assert!(report
             .losses()

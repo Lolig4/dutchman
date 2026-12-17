@@ -25,19 +25,16 @@ impl SolidCraftWriter {
         else {
             return Ok(bytes);
         };
-        let started = dutchman_core::time::Instant::now();
         let budget = self.opening_budget();
         let unfinished = || {
             let minutes = budget.as_secs().div_ceil(60);
             format!("SolidCraft didn't finish checking the written design in {minutes} min")
         };
+        let work = crate::work::Budget::new(64, "final opening verification");
         let mut reported_warnings = BTreeSet::new();
         for _ in 0..64 {
-            let remaining = budget.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                unavailable(report, &unfinished());
-                return Ok(bytes);
-            }
+            work.charge().map_err(failure)?;
+            let remaining = budget;
             if self.memory_refusal().is_some() {
                 unavailable(report, "the final opening check stopped for memory");
                 return Ok(bytes);
@@ -336,7 +333,7 @@ impl SolidCraftWriter {
             });
             bytes = replace_document(archive, &doc, &BTreeMap::new())?;
         }
-        Err(failure("the design exceeded the rebuild repair limit"))
+        Err(failure(work.reason()))
     }
 }
 
@@ -495,6 +492,43 @@ mod tests {
 
         fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
             Err("No commands expected".to_owned())
+        }
+    }
+
+    #[derive(Debug)]
+    struct SlowOpening(Duration);
+    impl SolidCraftEvaluator for SlowOpening {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            std::thread::sleep(self.0);
+            Ok(json!({"bodies":[],"timeline":[]}))
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+    }
+
+    #[test]
+    fn opening_work_exhaustion_and_success_do_not_depend_on_host_speed() {
+        let bytes = crate::container::Container::empty()
+            .finish(&json!({"features":[]}))
+            .unwrap();
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(SlowOpening(delay)));
+            for _ in 0..4 {
+                assert_eq!(
+                    writer
+                        .check_opening(bytes.clone(), &mut Report::default(), None)
+                        .unwrap(),
+                    bytes
+                );
+                let error = crate::work::with_limit("final opening verification", 0, || {
+                    writer.check_opening(bytes.clone(), &mut Report::default(), None)
+                })
+                .unwrap_err();
+                assert!(error.to_string().contains(
+                    "final opening verification exhausted its work budget of 0 proof steps"
+                ));
+            }
         }
     }
 

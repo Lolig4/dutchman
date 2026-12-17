@@ -5,7 +5,7 @@
 //! the pick can name is rebuilt in SolidCraft and measured against the source; the one
 //! candidate that matches is kept, and a tie or no match keeps the refusal.
 
-use dutchman_core::time::Instant;
+use crate::work::Budget;
 use std::time::Duration;
 
 use super::{describe, map_feature, profile, stored_body_centers, Context, History, Mapped};
@@ -21,6 +21,8 @@ pub(crate) enum Fit {
     Differs(String),
     /// It could not be measured (no SolidCraft, a timeout, nothing stored to compare with).
     Unknown,
+    /// A deterministic proof-work limit was reached.
+    Exhausted(String),
 }
 
 /// How a matching candidate was measured.
@@ -50,7 +52,7 @@ pub(crate) trait Host {
         compare: bool,
     ) -> Fit;
 
-    /// Measure with one remaining budget shared by every evaluator call for this candidate.
+    /// Measure with a counted evaluator-call budget for this candidate.
     fn fit_bounded(
         &mut self,
         prefix: &History,
@@ -61,7 +63,7 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
-    /// Count SolidCraft's regions within the feature's remaining discovery budget.
+    /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
         None
@@ -93,8 +95,8 @@ const UNCONFIRMED: &str =
 /// up to the feature; the pull request that set this gives the measurements.
 pub(crate) const MAX_CANDIDATES: usize = 24;
 
-/// The time discovering, mapping and measuring candidates of one feature may take,
-/// beyond which the feature keeps its refusal.
+/// Per-call transport timeout, not a candidate-selection allowance. Searches are
+/// bounded by EXTENT_PLANES and MAX_CANDIDATES, regardless of elapsed time.
 pub(crate) const MEASURE_BUDGET: Duration = Duration::from_secs(120);
 pub(super) const EXTENT_PLANES: usize = 8;
 
@@ -205,6 +207,7 @@ pub(super) fn map(
                 difference = Some(why);
                 continue;
             }
+            Fit::Exhausted(why) => return Some(Err(why)),
             Fit::Unknown => continue,
         };
         if spatial {
@@ -285,29 +288,22 @@ fn circular_start(
     params: &[Value],
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
-    let started = Instant::now();
     let candidates = super::faces::circular_start_candidates(feature, ctx)?;
     let mut trials = Vec::new();
-    let chosen = choose_extent_candidate(
-        candidates.len(),
-        started,
-        MEASURE_BUDGET,
-        |index, remaining| {
-            let candidate = candidates.get(index)?;
-            let mut failure = None;
-            let trial = Trial::map(candidate, None, ctx, history, params, &mut failure);
-            let fit = trial.as_ref().map(|trial| {
-                let remaining = remaining.min(MEASURE_BUDGET.saturating_sub(started.elapsed()));
-                if remaining.is_zero() {
-                    Fit::Unknown
-                } else {
-                    check.extent_fit(&trial.prefix, remaining)
-                }
-            });
-            trials.push(trial);
-            fit
-        },
-    )?;
+    let chosen = choose_extent_candidate(candidates.len(), MEASURE_BUDGET, |index, remaining| {
+        let candidate = candidates.get(index)?;
+        let mut failure = None;
+        let trial = Trial::map(candidate, None, ctx, history, params, &mut failure);
+        let fit = trial.as_ref().map(|trial| {
+            if remaining.is_zero() {
+                Fit::Unknown
+            } else {
+                check.extent_fit(&trial.prefix, remaining)
+            }
+        });
+        trials.push(trial);
+        fit
+    })?;
     let index = match chosen {
         Ok(index) => index,
         Err(why) => return Some(Err(why)),
@@ -330,33 +326,25 @@ fn circular_start(
 
 fn choose_extent_candidate(
     count: usize,
-    started: Instant,
     budget: Duration,
     mut measure: impl FnMut(usize, Duration) -> Option<Fit>,
 ) -> Option<Result<usize, String>> {
+    let work = Budget::new(EXTENT_PLANES, "circular starting face inference");
     let mut winner = None;
     let mut matches = 0usize;
     for index in 0..count {
-        let remaining = budget.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Some(Err(
-                "its circular starting face inference exceeded the shared 120 s deadline"
-                    .to_owned(),
-            ));
+        if let Err(why) = work.charge() {
+            return Some(Err(why));
         }
+        let remaining = budget;
         let fit = match measure(index, remaining) {
             None if index == 0 => return None,
             None => return Some(Err("its circular starting face could not be inferred: a candidate input plane could not be mapped".to_owned())),
             Some(Fit::Matches(measure)) if !measure.deviation.is_some_and(|d| d.max.is_finite() && d.size.is_finite() && d.faces.is_some_and(|(a,b)| a > 0 && b > 0) && d.within()) => Fit::Unknown,
             Some(fit) => fit,
         };
-        if started.elapsed() >= budget {
-            return Some(Err(
-                "its circular starting face inference exceeded the shared 120 s deadline"
-                    .to_owned(),
-            ));
-        }
         match fit {
+            Fit::Exhausted(why) => return Some(Err(why)),
             Fit::Unknown if index == 0 => return None,
             Fit::Unknown => return Some(Err("its circular starting face could not be inferred: a candidate input plane could not be measured, so no match is shown to be unique".to_owned())),
             Fit::Matches(_) if index == 0 => return Some(Ok(0)),
@@ -500,9 +488,9 @@ fn measured(
     if !final_state {
         return None;
     }
-    let started = Instant::now();
-    let features = match discover(started, MEASURE_BUDGET, |_| {
-        regions(feature, ctx, history, params, check, started)
+    let discovery = Budget::new(1, "profile region discovery");
+    let features = match discover(&discovery, MEASURE_BUDGET, |_| {
+        regions(feature, ctx, history, params, check)
     })? {
         Ok(features) => features,
         Err(why) => return Some(Err(why)),
@@ -519,27 +507,18 @@ fn measured(
         }
     };
     let mut mapping_failure = None;
+    let work = Budget::new(MAX_CANDIDATES, "profile region inference");
     for candidate in &features {
-        if started.elapsed() >= MEASURE_BUDGET {
-            return Some(Err(format!(
-                "its profile region could not be inferred: measuring {measured} of {total} \
-                 candidate regions took the {} s allowed",
-                MEASURE_BUDGET.as_secs()
-            )));
+        if let Err(why) = work.charge() {
+            return Some(Err(why));
         }
         let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut mapping_failure)
         else {
             continue;
         };
-        let remaining = MEASURE_BUDGET.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Some(Err(deadline_reason()));
-        }
+        let remaining = MEASURE_BUDGET;
         measured += 1;
         let fit = check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining);
-        if started.elapsed() >= MEASURE_BUDGET {
-            return Some(Err(deadline_reason()));
-        }
         match fit {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
@@ -559,12 +538,10 @@ fn measured(
                 }
             }
             // Nothing measured at all (planning, or no SolidCraft): the earlier refusal stands.
+            Fit::Exhausted(why) => return Some(Err(why)),
             Fit::Unknown if measured == 1 => return None,
             Fit::Unknown => unknown = true,
         }
-    }
-    if started.elapsed() >= MEASURE_BUDGET {
-        return Some(Err(deadline_reason()));
     }
     if unknown {
         return Some(Err(
@@ -622,26 +599,16 @@ fn measured(
     Some(Ok(mapped))
 }
 
-fn deadline_reason() -> String {
-    "its profile region could not be inferred: region discovery and candidate measurements exhausted the feature's time allowance".to_owned()
-}
-
-/// Start discovery on the same clock as mapping and measurements; discard late answers even
-/// when a host does not respect its supplied timeout. Kept separate to exercise short budgets.
+/// Discovery costs one proof step; host speed cannot discard a completed answer.
 fn discover<T>(
-    started: Instant,
-    budget: Duration,
+    work: &Budget,
+    timeout: Duration,
     inspect: impl FnOnce(Duration) -> Option<Result<T, String>>,
 ) -> Option<Result<T, String>> {
-    let remaining = budget.saturating_sub(started.elapsed());
-    if remaining.is_zero() {
-        return Some(Err(deadline_reason()));
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
     }
-    let result = inspect(remaining);
-    if started.elapsed() >= budget {
-        return Some(Err(deadline_reason()));
-    }
-    result
+    inspect(timeout)
 }
 
 /// The regions an unresolved native pick can name, as features selecting them: every choice of
@@ -655,7 +622,6 @@ fn regions(
     history: &History,
     params: &[Value],
     check: &mut Check<'_>,
-    started: Instant,
 ) -> Option<Result<Vec<Value>, String>> {
     let refs = unresolved(feature, ctx)?;
     let [(path, selection)] = refs.as_slice() else {
@@ -671,7 +637,7 @@ fn regions(
     let Some(loops) = super::crossing::loop_regions(row, &entities) else {
         // Other curves divide the source loops. SolidCraft reports centroids, which may
         // select a different region (an annulus and its inner disc share one), so refuse.
-        return solidcraft_regions(sketch, ctx, history, params, check, started);
+        return solidcraft_regions(sketch, ctx, history, params, check);
     };
     let count = loops.len();
     if count <= picks {
@@ -744,7 +710,6 @@ fn solidcraft_regions(
     history: &History,
     params: &[Value],
     check: &mut Check<'_>,
-    started: Instant,
 ) -> Option<Result<Vec<Value>, String>> {
     let id = ctx.sketches.get(sketch)?.feature;
     let mut prefix = history.clone();
@@ -758,10 +723,7 @@ fn solidcraft_regions(
         .iter()
         .map(super::sheet::SheetRule::value)
         .collect();
-    let remaining = MEASURE_BUDGET.saturating_sub(started.elapsed());
-    if remaining.is_zero() {
-        return Some(Err(deadline_reason()));
-    }
+    let remaining = MEASURE_BUDGET;
     let count = check.regions(&prefix, id, remaining)?;
     Some(Err(format!(
         "its profile region could not be inferred: the sketch has {count} regions without \
@@ -945,26 +907,23 @@ pub(super) fn edges(
     }
     let candidates = super::blend::candidates(pending, bodies, MAX_CANDIDATES)?;
     let total = candidates.len();
-    let started = Instant::now();
     let mut found = Vec::new();
     let mut unknown = false;
+    let work = Budget::new(MAX_CANDIDATES, "edge selection inference");
     for (index, selections) in candidates.into_iter().enumerate() {
-        if started.elapsed() >= MEASURE_BUDGET {
-            return Some(Err(format!(
-                "its edges could not be inferred: measuring {index} of {total} candidate edge \
-                 selections took the {} s allowed",
-                MEASURE_BUDGET.as_secs()
-            )));
+        if let Err(why) = work.charge() {
+            return Some(Err(why));
         }
         let mut trial = history.clone();
         if super::split_blend(&mut trial, at, source, selections.clone()).is_err() {
             continue;
         }
-        match measure(&trial, MEASURE_BUDGET.saturating_sub(started.elapsed())) {
+        match measure(&trial, MEASURE_BUDGET) {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((selections, measure));
             }
             Fit::Matches(_) | Fit::Differs(_) => {}
+            Fit::Exhausted(why) => return Some(Err(why)),
             Fit::Unknown if index == 0 => return None,
             Fit::Unknown => unknown = true,
         }
@@ -1012,7 +971,7 @@ pub(super) fn edges(
 #[cfg(test)]
 mod tests {
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
-    use dutchman_core::time::Instant;
+    use crate::work::Budget;
     use std::time::Duration;
 
     fn extent_match() -> Fit {
@@ -1034,16 +993,12 @@ mod tests {
             Fit::Differs("source differs".to_owned()),
         ];
         let mut measured = 0;
-        let result = choose_extent_candidate(
-            fits.len(),
-            Instant::now(),
-            Duration::from_secs(1),
-            |index, budget| {
+        let result =
+            choose_extent_candidate(fits.len(), Duration::from_secs(1), |index, budget| {
                 assert!(!budget.is_zero() && budget <= Duration::from_secs(1));
                 measured += 1;
                 fits.get(index).cloned()
-            },
-        );
+            });
         assert_eq!(result, Some(Ok(1)));
         assert_eq!(measured, fits.len());
         for last in [extent_match(), Fit::Unknown] {
@@ -1052,52 +1007,119 @@ mod tests {
                 extent_match(),
                 last,
             ];
-            let result = choose_extent_candidate(
-                fits.len(),
-                Instant::now(),
-                Duration::from_secs(1),
-                |index, _| fits.get(index).cloned(),
-            );
+            let result = choose_extent_candidate(fits.len(), Duration::from_secs(1), |index, _| {
+                fits.get(index).cloned()
+            });
             assert!(result.unwrap().is_err());
         }
     }
 
     #[test]
-    fn extent_inference_preserves_a_confirmed_reference_and_never_renews_a_deadline() {
-        let result =
-            choose_extent_candidate(2, Instant::now(), Duration::from_secs(1), |index, _| {
-                assert_eq!(index, 0);
-                Some(extent_match())
-            });
+    fn extent_work_exhaustion_is_repeatable_with_slow_candidates() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let result = crate::work::with_limit("circular starting face inference", 1, || {
+                    choose_extent_candidate(3, Duration::from_secs(1), |index, _| {
+                        std::thread::sleep(delay);
+                        Some(if index == 0 {
+                            Fit::Differs("source differs".to_owned())
+                        } else {
+                            extent_match()
+                        })
+                    })
+                });
+                assert_eq!(result, Some(Err("circular starting face inference exhausted its work budget of 1 proof steps".to_owned())));
+            }
+        }
+    }
+
+    struct RegionHost(Duration);
+    impl super::Host for RegionHost {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            std::thread::sleep(self.0);
+            Fit::Differs("synthetic whole-sketch mismatch".to_owned())
+        }
+        fn fit_bounded(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: Duration,
+        ) -> Fit {
+            std::thread::sleep(self.0);
+            Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            })
+        }
+    }
+
+    #[test]
+    fn region_candidate_work_exhaustion_is_independent_of_host_speed() {
+        let mut model = crate::historical_profiles::tests::model();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let sketch = wire["model"]["sketches"][0]["id"].clone();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind":"sketch_selection", "value":{"sketch":sketch,"selections":["synthetic opaque region"]}});
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let mapping = crate::work::with_limit("profile region inference", 0, || {
+                    crate::history::map_with_profile_check(
+                        &model,
+                        &mut dutchman_core::Report::default(),
+                        crate::SolidCraftVersion::default(),
+                        true,
+                        &mut RegionHost(delay),
+                        None,
+                    )
+                });
+                let reasons: Vec<_> = mapping
+                    .features
+                    .iter()
+                    .filter_map(|f| f.reason.as_deref())
+                    .collect();
+                assert!(
+                    reasons.iter().any(|why| why.contains(
+                        "profile region inference exhausted its work budget of 0 proof steps"
+                    )),
+                    "{reasons:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extent_inference_preserves_a_confirmed_reference_independent_of_speed() {
+        let result = choose_extent_candidate(2, Duration::from_secs(1), |index, _| {
+            assert_eq!(index, 0);
+            Some(extent_match())
+        });
         assert_eq!(result, Some(Ok(0)));
-        let result =
-            choose_extent_candidate(9, Instant::now(), Duration::from_secs(1), |index, _| {
-                assert_eq!(index, 0);
-                Some(extent_match())
-            });
+        let result = choose_extent_candidate(9, Duration::from_secs(1), |index, _| {
+            assert_eq!(index, 0);
+            Some(extent_match())
+        });
         assert_eq!(result, Some(Ok(0)));
-        let result =
-            choose_extent_candidate(9, Instant::now(), Duration::from_secs(1), |index, _| {
-                assert_eq!(index, 0);
-                Some(Fit::Differs("source differs".to_owned()))
-            });
+        let result = choose_extent_candidate(9, Duration::from_secs(1), |index, _| {
+            assert_eq!(index, 0);
+            Some(Fit::Differs("source differs".to_owned()))
+        });
         assert!(result.unwrap().unwrap_err().contains("eight input planes"));
         assert_eq!(
-            choose_extent_candidate(2, Instant::now(), Duration::from_secs(1), |_, _| Some(
-                Fit::Unknown
-            )),
+            choose_extent_candidate(2, Duration::from_secs(1), |_, _| Some(Fit::Unknown)),
             None
         );
-        let result = choose_extent_candidate(2, Instant::now(), Duration::ZERO, |_, _| {
-            panic!("expired extent inference started")
+        let result = choose_extent_candidate(1, Duration::from_millis(1), |_, _| {
+            std::thread::sleep(Duration::from_millis(2));
+            Some(extent_match())
         });
-        assert!(result.unwrap().unwrap_err().contains("deadline"));
-        let result =
-            choose_extent_candidate(1, Instant::now(), Duration::from_millis(10), |_, _| {
-                std::thread::sleep(Duration::from_millis(20));
-                Some(extent_match())
-            });
-        assert!(result.unwrap().unwrap_err().contains("deadline"));
+        assert_eq!(result, Some(Ok(0)));
     }
 
     #[test]
@@ -1127,40 +1149,29 @@ mod tests {
                     deviation,
                 }),
             ];
-            let result = choose_extent_candidate(
-                fits.len(),
-                Instant::now(),
-                Duration::from_secs(1),
-                |index, _| fits.get(index).cloned(),
-            );
+            let result = choose_extent_candidate(fits.len(), Duration::from_secs(1), |index, _| {
+                fits.get(index).cloned()
+            });
             assert!(result.unwrap().is_err());
         }
     }
 
     #[test]
-    fn delayed_region_discovery_cannot_renew_the_feature_budget_or_admit_a_late_result() {
-        let budget = Duration::from_millis(10);
-        let started = Instant::now();
-        let result = discover(started, budget, |remaining| {
-            assert!(remaining <= budget && !remaining.is_zero());
-            std::thread::sleep(Duration::from_millis(20));
-            Some(Ok(vec!["candidate"]))
-        });
-        assert!(result.unwrap().unwrap_err().contains("time allowance"));
-        // A new discovery on the same feature cannot start after the allowance is spent.
-        let result = discover::<()>(started, budget, |_| panic!("expired discovery started"));
-        assert!(result.unwrap().is_err());
-    }
-
-    #[test]
-    fn region_discovery_receives_only_the_remaining_feature_budget() {
-        let budget = Duration::from_millis(100);
-        let started = Instant::now() - Duration::from_millis(25);
-        let result = discover(started, budget, |remaining| {
-            assert!(remaining <= Duration::from_millis(75));
-            Some(Ok(()))
-        });
-        assert_eq!(result, Some(Ok(())));
+    fn discovery_work_refusal_and_slow_answers_are_repeatable() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let work = Budget::new(1, "profile region discovery");
+                let result = discover(&work, Duration::from_millis(1), |_| {
+                    std::thread::sleep(delay);
+                    Some(Ok(vec!["candidate"]))
+                });
+                assert_eq!(result, Some(Ok(vec!["candidate"])));
+                let result = discover::<()>(&work, Duration::from_secs(1), |_| {
+                    panic!("exhausted discovery started")
+                });
+                assert_eq!(result, Some(Err(work.reason())));
+            }
+        }
     }
 
     #[test]

@@ -3205,6 +3205,53 @@ mod tests {
     }
 
     #[test]
+    fn edge_candidate_work_stops_are_repeatable_with_slow_measurements() {
+        use super::super::{
+            infer::{self, Fit, Measure},
+            History,
+        };
+        let input = straight_input(0.5);
+        let bodies = vec![(
+            "Synthetic body".to_owned(),
+            vec![rebuilt(&straight_input(0.0)), rebuilt(&straight_input(1.0))],
+        )];
+        let history = History {
+            features: vec![json!({"id":1,"type":"fillet","name":"Treatment","radius":"1 mm"})],
+            next_id: 2,
+            ..History::default()
+        };
+        for delay in [
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(2),
+        ] {
+            for _ in 0..4 {
+                let mut measure = |_: &History, _: std::time::Duration| {
+                    std::thread::sleep(delay);
+                    Fit::Matches(Measure {
+                        against: dutchman_core::InferredAgainst::OriginalShape,
+                        deviation: None,
+                    })
+                };
+                let result = crate::work::with_limit("edge selection inference", 1, || {
+                    infer::edges(
+                        &history,
+                        0,
+                        0,
+                        &proof(vec![input.clone()]),
+                        &bodies,
+                        &mut measure,
+                    )
+                });
+                let why = result.unwrap().unwrap_err();
+                assert_eq!(
+                    why,
+                    "edge selection inference exhausted its work budget of 1 proof steps"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn candidates_between_two_parallel_edges_are_picked_on_the_edges_themselves() {
         // Two parallel straight edges 1 mm apart, different lengths, as on a 1 mm land; the
         // source's pick lies halfway between them.

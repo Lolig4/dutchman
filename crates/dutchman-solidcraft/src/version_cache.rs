@@ -11,12 +11,11 @@ use super::parse_version;
 
 type Answer = Result<Option<String>, String>;
 static VERSIONS: OnceLock<Mutex<HashMap<PathBuf, Answer>>> = OnceLock::new();
-/// CLIs whose latest live probe ran out of time, even after its retry, and when.
-static TIMED_OUT: OnceLock<Mutex<HashMap<PathBuf, std::time::Instant>>> = OnceLock::new();
-/// How long a timed-out CLI is not asked again: a batch pays for one slow probe, not one per
-/// file, and a later conversion (or the next run) asks again once the CLI may have warmed up.
-const TIMEOUT_MEMORY: std::time::Duration = std::time::Duration::from_secs(600);
-
+// Diagnostics only: latest live probe timeouts. Never used to skip a live probe.
+thread_local! {
+    // Diagnostic status belongs to this caller, never a concurrent conversion.
+    static TIMED_OUT: std::cell::RefCell<std::collections::BTreeSet<PathBuf>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
 #[cfg(test)]
 thread_local! {
     /// Tests on this thread probe with these (first, retry) waits instead of the real ones.
@@ -55,21 +54,7 @@ fn version_at(cli: &Path, live: bool, cache: Option<PathBuf>) -> Answer {
 /// Whether this CLI's latest live version probe ran out of time, even after its retry.
 pub(super) fn timed_out(cli: &Path) -> bool {
     let cli = resolve(cli);
-    TIMED_OUT.get().is_some_and(|set| {
-        set.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&cli)
-    })
-}
-
-/// Whether this CLI timed out recently enough that probing it again would only wait again.
-fn recently_timed_out(cli: &Path) -> bool {
-    TIMED_OUT.get().is_some_and(|set| {
-        set.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(cli)
-            .is_some_and(|when| when.elapsed() < TIMEOUT_MEMORY)
-    })
+    TIMED_OUT.with(|set| set.borrow().contains(&cli))
 }
 
 fn version_at_with_waits(
@@ -98,6 +83,9 @@ fn probe_at_with_waits(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !explicit {
         if let Some(answer) = versions.get(&cli) {
+            TIMED_OUT.with(|set| {
+                set.borrow_mut().remove(&cli);
+            });
             return answer.clone();
         }
     }
@@ -108,10 +96,13 @@ fn probe_at_with_waits(
         .and_then(|path| disk_version(path, &key))
     {
         let answer = Ok(Some(line));
+        TIMED_OUT.with(|set| {
+            set.borrow_mut().remove(&cli);
+        });
         versions.insert(cli, answer.clone());
         return answer;
     }
-    if !live || (!explicit && recently_timed_out(&cli)) {
+    if !live {
         return Ok(None);
     }
     let started = std::time::Instant::now();
@@ -125,21 +116,18 @@ fn probe_at_with_waits(
         }
     }
     let answer = probed.map(|answer| answer.map(|(line, _)| line));
-    {
-        let mut slow = TIMED_OUT
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    TIMED_OUT.with(|set| {
+        let mut slow = set.borrow_mut();
         if timed_out {
-            slow.insert(cli.clone(), std::time::Instant::now());
+            slow.insert(cli.clone());
         } else {
             slow.remove(&cli);
         }
-    }
-    if timed_out {
-        versions.remove(&cli);
-    } else {
+    });
+    if matches!(answer, Ok(Some(_))) {
         versions.insert(cli, answer.clone());
+    } else {
+        versions.remove(&cli);
     }
     answer
 }
@@ -264,7 +252,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn process_cache_shares_success_and_no_answer_across_callers() {
+    fn process_cache_shares_only_success_across_callers() {
         let _turn = crate::testing::scripts();
         let dir = tempfile::tempdir().unwrap();
         for (name, body, expected) in [
@@ -282,10 +270,14 @@ mod tests {
             });
             assert_eq!(version_at(&cli, true, None), Ok(expected.clone()));
             assert_eq!(first.join().unwrap(), Ok(expected.clone()));
-            assert_eq!(version_at(&cli, false, None), Ok(expected));
+            assert_eq!(version_at(&cli, false, None), Ok(expected.clone()));
             assert_eq!(
                 std::fs::read_to_string(cli.with_extension("count")).unwrap(),
-                "run\n"
+                if expected.is_some() {
+                    "run\n"
+                } else {
+                    "run\nrun\n"
+                }
             );
         }
     }
@@ -374,37 +366,8 @@ mod tests {
             ),
             Ok(None)
         );
-        // Asked again within the window: no second probe, and still nothing remembered on disk.
-        assert_eq!(runs(), after_first);
-        assert!(timed_out(&cli));
-        // Once the window has passed, the CLI is asked again: the probe runs out of time anew
-        // and records a fresh timeout in place of the expired one.
-        let expired = std::time::Instant::now() - TIMEOUT_MEMORY;
-        TIMED_OUT
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .insert(resolve(&cli), expired);
-        assert_eq!(
-            version_at_with_waits(
-                &cli,
-                true,
-                Some(cache.clone()),
-                std::time::Duration::from_millis(30),
-                std::time::Duration::from_millis(80)
-            ),
-            Ok(None)
-        );
-        assert!(!cache.exists());
-        let recorded = *TIMED_OUT
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .get(&resolve(&cli))
-            .unwrap();
-        assert!(recorded > expired, "the CLI was not asked again");
+        // The next live request always retries, even immediately after a timeout.
+        assert_ne!(runs(), after_first);
         assert!(timed_out(&cli));
     }
 

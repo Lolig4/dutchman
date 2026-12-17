@@ -1656,7 +1656,7 @@ mod external_tools {
     }
 
     #[test]
-    fn memory_skipping_launches_no_rebuild_and_forcing_really_checks() {
+    fn memory_limits_skip_saved_design_checks_and_forcing_really_checks() {
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("solidcraft-cli");
         let marker = dir.path().join("replay-called");
@@ -1667,7 +1667,7 @@ if [ "$1" = "--version" ]; then
     printf 'solidcraft-cli 0.53.2\n'
     exit 0
 fi
-printf 'replay\n' >> "$DUTCHMAN_TEST_REPLAY_MARKER"
+case "$*" in *"saved design"*) printf 'replay\n' >> "$DUTCHMAN_TEST_REPLAY_MARKER";; esac
 exit 1
 "#,
             )
@@ -2717,7 +2717,7 @@ fn a_check_stopped_for_memory_keeps_the_design_unverified() {
     let cli = dir.path().join("solidcraft-cli");
     std::fs::write(
         &cli,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli 0.53.2'; exit 0; fi\nsleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli 0.53.2'; exit 0; fi\nsleep 2\n",
     )
     .unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -4036,7 +4036,7 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
 
 #[test]
 #[cfg(feature = "freecad")]
-fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible() {
+fn verification_memory_limits_do_not_change_the_editable_archive() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("history.sc");
     let input = fixture("design_history.FCStd");
@@ -4068,19 +4068,32 @@ fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible()
     assert_eq!(report["verification"]["status"], "unverified");
     assert!(report["history_check_skipped"].is_object());
     assert!(report["history"]["mapped"].as_u64().unwrap() > 0);
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
-    let doc: serde_json::Value =
-        serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
-    assert!(doc.to_string().contains("Editable history (unverified)"));
-    assert!(doc["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|feature| feature["type"] == "import" && feature["suppressed"] == false));
-    assert!(doc
-        .pointer("/visibility/hidden_occurrences")
-        .as_ref()
-        .is_some_and(|v| !v.as_array().unwrap().is_empty()));
+    let ample = dir.path().join("ample.sc");
+    let checked = dutchman_with(
+        &[
+            "convert",
+            &input,
+            "-o",
+            ample.to_str().unwrap(),
+            "--solidcraft-version",
+            "0.53.2",
+            "--part",
+            "1",
+            "--stop-at-feature",
+            "3",
+            "--json",
+        ],
+        &[("DUTCHMAN_TEST_MEMORY", "64000000000,64000000000")],
+    );
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&ample).unwrap()
+    );
 }
 
 #[test]

@@ -49,7 +49,7 @@ memory estimates. In the desktop app and CLI, estimates never stop a conversion 
 what it keeps: an estimate comes from a file's size, which can't reveal the geometry, and can be far off in either direction.
 Memory is measured instead. A running conversion stops with a message when the computer has
 less than 1 GB free while the conversion holds at least 1 GB, including what it started.
-The SolidCraft check stops earlier, under 1.5 GB free, and the design is kept, marked unverified with the reason, so a built design isn't lost to its check. `--no-memory-check` turns that off.
+The SolidCraft check stops earlier, under 1.5 GB free; the built file is still written and verification is marked incomplete with the memory-limit reason. `--no-memory-check` turns that guard off.
 
 macOS compresses and swaps rather than running out, so on a Mac a large design can use far more than the computer's memory and convert slowly with heavy swapping: a 12.5 GB conversion finishes on an 8 GB Mac. A Mac also stops when the system reports critical memory pressure or the boot volume has under 2 GB free, again only when the conversion holds at least 1 GB. Once a design is read, Standard leaves history out if what
 the read really took leaves no room for it, and the other presets stop. Geometry-only conversion also checks its converted shape
@@ -187,8 +187,8 @@ estimate above free memory compares conversion-only memory with free memory.
 The runtime guard uses the same calibrated extra check figure shown by the desktop. It
 does not multiply the memory already held by the decoded model. Free memory is measured
 after reading and checked again before replay. If the allowance will not fit, checking
-is skipped, the original shape remains visible, and retained history stays unverified.
-The report says `History check skipped: needs about N GB, M GB free`. Unknown metadata or
+ends without changing the built design. Verification is incomplete, so memory pressure
+cannot select a different written history. The report includes `History check skipped: needs about N GB, M GB free`. Unknown metadata or
 memory measurements allow checking. These figures are estimates, not reservations;
 simultaneous work can change what is free.
 
