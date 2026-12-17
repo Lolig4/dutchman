@@ -2888,6 +2888,21 @@ Faces and edges that we couldn't read always give a loss with their count, with 
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
 
+### FreeCAD relationship losses
+
+These additive codes use stage `map`, severity `Dropped`, and the source object name as
+the subject. They describe omitted relationships, even when stored geometry converts.
+
+| Code | Detail left out |
+| --- | --- |
+| `freecad/sketch-reference` | Associative external geometry or carbon-copy sketch references. |
+| `freecad/spreadsheet-layout` | Spreadsheet grid, formatting, and text cells; numeric parameters can still convert. |
+| `freecad/expression-binding` | Source bindings the decoder does not resolve; supported formulas and saved scalar values can still convert. |
+| `freecad/assembly-workbench` | Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert. |
+
+Reports retain these rows even when a document has no convertible geometry. The failure
+message then includes the named omissions rather than only a generic geometry error.
+
 ### Loss-code vocabulary
 
 Dutchman-defined loss codes are described throughout this reference; the tables

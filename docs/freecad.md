@@ -497,3 +497,10 @@ A clean cadmpeg native decode does not guarantee a lossless STEP restatement. Ch
 `step/` losses as well as the history blocker. SolidCraft import warnings about omitted
 geometry or solids imported as surfaces are also reported by the final opening check,
 even when its timeline reports success.
+
+## What's left out
+
+- Associative sketch references from external geometry and carbon copies are not supported yet; the report names the sketch. Stored geometry can still convert.
+- Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
+- Source expression bindings that the decoder cannot resolve, including named sketch constraints, are left out; saved dimension values can still convert.
+- Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.

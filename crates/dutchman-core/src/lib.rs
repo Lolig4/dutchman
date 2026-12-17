@@ -26,6 +26,7 @@ mod error;
 pub mod estimate;
 mod export_folder;
 mod format;
+mod freecad_losses;
 mod fusion_archive;
 mod hidden;
 mod input_edges;

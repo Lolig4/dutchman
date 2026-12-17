@@ -681,6 +681,10 @@ fn decode_unguarded(
         planning.check_features(ir.model.features.len().max(ir.design.features.len()))?;
     }
 
+    if format == Format::FreeCadDocument {
+        crate::freecad_losses::record(&ir, report);
+    }
+
     // A design of decoded mesh bodies alone is read: writers that keep meshes (SolidCraft)
     // write them, the others refuse it with `mesh_only_refusal`.
     let meshes_only =
@@ -717,6 +721,25 @@ fn decode_unguarded(
                 return Err(Error::EmptyExport(format!(
                     "cannot read this design: {}. {why}",
                     no_geometry_message(format)
+                )));
+            }
+        }
+        if format == Format::FreeCadDocument {
+            let details: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code
+                        .as_deref()
+                        .is_some_and(|code| code.starts_with("freecad/"))
+                })
+                .map(|loss| loss.detail.as_str())
+                .collect();
+            if !details.is_empty() {
+                return Err(Error::Decode(format!(
+                    "{}; {}",
+                    no_geometry_message(format),
+                    details.join("; ")
                 )));
             }
         }
