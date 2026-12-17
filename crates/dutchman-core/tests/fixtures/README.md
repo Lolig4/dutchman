@@ -114,6 +114,11 @@ pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
 
+`dutchman/tests/mcp.rs::inspect_matches_cli_json_for_a_generated_step` also builds
+`cadmpeg_ir::examples::unit_cube()` with the pinned cadmpeg STEP encoder in a temporary
+folder. It compares the complete CLI inspection report with both MCP report representations;
+no external design or stored STEP fixture is used.
+
 The Rhino incomplete-input regression in `tests/decode.rs` uses that same encoder-generated
 synthetic cube, truncates it at several lengths in memory, and overwrites its header in
 memory. It stores no damaged files and copies no external design data.

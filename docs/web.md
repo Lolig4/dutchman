@@ -7,8 +7,11 @@ converted, what was written (editable history or geometry), which features did n
 losses as Info, Degraded, or Dropped, with a link to download its design. Repeated losses of
 one kind share a line with their count ("13 notes: …"); the JSON report keeps each one. When
 the server has no `solidcraft-cli`, the page says so once, above the cards. **Download all** gets
-every design in one zip. The page waits for the final results; it does not stream conversion
-stages, design counts, or elapsed-time heartbeats.
+every design in one zip. After the upload is saved, the browser opens a job page that says “Still working” while
+conversion runs or waits its turn. It checks again automatically; refreshing or reopening
+that address does not submit another conversion. Keep the job address to return to the
+results. It does not stream conversion stages or design counts. The JSON upload API
+continues to wait for the final report.
 
 It converts exactly as `dutchman convert-all` does, each file in a process of its own, stopped
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are
@@ -62,11 +65,17 @@ the original geometry and report the required version.
 
 ## Settings
 
+If another program uses the selected port, startup exits with code 1 and names the port.
+Choose a different port with `dutchman web --port 8081` (combined executable) or
+`dutchman-web --port 8081` (standalone executable). Other startup failures also exit
+with code 1; command-line argument errors exit with code 2.
+
 Each setting is an option, or the environment variable beside it. `dutchman-web --help` lists
 them.
 
 | Option | Environment | Default | What it sets |
 |---|---|---|---|
+| `--port` | none | port from `--listen` | Override the port while keeping the listen address |
 | `--listen` | `DUTCHMAN_WEB_LISTEN` | `127.0.0.1:8080` (`0.0.0.0:8080` in the Docker image) | The address and port to listen on |
 | | `DUTCHMAN_WEB_PASSWORD` | none | Ask every browser for a user name and password. Environment only, so it never shows in a process listing |
 | `--user` | `DUTCHMAN_WEB_USER` | `dutchman` | The user name asked for with the password |
@@ -90,6 +99,10 @@ At most `--runs` × `--jobs` files convert at once, each holding up to `--max-me
 server or container that much memory, or lower them.
 
 ## Uploads
+
+Uploads over `--max-upload` receive a message naming the limit and explaining how to
+convert large files locally: `dutchman convert input_file -o output.sc`. You can also
+upload fewer files at once. The default limit is 200 MB.
 
 - Design files are converted as they are. Files Dutchman does not know are skipped and
   counted.
@@ -179,6 +192,12 @@ while the job's design is kept.
 
 - Set `DUTCHMAN_WEB_PASSWORD` unless everyone who can reach the server may convert files on it.
   Without it, `dutchman-web` says so when it listens beyond this computer.
+- The server listens on `127.0.0.1:8080` by default, so only this computer can reach it. Every
+  response, including errors and downloads, carries `X-Content-Type-Options: nosniff` and
+  a `Content-Type`. Pages and error pages are `text/html; charset=utf-8`, reports are
+  `application/json`, and every page also carries `X-Frame-Options: DENY` and a
+  `Content-Security-Policy` that allows nothing from other sites: no scripts, styles, images,
+  frames, or form posts beyond the page's own. Tests check all of this.
 - HTTP basic authentication over plain HTTP sends the password readably with every request.
   When reachable beyond the local network, put `dutchman-web` behind an HTTPS reverse proxy
   (Caddy, nginx, Traefik). Keep the server port private to that proxy.

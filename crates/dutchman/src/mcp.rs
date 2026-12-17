@@ -9,6 +9,8 @@ use std::io::{self, BufRead, Write};
 use std::num::NonZeroUsize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
@@ -28,34 +30,88 @@ const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 
 /// Answers every message on `input` on `output` until `input` ends.
-pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read =
-            io::Read::take(&mut input, MAX_MESSAGE as u64 + 1).read_until(b'\n', &mut line)?;
-        if read == 0 {
-            return Ok(());
-        }
-        let reply = if line.len() > MAX_MESSAGE && line.last() != Some(&b'\n') {
-            skip_line(&mut input)?;
-            Some(error(
-                Value::Null,
-                INVALID_REQUEST,
-                &format!("message over {MAX_MESSAGE} bytes"),
-            ))
-        } else {
-            let text = String::from_utf8_lossy(&line);
-            if text.trim().is_empty() {
-                continue;
+pub fn serve(input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
+    serve_with(input, output, handle_with_cancel)
+}
+
+fn serve_with(
+    mut input: impl BufRead,
+    mut output: impl Write + Send,
+    handle: impl Fn(&str, &AtomicBool) -> Option<Value> + Send,
+) -> io::Result<()> {
+    // Keep reading notifications while the sequential executor waits for a converter.
+    // Register before enqueueing so cancellation also reaches a queued request.
+    let pending = Mutex::new(Vec::<(Value, Arc<AtomicBool>)>::new());
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::sync_channel::<(String, Arc<AtomicBool>)>(32);
+        let pending = &pending;
+        let executor = scope.spawn(move || -> io::Result<()> {
+            for (text, cancelled) in receive {
+                if let Some(reply) = handle(&text, &cancelled) {
+                    writeln!(output, "{reply}")?;
+                    output.flush()?;
+                }
+                pending
+                    .lock()
+                    .map_err(|_| io::Error::other("request tracking failed"))?
+                    .retain(|(_, flag)| !Arc::ptr_eq(flag, &cancelled));
             }
-            handle(&text)
-        };
-        if let Some(reply) = reply {
-            writeln!(output, "{reply}")?;
-            output.flush()?;
-        }
-    }
+            Ok(())
+        });
+        let reading = (|| -> io::Result<()> {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let read = io::Read::take(&mut input, MAX_MESSAGE as u64 + 1)
+                    .read_until(b'\n', &mut line)?;
+                if read == 0 {
+                    return Ok(());
+                }
+                let too_long = line.len() > MAX_MESSAGE && line.last() != Some(&b'\n');
+                if too_long {
+                    skip_line(&mut input)?;
+                }
+                let text = String::from_utf8_lossy(&line).into_owned();
+                if !too_long && text.trim().is_empty() {
+                    continue;
+                }
+                let request = serde_json::from_str::<Value>(&text).ok();
+                if let Some(request) = &request {
+                    if request.get("method").and_then(Value::as_str)
+                        == Some("notifications/cancelled")
+                        && request.get("id").is_none()
+                    {
+                        if let Some(id) = request.pointer("/params/requestId") {
+                            for (active, flag) in pending
+                                .lock()
+                                .map_err(|_| io::Error::other("request tracking failed"))?
+                                .iter()
+                            {
+                                if active == id {
+                                    flag.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let cancelled = Arc::new(AtomicBool::new(false));
+                if let Some(id) = request.as_ref().and_then(|r| r.get("id")) {
+                    pending
+                        .lock()
+                        .map_err(|_| io::Error::other("request tracking failed"))?
+                        .push((id.clone(), cancelled.clone()));
+                }
+                send.send((text, cancelled))
+                    .map_err(|_| io::Error::other("request executor stopped"))?;
+            }
+        })();
+        drop(send);
+        let executed = executor
+            .join()
+            .map_err(|_| io::Error::other("request executor failed"))?;
+        reading.and(executed)
+    })
 }
 
 /// Reads and drops the rest of an over-long line.
@@ -80,9 +136,27 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &str) -> Option<Value> {
+    handle_with_cancel(message, &AtomicBool::new(false))
+}
+
+fn handle_with_cancel(message: &str, cancelled: &AtomicBool) -> Option<Value> {
+    if message.len() > MAX_MESSAGE && !message.ends_with('\n') {
+        return Some(error(
+            Value::Null,
+            INVALID_REQUEST,
+            &format!("message over {MAX_MESSAGE} bytes"),
+        ));
+    }
     let request: Value = match serde_json::from_str(message) {
         Ok(request) => request,
-        Err(err) => return Some(error(Value::Null, PARSE_ERROR, &err.to_string())),
+        Err(err) => {
+            let message = format!(
+                "the message is not valid JSON (line {}, column {}); send one JSON object per line",
+                err.line(),
+                err.column()
+            );
+            return Some(error(Value::Null, PARSE_ERROR, &message));
+        }
     };
     let Some(fields) = request.as_object() else {
         return Some(error(
@@ -99,7 +173,7 @@ pub fn handle(message: &str) -> Option<Value> {
     let id = fields.get("id").cloned()?;
     let params = fields.get("params").cloned().unwrap_or(Value::Null);
     // Dutchman guards every call into cadmpeg; this guards the server's own code as well.
-    let outcome = catch_unwind(AssertUnwindSafe(|| answer(method, &params)))
+    let outcome = catch_unwind(AssertUnwindSafe(|| answer(method, &params, cancelled)))
         .unwrap_or_else(|_| Err((INTERNAL_ERROR, "the server failed unexpectedly".to_owned())));
     Some(match outcome {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -111,14 +185,15 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
+fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
             let version = PROTOCOL_VERSIONS
                 .iter()
                 .find(|v| Some(**v) == asked)
-                .unwrap_or(&PROTOCOL_VERSIONS[0]);
+                .copied()
+                .unwrap_or("2025-06-18");
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
@@ -148,8 +223,17 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                 Some(Value::Object(arguments)) => arguments,
                 Some(_) => return Err((INVALID_PARAMS, "arguments must be an object".to_owned())),
             };
+            if let Some(root) = std::env::var_os("DUTCHMAN_MCP_ROOT") {
+                if let Err(message) = check_paths(arguments, std::path::Path::new(&root)) {
+                    return Ok(result(&crate::json::failure(
+                        "dutchman.mcp-path/1",
+                        Value::Null,
+                        &message,
+                    )));
+                }
+            }
             let (report, schema) = match name {
-                "convert" => (convert(arguments), crate::json::CONVERT),
+                "convert" => (convert(arguments, cancelled), crate::json::CONVERT),
                 "onshape_fetch" => (onshape_fetch(arguments), crate::onshape::SCHEMA),
                 "inspect" => (inspect(arguments), crate::json::INSPECT),
                 "contents" => (contents(arguments), crate::json::CONTENTS),
@@ -175,7 +259,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             };
             // Arguments the tool cannot take fail as the tool fails: a report with the reason,
             // so a client that reads only the structured content sees it too.
-            Ok(result(&report.unwrap_or_else(|message| {
+            let mut report = report.unwrap_or_else(|message| {
                 if is_diagnostic(name) {
                     let safe = ["input is required", "input must be a path", "out is required", "out must be a path",
                         "part is required", "part must be a whole number of at least 1",
@@ -203,10 +287,69 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                 if matches!(name, "diagnose" | "doctor" | "compare_step") {
                     crate::json::failure(schema, Value::Null, "The local check could not finish. Check the input, output folder and resource limits, then retry.")
                 } else { crate::json::failure(schema, input, &message) }
-            })))
+            });
+            // A saved report that was read is returned as it was written.
+            if name != "read_report" || report.get("ok") != Some(&Value::Bool(true)) {
+                plain_report(&mut report);
+            }
+            Ok(result(&report))
         }
         _ => Err((METHOD_NOT_FOUND, format!("no method {method}"))),
     }
+}
+
+/// Puts the system's error text in every message of `report` into plain words.
+fn plain_report(report: &mut Value) {
+    match report {
+        Value::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                match value {
+                    Value::String(text) if key == "message" || key.ends_with("_error") => {
+                        *text = plain(text);
+                    }
+                    _ => plain_report(value),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(plain_report),
+        _ => {}
+    }
+}
+
+/// `message` with each "... (os error N)" replaced by what happened and what to do next.
+fn plain(message: &str) -> String {
+    use std::io::ErrorKind;
+    let mut out = message.to_owned();
+    let mut rest = message;
+    while let Some((_, tail)) = rest.split_once("(os error ") {
+        let Some((number, after)) = tail.split_once(')') else {
+            break;
+        };
+        if let Ok(code) = number.parse() {
+            let system = io::Error::from_raw_os_error(code);
+            let words = match system.kind() {
+                ErrorKind::NotFound => {
+                    "the file or folder was not found. Check the path and try again"
+                }
+                ErrorKind::PermissionDenied => {
+                    "permission was denied. Check the permissions and try again"
+                }
+                ErrorKind::AlreadyExists => "it already exists. Choose a new path and try again",
+                ErrorKind::StorageFull => "the disk is full. Free some space and try again",
+                ErrorKind::IsADirectory => "that is a folder, not a file. Choose a file",
+                ErrorKind::NotADirectory => {
+                    "part of the path is a file, not a folder. Check the path and try again"
+                }
+                _ => {
+                    "the system could not use that file or folder. Check the path and its \
+                     permissions, then try again"
+                }
+            };
+            out = out.replace(&system.to_string(), words);
+        }
+        rest = after;
+    }
+    out
 }
 
 /// A tool result carrying `report`: as text for every client, and as structured content;
@@ -647,6 +790,84 @@ fn only(arguments: &Arguments, known: &[&str]) -> Result<(), String> {
     }
 }
 
+// Check every explicit filesystem argument before a tool can perform any I/O.
+// Keep this list in sync with the tool schemas; the schema coverage test guards it.
+const PATH_ARGUMENTS: &[&str] = &[
+    "input",
+    "output",
+    "out",
+    "out_dir",
+    "inputs",
+    "folder",
+    "project",
+    "search",
+    "solidcraft",
+    "diagnostics",
+    "journal",
+    "report_anon",
+    "report_key",
+    "step_path",
+    "bearer_token_file",
+];
+
+fn check_paths(arguments: &Arguments, root: &std::path::Path) -> Result<(), String> {
+    let refusal = || {
+        format!(
+            "Use a path inside the allowed root: {}. Check the path and any symbolic links.",
+            root.display()
+        )
+    };
+    let root = root.canonicalize().map_err(|_| refusal())?;
+    if !root.is_dir() {
+        return Err(refusal());
+    }
+    for key in PATH_ARGUMENTS {
+        let Some(value) = arguments.get(*key) else {
+            continue;
+        };
+        let values = match value.as_array() {
+            Some(values) => values.as_slice(),
+            None => std::slice::from_ref(value),
+        };
+        for value in values {
+            // Type and required-field errors remain the tool's responsibility.
+            if let Some(text) = value.as_str().filter(|text| !text.is_empty()) {
+                let resolved =
+                    resolve_checked_path(std::path::Path::new(text)).map_err(|_| refusal())?;
+                if !resolved.starts_with(&root) {
+                    return Err(refusal());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// Resolve existing ancestors, including symlinks, before checking new output names.
+// Walk components in filesystem order so link/.. follows the link's actual parent.
+fn resolve_checked_path(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    use std::path::Component;
+    let absolute = std::path::absolute(path)?;
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            _ => {
+                resolved.push(component.as_os_str());
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => resolved = resolved.canonicalize()?,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
 fn path(arguments: &Arguments, key: &str) -> Result<PathBuf, String> {
     match arguments.get(key) {
         Some(Value::String(path)) if !path.is_empty() => Ok(PathBuf::from(path)),
@@ -755,7 +976,9 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
         layers: arguments
             .get("layers")
             .map(|v| {
-                serde_json::from_value(v.clone()).map_err(|e| format!("Could not read layers: {e}"))
+                serde_json::from_value(v.clone()).map_err(|_| {
+                    "layers must be a list of entries that each have a source and a role".to_owned()
+                })
             })
             .transpose()?
             .unwrap_or_default(),
@@ -884,7 +1107,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
     })
 }
 
-fn convert(arguments: &Arguments) -> Result<Value, String> {
+fn convert(arguments: &Arguments, _cancelled: &AtomicBool) -> Result<Value, String> {
     only(
         arguments,
         &[&["input", "output", "dry_run"][..], &OPTIONS].concat(),
@@ -942,8 +1165,13 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
             max_memory: None,
             design: Some(crate::worker::DEFAULT_DESIGN_LIMIT),
         };
-        Ok(crate::worker::convert_isolated(
-            &program, &job, &options, &limits,
+        Ok(crate::worker::convert_isolated_with_stop(
+            &program,
+            &job,
+            &options,
+            &limits,
+            Some(crate::worker::StopSignal::Cancel(_cancelled)),
+            &|_| {},
         ))
     }
 }
@@ -1548,6 +1776,59 @@ mod tests {
     }
 
     #[test]
+    fn tool_errors_are_in_plain_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.sc");
+        let unsupported = dir.path().join("notes.xyz");
+        std::fs::write(&unsupported, b"synthetic").unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(out.join("kit")).unwrap();
+        for (name, arguments, expected) in [
+            (
+                "convert",
+                json!({"input": dir.path().join("missing.f3d"), "output": output}),
+                "Check the path",
+            ),
+            (
+                "convert",
+                json!({"input": unsupported, "output": output}),
+                "does not convert this kind of file",
+            ),
+            (
+                "repro",
+                json!({"input": unsupported, "out": out}),
+                "choose a fresh output folder",
+            ),
+            (
+                "report_submit",
+                json!({"folder": dir.path(), "choice": "summary", "explicit_yes": true}),
+                "Prepare the report",
+            ),
+            (
+                "convert",
+                json!({"input": unsupported, "dry_run": true, "layers": "x"}),
+                "layers must be a list",
+            ),
+        ] {
+            let result = &call(name, arguments)["result"];
+            assert_eq!(result["isError"], true, "{name}: {result}");
+            let message = result["structuredContent"]["error"]["message"]
+                .as_str()
+                .unwrap();
+            assert!(message.contains(expected), "{name}: {message}");
+            for raw in ["Error(", "os error", "{", "struct "] {
+                assert!(!message.contains(raw), "{name}: {message}");
+            }
+        }
+        let parse = handle("{").unwrap();
+        let message = parse["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("send one JSON object per line"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn an_over_long_message_is_refused_and_the_next_one_answered() {
         let mut input = vec![b' '; MAX_MESSAGE + 10];
         input.push(b'\n');
@@ -1871,3 +2152,97 @@ mod pace_options_tests {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 #[path = "mcp_docs_tests.rs"]
 mod docs_tests;
+
+#[cfg(all(test, unix))]
+mod cancellation_tests {
+    use super::*;
+    use std::io::BufReader;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    #[test]
+    fn client_cancellation_stops_conversion_and_serves_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("converter.sh");
+        crate::worker::spawn_retry_tests::write_script(
+            &program,
+            "#!/bin/sh\necho '{\"schema\":\"dutchman.progress/1\",\"stage\":\"write\",\"elapsed_ms\":0,\"designs_read\":0,\"designs_total\":null,\"heartbeat\":false}' >&2\nsleep 30\nprintf partial > \"$3\"\n",
+        );
+        let output_path = dir.path().join("converted.sc");
+        let job = crate::batch::Job {
+            checked_output: None,
+            project_files: None,
+            fallback: None,
+            input: fixture_for_cancellation(),
+            output: output_path.clone(),
+            replace: false,
+            requested: None,
+            search: PartSearch::default(),
+        };
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (started, progress) = std::sync::mpsc::channel();
+        let mut replies = Vec::new();
+        std::thread::scope(|scope| {
+            let serving = scope.spawn(|| {
+                serve_with(BufReader::new(server), &mut replies, |text, cancelled| {
+                    let request: Value = serde_json::from_str(text).unwrap();
+                    if request["method"] != "tools/call" {
+                        return handle_with_cancel(text, cancelled);
+                    }
+                    let report = crate::worker::convert_isolated_with_stop(
+                        &program,
+                        &job,
+                        &ConvertOptions {
+                            no_memory_check: true,
+                            ..ConvertOptions::default()
+                        },
+                        &crate::worker::Limits {
+                            timeout: Duration::from_secs(10),
+                            max_memory: None,
+                            design: None,
+                        },
+                        Some(crate::worker::StopSignal::Cancel(cancelled)),
+                        &|event| {
+                            if event.stage == dutchman_core::Stage::Write {
+                                let _ = started.send(());
+                            }
+                        },
+                    );
+                    Some(json!({"id": request["id"], "result": report}))
+                })
+                .unwrap();
+            });
+            writeln!(
+                client,
+                "{}",
+                json!({"id": "convert-1", "method": "tools/call", "params": {"name": "convert"}})
+            )
+            .unwrap();
+            progress.recv_timeout(Duration::from_secs(10)).unwrap();
+            writeln!(
+                client,
+                "{}",
+                json!({"method": "notifications/cancelled", "params": {"requestId": "convert-1"}})
+            )
+            .unwrap();
+            writeln!(client, "{}", json!({"id": 2, "method": "ping"})).unwrap();
+            drop(client);
+            serving.join().unwrap();
+        });
+        let replies: Vec<Value> = String::from_utf8(replies)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["result"]["error"]["kind"], "canceled");
+        assert!(!output_path.exists());
+        assert_eq!(replies[1]["id"], 2);
+        assert_eq!(replies[1]["result"], json!({}));
+    }
+
+    fn fixture_for_cancellation() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/empty_export.step")
+    }
+}

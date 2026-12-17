@@ -14,3 +14,5 @@ release-notes/0.4.0.md	`neighbours`	old MCP argument spelling, named in the brea
 release-notes/0.4.0.md	`cancelled`	old status spelling, named in the breaking-changes note
 skills/dutchman-converting/SKILL.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
 docs/mcp.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
+docs/mcp.md	notifications/cancelled	MCP protocol notification name
+skills/dutchman-converting/SKILL.md	notifications/cancelled	MCP protocol notification name

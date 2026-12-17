@@ -264,6 +264,15 @@ pub fn run_if_worker() -> Option<ExitCode> {
         }
     };
     stop_when_parent_ends();
+    // Integration tests can stall one synthetic input without slowing other conversions or
+    // depending on the decoder's speed. Release builds never consult this hook.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_STALL_INPUT")
+        .is_some_and(|input| parsed.input.as_os_str() == input)
+    {
+        eprintln!("{STAGE_MARK}decode");
+        std::thread::sleep(Duration::from_secs(120));
+    }
     let callback = |event| eprintln!("{}", json::progress(&parsed.input, event));
     let members: Option<Arc<dyn dutchman_core::MemberObserver>> =
         std::env::var_os("DUTCHMAN_MEMBER_PROGRESS")

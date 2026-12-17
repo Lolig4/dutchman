@@ -90,6 +90,75 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Wait only in tests that assert the finished page.
+async fn finished_page(app: &Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let response = send(app, get(uri)).await;
+            if !response.1.contains_key(header::REFRESH) {
+                return response;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn slow_conversion_survives_refresh_without_a_second_job() {
+    use std::time::Duration;
+    let data = tempfile::tempdir().unwrap();
+    let app = dutchman_web::router(Config {
+        data_dir: data.path().to_path_buf(),
+        base_path: "/dutchman".to_owned(),
+        conversion_delay: Duration::from_secs(2),
+        ..Config::default()
+    });
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let (status, headers, _) = tokio::time::timeout(
+        Duration::from_secs(1),
+        send(
+            &app,
+            post(
+                "/dutchman/convert",
+                form(&[], &[("files", "cube.f3d", cube)]),
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let uri = format!("/dutchman/{}", headers[header::LOCATION].to_str().unwrap());
+    for _ in 0..3 {
+        let (status, headers, body) = send(&app, get(&uri)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::REFRESH], "2");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(text(&body).contains("Still working"));
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
+    }
+    let (status, headers, body) = finished_page(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::REFRESH));
+    assert!(text(&body).contains("1 converted, 0 failed"));
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
+    let before = std::fs::read_dir(data.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("report.json");
+    let modified = std::fs::metadata(&before).unwrap().modified().unwrap();
+    let _ = finished_page(&app, &uri).await;
+    assert_eq!(
+        std::fs::metadata(before).unwrap().modified().unwrap(),
+        modified
+    );
+}
+
 #[tokio::test]
 async fn the_page_offers_the_formats_that_convert() {
     let data = tempfile::tempdir().unwrap();
@@ -165,6 +234,135 @@ async fn an_upload_converts_and_its_designs_download() {
     assert!(page.contains(&format!("href=\"../{link}\"")), "{page}");
 }
 
+// A real worker behind a bounded barrier makes overlap independent of conversion speed.
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_uploads_keep_their_results_and_queue_the_third() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+
+    async fn started(path: &Path) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let control = tempfile::tempdir().unwrap();
+    let worker = control.path().join("worker");
+    // Quote paths for sh, including temporary roots containing apostrophes.
+    let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\"'\"'"));
+    std::fs::write(
+        &worker,
+        format!(
+            "#!/bin/sh\ncd {} || exit 1\nname=${{2##*/}}\n: > \"$name.started\"\nn=0\nwhile [ ! -f \"$name.release\" ]; do\n  n=$((n + 1))\n  [ \"$n\" -lt 1500 ] || exit 1\n  sleep 0.02\ndone\nexec {} \"$@\"\n",
+            quote(control.path()),
+            quote(Path::new(env!("CARGO_BIN_EXE_dutchman-web"))),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = Config {
+        data_dir: data.path().to_path_buf(),
+        worker: Some(worker),
+        ..Config::default()
+    };
+    assert_eq!(config.runs, 2, "exercise the documented default limit");
+    let app = dutchman_web::router(config);
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let launch = |name: &str, target: &str, notes: bool| {
+        let mut files = vec![("files", name, cube.clone())];
+        if notes {
+            files.push(("files", "notes.txt", b"notes".to_vec()));
+        }
+        let request = post("/convert", form(&[("to", target)], &files));
+        let app = app.clone();
+        tokio::spawn(async move {
+            let response = send(&app, request).await;
+            if let Some(location) = response.1.get(header::LOCATION) {
+                let _ = finished_page(&app, &format!("/{}", location.to_str().unwrap())).await;
+            }
+            response
+        })
+    };
+    let first = launch("alpha.f3d", "solidcraft", true);
+    let second = launch("beta.f3d", "freecad", false);
+    started(&control.path().join("alpha.f3d.started")).await;
+    started(&control.path().join("beta.f3d.started")).await;
+    let mut third = launch("gamma.f3d", "solidcraft", false);
+    assert!(tokio::time::timeout(Duration::from_millis(200), &mut third)
+        .await
+        .is_err());
+    assert!(!control.path().join("gamma.f3d.started").exists());
+
+    std::fs::write(control.path().join("alpha.f3d.release"), b"").unwrap();
+    started(&control.path().join("gamma.f3d.started")).await;
+    std::fs::write(control.path().join("beta.f3d.release"), b"").unwrap();
+    std::fs::write(control.path().join("gamma.f3d.release"), b"").unwrap();
+    let mut locations = Vec::new();
+    for (task, name, extension, skipped) in [
+        (first, "alpha", "sc", 1),
+        (second, "beta", "FCMacro", 0),
+        (third, "gamma", "sc", 0),
+    ] {
+        let (status, headers, body) = tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::SEE_OTHER, "{}", text(&body));
+        let location = headers[header::LOCATION].to_str().unwrap();
+        assert!(!locations.iter().any(|other| other == location));
+        locations.push(location.to_owned());
+        let (status, _, page) = finished_page(&app, &format!("/{location}")).await;
+        assert_eq!(status, StatusCode::OK);
+        let page = text(&page);
+        let summary = if skipped > 0 {
+            format!("1 converted, 0 failed, {skipped} skipped")
+        } else {
+            "1 converted, 0 failed</strong>".to_owned()
+        };
+        assert!(page.contains(&summary), "{page}");
+        let (status, _, bytes) = send(&app, get(&format!("/{location}/report.json"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["job"], location.strip_prefix("jobs/").unwrap());
+        assert_eq!(report["converted"], 1);
+        assert_eq!(report["skipped"], skipped);
+        let result = &report["results"][0];
+        assert_eq!(result["input"]["path"], format!("{name}.f3d"));
+        assert_eq!(result["output"]["path"], format!("{name}.{extension}"));
+        let link = result["output"]["download"].as_str().unwrap();
+        assert!(page.contains(&format!("href=\"../{link}\"")), "{page}");
+        for other in ["alpha", "beta", "gamma"] {
+            if other != name {
+                assert!(!page.contains(&format!("{other}.")), "{page}");
+            }
+        }
+        let (status, _, design) = send(&app, get(&format!("/{link}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        if extension == "sc" {
+            assert!(design.starts_with(b"PK"));
+        } else {
+            assert!(text(&design).contains("import FreeCAD"));
+        }
+        let (status, _, archive) = send(&app, get(&format!("/{location}/designs.zip"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+        assert_eq!(zip.len(), 1);
+        let mut saved = Vec::new();
+        std::io::Read::read_to_end(
+            &mut zip.by_name(&format!("{name}.{extension}")).unwrap(),
+            &mut saved,
+        )
+        .unwrap();
+        assert_eq!(saved, design);
+    }
+}
+
 #[tokio::test]
 async fn the_form_redirects_to_its_results_and_failures_are_shown() {
     let data = tempfile::tempdir().unwrap();
@@ -178,7 +376,7 @@ async fn the_form_redirects_to_its_results_and_failures_are_shown() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
     assert!(location.starts_with("jobs/"), "{location}");
-    let (status, _, page) = send(&app, get(&format!("/{location}"))).await;
+    let (status, _, page) = finished_page(&app, &format!("/{location}")).await;
     assert_eq!(status, StatusCode::OK);
     let page = text(&page);
     assert!(page.contains("0 converted, 1 failed"), "{page}");
@@ -305,6 +503,57 @@ async fn uploads_over_the_limit_are_refused() {
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{}", text(&body));
     assert!(text(&body).contains("Uploads are limited to"));
+}
+
+/// Generate the synthetic payload a chunk at a time, without allocating the whole upload.
+fn streamed_oversize_upload(uri: &str, field: &str) -> Request<Body> {
+    use tokio::io::AsyncReadExt as _;
+
+    let prefix = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"large.f3d\"\r\n\r\n"
+    );
+    let suffix = format!("\r\n--{BOUNDARY}--\r\n");
+    let reader = std::io::Cursor::new(prefix.into_bytes())
+        .chain(tokio::io::repeat(b'x').take(3 << 20))
+        .chain(std::io::Cursor::new(suffix.into_bytes()));
+    let mut request = post(uri, Vec::new());
+    *request.body_mut() = Body::from_stream(tokio_util::io::ReaderStream::new(reader));
+    request
+}
+
+#[tokio::test]
+async fn streamed_oversize_uploads_explain_the_limit_and_local_conversion() {
+    let data = tempfile::tempdir().unwrap();
+    let app = dutchman_web::router(Config {
+        data_dir: data.path().to_path_buf(),
+        max_upload: 1 << 20,
+        ..Config::default()
+    });
+    for uri in ["/convert", "/api/convert"] {
+        // A file hits the configured payload limit; an ignored field hits the outer
+        // multipart body limit (which allows an extra MB for multipart overhead).
+        for field in ["files", "ignored"] {
+            let (status, headers, body) = send(&app, streamed_oversize_upload(uri, field)).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{}", text(&body));
+            let message = if uri == "/api/convert" {
+                assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+                let problem: Value = serde_json::from_slice(&body).unwrap();
+                problem["error"].as_str().unwrap().to_owned()
+            } else {
+                text(&body)
+            };
+            assert!(
+                message.contains("Uploads are limited to 1 MB."),
+                "{message}"
+            );
+            assert!(message.contains("convert large files locally"), "{message}");
+            assert!(
+                message.contains("dutchman convert input_file -o output.sc"),
+                "{message}"
+            );
+            assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+        }
+    }
 }
 
 #[tokio::test]
@@ -591,7 +840,7 @@ async fn a_base_path_serves_every_page_under_it() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
     assert!(location.starts_with("jobs/"), "{location}");
-    let (status, _, page) = send(&app, get(&format!("/dutchman/{location}"))).await;
+    let (status, _, page) = finished_page(&app, &format!("/dutchman/{location}")).await;
     assert_eq!(status, StatusCode::OK);
     let page = text(&page);
     let link = page
@@ -757,7 +1006,7 @@ async fn a_failed_file_offers_the_private_steps_with_its_message() {
     let upload = form(&[], &[("files", "Secret.f3d", b"not a design".to_vec())]);
     let (_, headers, _) = send(&app, post("/convert", upload)).await;
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
-    let (_, _, page) = send(&app, get(&format!("/{location}"))).await;
+    let (_, _, page) = finished_page(&app, &format!("/{location}")).await;
     let page = text(&page);
     for wanted in [
         "Join our Discord",
@@ -774,4 +1023,110 @@ async fn a_failed_file_offers_the_private_steps_with_its_message() {
     let message = page.split("data-message=\"").nth(1).unwrap();
     let message = message.split('"').next().unwrap();
     assert!(!message.contains("Secret"), "{message}");
+}
+
+/// Checks the headers every response carries, whatever its status, and returns its type.
+fn check_headers(what: &str, headers: &axum::http::HeaderMap, body: &[u8]) -> String {
+    assert_eq!(
+        headers[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff",
+        "{what}: nosniff"
+    );
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    for part in [
+        "default-src 'none'",
+        "frame-ancestors 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+    ] {
+        assert!(policy.contains(part), "{what}: {policy} lacks {part}");
+    }
+    for loose in ["*", "http:", "https:", "'unsafe-eval'"] {
+        assert!(!policy.contains(loose), "{what}: {policy} allows {loose}");
+    }
+    let kind = headers
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap().to_owned());
+    if body.is_empty() {
+        return kind.unwrap_or_default();
+    }
+    assert!(kind.is_some(), "{what}: a body without a Content-Type");
+    let kind = kind.unwrap_or_default();
+    if kind.starts_with("text/") {
+        assert!(kind.contains("charset=utf-8"), "{what}: {kind}");
+    }
+    kind
+}
+
+#[tokio::test]
+async fn every_response_sets_its_type_and_security_headers() {
+    let data = tempfile::tempdir().unwrap();
+    let app = server(data.path());
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let (status, headers, body) = send(
+        &app,
+        post(
+            "/api/convert",
+            form(&[("to", "solidcraft")], &[("files", "cube.f3d", cube)]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", text(&body));
+    assert_eq!(
+        check_headers("api convert", &headers, &body),
+        "application/json"
+    );
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    let job = report["job"].as_str().unwrap();
+    let link = report["results"][0]["output"]["download"].as_str().unwrap();
+
+    let html = "text/html; charset=utf-8";
+    let missing = "0123456789abcdef0123456789abcdef";
+    let pages = [
+        ("index", "/".to_owned(), html),
+        ("health", "/healthz".to_owned(), "text/plain; charset=utf-8"),
+        ("job", format!("/jobs/{job}"), html),
+        (
+            "report",
+            format!("/jobs/{job}/report.json"),
+            "application/json",
+        ),
+        ("download", format!("/{link}"), ""),
+        ("archive", format!("/jobs/{job}/designs.zip"), ""),
+        ("missing job", format!("/jobs/{missing}"), html),
+        (
+            "missing report",
+            format!("/jobs/{missing}/report.json"),
+            "application/json",
+        ),
+        ("missing file", format!("/jobs/{job}/files/none.sc"), html),
+        ("unknown path", "/nothing-here".to_owned(), ""),
+    ];
+    for (what, uri, expected) in pages {
+        let (_, headers, body) = send(&app, get(&uri)).await;
+        let kind = check_headers(what, &headers, &body);
+        if !expected.is_empty() {
+            assert_eq!(kind, expected, "{what}");
+        }
+    }
+
+    // Refusals are typed too: an empty upload, from a page and from the API.
+    let (status, headers, body) = send(&app, post("/convert", form(&[], &[]))).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(check_headers("empty page upload", &headers, &body), html);
+    let (status, headers, body) = send(&app, post("/api/convert", form(&[], &[]))).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(
+        check_headers("empty api upload", &headers, &body),
+        "application/json"
+    );
+
+    let locked = dutchman_web::router(Config {
+        data_dir: data.path().to_path_buf(),
+        login: Some(("me".to_owned(), "s3cret".to_owned())),
+        ..Config::default()
+    });
+    let (status, headers, body) = send(&locked, get("/")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    check_headers("sign in", &headers, &body);
 }

@@ -1,0 +1,1146 @@
+{
+  "serverInfo": {
+    "name": "dutchman",
+    "version": "<version>"
+  },
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read a saved per-file conversion report without decoding or converting. Returns the full dutchman.convert/1 report plus loss_groups by code and stage, including feature outcomes, placements, and verification when recorded. LOCAL USE ONLY: like convert and inspect, this reply contains private names and paths; keep it out of remote assistants and public reports. Anonymous diagnostic tools remain anonymous.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json), .report.json, or .failed.json. The original and design need not exist.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "read_report"
+    },
+    {
+      "description": "Check a folder or project ZIP locally with CPU and total memory budgets and private checkpoints. Returns anonymous findings grouped by signature. Nothing is sent.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+            "type": "string"
+          },
+          "jobs": {
+            "description": "Doctor only: maximum concurrent designs.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "memory_mb": {
+            "description": "Converter memory budget in MiB.",
+            "minimum": 256,
+            "type": "integer"
+          },
+          "out": {
+            "description": "Local checkpoint folder; keep private.",
+            "type": "string"
+          },
+          "part": {
+            "description": "Anonymous report target.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "step_path": {
+            "description": "Matching STEP export; otherwise an adjacent same-name STEP is found.",
+            "type": "string"
+          },
+          "time_limit": {
+            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed.",
+            "type": [
+              "number",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "out"
+        ],
+        "type": "object"
+      },
+      "name": "doctor",
+      "title": "Check a folder"
+    },
+    {
+      "description": "Compare stored geometry with a STEP export under resource limits. Anonymous body numbers and measurements only; advisory, worst first. Nothing is sent.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+            "type": "string"
+          },
+          "memory_limit_mb": {
+            "description": "Alias of memory_mb; choose one.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "memory_mb": {
+            "description": "Converter memory budget in MiB.",
+            "minimum": 256,
+            "type": "integer"
+          },
+          "part": {
+            "description": "Anonymous report target.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "step_path": {
+            "description": "Matching STEP export; otherwise an adjacent same-name STEP is found.",
+            "type": "string"
+          },
+          "time_limit": {
+            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed.",
+            "type": [
+              "number",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "compare_step",
+      "title": "Compare matching STEP"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Fetch your own Onshape document with local API keys or an OAuth bearer token into a private offline bundle. Uses Onshape's API and your call allowance. Never sends data to Dutchman. Returns dutchman.onshape-fetch/1.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "assembly_step": {
+            "default": false,
+            "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available.",
+            "type": "boolean"
+          },
+          "bearer_token_file": {
+            "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value.",
+            "type": "string"
+          },
+          "document_url": {
+            "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company\u2019s API keys.",
+            "type": "string"
+          },
+          "max_calls": {
+            "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself.",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_interval": {
+            "description": "Optional least number of seconds between Onshape API calls in this fetch, and before the next fetch in this session starts (0 to 600, default 0: no added wait). A 429 still waits for Retry-After.",
+            "maximum": 600,
+            "minimum": 0,
+            "type": "number"
+          },
+          "out": {
+            "description": "Bundle file path. An existing file is replaced only after a successful fetch.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Immutable Onshape version ID overriding the URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_url"
+        ],
+        "type": "object"
+      },
+      "name": "onshape_fetch",
+      "outputSchema": {
+        "properties": {
+          "assembly_step": {
+            "description": "Written assembly STEP sidecar, when available.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "assembly_step_note": {
+            "description": "Non-fatal optional assembly STEP export or save note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cache_hits": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "calls": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "estimated_calls": {
+            "description": "With error onshape/approval: the calls the fetch is estimated to need, including the calls already made to list the document.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "microversion": {
+            "type": "string"
+          },
+          "notes": {
+            "description": "Non-fatal gaps in captured references.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "output": {
+            "type": "string"
+          },
+          "schema": {
+            "const": "dutchman.onshape-fetch/1"
+          }
+        },
+        "required": [
+          "schema",
+          "ok",
+          "calls"
+        ],
+        "type": "object"
+      },
+      "title": "Fetch your Onshape document"
+    },
+    {
+      "description": "Convert one native CAD file into a SolidCraft design or FreeCAD macro (to: freecad). If a feature blocks mapping or replay differs, SolidCraft keeps the editable prefix and resolved sketches hidden beside the visible original shape. Parts without body-building history keep resolved reference sketches. Returns the dutchman.convert/1 report: the mode written, the history check, each feature's status and every loss.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "required": [
+              "output"
+            ]
+          },
+          {
+            "properties": {
+              "dry_run": {
+                "const": true
+              }
+            },
+            "required": [
+              "dry_run"
+            ]
+          }
+        ],
+        "properties": {
+          "board_bodies": {
+            "default": "file",
+            "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module.",
+            "enum": [
+              "standard",
+              "file",
+              "none"
+            ],
+            "type": "string"
+          },
+          "board_mask": {
+            "default": "conformal",
+            "enum": [
+              "conformal",
+              "flat"
+            ],
+            "type": "string"
+          },
+          "board_variant": {
+            "description": "Named board variant",
+            "type": "string"
+          },
+          "copper": {
+            "default": "outer",
+            "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so).",
+            "enum": [
+              "outer",
+              "all"
+            ],
+            "type": "string"
+          },
+          "diagnostics": {
+            "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents.",
+            "type": "string"
+          },
+          "diagnostics_default": {
+            "default": false,
+            "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional.",
+            "type": "boolean"
+          },
+          "history": {
+            "default": true,
+            "description": "Keep feature history when the preset allows it; false narrows the preset like import_only.",
+            "type": "boolean"
+          },
+          "import_only": {
+            "description": "Leave feature history out; keep geometry and the preset's reference sketches.",
+            "type": "boolean"
+          },
+          "input": {
+            "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+            "type": "string"
+          },
+          "joints": {
+            "default": true,
+            "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving.",
+            "type": "boolean"
+          },
+          "layers": {
+            "description": "Board source layers and drawing roles",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "role"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "link_record": {
+            "description": "Write <output stem>.link.json beside the design: which source file, and which of its bytes, it was converted from (default true).",
+            "type": "boolean"
+          },
+          "no_memory_check": {
+            "default": false,
+            "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping.",
+            "type": "boolean"
+          },
+          "no_stand_up": {
+            "default": false,
+            "description": "Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up.",
+            "type": "boolean"
+          },
+          "output": {
+            "description": "Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path.",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "Replace an existing .sc file at the output (default false). Without it an existing file is never replaced: the design is written to the next free name, `name (2).sc`, and the report says where.",
+            "type": "boolean"
+          },
+          "part_positions": {
+            "default": "smart",
+            "description": "Part positions: Smart, As last shown in the original program, or As first placed.",
+            "enum": [
+              "smart",
+              "last-shown",
+              "first-placed"
+            ],
+            "type": "string"
+          },
+          "preset": {
+            "default": "standard",
+            "description": "Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory.",
+            "enum": [
+              "fast",
+              "standard",
+              "full"
+            ],
+            "type": "string"
+          },
+          "project": {
+            "description": "Absolute path of the project folder an assembly's part files are searched in, when they are not at the paths the assembly stores (default: the nearest folder above the assembly holding an Inventor .ipj, else two folders up; for convert_all, each folder given).",
+            "type": "string"
+          },
+          "search": {
+            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sketches": {
+            "default": true,
+            "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay.",
+            "type": "boolean"
+          },
+          "solidcraft": {
+            "description": "Path of the SolidCraft CLI for the check (default: $SOLIDCRAFT_CLI, else solidcraft-cli on PATH, beside this program, or inside an installed SolidCraft app).",
+            "type": "string"
+          },
+          "solidcraft_version": {
+            "description": "Target SolidCraft release (x.y.z, at least 0.18.2). Defaults to the found CLI version, else the newest known at build time, even when verification is off.",
+            "type": "string"
+          },
+          "stand_up": {
+            "default": false,
+            "description": "Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up.",
+            "type": "boolean"
+          },
+          "stored_placements": {
+            "default": false,
+            "description": "Place parts where they were first placed, ignoring later moves",
+            "type": "boolean"
+          },
+          "threads": {
+            "default": 0,
+            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "default": "solidcraft",
+            "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro.",
+            "enum": [
+              "solidcraft",
+              "freecad"
+            ],
+            "type": "string"
+          },
+          "verify": {
+            "description": "Replay retained history in SolidCraft and compare a complete history with the original geometry (default true; history_check_skipped reports a check that cannot fit in free memory, unless no_memory_check forces it; the report also says when no SolidCraft CLI is available).",
+            "type": "boolean"
+          },
+          "verify_timeout": {
+            "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "convert",
+      "title": "Convert a CAD file"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Read one native CAD file and report what converting it would carry across, without writing anything. Returns the dutchman.inspect/1 report. Check conversion.possible and conversion.reason: ok means inspection succeeded, not that conversion is possible.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+            "type": "string"
+          },
+          "project": {
+            "description": "Absolute path of the project folder an assembly's part files are searched in, when they are not at the paths the assembly stores (default: the nearest folder above the assembly holding an Inventor .ipj, else two folders up; for convert_all, each folder given).",
+            "type": "string"
+          },
+          "search": {
+            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "inspect",
+      "title": "Inspect a CAD file"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Read one native CAD file and list its bodies, its feature timeline (kind, name, suppressed) with what Dutchman can map of each feature (mapped, needs_solidcraft_check, not_supported_yet with the reason, and more), and its parameters (name, value, unit, expression). Writes nothing and runs no SolidCraft. Returns the dutchman.contents/1 report. LOCAL USE ONLY: the reply holds the file's private names and paths.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+            "type": "string"
+          },
+          "project": {
+            "description": "Absolute path of the project folder an assembly's part files are searched in, when they are not at the paths the assembly stores (default: the nearest folder above the assembly holding an Inventor .ipj, else two folders up; for convert_all, each folder given).",
+            "type": "string"
+          },
+          "search": {
+            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "contents",
+      "title": "List a CAD file's contents"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List the native formats Dutchman knows and what converts from each. Returns the dutchman.formats/1 report.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "formats",
+      "title": "List formats"
+    },
+    {
+      "description": "Convert CAD files, folders, and project ZIPs into SolidCraft designs under one folder. Plans top-level assemblies and unused parts, ignores lock files, and keeps adjacent STEP exports as native-file fallbacks. Returns the dutchman.convert-all/1 report.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board_bodies": {
+            "default": "file",
+            "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module.",
+            "enum": [
+              "standard",
+              "file",
+              "none"
+            ],
+            "type": "string"
+          },
+          "board_mask": {
+            "default": "conformal",
+            "enum": [
+              "conformal",
+              "flat"
+            ],
+            "type": "string"
+          },
+          "board_variant": {
+            "description": "Named board variant",
+            "type": "string"
+          },
+          "copper": {
+            "default": "outer",
+            "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so).",
+            "enum": [
+              "outer",
+              "all"
+            ],
+            "type": "string"
+          },
+          "diagnostics": {
+            "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents.",
+            "type": "string"
+          },
+          "diagnostics_default": {
+            "default": false,
+            "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics.",
+            "type": "boolean"
+          },
+          "history": {
+            "default": true,
+            "description": "Keep feature history when the preset allows it; false narrows the preset like import_only.",
+            "type": "boolean"
+          },
+          "import_only": {
+            "description": "Leave feature history out; keep geometry and the preset's reference sketches.",
+            "type": "boolean"
+          },
+          "inputs": {
+            "description": "Absolute paths of design files, project ZIPs, and folders to search with their subfolders.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "jobs": {
+            "description": "How many files to convert at once (default: the machine's cores, at most 8).",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "joints": {
+            "default": true,
+            "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving.",
+            "type": "boolean"
+          },
+          "journal": {
+            "description": "Absolute path of a file recording each file's result as it finishes. Files already recorded there, unchanged since, are not converted again, so a stopped run carries on.",
+            "type": "string"
+          },
+          "layers": {
+            "description": "Board source layers and drawing roles",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "role"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "link_record": {
+            "description": "Write <output stem>.link.json beside the design: which source file, and which of its bytes, it was converted from (default true).",
+            "type": "boolean"
+          },
+          "max_memory_mb": {
+            "description": "Megabytes of memory one file may hold before it is stopped and reported as failed (default 8192; 0: no limit).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "no_memory_check": {
+            "default": false,
+            "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping.",
+            "type": "boolean"
+          },
+          "no_stand_up": {
+            "default": false,
+            "description": "Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up.",
+            "type": "boolean"
+          },
+          "out_dir": {
+            "description": "Absolute path of the folder to write the designs to, keeping each input folder's layout. Designs already there are never replaced unless overwrite is true; a new design gets the next free numbered name. Converted designs are written only inside out_dir. If supplied, diagnostics, journal, report_anon, and report_key are also written at their specified paths.",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "Replace an existing .sc file at the output (default false). Without it an existing file is never replaced: the design is written to the next free name, `name (2).sc`, and the report says where.",
+            "type": "boolean"
+          },
+          "part_positions": {
+            "default": "smart",
+            "description": "Part positions: Smart, As last shown in the original program, or As first placed.",
+            "enum": [
+              "smart",
+              "last-shown",
+              "first-placed"
+            ],
+            "type": "string"
+          },
+          "preset": {
+            "default": "standard",
+            "description": "Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory.",
+            "enum": [
+              "fast",
+              "standard",
+              "full"
+            ],
+            "type": "string"
+          },
+          "project": {
+            "description": "Absolute path of the project folder an assembly's part files are searched in, when they are not at the paths the assembly stores (default: the nearest folder above the assembly holding an Inventor .ipj, else two folders up; for convert_all, each folder given).",
+            "type": "string"
+          },
+          "report_anon": {
+            "description": "Absolute path to also write an anonymous report to: counts, causes, and timings with no file names, paths, or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private.",
+            "type": "string"
+          },
+          "report_counts": {
+            "description": "Use counts and fixed categories only at report_anon. Review before sharing; no salt or key.",
+            "type": "boolean"
+          },
+          "report_key": {
+            "description": "Absolute path to write the key from each anonymous id to its file's path to. Keep it private.",
+            "type": "string"
+          },
+          "report_salt": {
+            "description": "The salt for the anonymous report's file ids (32 hex digits), to get the same ids as an earlier run (default: a new one).",
+            "type": "string"
+          },
+          "search": {
+            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sketches": {
+            "default": true,
+            "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay.",
+            "type": "boolean"
+          },
+          "solidcraft": {
+            "description": "Path of the SolidCraft CLI for the check (default: $SOLIDCRAFT_CLI, else solidcraft-cli on PATH, beside this program, or inside an installed SolidCraft app).",
+            "type": "string"
+          },
+          "solidcraft_version": {
+            "description": "Target SolidCraft release (x.y.z, at least 0.18.2). Defaults to the found CLI version, else the newest known at build time, even when verification is off.",
+            "type": "string"
+          },
+          "stand_up": {
+            "default": false,
+            "description": "Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up.",
+            "type": "boolean"
+          },
+          "stored_placements": {
+            "default": false,
+            "description": "Place parts where they were first placed, ignoring later moves",
+            "type": "boolean"
+          },
+          "threads": {
+            "default": 0,
+            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timeout": {
+            "description": "Seconds one file may take before it is stopped and reported as failed (default 900).",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "to": {
+            "default": "solidcraft",
+            "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro.",
+            "enum": [
+              "solidcraft",
+              "freecad"
+            ],
+            "type": "string"
+          },
+          "verify": {
+            "description": "Replay retained history in SolidCraft and compare a complete history with the original geometry (default true; history_check_skipped reports a check that cannot fit in free memory, unless no_memory_check forces it; the report also says when no SolidCraft CLI is available).",
+            "type": "boolean"
+          },
+          "verify_timeout": {
+            "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputs",
+          "out_dir"
+        ],
+        "type": "object"
+      },
+      "name": "convert_all",
+      "title": "Convert many CAD files"
+    },
+    {
+      "description": "Prepare or preview a local report. Returns only sizes, roles, and signature; never bundle contents. Nothing is sent. Converted files can use signature converted-with-problem in a fresh folder. Reuse the diagnostic file id. Bundle is the default when a proven bundle exists. Decode refusals have no bundle yet.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "report_id": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "source_format": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "type": "object"
+      },
+      "name": "report_preview"
+    },
+    {
+      "description": "Send the previewed report only after the user's explicit yes to this choice and public-test permission. Never infer consent. No automatic resend after failure.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "choice": {
+            "default": "bundle",
+            "enum": [
+              "bundle",
+              "summary"
+            ]
+          },
+          "explicit_yes": {
+            "type": "boolean"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "public_test": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "folder",
+          "choice",
+          "explicit_yes"
+        ],
+        "type": "object"
+      },
+      "name": "report_submit"
+    },
+    {
+      "description": "Run a local conversion and narrow structured check failures. Writes a kit under out and returns anonymous.json, a summary, and kit paths. Never upload the original or local-key.json. include_local_key is only for a client keeping the returned names local.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_local_key": {
+            "default": false,
+            "description": "Return private names for local use only. Keep this response local; never include it in an issue or send it to a remote assistant.",
+            "type": "boolean"
+          },
+          "input": {
+            "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+            "type": "string"
+          },
+          "out": {
+            "description": "Absolute path of a fresh local output folder.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "out"
+        ],
+        "type": "object"
+      },
+      "name": "repro",
+      "title": "Make a minimum reproduction kit"
+    },
+    {
+      "description": "Cut, prove, and shrink a private bundle locally without narrowing. Nothing is sent. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "memory_limit_mb": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "out": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "time_limit": {
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "out"
+        ],
+        "type": "object"
+      },
+      "name": "extract_repro"
+    },
+    {
+      "description": "Replay a saved bundle locally. Returns sizes, manifest, and reproduction status only. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "type": "object"
+      },
+      "name": "verify_repro"
+    },
+    {
+      "description": "Rank numbered parts locally under time and memory limits. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "memory_limit_mb": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "memory_mb": {
+            "description": "Alias of memory_limit_mb; choose one.",
+            "minimum": 256,
+            "type": "integer"
+          },
+          "narrow": {
+            "default": false,
+            "type": "boolean"
+          },
+          "out": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "part": {
+            "description": "Anonymous report target.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "step_path": {
+            "description": "Matching STEP export; otherwise a same-name adjacent export is found.",
+            "type": "string"
+          },
+          "time_limit": {
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "out"
+        ],
+        "type": "object"
+      },
+      "name": "diagnose"
+    },
+    {
+      "description": "Resume automatic narrowing, returning the anonymous signature and rebuild recipe. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "memory_limit_mb": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "memory_mb": {
+            "description": "Alias of memory_limit_mb; choose one.",
+            "minimum": 256,
+            "type": "integer"
+          },
+          "out": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "part": {
+            "description": "Anonymous report target.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "step_path": {
+            "description": "Matching STEP export; otherwise a same-name adjacent export is found.",
+            "type": "string"
+          },
+          "time_limit": {
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "out"
+        ],
+        "type": "object"
+      },
+      "name": "diagnose_narrow"
+    },
+    {
+      "description": "Try one numbered part, optionally with neighbors; discard the converted geometry. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "memory_limit_mb": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "neighbors": {
+            "default": false,
+            "type": "boolean"
+          },
+          "neighbours": {
+            "default": false,
+            "description": "Accepted spelling of neighbors.",
+            "type": "boolean"
+          },
+          "part": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "time_limit": {
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "part"
+        ],
+        "type": "object"
+      },
+      "name": "convert_part"
+    },
+    {
+      "description": "Try a numbered part through a history feature (0 means stored shape only); discard geometry. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "feature": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "memory_limit_mb": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "neighbors": {
+            "default": false,
+            "type": "boolean"
+          },
+          "neighbours": {
+            "default": false,
+            "description": "Accepted spelling of neighbors.",
+            "type": "boolean"
+          },
+          "part": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "time_limit": {
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "part",
+          "feature"
+        ],
+        "type": "object"
+      },
+      "name": "stop_at_feature"
+    },
+    {
+      "description": "Check a freshly rebuilt small file against the signature in out. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "memory_limit_mb": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "out": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "time_limit": {
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "out"
+        ],
+        "type": "object"
+      },
+      "name": "same_failure"
+    },
+    {
+      "description": "Prepare a local ZIP from the checked small file. It contains geometry. Nothing is sent; ask the user to review it locally before sharing. Results carry no names, paths, or geometry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          },
+          "out": {
+            "description": "Absolute local path; never returned to the assistant.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "out"
+        ],
+        "type": "object"
+      },
+      "name": "make_report"
+    }
+  ]
+}

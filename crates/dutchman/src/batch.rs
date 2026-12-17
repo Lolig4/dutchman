@@ -1165,7 +1165,10 @@ fn unpack_project(input: &Path) -> Result<tempfile::TempDir, String> {
     let dir = tempfile::Builder::new()
         .prefix("dutchman-project-")
         .tempdir()
-        .map_err(|err| format!("cannot create a private project folder: {err}"))?;
+        .map_err(|_| {
+            "cannot create a private project folder; check the temporary folder's permissions and \
+             free space, then try again"
+        })?;
     let name = input
         .file_name()
         .map(|name| dutchman_serve::upload::safe_name(&name.to_string_lossy()))
@@ -1679,7 +1682,12 @@ struct Journal {
 impl Journal {
     /// Opens the journal at `path`, reading what it records; makes it when it is not there.
     fn open(path: &Path) -> Result<Journal, String> {
-        let io = |err: std::io::Error| format!("journal {}: {err}", path.display());
+        let io = |err: std::io::Error| {
+            format!(
+                "cannot use the journal {}; choose a journal file you can write: {err}",
+                path.display()
+            )
+        };
         let mut known = BTreeMap::new();
         match std::fs::read_to_string(path) {
             Ok(text) => {

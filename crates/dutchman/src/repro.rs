@@ -58,7 +58,7 @@ pub fn run_from(
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create reproduction folder: {e}"))?;
     let kit = out.join("kit");
     std::fs::create_dir(&kit)
-        .map_err(|e| format!("cannot create kit; choose a fresh --out folder: {e}"))?;
+        .map_err(|e| format!("cannot create the kit; choose a fresh output folder: {e}"))?;
     let result = match &failing {
         Some(part) => build_part(input, &kit, include_local_key, part),
         None => build(input, out, &kit, include_local_key),
@@ -74,7 +74,10 @@ fn build(input: &Path, out: &Path, kit: &Path, include_local_key: bool) -> Resul
     let scratch = tempfile::Builder::new()
         .prefix(".repro-")
         .tempdir_in(out)
-        .map_err(|e| format!("cannot create local working folder: {e}"))?;
+        .map_err(|_| {
+            "cannot create a working folder in the output folder; check its permissions and free \
+             space, then try again"
+        })?;
     let options = ConvertOptions::default();
     let mut log =
         diagnostics::Log::open(&scratch.path().join("diagnostics.jsonl"), input, &options)?;
@@ -103,7 +106,7 @@ fn build(input: &Path, out: &Path, kit: &Path, include_local_key: bool) -> Resul
     let model = capture
         .model
         .lock()
-        .map_err(|_| "local model capture stopped")?
+        .map_err(|_| "the reproduction kit could not be finished; run it again")?
         .take();
     let source_document = model.as_ref().and_then(|m| m.source_file.clone());
     let mut narrowed = Narrowed::default();

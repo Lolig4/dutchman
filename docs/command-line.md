@@ -551,6 +551,9 @@ source's old modification time (Finder, `cp -p`, `rsync -t`), so that time alone
 mean the copy has finished. With `--once`, which looks only once, a file is ready when its
 modification time is at least `--settle` seconds old; future timestamps always wait. Use
 `--settle 0` for files already uploaded.
+Files renamed into the inbox and saves that replace an input by renaming a temporary file
+are picked up on later scans. Each new content hash at an input path converts once;
+renaming identical bytes over the same input does not convert them again.
 The inbox is only read: mount it read-only in a container if desired. Choose a separate
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 

@@ -1584,6 +1584,25 @@ reports `mapped` or `blocked` from what it can tell without running SolidCraft, 
 one stops the features after it; `contents` names the check and goes on mapping the rest. A failure (an unreadable file, an unknown format) is the usual
 `{"ok": false, "error": …}` report with this schema.
 
+## Sync events: `dutchman.sync-event/1`
+
+`dutchman sync DIR --json` streams newline-delimited JSON, one object per
+checked link record, in path order. There is no enclosing array or final summary.
+With `--watch`, subsequent checks emit events as sources change.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `"dutchman.sync-event/1"` |
+| `event` | `"unchanged"`, `"updated"`, `"failed"`, `"source_missing"`, `"changed"`, or `"onshape"` |
+| `path` | Design path relative to DIR, using platform path separators; an unreadable record is named by its record path instead |
+| `elapsed_ms` | Unsigned milliseconds spent checking and, when needed, updating this design |
+| `message` | Empty when no explanation is needed; otherwise the failure, missing-source, change, or Onshape refresh explanation |
+| `report` | The `dutchman.convert/1` result when a conversion produced one; otherwise null |
+
+`changed` means the source changed but automatic updating is off. Missing sources
+leave the previous design and record in place. Paths and messages can contain private
+local locations; these events are not anonymous reports.
+
 ## Watch events: `dutchman.watch-event/1`
 
 `dutchman watch INBOX --out-dir DIR --json` streams newline-delimited JSON, one object
@@ -2841,6 +2860,11 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+MCP calls refused by `DUTCHMAN_MCP_ROOT` return a tool error with schema
+`dutchman.mcp-path/1`, `ok: false`, a null `input`, and the standard failure
+message naming the allowed root. Validation happens before tool execution, including
+for anonymous diagnostic tools. Calls without this environment setting are unchanged.
 
 The plugin readable report also includes `assembly.summary`, the shared placement headline.
 

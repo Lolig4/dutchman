@@ -694,3 +694,100 @@ fn sigterm_after_a_failed_conversion_exits_successfully() {
     );
     assert!(events(&watch(&inbox, &out, "0")).is_empty());
 }
+
+// Exercise real Linux filesystem renames after the service has completed its first scan.
+#[cfg(target_os = "linux")]
+#[test]
+fn rename_into_watched_folder_converts_once() {
+    rename_while_watching(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn temp_file_rename_over_watched_input_converts_once() {
+    rename_while_watching(true);
+}
+
+#[cfg(target_os = "linux")]
+fn rename_while_watching(replace: bool) {
+    use std::io::Write;
+    use std::time::Instant;
+
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir(&inbox).unwrap();
+    cube(&inbox.join("cube.f3d"));
+    let mut service = Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(&inbox)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--interval", "1", "--settle", "1", "--no-verify", "--json"]),
+    );
+    let state = out.join(".dutchman-watch.json");
+    let wait_for_hashes = |name: &str, count: usize| {
+        let deadline = Instant::now() + FILE_WAIT;
+        loop {
+            let saved = std::fs::read(&state)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+            if saved
+                .as_ref()
+                .and_then(|value| value["files"][name].as_object())
+                .is_some_and(|hashes| hashes.len() == count)
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let started = wait_for_hashes("cube.f3d", 1);
+    let name = if replace { "cube.f3d" } else { "incoming.f3d" };
+    let temporary = if replace {
+        inbox.join("cube.f3d.tmp")
+    } else {
+        root.path().join("incoming.f3d")
+    };
+    cube(&temporary);
+    // Change the saved content without changing the synthetic ZIP's design.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&temporary)
+        .unwrap()
+        .write_all(b"saved again")
+        .unwrap();
+    std::fs::rename(&temporary, inbox.join(name)).unwrap();
+    let converted = wait_for_hashes(name, if replace { 2 } else { 1 });
+    // Allow more scans to expose duplicate conversions after the rename.
+    std::thread::sleep(Duration::from_secs(3));
+    Command::new("kill")
+        .args(["-TERM", &service.child.id().to_string()])
+        .status()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while service.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let exited = service.child.try_wait().unwrap().is_some();
+    if !exited {
+        service.child.kill().unwrap();
+    }
+    let result = service.output();
+    assert!(
+        started && converted,
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(exited && result.status.success());
+    let recorded = events(&result);
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert!(recorded.iter().all(|event| event["event"] == "converted"));
+    assert_eq!(recorded[1]["path"], name);
+    assert!(out.join(Path::new(name).with_extension("sc")).is_file());
+    assert!(events(&watch(&inbox, &out, "0")).is_empty());
+}

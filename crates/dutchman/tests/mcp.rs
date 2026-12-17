@@ -76,6 +76,93 @@ impl Client {
     }
 }
 
+// The stall hook is absent from release builds. Use a real configured minute rather than
+// shortening the supervisor's clock: the error must name the limit the user actually set.
+#[cfg(debug_assertions)]
+#[test]
+fn convert_timeout_names_the_limit_and_leaves_no_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let output = dir.path().join("timed-out.sc");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"));
+    command
+        .env("DUTCHMAN_DESIGN_TIME_LIMIT", "1")
+        .env_remove("DUTCHMAN_TEST_DESIGN_LIMIT_MS")
+        .env("DUTCHMAN_TEST_STALL_INPUT", &input);
+    let mut client = Client::start_command(command);
+    let result = client.call(
+        "convert",
+        json!({"input": input, "output": output, "verify": false,
+               "no_memory_check": true}),
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    let report = &result["structuredContent"];
+    assert_eq!(report["ok"], false, "{result}");
+    assert_eq!(report["error"]["code"], "design_limit", "{result}");
+    let message = report["error"]["message"].as_str().unwrap();
+    assert!(message.contains("1 minute"), "{message}");
+    assert!(message.contains("DUTCHMAN_DESIGN_TIME_LIMIT"), "{message}");
+    assert!(message.contains("more minutes"), "{message}");
+    assert!(message.contains("convert again"), "{message}");
+    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&text, report);
+    assert!(!output.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // The supervisor must stop only its child, leaving the MCP server usable.
+    assert_eq!(client.request("ping", json!({}))["result"], json!({}));
+    client.finish();
+}
+
+#[test]
+fn inspect_matches_cli_json_for_a_generated_step() {
+    use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
+    use cadmpeg_registry::{build_encoder, Format};
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.step");
+    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let encoder = build_encoder(Format::Step);
+    let (_, target) = encoder.targets().default().unwrap();
+    let plan = encoder
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit(target.id.as_str())))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    std::fs::write(&input, bytes).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args(["inspect", "--json"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(cli["schema"], "dutchman.inspect/1");
+    assert_eq!(cli["ok"], true);
+    assert_eq!(cli["geometry"]["bodies"], 1);
+    assert_eq!(cli["geometry"]["faces"], 6);
+    assert_eq!(cli["conversion"]["possible"], true);
+
+    let mut client = Client::start();
+    let init = client.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    assert!(init.get("error").is_none(), "{init}");
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let reply = client.call("inspect", json!({"input": input}));
+    assert_eq!(reply["isError"], false, "{reply}");
+    // Only the documented MCP envelope differs; compare every report field and value.
+    assert_eq!(reply["structuredContent"], cli);
+    let content = reply["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0]["type"], "text");
+    let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, cli);
+    client.finish();
+}
+
 #[test]
 fn an_mcp_client_converts_through_dutchman() {
     let dir = tempfile::tempdir().unwrap();
@@ -817,5 +904,199 @@ fn version_and_help_print_and_exit_without_stdin() {
         std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
         assert!(child.wait().unwrap().success(), "{flag}");
         assert!(out.contains(&expected), "{flag}: {out}");
+    }
+}
+
+#[test]
+fn mcp_path_tools_refuse_escapes_and_keep_allowed_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("allowed");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"));
+    command.current_dir(&root).env("DUTCHMAN_MCP_ROOT", &root);
+    let mut client = Client::start_command(command);
+    let listed = client.request("tools/list", json!({}));
+    let path_keys = [
+        "input",
+        "output",
+        "out",
+        "out_dir",
+        "inputs",
+        "folder",
+        "project",
+        "search",
+        "solidcraft",
+        "diagnostics",
+        "journal",
+        "report_anon",
+        "report_key",
+        "step_path",
+        "bearer_token_file",
+    ];
+    let mut escapes = vec![PathBuf::from("../outside/file"), outside.join("file")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        escapes.push(root.join("escape/new/file"));
+    }
+    #[cfg(windows)]
+    {
+        // Directory junctions do not require the symlink privilege on Windows.
+        let status = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(root.join("escape"))
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        escapes.push(root.join("escape/new/file"));
+    }
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        for (key, property) in tool["inputSchema"]["properties"].as_object().unwrap() {
+            if !path_keys.contains(&key.as_str()) {
+                continue;
+            }
+            for escape in &escapes {
+                let value = if property["type"] == "array" {
+                    json!([root.join("allowed"), escape])
+                } else {
+                    json!(escape)
+                };
+                let reply = client.call(name, json!({key: value}));
+                assert_eq!(reply["isError"], true, "{name}.{key}: {reply}");
+                let text = reply.to_string();
+                assert!(text.contains("allowed root"), "{name}.{key}: {reply}");
+                assert!(
+                    text.contains(&root.to_string_lossy().replace('\\', "\\\\")),
+                    "{reply}"
+                );
+            }
+        }
+    }
+    // Check allowed report paths and write a synthetic preview under the root.
+    // An ordinary tool error here must not be mistaken for a root refusal.
+    for input in [
+        json!("missing.report.json"),
+        json!(root.join("missing.report.json")),
+    ] {
+        let reply = client.call("read_report", json!({"input": input}));
+        assert!(!reply.to_string().contains("allowed root"), "{reply}");
+    }
+    let preview = client.call(
+        "report_preview",
+        json!({
+            "folder": root.join("new/report"), "report_id": "f0123456789abcdef",
+            "source_format": "f3d", "signature": "decode"
+        }),
+    );
+    assert_ne!(preview["isError"], true, "{preview}");
+    assert!(root.join("new/report").exists());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    client.finish();
+}
+
+/// Check full paths, so mentioning a similarly named field elsewhere is insufficient.
+fn assert_convert_fields_documented(value: &Value, path: &str) {
+    let docs = include_str!("../../../docs/mcp.md");
+    match value {
+        Value::Object(fields) => {
+            for (key, child) in fields {
+                let field = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                assert!(
+                    docs.lines()
+                        .any(|line| line.starts_with(&format!("| `{field}` |"))),
+                    "MCP convert field `{field}` needs a row in docs/mcp.md"
+                );
+                assert_convert_fields_documented(child, &field);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                assert_convert_fields_documented(child, &format!("{path}[]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn convert_result_fields_are_documented() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::start();
+    // Existing fixtures are synthetic; no installed SolidCraft CLI is needed.
+    for name in ["generated_unit_cube.f3d", "design_sketch_constraints.f3d"] {
+        let reply = client.call(
+            "convert",
+            json!({"input": fixture(name), "output": dir.path().join(format!("{name}.sc")),
+                   "verify": false, "solidcraft_version": "0.18.2", "preset": "full"}),
+        );
+        assert_eq!(reply["isError"], false, "{reply}");
+        assert_convert_fields_documented(&reply["structuredContent"], "");
+    }
+    let dry = client.call(
+        "convert",
+        json!({"input": fixture("generated_unit_cube.f3d"), "dry_run": true}),
+    );
+    assert_eq!(dry["isError"], false, "{dry}");
+    assert_convert_fields_documented(&dry["structuredContent"], "");
+    let failed = client.call(
+        "convert",
+        json!({"input": fixture("generated_unit_cube.f3d"), "output": dir.path().join("cube.step"),
+               "verify": false, "solidcraft_version": "0.18.2"}),
+    );
+    assert_eq!(failed["isError"], true, "{failed}");
+    assert_convert_fields_documented(&failed["structuredContent"], "");
+    client.finish();
+}
+
+#[test]
+#[should_panic(expected = "MCP convert field `history.features[].undocumented` needs a row")]
+fn convert_field_documentation_check_rejects_unknown_nested_fields() {
+    assert_convert_fields_documented(
+        &json!({"history": {"features": [{"undocumented": true}]}}),
+        "",
+    );
+}
+
+/// Pin the public discovery contract, including descriptions, schemas, and annotations.
+/// Only the build version varies between releases; tool and schema versions stay pinned.
+#[test]
+fn tools_list_matches_golden() {
+    let mut client = Client::start();
+    let init = client.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    let mut server_info = init["result"]["serverInfo"].clone();
+    assert!(server_info["version"]
+        .as_str()
+        .is_some_and(|v| !v.is_empty()));
+    server_info["version"] = json!("<version>");
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let listed = client.request("tools/list", json!({}));
+    client.finish();
+
+    let actual = json!({"serverInfo": server_info, "tools": listed["result"]["tools"]});
+    let expected: Value = serde_json::from_str(include_str!("golden/mcp-tools-list.json")).unwrap();
+    assert_eq!(
+        actual, expected,
+        "Review public tool changes and update the golden intentionally"
+    );
+
+    let docs = include_str!("../../../docs/mcp.md");
+    for tool in expected["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            docs.contains(&format!("`{name}`")),
+            "Document {name} in docs/mcp.md"
+        );
     }
 }

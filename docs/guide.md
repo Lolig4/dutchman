@@ -762,6 +762,9 @@ This page used to hold everything. Each part now has its own page:
 
 [Dutchman Web, in a browser](install.md#dutchman-web-in-a-browser)
 
+If an upload exceeds the server’s limit, the message names the limit and gives a local
+conversion command. See [upload limits](web.md#uploads).
+
 ### SolidCraft (optional, recommended)
 
 [SolidCraft (optional, recommended)](install.md#solidcraft-optional-recommended)
@@ -1534,6 +1537,10 @@ Link records normally name the source relative to the output folder. When the pa
 have no common parent beyond the root, including different Windows drives, they
 keep an absolute source path; moving the folders does not retarget that path.
 
+When both the source and destination design change, Sync names the design and confirms
+that neither copy was overwritten. Its message explains how to keep the destination or
+replace it from the source; see [Keep designs up to date](keep-up-to-date.md).
+
 Dutchman Sync keeps failure reports in `sync-reports` beside its shared
 `sync-state.json` in Dutchman's per-user settings folder. The Sync window's **Why?**
 action opens that report. Reports use a hashed design path and are removed after a
@@ -1812,6 +1819,11 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+For MCP clients, optionally set `DUTCHMAN_MCP_ROOT` in the server environment to
+an existing folder. Supplied input, output, and auxiliary paths must resolve inside
+that folder; refusals name the root. Without the setting, path behavior is unchanged.
+See [MCP documentation](mcp.md) for scope and limitations.
 
 When a STEP file ends before reading finishes, Dutchman says the file looks
 incomplete and asks you to export it again from the source application. The

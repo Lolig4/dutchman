@@ -22,6 +22,9 @@ struct Args {
     /// The address and port to listen on. 0.0.0.0 listens on every network.
     #[arg(long, env = "DUTCHMAN_WEB_LISTEN", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
+    /// The port to listen on, overriding the port in --listen.
+    #[arg(long, verbatim_doc_comment)]
+    port: Option<u16>,
     /// The folder uploads and designs are kept in while their job is kept (default: a
     /// `dutchman-web` folder in the system's temporary folder).
     #[arg(long, env = "DUTCHMAN_WEB_DATA", value_name = "DIR")]
@@ -180,6 +183,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         base_path,
         output_dir: args.output_dir,
         solidcraft,
+        #[cfg(debug_assertions)]
+        conversion_delay: Duration::ZERO,
     };
     if let Err(err) = dutchman_web::prepare_data_dir(&config.data_dir) {
         eprintln!(
@@ -204,7 +209,11 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(serve(args.listen, config)) {
+    let mut listen = args.listen;
+    if let Some(port) = args.port {
+        listen.set_port(port);
+    }
+    match runtime.block_on(serve(listen, config)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("dutchman-web: {err}");
@@ -215,7 +224,15 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
 
 async fn serve(listen: SocketAddr, config: Config) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|err| {
-        std::io::Error::new(err.kind(), format!("cannot listen on {listen}: {err}"))
+        let message = if err.kind() == std::io::ErrorKind::AddrInUse {
+            format!(
+                "cannot listen on {listen}: another program uses port {}; choose another port with --port <PORT>",
+                listen.port()
+            )
+        } else {
+            format!("cannot listen on {listen}: {err}")
+        };
+        std::io::Error::new(err.kind(), message)
     })?;
     if config.login.is_none() && !listen.ip().is_loopback() {
         eprintln!(
@@ -261,6 +278,19 @@ async fn stopped() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory as _;
+
+    #[test]
+    fn the_server_listens_on_this_computer_only_by_default() {
+        let command = Args::command();
+        let listen = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "listen")
+            .unwrap();
+        let default = listen.get_default_values()[0].to_str().unwrap();
+        let address: SocketAddr = default.parse().unwrap();
+        assert!(address.ip().is_loopback(), "{address}");
+    }
 
     #[test]
     fn the_solidcraft_address_parses() {

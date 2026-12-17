@@ -36,7 +36,11 @@ It searches `out/` and its subfolders for link records and prints one line per d
 | `unchanged out/bracket.sc` | The source still has the recorded bytes. Nothing was converted. |
 | `updated out/bracket.sc` | The source changed. The design and its record were replaced. |
 | `failed out/bracket.sc  <reason>` | The conversion failed. The previous design and record are kept. |
-| `source missing out/bracket.sc` | The source file is not there. Nothing was changed. |
+| `source missing out/bracket.sc  <message>` | The source file is not there (deleted or moved). The message gives the path Sync looked in. Nothing was changed. |
+
+A deleted or moved source never removes the last converted design or its record, and the other
+designs in the folder are still checked and updated on the same run. Put the source back where the
+message says, or convert it again from its new place, and Sync resumes.
 
 The source is found from the record: its path is relative to the record's folder, or absolute.
 Size and modified time are a quick first check; when they differ the file is read and its
@@ -75,6 +79,12 @@ the folder given; `report` is the conversion's `dutchman.convert/1` report for `
 only changes.
 
 The checks in SolidCraft run as in a normal conversion; pass `--no-verify` to skip them.
+
+If the source changes and the destination design was also edited, Sync names the design
+and says neither copy was overwritten. To keep the destination, convert the source to a
+different output path. To use the source instead, back up the destination, then convert the
+source again to that destination path with `--replace`. Sync keeps its existing refusal to
+replace an edited design automatically.
 
 ## Boards built from more than one file
 

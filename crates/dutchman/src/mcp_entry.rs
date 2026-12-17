@@ -17,7 +17,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
     }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    match dutchman::mcp::serve(stdin.lock(), stdout.lock()) {
+    match dutchman::mcp::serve(stdin.lock(), stdout) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("dutchman-mcp: {err}");

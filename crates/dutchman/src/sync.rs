@@ -542,7 +542,10 @@ fn reconvert(
         crate::mark::slot(&design.output, &design.source),
         crate::mark::Slot::Ours | crate::mark::Slot::Free
     ) {
-        return Err(fail("The output has been edited or belongs to another source. Choose another output or convert again explicitly.".into()));
+        return Err(fail(format!(
+            "Cannot update {}: the destination design has been edited or belongs to another source. Neither copy was overwritten. To keep the destination, convert the source to a different output path. To use the source instead, back up the destination, then convert the source again to this output path with --replace.",
+            design.output.display()
+        )));
     }
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
     options.telemetry_entry = Some(crate::telemetry::EntryPoint::Sync);

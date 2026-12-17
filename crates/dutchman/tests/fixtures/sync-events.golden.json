@@ -1,0 +1,26 @@
+[
+  {
+    "schema": "dutchman.sync-event/1",
+    "event": "failed",
+    "path": "changed.sc",
+    "elapsed_ms": 0,
+    "message": "Cannot update <ROOT>/out/changed.sc: the destination design has been edited or belongs to another source. Neither copy was overwritten. To keep the destination, convert the source to a different output path. To use the source instead, back up the destination, then convert the source again to this output path with --replace.",
+    "report": null
+  },
+  {
+    "schema": "dutchman.sync-event/1",
+    "event": "source_missing",
+    "path": "missing.sc",
+    "elapsed_ms": 0,
+    "message": "Source unavailable. Looked for <ROOT>/out/../in/missing.f3d. Restore the source there or convert it again to create a new link record.",
+    "report": null
+  },
+  {
+    "schema": "dutchman.sync-event/1",
+    "event": "unchanged",
+    "path": "part.sc",
+    "elapsed_ms": 0,
+    "message": "",
+    "report": null
+  }
+]

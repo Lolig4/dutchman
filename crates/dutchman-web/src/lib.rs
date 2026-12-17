@@ -9,6 +9,7 @@ pub mod report;
 pub mod save;
 pub mod upload;
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -77,6 +78,9 @@ pub struct Config {
     pub output_dir: Option<PathBuf>,
     /// Where the SolidCraft web app is; see [`solidcraft`].
     pub solidcraft: Option<String>,
+    /// Test-only delay before conversion; absent in release builds.
+    #[cfg(debug_assertions)]
+    pub conversion_delay: Duration,
 }
 
 impl Default for Config {
@@ -101,6 +105,8 @@ impl Default for Config {
             base_path: String::new(),
             output_dir: None,
             solidcraft: None,
+            #[cfg(debug_assertions)]
+            conversion_delay: Duration::ZERO,
         }
     }
 }
@@ -109,6 +115,7 @@ struct App {
     config: Config,
     runs: Semaphore,
     uploads: Semaphore,
+    active: tokio::sync::Mutex<HashSet<String>>,
 }
 
 type Shared = Arc<App>;
@@ -124,6 +131,7 @@ pub fn router(config: Config) -> Router {
         runs: Semaphore::new(config.runs.max(1)),
         uploads: Semaphore::new(config.uploads.clamp(1, Semaphore::MAX_PERMITS)),
         config,
+        active: tokio::sync::Mutex::new(HashSet::new()),
     });
     let protected = Router::new()
         .route(&at("/"), get(index))
@@ -342,14 +350,14 @@ impl Problem {
 }
 
 async fn convert_page(State(app): State<Shared>, form: Multipart) -> Response {
-    match convert(&app, form).await {
+    match convert(&app, form, true).await {
         Ok((job, _)) => Redirect::to(&format!("jobs/{job}")).into_response(),
         Err(problem) => problem.page(&app.config.base_path),
     }
 }
 
 async fn convert_api(State(app): State<Shared>, form: Multipart) -> Response {
-    match convert(&app, form).await {
+    match convert(&app, form, false).await {
         Ok((job, mut report)) => {
             if let Some(fields) = report.as_object_mut() {
                 fields.insert("job".to_owned(), json!(job));
@@ -364,7 +372,27 @@ async fn convert_api(State(app): State<Shared>, form: Multipart) -> Response {
     }
 }
 
+#[derive(Template)]
+#[template(path = "working.html")]
+struct WorkingPage;
+
 async fn job_page(State(app): State<Shared>, UrlPath(job): UrlPath<String>) -> Response {
+    if app.active.lock().await.contains(&job) {
+        let mut response = render(WorkingPage, StatusCode::OK);
+        response
+            .headers_mut()
+            .insert(header::REFRESH, HeaderValue::from_static("2"));
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
+    if let Ok(dir) = job_dir(&app, &job) {
+        if let Ok(message) = tokio::fs::read_to_string(dir.join("error.txt")).await {
+            return Problem::new(StatusCode::INTERNAL_SERVER_ERROR, message)
+                .page(&app.config.base_path);
+        }
+    }
     match saved_report(&app, &job).await {
         Ok(report) => {
             let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
@@ -416,7 +444,11 @@ async fn saved_report(app: &App, job: &str) -> Result<Value, Problem> {
 
 /// Saves the upload in a new job folder, converts it, saves the report and returns the job
 /// and its browser-ready report. A job that fails before converting leaves nothing behind.
-async fn convert(app: &App, form: Multipart) -> Result<(String, Value), Problem> {
+async fn convert(
+    app: &Shared,
+    form: Multipart,
+    background: bool,
+) -> Result<(String, Value), Problem> {
     let receiving = app.uploads.try_acquire().map_err(|_| {
         Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -429,7 +461,7 @@ async fn convert(app: &App, form: Multipart) -> Result<(String, Value), Problem>
         .map_err(|err| server_error(&err))??;
     let job = new_job_id()?;
     let dir = app.config.data_dir.join(&job);
-    let result = convert_in(app, &job, &dir, form, receiving).await;
+    let result = convert_in(app, &job, &dir, form, receiving, background).await;
     if result.is_err() {
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
@@ -437,11 +469,12 @@ async fn convert(app: &App, form: Multipart) -> Result<(String, Value), Problem>
 }
 
 async fn convert_in(
-    app: &App,
+    app: &Shared,
     job: &str,
     dir: &Path,
     mut form: Multipart,
     receiving: SemaphorePermit<'_>,
+    background: bool,
 ) -> Result<Value, Problem> {
     let (in_dir, out_dir) = (dir.join("in"), dir.join("out"));
     for folder in [&in_dir, &out_dir] {
@@ -462,7 +495,7 @@ async fn convert_in(
         Problem::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!(
-                "Uploads are limited to {} MB. Convert fewer files at once.",
+                "Uploads are limited to {} MB. Convert fewer files at once, or convert large files locally with `dutchman convert input_file -o output.sc`.",
                 app.config.max_upload >> 20
             ),
         )
@@ -585,6 +618,28 @@ async fn convert_in(
     }
 
     drop(receiving);
+    if background {
+        app.active.lock().await.insert(job.to_owned());
+        let (app, job, dir) = (app.clone(), job.to_owned(), dir.to_path_buf());
+        tokio::spawn(async move {
+            let result = run_conversion(&app, &job, &dir, options).await;
+            if let Err(problem) = result {
+                let _ = tokio::fs::write(dir.join("error.txt"), problem.message).await;
+            }
+            app.active.lock().await.remove(&job);
+        });
+        return Ok(Value::Null);
+    }
+    run_conversion(app, job, dir, options).await
+}
+
+async fn run_conversion(
+    app: &App,
+    job: &str,
+    dir: &Path,
+    mut options: ConvertOptions,
+) -> Result<Value, Problem> {
+    let (in_dir, out_dir) = (dir.join("in"), dir.join("out"));
     let settings = dutchman::batch::Settings {
         jobs: app.config.jobs,
         worker: app.config.worker.clone(),
@@ -595,6 +650,8 @@ async fn convert_in(
         app.runs.acquire().await.map_err(|_| {
             Problem::new(StatusCode::SERVICE_UNAVAILABLE, "The server is stopping.")
         })?;
+    #[cfg(debug_assertions)]
+    tokio::time::sleep(app.config.conversion_delay).await;
     let salt = dutchman::anon::Salt::random()
         .map_err(|message| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, message))?;
     options.diagnostics_salt = Some(salt.clone());
@@ -616,6 +673,9 @@ async fn convert_in(
     }
     report::mark_failures(&mut report, &salt);
     report::for_browser(&mut report, job, &in_dir, &out_dir);
+    if let Some(fields) = report.as_object_mut() {
+        fields.insert("job".to_owned(), json!(job));
+    }
     let saved = serde_json::to_vec(&report).map_err(|err| server_error(&err))?;
     tokio::fs::write(dir.join(REPORT_FILE), saved)
         .await

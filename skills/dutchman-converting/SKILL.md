@@ -1587,6 +1587,15 @@ tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
 
+When an MCP path refusal names an allowed root, choose input and output paths inside
+that folder. `DUTCHMAN_MCP_ROOT` is an optional server environment setting; relative
+paths resolve from the server working directory, and escaping symbolic links are refused.
+
+To stop an MCP `convert` call, send `notifications/cancelled` with the matching
+`params.requestId`. A canceled conversion returns a tool error with
+`error.kind: "canceled"`; the server remains available for the next request.
+Cancellation does not undo an already completed conversion.
+
 Onshape API-key JSON config diagnostics name the file, line, and key and describe
 what value is expected, without printing credential values. Unknown keys produce a
 warning and are ignored; existing API-key settings continue to work.

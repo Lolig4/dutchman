@@ -217,6 +217,70 @@ fn a_changed_source_replaces_the_design_and_keeps_every_name_and_id() {
 }
 
 #[test]
+fn changes_to_both_copies_name_the_design_and_explain_the_choice() {
+    let (dir, input, output) = converted();
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(&saved, &input).unwrap();
+
+    // Edit the synthetic destination's document while retaining its Dutchman mark.
+    let edited = dir.path().join("edited.sc");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&edited).unwrap());
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        if entry.name().unwrap() == "document.json" {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            bytes.push(b' ');
+            writer
+                .start_file("document.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&bytes).unwrap();
+        } else {
+            writer.raw_copy_file(entry).unwrap();
+        }
+    }
+    writer.finish().unwrap();
+    drop(archive);
+    std::fs::rename(&edited, &output).unwrap();
+    let record_path = output.with_file_name("part.link.json");
+    let source_before = std::fs::read(&input).unwrap();
+    let destination_before = std::fs::read(&output).unwrap();
+    let record_before = std::fs::read(&record_path).unwrap();
+
+    for extra in [vec![], vec!["--json"]] {
+        let result = sync(&dir, &extra);
+        assert!(!result.status.success());
+        let message = if extra.is_empty() {
+            text(&result)
+        } else {
+            let event: Value = serde_json::from_str(text(&result).trim()).unwrap();
+            assert_eq!(event["event"], "failed");
+            event["message"].as_str().unwrap().to_owned()
+        };
+        // Windows may show the temporary folder under its short (8.3) name.
+        let tail = format!("out{}part.sc", std::path::MAIN_SEPARATOR);
+        assert!(
+            message.contains(output.to_str().unwrap()) || message.contains(&tail),
+            "{message}"
+        );
+        assert!(
+            message.contains("Neither copy was overwritten"),
+            "{message}"
+        );
+        assert!(message.contains("To keep the destination"), "{message}");
+        assert!(message.contains("different output path"), "{message}");
+        assert!(message.contains("To use the source instead"), "{message}");
+        assert!(message.contains("back up the destination"), "{message}");
+        assert!(message.contains("--replace"), "{message}");
+        assert_eq!(std::fs::read(&input).unwrap(), source_before);
+        assert_eq!(std::fs::read(&output).unwrap(), destination_before);
+        assert_eq!(std::fs::read(&record_path).unwrap(), record_before);
+    }
+}
+
+#[test]
 fn a_failing_conversion_keeps_the_previous_design_and_record() {
     let (dir, input, output) = converted();
     let record_path = output.with_file_name("part.link.json");
@@ -262,6 +326,68 @@ fn a_missing_source_is_reported_and_nothing_changes() {
     assert_eq!(std::fs::read(&record_path).unwrap(), record);
 }
 
+/// A second design, `in/other.f3d` converted to `out/other.sc`, beside the one `converted` made.
+fn convert_second(dir: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+    let input = dir.path().join("in/other.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    let output = dir.path().join("out/other.sc");
+    let result = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        "--solidcraft-version",
+        "0.44.1",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    (input, output)
+}
+
+#[test]
+fn a_deleted_or_moved_source_is_named_and_the_other_sources_keep_syncing() {
+    let (dir, input, output) = converted();
+    let (other_input, other_output) = convert_second(&dir);
+    let record_path = output.with_file_name("part.link.json");
+    let (design, record) = (
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&record_path).unwrap(),
+    );
+    let before = design_without_times(&other_output);
+    // One source moves, so it is gone from where the record looks; the other is saved again.
+    std::fs::create_dir_all(dir.path().join("moved")).unwrap();
+    std::fs::rename(&input, dir.path().join("moved/part.f3d")).unwrap();
+    let saved = dir.path().join("saved.f3d");
+    resave(&other_input, &saved);
+    std::fs::rename(&saved, &other_input).unwrap();
+
+    for round in 0..2 {
+        let result = sync(&dir, &[]);
+        assert!(result.status.success(), "{}", text(&result));
+        let out = text(&result);
+        let missing = out
+            .lines()
+            .find(|line| line.starts_with("source missing part.sc"))
+            .unwrap_or_else(|| panic!("{out}"));
+        // The line says which source is gone.
+        assert!(missing.contains("part.f3d"), "{missing}");
+        if round == 0 {
+            assert!(out.contains("updated other.sc"), "{out}");
+            assert_source_mark(&other_output, &other_input);
+            assert_eq!(design_without_times(&other_output), before);
+        } else {
+            assert!(out.contains("unchanged other.sc"), "{out}");
+        }
+        // The last converted output and its record are never removed or rewritten.
+        assert_eq!(std::fs::read(&output).unwrap(), design);
+        assert_eq!(std::fs::read(&record_path).unwrap(), record);
+    }
+}
+
 #[test]
 fn records_are_found_in_subfolders() {
     let (dir, _input, _output) = converted();
@@ -294,6 +420,71 @@ fn records_are_found_in_subfolders() {
             ("part.sc".to_owned(), "unchanged"),
         ]
     );
+}
+
+#[test]
+fn sync_json_events_match_golden() {
+    let (dir, _input, _output) = converted();
+    for name in ["changed", "missing"] {
+        let input = dir.path().join(format!("in/{name}.f3d"));
+        let output = dir.path().join(format!("out/{name}.sc"));
+        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        let result = dutchman(&[
+            "convert",
+            "--json",
+            "--no-verify",
+            "--solidcraft-version",
+            "0.44.1",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ]);
+        assert!(result.status.success(), "{}", text(&result));
+    }
+    // A changed source whose design was edited must be reported without replacing it.
+    // This also exercises a failed event without depending on decoder error wording.
+    std::fs::write(
+        dir.path().join("in/changed.f3d"),
+        b"changed synthetic source",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("out/changed.sc"),
+        b"edited synthetic design",
+    )
+    .unwrap();
+    std::fs::rename(
+        dir.path().join("in/missing.f3d"),
+        dir.path().join("missing-away.f3d"),
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    let before: Vec<_> = folder_listing(&out)
+        .iter()
+        .map(|name| (name.clone(), std::fs::read(out.join(name)).unwrap()))
+        .collect();
+
+    let result = sync(&dir, &["--json"]);
+    assert_eq!(result.status.code(), Some(1), "{}", text(&result));
+    let mut events: Vec<Value> = text(&result)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let root = dir.path().to_string_lossy().replace('\\', "/");
+    for event in &mut events {
+        assert!(event["elapsed_ms"].is_u64(), "{event}");
+        event["elapsed_ms"] = 0.into();
+        for field in ["path", "message"] {
+            let value = event[field].as_str().unwrap().replace('\\', "/");
+            event[field] = value.replace(&root, "<ROOT>").into();
+        }
+    }
+    let expected: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/sync-events.golden.json")).unwrap();
+    assert_eq!(events, expected);
+    assert_eq!(folder_listing(&out).len(), before.len());
+    for (name, bytes) in before {
+        assert_eq!(std::fs::read(out.join(name)).unwrap(), bytes);
+    }
 }
 
 #[test]
