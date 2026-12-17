@@ -306,6 +306,8 @@ jobs:
       - name: Graphics for the window tests
         if: runner.environment == 'github-hosted'
         run: |
+          # The runner image's Microsoft package source can fail to update (403, unsigned); nothing here needs it.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources; fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 xvfb libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libegl1 > /dev/null
       - name: Capture GUI screenshots
@@ -806,6 +808,8 @@ jobs:
     steps:
       - name: Install LLD
         run: |
+          # The runner image's Microsoft package source can fail to update (403, unsigned); nothing here needs it.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources; fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lld
       - uses: actions/checkout@v7
@@ -905,6 +909,8 @@ jobs:
           fi
       - name: Install LLD
         run: |
+          # The runner image's Microsoft package source can fail to update (403, unsigned); nothing here needs it.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources; fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lld
       - uses: actions/checkout@v7
