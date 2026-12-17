@@ -2094,6 +2094,18 @@ mod tests {
             needing: 2,
             reapplied: 1,
         });
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            name: "Test".into(),
+            faces_missing: 1,
+            faces: 6,
+            edges_unread: 1,
+            open_solids: 1,
+            no_volume: 1,
+            solids: 2,
+            bodies_missing: 1,
+            bodies: 3,
+            unchecked: true,
+        });
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
         full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
