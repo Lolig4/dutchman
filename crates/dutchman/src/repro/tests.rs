@@ -422,6 +422,72 @@ fn repro_decode_failure_reports_limits_and_cleans_temporary_files() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
+#[test]
+fn repro_written_kit_shares_only_anonymous_structure() {
+    let model = seam_model(1);
+    let error = dutchman_core::repro::check(&model).unwrap_err();
+    let failure = diagnostics::anonymous_failure(&crate::json::error(
+        crate::json::CONVERT,
+        Value::Null,
+        &error,
+    ));
+    let mut narrowed = Narrowed::default();
+    narrow(
+        model.clone(),
+        &failure,
+        &ConvertOptions::default().writer(),
+        &mut narrowed,
+        &mut 0,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("PrivateFolder/PrivateDesign.f3d");
+    let kit = dir.path().join("kit");
+    std::fs::create_dir(&kit).unwrap();
+    finish_kit(&input, &kit, false, &failure, &narrowed, model.source_file).unwrap();
+    let text = std::fs::read_to_string(kit.join("anonymous.json")).unwrap();
+    let anonymous: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        anonymous["failure"]["findings"],
+        json!({"parameter_domain": 1})
+    );
+    assert_eq!(anonymous["narrowing"]["path"], json!(narrowed.path));
+    assert_eq!(anonymous["retained_unit_kinds"], narrowed.kinds);
+    for private in [
+        "PrivateFolder",
+        "PrivateDesign",
+        "PrivateBody",
+        "secret:",
+        "123.456",
+        "0.75",
+        "1.8",
+        dir.path().to_str().unwrap(),
+    ] {
+        assert!(!text.contains(private), "leaked {private}: {text}");
+    }
+    // All numeric facts must be integer counts or ordinals, never geometry values.
+    fn check_numbers(value: &Value) {
+        match value {
+            Value::Number(number) => {
+                assert!(number.is_u64(), "non-count number: {number}");
+                assert_ne!(number.as_u64(), Some(100), "source pole dimension");
+            }
+            Value::Array(values) => values.iter().for_each(check_numbers),
+            Value::Object(values) => values.values().for_each(check_numbers),
+            _ => {}
+        }
+    }
+    check_numbers(&anonymous);
+    let key = std::fs::read_to_string(kit.join("local-key.json")).unwrap();
+    assert!(key.contains("PrivateFolder"));
+    assert!(key.contains("PrivateDesign"));
+    assert!(key.contains("PrivateBody1"));
+    let readme = std::fs::read_to_string(kit.join("README.md")).unwrap();
+    assert!(readme.contains("Only kit/anonymous.json is safe to share."));
+    assert!(readme.contains("Never share kit/local-key.json"));
+    assert!(readme.contains("Do not upload the whole kit folder."));
+}
+
 /// Snapshot the file the kit writes, using only the synthetic seam model above.
 /// Refresh intentionally with DUTCHMAN_UPDATE_GOLDEN=1 and this test's filter.
 #[test]

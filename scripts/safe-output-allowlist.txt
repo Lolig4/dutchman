@@ -42,7 +42,7 @@ crates/dutchman/src/onshape/mod.rs	4	Onshape bundle cache and credentials Dutchm
 crates/dutchman/src/onshape/oauth.rs	1	Onshape credentials Dutchman owns
 crates/dutchman/src/onshape/store.rs	5	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/report_send.rs	1	private local report copy (exclusive create)
-crates/dutchman/src/repro.rs	3	a new reproduction kit folder (exclusive create)
+crates/dutchman/src/repro.rs	4	a new reproduction kit folder (exclusive create)
 crates/dutchman/src/share_scratch.rs	1	scratch folder Dutchman made
 crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
 crates/dutchman/src/watch.rs	6	watch publishes only through its ownership ledger of files it wrote itself (audit: move onto safe_output)

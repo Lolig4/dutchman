@@ -217,3 +217,104 @@ fn totals_keep_zero_categories_and_count_retained_outcomes() {
         assert!(csv.starts_with("Input path,Output path,Outcome,First reason\r\n"));
     }
 }
+
+#[test]
+fn saved_reports_preserve_csv_fields_and_markdown_rows() {
+    let folder = tempfile::tempdir().unwrap();
+    let names = [
+        "z, \"plate\" | top\nsecond",
+        "a, \"bracket\" | side\r\nnext",
+    ];
+    let reasons = [
+        "Cannot rebuild, \"edge\" | round\nTry another target.",
+        "Missing, \"face\" | support\r\nChoose geometry only.",
+    ];
+    for (index, (name, reason)) in names.iter().zip(reasons).enumerate() {
+        let mut saved = report(name, "import");
+        saved["verification"] = json!({"reason": reason});
+        // Sidecar filenames are ordinary; all unusual text lives in synthetic JSON.
+        saved_report::save(&folder.path().join(format!("{index}.sc")), &saved).unwrap();
+    }
+    let run = || {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("batch-report")
+            .arg(folder.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run();
+    let csv_path = folder.path().join("dutchman-batch-report.csv");
+    // newline="" preserves embedded CRLF, as required by Python's csv module.
+    let parsed = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .arg("-c")
+        .arg(
+            r#"import csv, json, sys
+with open(sys.argv[1], encoding='utf-8', newline='') as stream:
+    identity = stream.readline()
+    assert identity.startswith('Dutchman ')
+    print(json.dumps(list(csv.reader(stream, strict=True))))"#,
+        )
+        .arg(&csv_path)
+        .output()
+        .unwrap();
+    assert!(
+        parsed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parsed.stderr)
+    );
+    let rows: Value = serde_json::from_slice(&parsed.stdout).unwrap();
+    let expected: Vec<_> = [1, 0]
+        .into_iter()
+        .map(|index| {
+            json!([
+                format!("{}.ipt", names[index]),
+                // The command reads the saved reports, whose output paths name the output folder.
+                format!("converted/{}.sc", names[index]),
+                "Geometry only",
+                reasons[index]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        json!([
+            ["Input path", "Output path", "Outcome", "First reason"],
+            expected[0],
+            expected[1]
+        ])
+    );
+    let md_path = folder.path().join("dutchman-batch-report.md");
+    let md = std::fs::read_to_string(&md_path).unwrap();
+    let table: Vec<_> = md.lines().filter(|line| line.starts_with('|')).collect();
+    assert_eq!(
+        table.len(),
+        4,
+        "one header, one separator, and two file rows"
+    );
+    assert_eq!(
+        table[0],
+        "| Input path | Output path | Outcome | First reason |"
+    );
+    for (row, index) in table[2..].iter().zip([1, 0]) {
+        assert_eq!(row.matches('|').count(), 5, "{row}");
+        let escape = |text: &str| text.replace('|', "&#124;").replace(['\r', '\n'], " ");
+        assert_eq!(
+            *row,
+            format!(
+                "| {}.ipt | converted/{}.sc | Geometry only | {} |",
+                escape(names[index]),
+                escape(names[index]),
+                escape(reasons[index])
+            )
+        );
+    }
+    let csv = std::fs::read(&csv_path).unwrap();
+    run();
+    assert_eq!(std::fs::read(&csv_path).unwrap(), csv);
+    assert_eq!(std::fs::read_to_string(&md_path).unwrap(), md);
+}

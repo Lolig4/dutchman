@@ -2016,6 +2016,201 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
 #[allow(clippy::indexing_slicing)]
 mod tests {
     #[test]
+    fn full_conversion_report_fields_match_documentation() {
+        use dutchman_core::*;
+        use std::collections::BTreeSet;
+
+        // Synthetic facts only: exercise conditional serializer branches without a CAD
+        // file, installed evaluator, network, or machine-dependent discovery.
+        let mut report = Report::default();
+        report.set_result_note("Synthetic conversion");
+        report.board_bodies = Some("file".into());
+        report.board_summary = Some("One synthetic component".into());
+        report.board_mask = Some("flat".into());
+        report.board_variant = Some("test".into());
+        report.board_variants = vec!["test".into()];
+        report.board_source_inputs = vec![BoardInput {
+            path: "board.kicad_pcb".into(),
+            sha256: "0".repeat(64),
+        }];
+        report.board_model_details = json!({
+            "board_model_sources": {"embedded":1,"file":0,"project":0,"kicad":0,
+                "user":0,"standard":0,"board":0,"missing":1},
+            "board_missing_models":[{"designator":"R1","footprint":"test",
+                "link":"test.step","fallback":"standard","partial":true}],
+            "kicad_install_found":true,"kicad_version_used":"test"
+        })
+        .as_object()
+        .cloned();
+        report.record_source_version("1.2.3".into());
+        report.set_threads(0, 1);
+        report.record_up_axis(
+            UpAxisFinding::unknown(UpAxisOrigin::None, "Synthetic unknown axis"),
+            Some("Synthetic disagreement".into()),
+        );
+        report.record_orientation(Orientation::KeepAxes, false);
+        report.skip_history_check(1024, 512);
+        report.set_verification_tolerances(dutchman_solidcraft::verification_tolerances());
+        report.record_verification_checks(json!({"part":"test"}));
+        report.record_source_errors(
+            vec![SourceError {
+                name: "Feature1".into(),
+                label: "Test".into(),
+                message: Some("Test error".into()),
+            }],
+            1,
+        );
+        report.record_missing_links(&["linked.ipt".into()]);
+        report.set_completeness(Completeness {
+            placed: 1,
+            placed_empty: 0,
+            unplaced: BTreeMap::new(),
+            left_out: vec![LeftOutGroup {
+                file: Some("linked.ipt".into()),
+                reason: "Not included".into(),
+                stage: Stage::Project,
+                count: 1,
+            }],
+        });
+        report.set_joints(BTreeMap::from([("fixed".into(), 1)]));
+        report.record_part_positions(PartPositions::Smart, PartPositionCounts::default());
+        report.saw("Test");
+        report.push(Severity::Info, "test", "Synthetic note");
+        let mut mapped = feature("extrude", FeatureStatus::Mapped);
+        mapped.source_id = Some("feature-1".into());
+        mapped.selected_face_ids = vec!["face-1".into()];
+        mapped.profile_unverified = true;
+        mapped.reapplied = true;
+        mapped.final_body = true;
+        mapped.inferred = Some(Inferred {
+            selection: InferredSelection::ProfileRegion,
+            candidates: 2,
+            matches: 1,
+            against: InferredAgainst::OriginalShape,
+            deviation_nm: Some(1),
+        });
+        let mut blocked = feature("fillet", FeatureStatus::Blocked);
+        blocked.reason = Some("feature \"Fillet3\" failed: not supported yet: the blend is larger than the neighbouring faces (site 387)".into());
+        report.set_outcome(Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("Synthetic stop".into()),
+            features: vec![mapped, blocked],
+        });
+        report.push_part(PartHistory {
+            name: "Test".into(),
+            check: Check::Verified,
+            mapped: 1,
+            total: 2,
+            rebuilt: 0,
+            needing: 2,
+            reapplied: 1,
+        });
+        let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
+        full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
+        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
+        full["choices"] = placement_choices(
+            &crate::ConvertOptions::default(),
+            crate::ConvertOptions::default().choices(),
+        );
+        full["verify"] = json!(false);
+        full["estimate"] = estimate(None);
+        // Round-trip the actual report representation before walking its field paths.
+        let serialized = serde_json::to_string(&full).expect("serialize synthetic report");
+        let full: Value = serde_json::from_str(&serialized).expect("read synthetic report");
+        let mut actual = BTreeSet::new();
+        let mut pending = vec![(String::new(), &full)];
+        while let Some((path, value)) = pending.pop() {
+            if !path.is_empty() {
+                actual.insert(path.clone());
+            }
+            // These payloads have dynamic keys or their own detailed contracts below.
+            if matches!(
+                path.as_str(),
+                "joints"
+                    | "completeness.unplaced"
+                    | "verification_checks"
+                    | "verification_tolerances"
+                    | "estimate"
+            ) {
+                continue;
+            }
+            match value {
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        let child = if path.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        pending.push((child, value));
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        if item.is_object() {
+                            pending.push((format!("{path}[]"), item));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let docs = include_str!("../../../docs/json.md");
+        let inventory = docs
+            .split("<!-- conversion-fields:start -->")
+            .nth(1)
+            .expect("conversion field inventory")
+            .split("<!-- conversion-fields:end -->")
+            .next()
+            .expect("inventory end");
+        let documented: BTreeSet<String> = inventory
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `"))
+            .map(|line| line.split('`').next().expect("field path").to_owned())
+            .collect();
+        let missing: Vec<_> = actual.difference(&documented).collect();
+        let stale: Vec<_> = documented.difference(&actual).collect();
+        assert!(missing.is_empty() && stale.is_empty(),
+            "Update docs/json.md and the synthetic fixture together. Missing: {missing:?}; stale: {stale:?}");
+    }
+
+    #[test]
+    fn conversion_schema_matches_docs_and_has_changelog_entry() {
+        let docs = include_str!("../../../docs/json.md");
+        let documented_schema = docs
+            .lines()
+            .find_map(|line| line.strip_prefix("Current conversion report schema: `"))
+            .and_then(|line| line.strip_suffix("`."))
+            .expect("docs/json.md must declare the current conversion report schema");
+        assert_eq!(
+            CONVERT, documented_schema,
+            "Update docs/json.md with CONVERT"
+        );
+
+        let report = success(CONVERT, Value::Null, &Report::default());
+        assert_eq!(report["schema"], documented_schema);
+        let error = failure(CONVERT, Value::Null, "Could not read the input file.");
+        assert_eq!(error["schema"], documented_schema);
+
+        let changelog = docs
+            .split_once("### Conversion schema changelog\n")
+            .expect("docs/json.md must include the conversion schema changelog")
+            .1
+            .split("\n##")
+            .next()
+            .expect("schema changelog section");
+        let row_prefix = format!("| `{documented_schema}` | ");
+        assert!(
+            changelog.lines().any(|line| {
+                line.strip_prefix(&row_prefix)
+                    .and_then(|changes| changes.strip_suffix('|'))
+                    .is_some_and(|changes| !changes.trim().is_empty())
+            }),
+            "Add a changelog row for {documented_schema} in docs/json.md"
+        );
+    }
+
+    #[test]
     fn placement_counts_accumulate_and_keep_fallbacks_separate() {
         use dutchman_core::{PartPositionCounts, PartPositions};
         let mut report = Report::default();

@@ -11,10 +11,11 @@ dutchman repro part.f3d --out reproduction
 
 The MCP equivalent is `repro` with `input` and `out`. Use a fresh output folder for every
 run. The command converts using the default SolidCraft settings with diagnostics enabled.
-It writes three files under `reproduction/kit`:
+It writes four files under `reproduction/kit`:
 
 | File | How to use it |
 |---|---|
+| `README.md` | Start here: only `kit/anonymous.json` is safe to share. Keep the whole kit local. |
 | `anonymous.json` | Safe to share: versions, format, coarse size class, stage/category, finding codes, and kind counts, anonymous narrowing path, and limits. No source names, paths, ids, geometry, or parameter values. |
 | `local-key.json` | **Do not share.** Look up anonymous ordinals here to find your own names in your CAD program. Missing names require manual lookup; CADIR order may differ from the program's order. |
 | `next-steps.md` | Follow the recipe to build a small candidate in a new design. It contains only anonymous ordinals and fixed instructions. |

@@ -1,0 +1,6 @@
+<build identity>
+converted  sources/bracket.ipt -> converted/bracket.sc (partial editable history; the rest is one imported body)
+
+the design: 1 Degraded, 1 Info
+  Degraded: history: The fillet is not supported yet. The remaining geometry was imported.
+  Info: appearance: The body color was retained.
