@@ -106,5 +106,15 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("CARGO_TARGET_DIR", line)
 
 
+    def test_every_reader_uses_the_checkout_report(self):
+        # nextest ignores CARGO_TARGET_DIR for its report, so a path built from it is never there.
+        self.assertEqual(report.JUNIT.relative_to(report.ROOT).as_posix(), "target/nextest/ci/junit.xml")
+        workflow = (report.ROOT / ".github/workflows/ci.yml").read_text()
+        uses = [line for line in workflow.splitlines() if "junit.xml" in line]
+        self.assertTrue(uses)
+        for line in uses:
+            self.assertNotIn("CARGO_TARGET_DIR", line)
+
+
 if __name__ == "__main__":
     unittest.main()
