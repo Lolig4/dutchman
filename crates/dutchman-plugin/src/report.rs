@@ -1,4 +1,4 @@
-use dutchman_core::{Check, FeatureStatus, Loss, Mode, PlainView, Report, Severity};
+use dutchman_core::{counted_text, Check, FeatureStatus, Loss, Mode, PlainView, Report, Severity};
 use serde_json::{json, Value};
 
 /// How a loss reads in the default view (see `dutchman_core::PLAIN_NOTES`).
@@ -58,9 +58,9 @@ fn reader_notes(losses: &[&Loss]) -> Value {
         let code = loss.code.as_deref().unwrap_or_default();
         let family = code.split_once('/').map_or(code, |(_, family)| family);
         let label = match family {
-            "geometry.carrier-approximated" => "approximate curve carriers".to_owned(),
-            "sketch.listed-curve-relation-dropped" => "sketch relations not read".to_owned(),
-            "appearance.native-scope-unresolved" => "appearance scopes not resolved".to_owned(),
+            "geometry.carrier-approximated" => "approximate curve carrier(s)".to_owned(),
+            "sketch.listed-curve-relation-dropped" => "sketch relation(s) not read".to_owned(),
+            "appearance.native-scope-unresolved" => "appearance scope(s) not resolved".to_owned(),
             _ => family.replace(['.', '-', '_'], " "),
         };
         let count = families.entry(label).or_default();
@@ -69,7 +69,7 @@ fn reader_notes(losses: &[&Loss]) -> Value {
     let suffix = ". Full list under Details.";
     let mut message = String::new();
     for (family, count) in families {
-        let entry = format!("{count} {family}");
+        let entry = counted_text(&format!("{count} {family}"));
         let separator = if message.is_empty() { "" } else { ", " };
         if message
             .len()
@@ -86,7 +86,7 @@ fn reader_notes(losses: &[&Loss]) -> Value {
     message.push_str(suffix);
     json!({
         "severity": "degraded",
-        "title": format!("{} technical notes from the file reader", losses.len()),
+        "title": counted_text(&format!("{} technical note(s) from the file reader", losses.len())),
         "code": "dutchman.reader-notes",
         "subject": "file reader",
         "message": message,
@@ -389,8 +389,9 @@ mod tests {
         assert_eq!(items[0]["severity"], "degraded");
         assert_eq!(items[0]["title"], "3 technical notes from the file reader");
         let message = items[0]["message"].as_str().unwrap();
-        assert!(message.contains("1 approximate curve carriers"));
-        assert!(message.contains("1 sketch relations not read"));
+        assert!(message.contains("1 approximate curve carrier"));
+        assert!(message.contains("1 sketch relation not read"));
+        assert!(message.contains("1 appearance scope not resolved"));
         assert!(message.contains("Full list under Details"));
         assert!(message.len() < 1024);
         let details = value["details"]["losses"].as_array().unwrap();
@@ -398,6 +399,45 @@ mod tests {
         for detail in details {
             assert_eq!(detail["part_or_feature"], "a part of the design");
             assert_eq!(detail["reason"], "Reader detail");
+        }
+    }
+
+    #[test]
+    fn folded_reader_note_titles_and_categories_use_the_count() {
+        for (code, singular, plural) in [
+            (
+                "sldprt/geometry.carrier-approximated",
+                "approximate curve carrier",
+                "approximate curve carriers",
+            ),
+            (
+                "sldprt/sketch.listed-curve-relation-dropped",
+                "sketch relation not read",
+                "sketch relations not read",
+            ),
+            (
+                "sldprt/appearance.native-scope-unresolved",
+                "appearance scope not resolved",
+                "appearance scopes not resolved",
+            ),
+        ] {
+            for (count, noun, category) in [(1, "note", singular), (3, "notes", plural)] {
+                let mut report = Report::default();
+                for _ in 0..count {
+                    report.push_coded(Severity::Degraded, code, code, "Reader detail");
+                }
+                let value = host(&report, false);
+                let items = value["items"].as_array().unwrap();
+                assert_eq!(items.len(), 1);
+                assert_eq!(
+                    items[0]["title"],
+                    format!("{count} technical {noun} from the file reader")
+                );
+                assert_eq!(
+                    items[0]["message"],
+                    format!("{count} {category}. Full list under Details.")
+                );
+            }
         }
     }
 
@@ -426,7 +466,7 @@ mod tests {
         let items = value["items"].as_array().unwrap();
         assert_eq!(items.len(), 3);
         assert_eq!(items[0]["code"], "sldprt/unknown.dropped");
-        assert_eq!(items[1]["title"], "1 technical notes from the file reader");
+        assert_eq!(items[1]["title"], "1 technical note from the file reader");
         assert_eq!(items[2]["code"], "history/body-fallback-imported");
     }
 
