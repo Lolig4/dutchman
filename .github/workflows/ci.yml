@@ -42,7 +42,8 @@ jobs:
   # The light jobs (schedule-skip, changes, release-notes, ci-result) run on our small
   # flyer-light runners when the repository variable FLYER_LIGHT is 1, so they never wait in
   # GitHub's hosted queue; forks and bots always use GitHub's. Unset FLYER_LIGHT to send them
-  # back to GitHub.
+  # back to GitHub. fmt also uses flyer-light then, when it runs on our runners at all; without
+  # FLYER_LIGHT it goes back to flyer.
   # The daily run checks main against outside changes (runner images, SolidCraft releases).
   # When a push to main started a run for this same commit within the last day, that run
   # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
@@ -337,7 +338,8 @@ jobs:
   fmt:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.fmt_passed != 'true'
-    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    # fmt builds nothing, so it fits the small flyer-light runners and leaves flyer to builds.
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && (vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || fromJSON('["self-hosted", "flyer"]')) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       # A partial checkout left in a reused clone survives actions/checkout: it clears the

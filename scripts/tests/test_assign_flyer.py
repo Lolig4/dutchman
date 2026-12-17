@@ -71,7 +71,10 @@ class AssignFlyer(unittest.TestCase):
         for workflow in ("ci.yml", "placements.yml"):
             for name, block in jobs((WORKFLOWS / workflow).read_text()):
                 runs_on = re.search(r"^    runs-on:(.*)$", block, flags=re.M)
-                if not can_use_flyer(block) or "flyer-light" in runs_on.group(1):
+                # The light jobs always take flyer-light and are never handed a flyer place.
+                if not can_use_flyer(block):
+                    continue
+                if "flyer-light" in runs_on.group(1) and "flyer_jobs" not in runs_on.group(1):
                     continue
                 self.assertRegex(runs_on.group(1), r"flyer[_-]jobs", name)
                 if "format(" in runs_on.group(1):
