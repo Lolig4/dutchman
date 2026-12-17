@@ -1427,14 +1427,20 @@ fn screenshots() {
             name,
             "A newer release is available: the Update pill in the header.",
         );
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let newer_notice = format!("newer than the supported range {range}");
+        let older_notice = format!("older than the supported range {range}");
         for (found, case, update, width) in [
             (Some("0.60.0"), "current", false, 1120.0),
-            (Some("0.67.0"), "newer", false, 1120.0),
-            (Some("0.67.0"), "newer-update", true, 1120.0),
+            (Some(newer.as_str()), "newer", false, 1120.0),
+            (Some(newer.as_str()), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.67.0"), "narrow", true, 760.0),
+            (Some(newer.as_str()), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1474,13 +1480,22 @@ fn screenshots() {
             assert!(preview
                 .query_by_label_contains(match case {
                     "newer-update" | "narrow" => "Update Dutchman",
-                    "newer" => "is newer than this Dutchman knows",
-                    "too-old" => "is too old to open Dutchman's designs",
+                    "newer" => newer_notice.as_str(),
+                    "too-old" => older_notice.as_str(),
                     "older-history" => "A newer SolidCraft keeps more of their history.",
                     "none-found" => "SolidCraft not found. Install SolidCraft",
                     _ => "SolidCraft 0.60 is installed.",
                 })
                 .is_some());
+            if case == "narrow" {
+                let notice = preview
+                    .get_by_label_contains(&format!(
+                        "Found SolidCraft {newer}, newer than the supported range"
+                    ))
+                    .rect();
+                assert!(notice.height() > 40.0, "The notice must wrap: {notice:?}");
+                assert!(notice.left() >= 0.0 && notice.right() <= width);
+            }
             let file = format!("00-solidcraft-{case}-{name}.png");
             preview.render().unwrap().save(dir.join(&file)).unwrap();
             index.push_str(&format!(
@@ -1901,9 +1916,15 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
     ) {
         return;
     }
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+    let newer = format!("{major}.{}.0", minor + 1);
+    let newer_notice = format!("newer than the supported range {range}");
+    let older_notice = format!("older than the supported range {range}");
     for (found, expected) in [
-        (Some("0.67.0"), "is newer than this Dutchman knows"),
-        (Some("0.17.9"), "is too old to open Dutchman's designs"),
+        (Some(newer.as_str()), newer_notice.as_str()),
+        (Some("0.17.9"), older_notice.as_str()),
         (
             Some("0.24.0"),
             "A newer SolidCraft keeps more of their history.",

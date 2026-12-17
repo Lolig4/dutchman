@@ -1853,6 +1853,16 @@ Actual decoding or construction failures still stop conversion if no completed a
 can be produced. Failed CLI version probes are retried on the
 next request, and memory pressure in an earlier conversion does not disable later checks.
 
+When checking a conversion or running `doctor`, a SolidCraft CLI below 0.18.2 or
+above the newest supported minor produces an advisory with the full discovered
+version, supported range, and recovery steps. Install a supported SolidCraft for
+an older CLI. Designs still open in a newer SolidCraft; if a check fails there, update
+Dutchman or choose a supported CLI.
+The advisory does not change the selected output target or block a newer CLI.
+In the desktop app, the SolidCraft version window also says which copy it is using and where
+it came from (`Using: <path> (from PATH)`), and when the version is outside the supported
+range it lists the places searched, marking the one that held the copy as `found <version>`.
+
 ### Saved desktop settings
 
 The desktop app remembers the following choices between launches. The names in

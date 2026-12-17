@@ -323,7 +323,7 @@ pub struct App {
     replace_locale: crate::i18n::Locale,
     /// Keep an explicit UI preview independent of the installed CLI.
     solidcraft_preview: bool,
-    /// Where the search for `solidcraft-cli` looked, when it found none.
+    /// Where the `solidcraft-cli` in use lives and where the search looked.
     search_note: String,
     /// Where the header ends, so its windows open below its controls.
     header_bottom: f32,
@@ -578,46 +578,97 @@ fn found_solidcraft(
     (found, detected)
 }
 
-/// Where the search for `solidcraft-cli` looked and what it found, in plain words, when no
-/// release was found; empty otherwise.
+/// The synthetic path UI previews show for a found CLI.
+const PREVIEW_SOLIDCRAFT_CLI: &str = "/opt/solidcraft/bin/solidcraft-cli";
+
+/// Where the `solidcraft-cli` in use lives and, when it helps, where the search looked, in plain
+/// words; empty when SolidCraft checks are off.
 fn search_note(checking: &dutchman_solidcraft::Verification, found: Option<&str>) -> String {
-    if found.is_some() || *checking != dutchman_solidcraft::Verification::Auto {
+    if *checking == dutchman_solidcraft::Verification::Off {
         return String::new();
     }
-    places_note(&dutchman_solidcraft::search_report(checking, false))
+    places_note(&dutchman_solidcraft::search_report(checking, true), found)
 }
 
-/// The "Looked in" text for a search report.
-fn places_note(report: &Value) -> String {
+/// The "Using" and "Looked in" text for a search report. `found` is the version of the CLI in
+/// use. The list of places is kept when nothing was found or the version is outside the
+/// supported range, and marks the place the CLI came from with its version.
+fn places_note(report: &Value, found: Option<&str>) -> String {
     use crate::i18n::{self, Text};
     let locale = i18n::current_locale();
-    let places = report["places"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|place| {
-            let outcome = match place["outcome"].as_str() {
-                Some("unset") => i18n::text(locale, Text::SolidCraftUnset),
-                Some("set_but_missing") => i18n::text(locale, Text::SolidCraftMissingFile),
-                Some("not_found") => i18n::text(locale, Text::SolidCraftNotFound),
-                _ => i18n::text(locale, Text::SolidCraftFound),
-            };
-            format!(
-                "• {}: {outcome}",
-                place["place"].as_str().unwrap_or_default()
+    let outside = found.is_some_and(|version| {
+        matches!(
+            dutchman::json::solidcraft_values(None, Some(version.to_owned()))
+                .get("status")
+                .and_then(Value::as_str),
+            Some("too_old" | "newer")
+        )
+    });
+    let using = found
+        .and(report["cli"].as_str())
+        .map(|cli| {
+            let place = report["places"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|place| place["outcome"].as_str() == Some("found"))
+                .and_then(|place| place["place"].as_str())
+                .map_or_else(
+                    || i18n::text(locale, Text::SolidCraftChosen).to_owned(),
+                    str::to_owned,
+                );
+            i18n::format(
+                locale,
+                Text::SolidCraftUsing,
+                &[("path", cli), ("place", &place)],
             )
         })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let help = i18n::text(locale, Text::SolidCraftHelp);
-    if places.is_empty() {
-        help.to_owned()
+        .unwrap_or_default();
+    let show_places = found.is_none() || outside;
+    let places = if show_places {
+        report["places"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|place| {
+                let outcome = match (place["outcome"].as_str(), found) {
+                    (Some("unset"), _) => i18n::text(locale, Text::SolidCraftUnset).to_owned(),
+                    (Some("set_but_missing"), _) => {
+                        i18n::text(locale, Text::SolidCraftMissingFile).to_owned()
+                    }
+                    (Some("not_found"), _) => {
+                        i18n::text(locale, Text::SolidCraftNotFound).to_owned()
+                    }
+                    (_, Some(version)) => i18n::format(
+                        locale,
+                        Text::SolidCraftFoundVersion,
+                        &[("version", version)],
+                    ),
+                    _ => i18n::text(locale, Text::SolidCraftFound).to_owned(),
+                };
+                format!(
+                    "• {}: {outcome}",
+                    place["place"].as_str().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
-        format!(
-            "{}\n{places}\n{help}",
-            i18n::text(locale, Text::SolidCraftPlaces)
-        )
+        String::new()
+    };
+    let help = i18n::text(locale, Text::SolidCraftHelp);
+    let mut lines = Vec::new();
+    if !using.is_empty() {
+        lines.push(using);
     }
+    if show_places {
+        if !places.is_empty() {
+            lines.push(i18n::text(locale, Text::SolidCraftPlaces).to_owned());
+            lines.push(places);
+        }
+        lines.push(help.to_owned());
+    }
+    lines.join("\n")
 }
 
 fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
@@ -913,6 +964,17 @@ impl App {
     pub fn preview_solidcraft(&mut self, found: Option<&str>) {
         self.solidcraft_preview = true;
         self.found_version = found.map(str::to_owned);
+        self.search_note = found.map_or_else(String::new, |version| {
+            places_note(
+                &serde_json::json!({"outcome": "found", "cli": PREVIEW_SOLIDCRAFT_CLI, "places": [
+                    {"place": "SOLIDCRAFT_CLI", "outcome": "unset"},
+                    {"place": "PATH", "outcome": "found", "path": PREVIEW_SOLIDCRAFT_CLI},
+                    {"place": "beside Dutchman", "outcome": "not_found"},
+                    {"place": "Flatpak", "outcome": "not_found"},
+                ]}),
+                Some(version),
+            )
+        });
         self.detected_version = found.and_then(|v| v.parse().ok()).unwrap_or_default();
         self.detected_version = self.detected_version.min(Default::default());
         self.options.solidcraft_version = Some(self.detected_version);
@@ -929,7 +991,7 @@ impl App {
             .collect();
         self.checker = Err(dutchman_solidcraft::NoCli::NotFound("Not found".into()));
         self.found_version = None;
-        self.search_note = places_note(&serde_json::json!({"places": places}));
+        self.search_note = places_note(&serde_json::json!({"places": places}), None);
     }
 
     /// Shows the notice for a run that didn't finish, with its log at `path`, for UI previews.
@@ -3591,7 +3653,7 @@ impl App {
             .show(ctx, |ui| {
                 let report = self.solidcraft_report();
                 if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
-                    ui.label(notice);
+                    ui.add(egui::Label::new(notice).wrap());
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
                 } else if self.found_version.is_none() && self.has_app {
@@ -8360,6 +8422,122 @@ mod tests {
             harness.run_steps(20);
             assert!(window.contains_rect(harness.get_by_label(present::SEND_JOIN_BUTTON).rect()));
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn solidcraft_range_notice_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let older = if floor_patch > 0 {
+            format!("{floor_major}.{floor_minor}.{}", floor_patch - 1)
+        } else if floor_minor > 0 {
+            format!("{floor_major}.{}.0", floor_minor - 1)
+        } else {
+            format!("{}.0.0", floor_major.checked_sub(1).unwrap())
+        };
+        for (case, found, relation, width, theme, name) in [
+            (
+                "newer",
+                &newer,
+                "newer",
+                1280.0,
+                egui::ThemePreference::Light,
+                "light",
+            ),
+            (
+                "newer",
+                &newer,
+                "newer",
+                1280.0,
+                egui::ThemePreference::Dark,
+                "dark",
+            ),
+            (
+                "older",
+                &older,
+                "older",
+                1280.0,
+                egui::ThemePreference::Light,
+                "light",
+            ),
+            (
+                "older",
+                &older,
+                "older",
+                1280.0,
+                egui::ThemePreference::Dark,
+                "dark",
+            ),
+            (
+                "narrow",
+                &newer,
+                "newer",
+                760.0,
+                egui::ThemePreference::Light,
+                "light",
+            ),
+        ] {
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 800.0))
+                .build_eframe(|cc| App::new(cc));
+            harness.ctx.set_theme(theme);
+            harness.state_mut().preview_solidcraft(Some(found));
+            harness.run_steps(8);
+            let minor = dutchman_solidcraft::solidcraft_minor(found).unwrap();
+            let label = if width < 850.0 {
+                minor
+            } else {
+                format!("SolidCraft {minor}")
+            };
+            harness.get_by_label(&label).click_accesskit();
+            harness.run_steps(8);
+            let notice =
+                format!("Found SolidCraft {found}, {relation} than the supported range {range}");
+            let rect = harness.get_by_label_contains(&notice).rect();
+            harness.get_by_label_contains("Using: /opt/solidcraft/bin/solidcraft-cli (from PATH)");
+            harness.get_by_label_contains(&format!("PATH: found {found}"));
+            assert!(harness.query_by_label_contains("PATH: not found").is_none());
+            if case == "narrow" {
+                assert!(rect.height() > 40.0, "The notice must wrap: {rect:?}");
+                assert!(rect.left() >= 0.0 && rect.right() <= width);
+            }
+            harness
+                .render()
+                .unwrap()
+                .save(dir.join(format!("version-notice-{case}-{name}.png")))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn search_note_shows_where_the_cli_in_use_lives() {
+        let report = serde_json::json!({"outcome": "found", "cli": "/home/me/sc/solidcraft-cli",
+        "places": [
+            {"place": "SOLIDCRAFT_CLI", "outcome": "unset"},
+            {"place": "PATH", "outcome": "found", "path": "/home/me/sc/solidcraft-cli"},
+            {"place": "Flatpak", "outcome": "not_found"},
+        ]});
+        let outside = places_note(&report, Some("0.99.0"));
+        assert!(outside.contains("Using: /home/me/sc/solidcraft-cli (from PATH)"));
+        assert!(outside.contains("• PATH: found 0.99.0"));
+        assert!(!outside.contains("PATH: not found"));
+        assert!(outside.contains("• Flatpak: not found"));
+        let inside = places_note(&report, Some("0.60.0"));
+        assert!(inside.contains("Using: /home/me/sc/solidcraft-cli (from PATH)"));
+        assert!(!inside.contains("Looked in"));
+        let chosen =
+            serde_json::json!({"outcome": "chosen", "cli": "/x/solidcraft-cli", "places": []});
+        assert!(places_note(&chosen, Some("0.60.0")).contains("(from chosen)"));
+        assert!(places_note(&serde_json::json!({"places": []}), None).contains("SOLIDCRAFT_CLI"));
     }
 
     #[test]
