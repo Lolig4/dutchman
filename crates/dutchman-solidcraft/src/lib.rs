@@ -770,6 +770,12 @@ impl SolidCraftWriter {
             self.resolved_version(),
             stand_up,
         );
+        if live == Live::Partial {
+            let folded = history.folded_sketches().len();
+            if folded > 0 {
+                report.push(Severity::Info, HISTORY, document::folded_note(folded));
+            }
+        }
         if matches!(live, Live::Partial | Live::PartialHidden | Live::Unverified) {
             let mut looks = history::imported(model, step, report, false)?;
             // The bodies of a partial history are removed before the import, so the import

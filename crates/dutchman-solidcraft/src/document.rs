@@ -332,6 +332,25 @@ pub(crate) fn history_design(
             step_blob,
         ));
     }
+    // With a stopped history, the sketches no kept feature builds on belong to features the
+    // import holds. They go in one folder after the import, so they do not read as failed
+    // features.
+    let folded = if live == Live::Partial {
+        history.folded_sketches()
+    } else {
+        Vec::new()
+    };
+    if !folded.is_empty() {
+        let is_folded = |feature: &Value| {
+            feature
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| folded.contains(&id))
+        };
+        let (moved, mut kept): (Vec<Value>, Vec<Value>) = features.into_iter().partition(is_folded);
+        kept.extend(moved);
+        features = kept;
+    }
     let next_id = if let Some(occ) = orig_occurrence {
         occ.saturating_add(1)
     } else if live == Live::Whole && wrap_in_occurrence {
@@ -352,6 +371,20 @@ pub(crate) fn history_design(
             "sheet".to_owned(),
             json!({"active": first.get("name"), "rules": history.sheet_rules}),
         );
+    }
+    let mut next_id = next_id;
+    if let (false, Some(fields)) = (folded.is_empty(), doc.as_object_mut()) {
+        fields.insert(
+            "timeline_groups".to_owned(),
+            json!([{
+                "id": next_id,
+                "name": FOLDED_NAME,
+                "features": folded,
+                "parent": null,
+            }]),
+        );
+        next_id = next_id.saturating_add(1);
+        fields.insert("next_id".to_owned(), json!(next_id));
     }
     if let (true, Some(fields)) = (wrap_in_occurrence, doc.as_object_mut()) {
         if hidden {
@@ -414,15 +447,24 @@ pub(crate) fn history_design(
     }
     // A body the source hides stays hidden when the history rebuilds it.
     let rebuilt = matches!(live, Live::History | Live::Whole);
-    if let (true, false, Some(fields)) = (
-        rebuilt,
-        history.hidden_bodies.is_empty(),
-        doc.as_object_mut(),
-    ) {
-        fields.insert(
-            "visibility".to_owned(),
-            json!({"hidden_bodies": history.hidden_bodies}),
-        );
+    // A sketch the source hides stays hidden too, as does one no feature builds on.
+    let mut hidden_sketches = history.hidden_sketches();
+    for id in &folded {
+        if !hidden_sketches.contains(&json!(id)) {
+            hidden_sketches.push(json!(id));
+        }
+    }
+    if let (true, Some(fields)) = (rebuilt || live == Live::Partial, doc.as_object_mut()) {
+        let mut visibility = serde_json::Map::new();
+        if rebuilt && !history.hidden_bodies.is_empty() {
+            visibility.insert("hidden_bodies".to_owned(), json!(history.hidden_bodies));
+        }
+        if !hidden_sketches.is_empty() {
+            visibility.insert("hidden_sketches".to_owned(), json!(hidden_sketches));
+        }
+        if !visibility.is_empty() {
+            fields.insert("visibility".to_owned(), Value::Object(visibility));
+        }
     }
 
     let has_looks = !history.looks.is_empty() || !history.face_looks.is_empty();
@@ -436,6 +478,19 @@ pub(crate) fn history_design(
         fields.insert("appearances".to_owned(), appearances);
     }
     doc
+}
+
+/// The name of the timeline folder holding the sketches of features the import holds.
+/// SolidCraft shows the folder's feature count beside its name, so the name carries none.
+pub(crate) const FOLDED_NAME: &str = "Source sketches";
+
+/// The report line for that folder. SolidCraft's folders keep no description or open state in
+/// the design, so the explanation goes here.
+pub(crate) fn folded_note(count: usize) -> String {
+    format!(
+        "{count} sketch(es) from the original file whose features are part of the imported shape \
+         are in the timeline folder \"{FOLDED_NAME}\", hidden; kept for reference, they build nothing here"
+    )
 }
 
 /// A hidden editable-history copy. Hiding its History bar entries leaves rebuilding and
@@ -745,7 +800,7 @@ mod history_tests {
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
             features: vec![
                 json!({"id": 1, "name": "Sketch1", "type": "sketch", "suppressed": false}),
-                json!({"id": 2, "name": "Extrude1", "type": "extrude", "suppressed": false}),
+                json!({"id": 2, "name": "Extrude1", "type": "extrude", "sketch": 1, "suppressed": false}),
             ],
             looks: Default::default(),
             face_looks: Vec::new(),
@@ -759,6 +814,8 @@ mod history_tests {
             total: 2,
             blends: Vec::new(),
             hidden: Vec::new(),
+            shown: Vec::new(),
+            hides_absorbed: false,
             hidden_bodies: Vec::new(),
             unconfirmed: Default::default(),
             measured: Default::default(),
@@ -854,6 +911,33 @@ mod history_tests {
             false,
         );
         assert!(doc.get("visibility").is_none());
+        // Sketches the source hides stay hidden when the history rebuilds them.
+        let mut hiding = history();
+        hiding.features = vec![
+            json!({"id": 1, "type": "sketch"}),
+            json!({"id": 2, "type": "sketch"}),
+            json!({"id": 3, "type": "extrude", "sketch": 1}),
+        ];
+        hiding.hides_absorbed = true;
+        let doc = history_design(
+            &model,
+            &hiding,
+            "blobs/x.step",
+            Live::History,
+            version,
+            false,
+        );
+        assert_eq!(doc["visibility"]["hidden_sketches"], json!([1, 2]));
+        hiding.shown = vec![1];
+        let doc = history_design(
+            &model,
+            &hiding,
+            "blobs/x.step",
+            Live::History,
+            version,
+            false,
+        );
+        assert_eq!(doc["visibility"]["hidden_sketches"], json!([2]));
         // Nothing hidden writes no visibility for a live history.
         let doc = history_design(
             &model,
@@ -864,6 +948,61 @@ mod history_tests {
             false,
         );
         assert!(doc.get("visibility").is_none());
+    }
+
+    #[test]
+    fn sketches_of_features_the_import_holds_go_in_one_folder_after_it() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id": 1, "type": "sketch", "name": "Used"}),
+            json!({"id": 2, "type": "sketch", "name": "Folded"}),
+            json!({"id": 3, "type": "extrude", "sketch": 1}),
+            json!({"id": 4, "type": "sketch", "name": "Folded too"}),
+        ];
+        stopped.hides_absorbed = true;
+        stopped.next_id = 5;
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_30_0,
+            false,
+        );
+        let ids: Vec<u64> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_u64().unwrap())
+            .collect();
+        // The kept sketch and its extrude stay; the folded sketches follow the import.
+        assert_eq!(ids[..2], [1, 3]);
+        assert_eq!(ids[3..], [2, 4]);
+        let groups = doc["timeline_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["name"], "Source sketches");
+        assert_eq!(groups[0]["features"], json!([2, 4]));
+        assert_eq!(groups[0]["parent"], Value::Null);
+        assert_eq!(
+            doc["next_id"].as_u64().unwrap(),
+            groups[0]["id"].as_u64().unwrap() + 1
+        );
+        // The consumed sketch is hidden where it is, as are the folded ones.
+        assert_eq!(doc["visibility"]["hidden_sketches"], json!([1, 2, 4]));
+        // No folder when every sketch is built on.
+        stopped.features.truncate(3);
+        stopped.features.remove(1);
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_30_0,
+            false,
+        );
+        assert!(doc.get("timeline_groups").is_none());
+        assert_eq!(doc["visibility"]["hidden_sketches"], json!([1]));
     }
 
     #[test]

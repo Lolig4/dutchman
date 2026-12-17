@@ -172,6 +172,19 @@ with `; M left out` when any sketches did not map or their planes did not resolv
 `--import-only` leaves out history while retaining reference sketches when the preset
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
 
+A part with a live history starts with its source-hidden sketches hidden. A sketch the source
+states hidden, or that no kept feature is built on, is hidden; for SolidWorks, Inventor, Solid
+Edge, FreeCAD, Alibre, and Creo, which hide a sketch a feature absorbs, so is a sketch a kept
+feature is built on. A sketch the source states visible stays visible, and Fusion and Onshape
+take only what the file states.
+
+When the history stops at a feature SolidCraft cannot rebuild yet, the sketches no kept feature
+is built on belong to features the imported shape holds. They go into one timeline folder named
+`Source sketches` right after the import (SolidCraft shows the count beside it), hidden, and one Info line
+reports the count. Folders keep no description or open state in the design, so the line carries
+the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
+feature converts.
+
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line
 reports `sketches: kept N sketches in the design itself, for reference`. cadmpeg does not say
