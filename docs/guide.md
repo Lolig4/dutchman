@@ -400,7 +400,9 @@ design parameters and its solids as editable features, with circles kept exact. 
 parameter in SolidCraft rebuilds the features whose dimensions, positions, polygon points or
 loop counts depend on it. Constructs with no
 SolidCraft feature (`hull`, `minkowski`, `polyhedron`, missing libraries) are named in the
-loss report under codes starting `openscad/`. See [OpenSCAD](openscad.md).
+loss report under codes starting `openscad/`. If a script is cut off mid-statement, the
+error names the line and column and says the file may be incomplete. Save the complete
+script from OpenSCAD and try again. See [OpenSCAD](openscad.md).
 
 ## Reading the loss report
 
