@@ -128,7 +128,7 @@ pub(super) fn map(
     let prefix = format!("{folder}references/{d}/{v}/{e}/");
     let manifest = bundle
         .json(&format!("{prefix}manifest.json"))
-        .map_err(|_| "the referenced Part Studio is missing; fetch a new bundle")?;
+        .map_err(|_| format!("the derived Part Studio is missing ({prefix}manifest.json); download the bundle again with CAD Lifeboat"))?;
     let document = manifest.get("document").unwrap_or(&Value::Null);
     if text(document, "id")? != d
         || text(document, "wvid")? != v

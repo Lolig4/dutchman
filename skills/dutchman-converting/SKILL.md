@@ -1587,6 +1587,10 @@ tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
 
+Onshape API-key JSON config diagnostics name the file, line, and key and describe
+what value is expected, without printing credential values. Unknown keys produce a
+warning and are ignored; existing API-key settings continue to work.
+
 When running the CLI as a process, exit code `3` means **converted with unplaced
 parts**. Keep the output and report the part names and counts in
 `completeness.unplaced`. Codes `0` and `3` both produce a design; see the

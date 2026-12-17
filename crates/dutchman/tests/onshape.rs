@@ -3709,6 +3709,55 @@ fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn config_errors_name_file_line_key_and_expected_type() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("onshape.json");
+    for (text, key, expected) in [
+        (
+            "{\n  \"access_key\": 42,\n  \"secret_key\": \"hidden-secret\"\n}",
+            "access_key",
+            "a string",
+        ),
+        ("{\n  \"secret_key\": false\n}", "secret_key", "a string"),
+        ("{\n  \"host\": []\n}", "host", "a string"),
+        (
+            "{\n  \"access_key\": \"hidden-secret\",,\n}",
+            "access_key",
+            "JSON syntax",
+        ),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let message = Credentials::from_file(&path).err().unwrap().to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("line 2"), "{message}");
+        assert!(message.contains(key), "{message}");
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("hidden-secret"), "{message}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn config_unknown_key_warns_without_rejecting_credentials() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("onshape.json");
+    std::fs::write(
+        &path,
+        json!({
+            "access_key": ACCESS, "secret_key": SECRET, "future_option": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(Credentials::from_file(&path).is_ok());
+}
+
 #[test]
 fn fetch_http_failures_explain_the_outcome_and_next_step() {
     // A reply that holds a key is refused earlier, with its own message.

@@ -46,6 +46,19 @@ pub(crate) fn opens(bytes: &[u8]) -> bool {
     open(bytes).is_ok()
 }
 
+/// Whether the bytes begin like a zip archive but do not open as one: a file cut off early.
+pub(crate) fn cut_short(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && (bytes.starts_with(&LOCAL) || LOCAL.starts_with(bytes)) && !opens(bytes)
+}
+
+/// What to tell someone whose file was cut off before any whole part could be kept.
+pub(crate) fn cut_short_message() -> String {
+    format!(
+        "This export is incomplete: the file ends early, before any design part could be read \
+         from it, so a copy or download probably cut it short. {RE_EXPORT}, or copy the file again."
+    )
+}
+
 struct Entry {
     header: usize,
     name_len: usize,
@@ -375,6 +388,17 @@ mod tests {
         assert!(missing_geometry(&recovered.bytes).is_some());
         let note = recovered_note(&recovered);
         assert!(note.contains("ends early") && note.contains("Re-export it from Fusion"));
+    }
+
+    #[test]
+    fn a_zip_cut_before_any_whole_part_is_cut_short_and_nothing_else_is() {
+        let whole = archive(&[("Manifest.dat", &[7; 300])]);
+        assert!(!cut_short(&whole));
+        assert!(cut_short(&whole[..2]));
+        assert!(cut_short(&whole[..20]));
+        assert!(!cut_short(b""));
+        assert!(!cut_short(b"not a zip at all"));
+        assert!(cut_short_message().contains("incomplete"));
     }
 
     #[test]

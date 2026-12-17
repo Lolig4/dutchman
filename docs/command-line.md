@@ -1,5 +1,9 @@
 # The command line
 
+`inspect` and `convert` refuse input files larger than 1 GiB (1,073,741,824 bytes)
+before reading their contents. The error names the file size and cap. Split the
+design into smaller files in the source CAD program, then try again.
+
 ## Continue from a desktop result
 
 The desktop **Ask your AI about this file** prompt reads the installed
@@ -225,6 +229,11 @@ fail and why. Then comes each feature of the history
 with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
+
+If the format is recognized but cannot be read yet, plain-text `inspect` says
+“not supported yet,” names the format, and points to `dutchman formats` and
+[the supported formats](formats.md). An unknown extension gets the same support
+pointers. Both refusals exit with code `1`; a successful inspection exits with `0`.
 
 ## List what a file holds: contents
 

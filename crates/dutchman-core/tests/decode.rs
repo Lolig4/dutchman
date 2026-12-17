@@ -89,6 +89,42 @@ fn decodes_an_inventor_unit_cube() {
     assert_eq!(model.ir.geometry.faces.len(), 6);
 }
 
+// These mutations use only the generated, public synthetic envelope documented in
+// fixtures/README.md. No native parsing is performed by Dutchman.
+fn assert_incomplete_inventor(bytes: &[u8]) {
+    let err = read_bytes(
+        Format::InventorPart,
+        Path::new("incomplete.ipt"),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("looks incomplete"), "{message}");
+    assert!(message.contains("save it again"), "{message}");
+    assert!(!message.contains("failed unexpectedly"), "{message}");
+    // cadmpeg's cause is preserved verbatim; Dutchman's advice must use plain wording.
+    let advice = message.split("retry.").next().unwrap();
+    assert!(!advice.to_lowercase().contains("invalid"), "{message}");
+}
+
+#[test]
+fn inventor_truncated_inputs_explain_how_to_save_again() {
+    let bytes = std::fs::read(fixture("synthetic_cube.ipt")).unwrap();
+    for length in [8, 511, 512, bytes.len() / 2] {
+        assert_incomplete_inventor(&bytes[..length]);
+    }
+}
+
+#[test]
+fn inventor_damaged_compound_header_explains_how_to_save_again() {
+    let mut bytes = std::fs::read(fixture("synthetic_cube.ipt")).unwrap();
+    // Break the CFB byte-order marker while retaining the compound-file signature.
+    bytes[28] = 0;
+    bytes[29] = 0;
+    assert_incomplete_inventor(&bytes);
+}
+
 #[test]
 fn decodes_a_solidworks_unit_cube() {
     let mut report = Report::default();
@@ -346,6 +382,52 @@ fn nx_parts_reach_the_decoder_and_a_truncated_one_is_an_error() {
     assert!(!err.to_string().contains("no geometry yet"), "{err}");
 }
 
+// Synthetic CATIA signature documented in fixtures/README.md; no design bytes.
+const CATIA_HEADER: &[u8] = b"V5_CFV2";
+
+fn assert_incomplete_catpart(bytes: &[u8]) {
+    let error = read_bytes(
+        Format::CatiaPart,
+        Path::new("synthetic.CATPart"),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(matches!(error, Error::Decode(_)), "{message}");
+    assert!(message.contains("looks incomplete"), "{message}");
+    assert!(message.contains("save it again"), "{message}");
+    assert!(
+        !message
+            .split("Reader detail:")
+            .next()
+            .unwrap()
+            .split("Details:")
+            .next()
+            .unwrap()
+            .to_lowercase()
+            .contains("invalid"),
+        "{message}"
+    );
+    assert!(!message.to_lowercase().contains("panic"), "{message}");
+}
+
+#[test]
+fn catpart_truncated_headers_offer_recovery() {
+    for length in 1..=CATIA_HEADER.len() {
+        assert_incomplete_catpart(&CATIA_HEADER[..length]);
+    }
+}
+
+#[test]
+fn catpart_damaged_headers_offer_recovery() {
+    for offset in 0..CATIA_HEADER.len() {
+        let mut bytes = CATIA_HEADER.to_vec();
+        bytes[offset] = 0;
+        assert_incomplete_catpart(&bytes);
+    }
+}
+
 #[test]
 fn iges_is_recognised_and_refused_before_opening_the_file() {
     for suffix in ["igs", "iges", "IGS", "IGES"] {
@@ -371,6 +453,50 @@ fn iges_is_recognised_and_refused_before_opening_the_file() {
     }
     assert!(!Format::Iges.can_convert());
     assert!(!Format::supported_names().contains("IGES"));
+}
+
+// These inputs exercise Dutchman's public boundary, which refuses IGES before
+// decoding. Section/line diagnostics belong in cadmpeg when IGES conversion is enabled.
+fn assert_incomplete_iges_is_refused(name: &str, bytes: &[u8]) {
+    let path = scratch(name, bytes);
+    for result in [
+        read(Format::Iges, &path, &mut Report::default()),
+        read_bytes(Format::Iges, &path, bytes, &mut Report::default()),
+    ] {
+        let error = result.unwrap_err();
+        assert!(matches!(
+            error,
+            Error::NotSupportedYet {
+                format: Format::Iges
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import)."
+        );
+        assert!(!error.to_string().to_lowercase().contains("invalid"));
+    }
+}
+
+#[test]
+fn empty_iges_keeps_the_plain_refusal() {
+    assert_incomplete_iges_is_refused("empty.iges", b"");
+}
+
+#[test]
+fn iges_cut_off_mid_section_keeps_the_plain_refusal() {
+    let bytes = format!("{:<72}S{:>7}\n1H,,1H;", "Synthetic start", 1);
+    assert_incomplete_iges_is_refused("cut-off.iges", bytes.as_bytes());
+}
+
+#[test]
+fn iges_directory_past_end_keeps_the_plain_refusal() {
+    // The directory points at parameter record 99, but no parameter records follow.
+    let bytes = format!(
+        "{:<72}S{:>7}\n{:<72}G{:>7}\n{:>8}{:>8}{:56}D{:>7}\n{:>8}{:64}D{:>7}\n",
+        "Synthetic start", 1, "1H,,1H;;", 1, 110, 99, "", 1, 110, "", 2
+    );
+    assert_incomplete_iges_is_refused("directory-past-end.iges", bytes.as_bytes());
 }
 
 #[test]
@@ -639,5 +765,366 @@ fn solidworks_synthetic_parts_and_assemblies_report_y_up_convention() {
         assert_eq!(found.origin, dutchman_core::UpAxisOrigin::FormatConvention);
         assert!(dutchman_core::Orientation::Auto.stands_up(found));
         assert!(!dutchman_core::Orientation::KeepAxes.stands_up(found));
+    }
+}
+
+// Generated in memory from cadmpeg's synthetic cube; no external CAD file is used.
+fn encoded_step_cube() -> String {
+    use cadmpeg_ir::codec::write::target::TargetRequest;
+    use cadmpeg_ir::codec::write::EncodeInput;
+
+    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let plan = cadmpeg_registry::build_encoder(cadmpeg_registry::Format::Step)
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit("ap214")))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+// Missing envelope terminators can still leave all geometry readable.
+fn assert_recoverable_step(text: &str) {
+    let model = read_bytes(
+        Format::Step,
+        Path::new("incomplete.step"),
+        text.as_bytes(),
+        &mut Report::default(),
+    )
+    .unwrap();
+    assert!(!model.ir.geometry.faces.is_empty());
+}
+
+#[test]
+fn incomplete_step_cut_off_mid_data_requests_a_new_export() {
+    let text = encoded_step_cube();
+    let data = text.find("DATA;").unwrap() + "DATA;".len();
+    let end = text.rfind("ENDSEC;").unwrap();
+    let cut = data + (end - data) / 2;
+    let message = read_bytes(
+        Format::Step,
+        Path::new("incomplete.step"),
+        &text.as_bytes()[..cut],
+        &mut Report::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        message.contains("This STEP file looks incomplete"),
+        "{message}"
+    );
+    assert!(message.contains("convert the new export"), "{message}");
+}
+
+#[test]
+fn incomplete_step_without_end_marker_keeps_recoverable_geometry() {
+    let text = encoded_step_cube();
+    let cut = text.rfind("END-ISO-10303-21;").unwrap();
+    assert_recoverable_step(&text[..cut]);
+}
+
+#[test]
+fn complete_step_cube_still_reads() {
+    let text = encoded_step_cube();
+    let model = read_bytes(
+        Format::Step,
+        Path::new("cube.step"),
+        text.as_bytes(),
+        &mut Report::default(),
+    )
+    .unwrap();
+    assert_eq!(model.ir.geometry.bodies.len(), 1);
+}
+
+#[test]
+fn step_without_shapes_does_not_write_a_design() {
+    struct RecordingWriter(std::cell::Cell<bool>);
+    impl dutchman_core::Writer for RecordingWriter {
+        fn extension(&self) -> &'static str {
+            "sc"
+        }
+
+        fn write(
+            &self,
+            _: &dutchman_core::Model,
+            _: &mut dyn std::io::Write,
+            _: &mut Report,
+        ) -> Result<(), Error> {
+            self.0.set(true);
+            Ok(())
+        }
+    }
+
+    // Synthetic STEP exchange built here, with a product and a point.
+    let text = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Synthetic'),'2;1');\nFILE_NAME('test.step','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1 = APPLICATION_CONTEXT('mechanical design');\n#2 = PRODUCT_CONTEXT('',#1,'mechanical');\n#3 = PRODUCT('test','test','',(#2));\n#12 = CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;";
+    let path = scratch("no_shapes_points.step", text.as_bytes());
+    let output = path.with_extension("sc");
+    let writer = RecordingWriter(std::cell::Cell::new(false));
+    let message = dutchman_core::convert(&path, &output, &writer)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("This STEP file contains no shapes"),
+        "{message}"
+    );
+    assert!(!writer.0.get());
+    assert!(!output.exists());
+}
+
+// Authored in memory: a compound-file signature and a minimal version-3 header.
+// No native design or third-party file is used.
+#[test]
+fn solid_edge_truncated_parts_offer_a_recovery_step() {
+    let signature = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+    for len in 1..=signature.len() {
+        assert_incomplete_solid_edge_part(&signature[..len]);
+    }
+}
+
+#[test]
+fn solid_edge_damaged_compound_headers_offer_a_recovery_step() {
+    let mut header = [0u8; 512];
+    header[..8].copy_from_slice(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    header[24..26].copy_from_slice(&0x003eu16.to_le_bytes());
+    header[26..28].copy_from_slice(&3u16.to_le_bytes());
+    header[28..30].copy_from_slice(&0xfffeu16.to_le_bytes());
+    header[30..32].copy_from_slice(&9u16.to_le_bytes());
+    header[32..34].copy_from_slice(&6u16.to_le_bytes());
+    // Damage the byte order, sector size, and signature independently.
+    for offset in [28, 30, 0] {
+        let mut damaged = header;
+        damaged[offset] ^= 0xff;
+        assert_incomplete_solid_edge_part(&damaged);
+    }
+}
+
+fn assert_incomplete_solid_edge_part(bytes: &[u8]) {
+    let err = read_bytes(
+        Format::SolidEdgePart,
+        Path::new("synthetic.par"),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("This Solid Edge file looks incomplete; save it again"),
+        "{message}"
+    );
+    // The advice is Dutchman's; diagnostic details after it belong to cadmpeg.
+    let advice = message.split("Details:").next().unwrap();
+    assert!(!advice.to_lowercase().contains("invalid"), "{message}");
+    assert!(!message.to_lowercase().contains("panic"), "{message}");
+}
+
+#[test]
+fn solid_edge_recognized_format_mismatches_keep_their_message() {
+    let bytes = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let err = read_bytes(
+        Format::SolidEdgePart,
+        Path::new("renamed.par"),
+        &bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("rename it to match"), "{message}");
+    assert!(!message.contains("looks incomplete"), "{message}");
+}
+
+#[test]
+fn solidworks_truncated_parts_explain_how_to_recover() {
+    let bytes = std::fs::read(fixture("solidworks_cube.sldprt")).unwrap();
+    for end in [1, 8, 64, 511, 512, 1024, bytes.len() / 2] {
+        let result = read_bytes(
+            Format::SolidWorksPart,
+            Path::new("cut.SLDPRT"),
+            &bytes[..end],
+            &mut Report::default(),
+        );
+        // Main may salvage a body from a later cut; keep that successful decode.
+        let error = match result {
+            Ok(model) => {
+                assert!(!model.ir.geometry.bodies.is_empty(), "cut at {end}");
+                continue;
+            }
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("looks incomplete"),
+            "cut at {end}: {message}"
+        );
+        assert!(message.contains("save it again"), "cut at {end}: {message}");
+        assert!(
+            !message
+                .split("Reader detail:")
+                .next()
+                .unwrap()
+                .split("Details:")
+                .next()
+                .unwrap()
+                .to_lowercase()
+                .contains("invalid"),
+            "cut at {end}: {message}"
+        );
+    }
+}
+
+#[test]
+fn solidworks_damaged_storage_headers_explain_how_to_recover() {
+    // The current cube is a native envelope, not compound storage. Use an authored
+    // compound header so these offsets actually damage storage fields.
+    let mut original = vec![0u8; 512];
+    original[..8].copy_from_slice(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    original[24..26].copy_from_slice(&0x003eu16.to_le_bytes());
+    original[26..28].copy_from_slice(&3u16.to_le_bytes());
+    original[28..30].copy_from_slice(&0xfffeu16.to_le_bytes());
+    original[30..32].copy_from_slice(&9u16.to_le_bytes());
+    original[32..34].copy_from_slice(&6u16.to_le_bytes());
+    for offset in [0, 28, 30] {
+        let mut bytes = original.clone();
+        bytes[offset] ^= 0xff;
+        let error = read_bytes(
+            Format::SolidWorksPart,
+            Path::new("header.SLDPRT"),
+            &bytes,
+            &mut Report::default(),
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("looks incomplete"),
+            "header at {offset}: {message}"
+        );
+        assert!(
+            message.contains("save it again"),
+            "header at {offset}: {message}"
+        );
+        assert!(
+            !message
+                .split("Reader detail:")
+                .next()
+                .unwrap()
+                .split("Details:")
+                .next()
+                .unwrap()
+                .to_lowercase()
+                .contains("invalid"),
+            "header at {offset}: {message}"
+        );
+    }
+}
+
+/// Use the same encoder-generated public synthetic cube as the interchange tests.
+#[cfg(feature = "rhino")]
+#[test]
+fn rhino_incomplete_inputs_suggest_saving_again() {
+    use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
+    use cadmpeg_registry::{build_encoder, Format as CodecFormat};
+
+    let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    for face in &mut ir.geometry.faces {
+        face.name = None;
+    }
+    let encoder = build_encoder(CodecFormat::Rhino);
+    let (_, target) = encoder.targets().default().unwrap();
+    let plan = encoder
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit(target.id.as_str())))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    let path = Path::new("synthetic_cube.3dm");
+    // Guard the working input as well as refusals: successful reads must stay unchanged.
+    let model = read_bytes(Format::Rhino, path, &bytes, &mut Report::default()).unwrap();
+    assert_eq!(model.ir.geometry.bodies.len(), 1);
+
+    let mut damaged_header = bytes.clone();
+    damaged_header[..16].fill(b'?');
+    for (case, input) in [
+        ("short header", &bytes[..16]),
+        ("header only", &bytes[..32]),
+        ("cut body", &bytes[..bytes.len() / 2]),
+        ("damaged header", damaged_header.as_slice()),
+    ] {
+        // Any panic fails this test rather than being mistaken for an ordinary refusal.
+        let error = read_bytes(Format::Rhino, path, input, &mut Report::default())
+            .err()
+            .unwrap();
+        let message = error.to_string();
+        assert!(message.contains("looks incomplete"), "{case}: {message}");
+        assert!(message.contains("save it again"), "{case}: {message}");
+        assert!(
+            !message
+                .split("Reader detail:")
+                .next()
+                .unwrap()
+                .split("Details:")
+                .next()
+                .unwrap()
+                .to_lowercase()
+                .contains("invalid"),
+            "{case}: {message}"
+        );
+        assert!(
+            !message.to_lowercase().contains("panic"),
+            "{case}: {message}"
+        );
+    }
+}
+
+/// Cut points through the synthetic cube archive: inside the first header, inside each member,
+/// between members, before the directory, inside the directory, and inside the end record.
+fn fusion_cut_points(cube: &[u8]) -> Vec<usize> {
+    let directory = first(cube, b"PK\x01\x02");
+    vec![
+        2,
+        10,
+        29,
+        100,
+        400,
+        613,
+        640,
+        700,
+        1000,
+        1316,
+        1400,
+        5000,
+        directory - 1,
+        directory,
+        directory + 20,
+        cube.len() - 30,
+        cube.len() - 10,
+        cube.len() - 1,
+    ]
+}
+
+#[test]
+fn a_fusion_file_cut_anywhere_says_it_looks_incomplete_and_to_export_again() {
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    for cut in fusion_cut_points(&cube) {
+        let path = scratch(&format!("cut_at_{cut}.f3d"), &cube[..cut]);
+        let outcome =
+            std::panic::catch_unwind(|| read(Format::FusionArchive, &path, &mut Report::default()));
+        let outcome = outcome.unwrap_or_else(|_| panic!("a file cut at {cut} panicked"));
+        let Err(err) = outcome else {
+            // The parts before the cut were whole and converted; the loss says what is missing.
+            continue;
+        };
+        let message = err.to_string();
+        let lower = message.to_lowercase();
+        assert!(
+            (cut == 0 && lower.contains("empty (0 bytes)")) || lower.contains("incomplete"),
+            "cut at {cut}: no 'incomplete' in: {message}"
+        );
+        assert!(
+            lower.contains("export"),
+            "cut at {cut}: no advice to export again in: {message}"
+        );
+        for word in ["invalid", "corrupt", "panic"] {
+            assert!(
+                !lower.contains(word),
+                "cut at {cut}: '{word}' in: {message}"
+            );
+        }
     }
 }

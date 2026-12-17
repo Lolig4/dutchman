@@ -2132,7 +2132,17 @@ fn inspect(
             if as_json {
                 print_json(&json::error(json::INSPECT, json::input(input), &err));
             } else {
-                eprintln!("dutchman: {err}");
+                match &err {
+                    dutchman_core::Error::NotSupportedYet { format } => eprintln!(
+                        "dutchman: {}: not supported yet. {err} See `dutchman formats` or docs/formats.md for supported formats.",
+                        format.name()
+                    ),
+                    dutchman_core::Error::UnknownFormat { .. } => eprintln!(
+                        "dutchman: {}: this file type is not supported yet. See `dutchman formats` or docs/formats.md for supported formats.",
+                        input.display()
+                    ),
+                    _ => eprintln!("dutchman: {err}"),
+                }
             }
             return ExitCode::FAILURE;
         }

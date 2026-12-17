@@ -20,3 +20,7 @@ converted geometry can be edited in SolidCraft.
 If the file cannot be read or has no usable ACIS body, export STEP from Alibre
 Design and convert that export instead. Alibre assemblies (`.AD_ASM`) are not
 supported yet.
+
+If the file looks incomplete, open the original in Alibre Design, save it again,
+and convert the new copy. Dutchman keeps cadmpeg's reader details in the message
+so the underlying read failure can be diagnosed.

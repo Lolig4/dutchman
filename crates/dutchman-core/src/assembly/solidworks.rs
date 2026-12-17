@@ -126,9 +126,17 @@ pub(super) fn resolve(
                 Some(format @ (Format::SolidWorksPart | Format::SolidWorksAssembly)) => format,
                 _ => return Err((Stage::Input, "not a SolidWorks part or assembly".to_owned())),
             };
-            let found = finder
-                .sibling_first(stored, folder)
-                .map_err(|err| (Stage::Input, format!("{stored}: {err}")))?;
+            let found = finder.sibling_first(stored, folder).map_err(|err| {
+                (
+                    Stage::Input,
+                    format!(
+                        "{stored}: {err}; also looked beside the assembly in {}; \
+                         copy the referenced parts beside the assembly with their referenced \
+                         names, or zip the project with its parts and convert the ZIP",
+                        folder.display()
+                    ),
+                )
+            })?;
             crate::names::saw_path(&found.path, report);
             if let Some((count, used)) = &found.ambiguous {
                 crate::names::saw_stored(used, report);
@@ -416,6 +424,65 @@ mod tests {
                 .any(|l| l.detail.contains("Unresolved")
                     && l.detail.contains("could not be selected"))
         );
+    }
+
+    // Minimal synthetic references and placeholder files; the decoder supplies the
+    // existing encoder-generated cube rather than reading a native assembly.
+    #[test]
+    fn missing_parts_report_names_search_and_recovery_while_present_parts_convert() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Present.sldprt"), []).unwrap();
+        let cube = cube();
+        let source = assembly(
+            &cube,
+            vec![
+                occurrence(1, "Present.sldprt", json!({"kind":"root"})),
+                occurrence(2, "Missing-a.sldprt", json!({"kind":"root"})),
+                occurrence(3, r"C:\old\Missing-b.SLDPRT", json!({"kind":"root"})),
+            ],
+        );
+        let reads = Cell::new(0);
+        let decode = |_: Format, path: &Path, _: &mut Report| {
+            assert_eq!(path.file_name().unwrap(), "Present.sldprt");
+            reads.set(reads.get() + 1);
+            Ok(cube.clone())
+        };
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("Top.sldasm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::default()),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(reads.get(), 1);
+        assert_eq!(result.placements.len(), 1);
+        assert_eq!(result.parts.len(), 1);
+        assert_eq!(result.parts[0].ir.geometry.bodies, cube.ir.geometry.bodies);
+        assert_eq!(result.left_out.len(), 2);
+        for name in ["Missing-a.sldprt", "Missing-b.SLDPRT"] {
+            let loss = report
+                .losses()
+                .iter()
+                .find(|loss| loss.detail.contains(name))
+                .unwrap();
+            assert_eq!(loss.stage, Stage::Input);
+            assert_eq!(loss.severity, Severity::Dropped);
+            assert!(loss.detail.contains(&dir.path().display().to_string()));
+            assert!(loss.detail.contains("looked beside the assembly"));
+            assert!(loss
+                .detail
+                .contains("copy the referenced parts beside the assembly"));
+            assert!(loss.detail.contains("zip the project with its parts"));
+            assert!(result
+                .left_out
+                .iter()
+                .any(|part| { part.file.as_deref() == Some(name) && part.reason == loss.detail }));
+        }
     }
 
     #[test]

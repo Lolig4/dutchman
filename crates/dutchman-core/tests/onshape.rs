@@ -2042,3 +2042,48 @@ fn derived_boolean_dependencies_follow_stored_operand_order() {
         json!([features[2]["id"], features[1]["id"]])
     );
 }
+
+/// Mutate only archive members of the owner-authored synthetic fixtures.
+fn incomplete_bundle(bytes: &[u8], missing_reference: bool) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        if missing_reference && name.starts_with("references/") {
+            continue;
+        }
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if !missing_reference && name == "partstudios/studio/features.json" {
+            data.truncate(data.len() / 2);
+        }
+        output
+            .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&data).unwrap();
+    }
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn incomplete_bundles_name_missing_data_and_keep_present_parts() {
+    for (fixture_name, missing_reference, missing) in [
+        ("derived", true, "derived Part Studio is missing"),
+        ("plate-fillet", false, "partstudios/studio/features.json"),
+    ] {
+        let original = fixture(fixture_name);
+        let (complete, _) = read(&original).unwrap();
+        let bytes = incomplete_bundle(&original, missing_reference);
+        let (partial, report) = read(&bytes).unwrap();
+        assert!(!partial.ir.geometry.bodies.is_empty());
+        assert_eq!(partial.ir.geometry, complete.ir.geometry);
+        assert_eq!(partial.source_step, complete.source_step);
+        let diagnostics = format!("{:?}", report.losses());
+        assert!(diagnostics.contains(missing), "{diagnostics}");
+        assert!(
+            diagnostics.contains("download the bundle again with CAD Lifeboat"),
+            "{diagnostics}"
+        );
+    }
+}

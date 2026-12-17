@@ -79,8 +79,96 @@ impl Credentials {
         #[cfg(unix)]
         {
             let bytes = super::read_bounded(path, 16 * 1024)?;
-            Self::from_json(&bytes)
+            Self::from_config_json(path, &bytes, |warning| eprintln!("{warning}"))
         }
+    }
+
+    /// File diagnostics omit values because this file contains credentials.
+    #[cfg(any(unix, test))]
+    fn from_config_json(path: &Path, bytes: &[u8], mut warn: impl FnMut(String)) -> Result<Self> {
+        let text = String::from_utf8_lossy(bytes);
+        let location = |key: &str| {
+            let quoted = serde_json::to_string(key).unwrap_or_default();
+            text.match_indices(&quoted)
+                .find(|(offset, _)| {
+                    text.get(offset.saturating_add(quoted.len())..)
+                        .is_some_and(|tail| tail.trim_start().starts_with(':'))
+                })
+                .map(|(offset, _)| {
+                    text.get(..offset)
+                        .unwrap_or_default()
+                        .bytes()
+                        .filter(|byte| *byte == b'\n')
+                        .count()
+                        .saturating_add(1)
+                })
+                .unwrap_or(1)
+        };
+        let diagnostic = |line: usize, key: &str, expected: &str| {
+            let mut error = Error::new(ErrorKind::Auth, "The Onshape config needs an edit.");
+            error.detail = Some(format!(
+                "{}: line {line}, key {key}: expected {expected}. Edit the file and retry; credential values are hidden.",
+                path.display()
+            ));
+            error
+        };
+        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| {
+            let key = ["access_key", "secret_key", "host"]
+                .into_iter()
+                .filter(|key| location(key) <= error.line() && text.contains(key))
+                .max_by_key(|key| location(key))
+                .unwrap_or("<root>");
+            diagnostic(
+                error.line(),
+                key,
+                "JSON syntax (quoted strings and comma-separated fields)",
+            )
+        })?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| diagnostic(1, "<root>", "a JSON object"))?;
+        for key in ["access_key", "secret_key", "host"] {
+            if let Some(value) = object.get(key) {
+                if !value.is_string() {
+                    return Err(diagnostic(location(key), key, "a string"));
+                }
+            }
+        }
+        for key in object.keys() {
+            if !matches!(key.as_str(), "access_key" | "secret_key" | "host") {
+                warn(format!(
+                    "Warning: {}: line {}, key {key:?}: unknown key; expected access_key, secret_key, or host. This key is ignored.",
+                    path.display(),
+                    location(key)
+                ));
+            }
+        }
+        Self::from_json(bytes).map_err(|error| {
+            let key = if object
+                .get("access_key")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                "access_key"
+            } else if object
+                .get("secret_key")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                "secret_key"
+            } else if error.kind == ErrorKind::Url {
+                "host"
+            } else {
+                "access_key/secret_key"
+            };
+            let mut diagnostic = diagnostic(
+                location(key),
+                key,
+                "nonempty API key strings and a supported HTTPS host",
+            );
+            diagnostic.kind = error.kind;
+            diagnostic
+        })
     }
 
     /// Reads `{"access_key": ..., "secret_key": ...}`, the form kept in the credential store
@@ -518,5 +606,35 @@ mod managed_defaults_tests {
             FetchAuth::find(&store, None).unwrap(),
             Some(FetchAuth::ApiKeys(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod config_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn config_unknown_key_warning_names_location_and_expected_keys() {
+        let mut warnings = Vec::new();
+        let credentials = Credentials::from_config_json(
+            Path::new("settings.json"),
+            b"{\n\"future_option\": true, \"access_key\": \"test-access\", \"secret_key\": \"test-secret\"}",
+            |warning| warnings.push(warning),
+        );
+        assert!(credentials.is_ok());
+        assert_eq!(warnings.len(), 1);
+        let warning = &warnings[0];
+        for expected in [
+            "Warning",
+            "settings.json",
+            "line 2",
+            "future_option",
+            "expected access_key, secret_key, or host",
+            "ignored",
+        ] {
+            assert!(warning.contains(expected), "{warning}");
+        }
+        assert!(!warning.contains("test-secret"));
+        assert!(!warning.contains("test-access"));
     }
 }

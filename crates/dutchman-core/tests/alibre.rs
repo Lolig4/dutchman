@@ -117,3 +117,40 @@ fn p01a_history_keeps_its_datums_and_parameter_driven_extrusion() {
         report.losses()
     );
 }
+
+// Damage only in-memory copies of the public fixture documented in fixtures/README.md.
+fn assert_incomplete_alibre(bytes: &[u8]) {
+    // A panic fails the test directly; it must return an ordinary read error.
+    let error = read_bytes(
+        Format::AlibrePart,
+        Path::new("incomplete.AD_PRT"),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("file looks incomplete"), "{message}");
+    assert!(message.contains("save it again"), "{message}");
+    // cadmpeg owns the reader details; Dutchman's recovery wording must stay plain.
+    let recovery = message.split("Reader details:").next().unwrap();
+    assert!(
+        !recovery.to_ascii_lowercase().contains("invalid"),
+        "{message}"
+    );
+    assert!(!message.to_ascii_lowercase().contains("panic"), "{message}");
+}
+
+#[test]
+fn alibre_truncated_file_explains_how_to_recover() {
+    let fixture = include_bytes!("fixtures/alibre-cc0/P01a.AD_PRT");
+    for length in [7, 64, 511, 512, 1024] {
+        assert_incomplete_alibre(&fixture[..length]);
+    }
+}
+
+#[test]
+fn alibre_damaged_header_explains_how_to_recover() {
+    let mut bytes = include_bytes!("fixtures/alibre-cc0/P01a.AD_PRT").to_vec();
+    bytes[..8].fill(0);
+    assert_incomplete_alibre(&bytes);
+}

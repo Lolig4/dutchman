@@ -973,7 +973,8 @@ parameter edits, particularly named sketch constraint expressions and object-lab
 - **Existing files.** `convert` replaces an existing `output` file, and `convert_all`
   replaces designs of the same name in `out_dir`. Use a fresh folder when that matters.
   Replacing a design is atomic: a failed conversion keeps the old design.
-- **Caps.** Input files over 1 GiB are refused before they are read. One `convert_all`
+- **Caps.** Input files over 1 GiB are refused before they are read. The error names the size
+  and cap and asks you to split the design into smaller files in the source CAD program. One `convert_all`
   converts at most 10,000 files and searches folders at most 32 levels deep. An assembly
   brings in at most 1,000 part files and 100,000 placements, nested at most 32 deep. Each
   SolidCraft check stops after `verify_timeout` seconds. A message over 1 MiB is answered

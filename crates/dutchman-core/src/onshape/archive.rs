@@ -24,7 +24,7 @@ pub(super) struct Bundle {
 
 fn failure(detail: impl std::fmt::Display) -> Error {
     Error::Decode(format!(
-        "Onshape bundle: {detail}; fetch a new bundle and try again"
+        "Onshape bundle: {detail}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"
     ))
 }
 
@@ -34,10 +34,10 @@ impl Bundle {
         bytes: &[u8],
     ) -> Result<Self, Error> {
         if !bytes.starts_with(b"PK\x03\x04") {
-            return Err(failure("the contents do not have ZIP bundle magic"));
+            return Err(failure("the ZIP bundle header is missing or incomplete"));
         }
         directory(bytes).ok_or_else(|| {
-            failure("the ZIP directory exceeds the bundle limits or cannot be read")
+            failure("the ZIP directory is missing, incomplete, or exceeds the bundle limits")
         })?;
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(failure)?;
         if zip.len() > MEMBERS {
@@ -343,7 +343,7 @@ impl Bundle {
                 crate::Severity::Degraded,
                 path,
                 "onshape/member.not-supported",
-                format!("{reason}; skipped this record; fetch a new bundle to recover it"),
+                format!("{reason}; skipped this record; download the bundle again with CAD Lifeboat to recover it"),
             );
         }
     }

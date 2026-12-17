@@ -243,6 +243,63 @@ fn ambiguous_region_queries_get_specific_losses_and_keep_the_sketch() {
     }
 }
 
+// Code-built container only: no downloaded document or stored CAD geometry.
+fn recovery_test_bundle(with_manifest: bool) -> Vec<u8> {
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let name = if with_manifest {
+        "manifest.json"
+    } else {
+        "attachment.txt"
+    };
+    output
+        .start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    output.write_all(b"{}").unwrap();
+    output.finish().unwrap().into_inner()
+}
+
+fn assert_bundle_recovery(bytes: &[u8], missing: &str) {
+    for name in ["synthetic.onshape-bundle", "synthetic.zip"] {
+        let mut report = Report::default();
+        let result = crate::read_bytes(
+            Format::OnshapeBundle,
+            std::path::Path::new(name),
+            bytes,
+            &mut report,
+        );
+        let error = match result {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("an incomplete bundle must not convert"),
+        };
+        assert!(error.contains(missing), "{name}: {error}");
+        assert!(error.contains("download the bundle again"), "{error}");
+        assert!(error.contains("dutchman onshape fetch"), "{error}");
+        assert!(error.contains("same Part Studio link"), "{error}");
+        assert!(!error.to_lowercase().contains("invalid"), "{error}");
+        assert!(!error.to_lowercase().contains("panic"), "{error}");
+    }
+}
+
+#[test]
+fn truncated_bundle_names_missing_zip_structure_and_recovery() {
+    let bytes = recovery_test_bundle(true);
+    // Empty input, a partial header, a local header without its directory, and
+    // an almost complete archive missing the last byte of the end record.
+    for length in [2, 4, bytes.len() / 2, bytes.len() - 1] {
+        let missing = if length < 4 {
+            "ZIP bundle header is missing or incomplete"
+        } else {
+            "ZIP directory is missing, incomplete"
+        };
+        assert_bundle_recovery(&bytes[..length], missing);
+    }
+}
+
+#[test]
+fn missing_manifest_bundle_names_manifest_and_recovery() {
+    assert_bundle_recovery(&recovery_test_bundle(false), "manifest.json is missing");
+}
+
 #[test]
 fn compressed_queries_are_bounded_and_truncation_never_panics() {
     let mut query = Value::Null;

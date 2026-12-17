@@ -36,7 +36,7 @@ fn oversized_input_is_refused_before_producing_bytes() {
     );
     assert_eq!(
         error.to_string(),
-        format!("huge.f3d: the file is {size} bytes, over Dutchman's {MAX_INPUT_BYTES}-byte limit")
+        format!("huge.f3d: the file is {size} bytes, over Dutchman's {MAX_INPUT_BYTES}-byte limit. Split the design into smaller files in the source CAD program, then try again.")
     );
 }
 

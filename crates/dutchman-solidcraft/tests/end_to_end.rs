@@ -456,3 +456,88 @@ fn a_design_outside_an_export_keeps_its_axes() {
     );
     assert_eq!(up["applied"], "kept_axes");
 }
+
+/// Generated cube only: changing its declared unit deliberately changes its physical size.
+#[test]
+fn step_input_units_keep_their_size_in_mm() {
+    use cadmpeg_ir::codec::write::EncodeInput;
+    use cadmpeg_registry::{build_encoder, Format};
+    use dutchman_core::{read_bytes, Report};
+
+    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let encoder = build_encoder(Format::Step);
+    let plan = encoder.plan(EncodeInput::new(&ir, None)).unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    let original = String::from_utf8(bytes).unwrap();
+    assert!(original.contains("SI_UNIT(.MILLI.,.METRE.)"));
+    for (name, declaration, extra, expected_mm) in [
+        ("millimeter", "SI_UNIT(.MILLI.,.METRE.)", "", 10.0),
+        ("meter", "SI_UNIT($,.METRE.)", "", 10000.0),
+        (
+            "inch",
+            "CONVERSION_BASED_UNIT('inch',#900001)",
+            "#900000=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#900001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#900000);\n",
+            254.0,
+        ),
+        ("no declared unit", "", "", 10.0),
+    ] {
+        let text = original
+            .replace("SI_UNIT(.MILLI.,.METRE.)", declaration)
+            .replacen(
+                "ENDSEC;\nEND-ISO-10303-21;",
+                &format!("{extra}ENDSEC;\nEND-ISO-10303-21;"),
+                1,
+            );
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("cube.step");
+        let output = dir.path().join("cube.sc");
+        std::fs::write(&input, &text).unwrap();
+        convert(
+            &input,
+            &output,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        )
+        .unwrap();
+        let mut archive = ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
+        let blob = archive
+            .file_names()
+            .filter_map(Result::ok)
+            .find(|name| name.ends_with(".step"))
+            .unwrap()
+            .into_owned();
+        let mut payload = Vec::new();
+        archive
+            .by_name(&blob)
+            .unwrap()
+            .read_to_end(&mut payload)
+            .unwrap();
+        let model = read_bytes(
+            dutchman_core::Format::Step,
+            Path::new("output.step"),
+            &payload,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for vertex in &model.ir.geometry.vertices {
+            let point = model
+                .ir
+                .geometry
+                .points
+                .iter()
+                .find(|p| p.id == vertex.point)
+                .unwrap()
+                .position()
+                .get();
+            low = low.min(point.x);
+            high = high.max(point.x);
+        }
+        assert!(
+            (high - low - expected_mm).abs() < 1e-6,
+            "{name}: extent {} mm",
+            high - low
+        );
+    }
+}

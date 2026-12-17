@@ -169,6 +169,79 @@ fn convert_reports_unreadable_solidworks_assembly_cleanly() {
 }
 
 #[test]
+fn oversized_input_reports_size_cap_and_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("oversized.f3d");
+    let output = dir.path().join("out.solidcraft");
+    let cap = dutchman_core::MAX_INPUT_BYTES;
+    let size = cap + 1;
+    // Synthetic sparse zeros: metadata must reject this before reading or decoding it.
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    for command in ["inspect", "convert"] {
+        for json in [false, true] {
+            let mut args = vec![command, input.to_str().unwrap()];
+            if command == "convert" {
+                args.push(output.to_str().unwrap());
+            }
+            if json {
+                args.push("--json");
+            }
+            let out = dutchman(&args);
+            assert_eq!(out.status.code(), Some(1));
+            let message = if json {
+                let report = json_of(&out);
+                assert_eq!(report["ok"], false);
+                report["error"]["message"].as_str().unwrap().to_owned()
+            } else {
+                String::from_utf8_lossy(&out.stderr).into_owned()
+            };
+            assert!(message.contains(&format!("{size} bytes")), "{message}");
+            assert!(message.contains(&format!("{cap}-byte limit")), "{message}");
+            assert!(
+                message.contains("Split the design into smaller files in the source CAD program"),
+                "{message}"
+            );
+            assert!(!output.exists(), "no design is written on failure");
+        }
+    }
+}
+
+#[test]
+fn convert_synthetic_igs_directs_to_solidcraft_without_writing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("synthetic.igs");
+    let output = dir.path().join("converted").join("design.solidcraft");
+    // Authored empty IGES envelope; refusal must not depend on geometry decoding.
+    let contents = format!(
+        "{:<72}S      1\n{:<72}T      1\n",
+        "Synthetic IGES refusal test", "S      1G      0D      0P      0"
+    );
+    std::fs::write(&input, &contents).unwrap();
+
+    let out = dutchman(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+
+    // docs/formats.md documents exit 1 and this exact menu path.
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "dutchman: Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).\n"
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "IGES .igs: open it in SolidCraft directly\n"
+    );
+    let remaining: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(remaining, vec![input.clone()]);
+    assert_eq!(std::fs::read_to_string(input).unwrap(), contents);
+}
+
+#[test]
 fn iges_is_refused_before_decoding_in_text_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("out.solidcraft");
@@ -200,7 +273,14 @@ fn iges_is_refused_before_decoding_in_text_and_json() {
                     assert_eq!(report["error"]["stage"], "decode");
                     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
                 } else {
-                    assert_text_error_with_progress(&out, &input, &format!("dutchman: {reason}"));
+                    let message = if command == "inspect" {
+                        format!(
+                            "dutchman: IGES (.igs, .iges): not supported yet. {reason} See `dutchman formats` or docs/formats.md for supported formats."
+                        )
+                    } else {
+                        format!("dutchman: {reason}")
+                    };
+                    assert_text_error_with_progress(&out, &input, &message);
                     if command == "convert" {
                         assert_eq!(
                             stdout,
@@ -539,6 +619,35 @@ fn convert_json_reports_a_failure() {
         .as_str()
         .unwrap()
         .contains("no geometry could be read"));
+}
+
+#[test]
+fn inspect_unsupported_formats_explain_support_and_exit_one() {
+    let dir = tempfile::tempdir().unwrap();
+    for (extension, name) in [("igs", "IGES"), ("slddrw", "SolidWorks"), ("unknown", "")] {
+        let input = dir.path().join(format!("design.{extension}"));
+        // Synthetic placeholders: unsupported formats must be refused before decoding.
+        std::fs::write(&input, b"synthetic unsupported input").unwrap();
+        for flags in [&[][..], &["--quiet"][..]] {
+            let mut args = vec!["inspect", input.to_str().unwrap()];
+            args.extend_from_slice(flags);
+            let out = dutchman(&args);
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            let message = String::from_utf8_lossy(&out.stderr);
+            for expected in [
+                "not supported yet",
+                name,
+                "dutchman formats",
+                "docs/formats.md",
+            ] {
+                assert!(
+                    message.contains(expected),
+                    "missing {expected:?}: {message}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1674,7 +1783,7 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
     let report = json_of(&out);
     assert_eq!(
         report["error"]["message"],
-        "this build leaves FreeCAD files out (built without the `freecad` feature); \
+        "FreeCAD documents need a build with FreeCAD support (the `freecad` feature); \
          Dutchman's release builds convert them: https://dutchmancad.xyz/download"
     );
     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
@@ -1685,6 +1794,30 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
         line.contains("not yet") && line.contains("left out of this build"),
         "{line}"
     );
+}
+
+#[cfg(not(feature = "freecad"))]
+#[test]
+fn a_build_without_freecad_explains_the_requirement_on_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("product.solidcraft");
+    let out = dutchman(&[
+        "convert",
+        &fixture("core_design_product.FCStd"),
+        output.to_str().unwrap(),
+    ]);
+    // A conversion refusal uses exit 1, as documented in docs/freecad.md.
+    assert_eq!(out.status.code(), Some(1));
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        message.contains("FreeCAD documents need a build with FreeCAD support"),
+        "{message}"
+    );
+    assert!(
+        message.contains("https://dutchmancad.xyz/download"),
+        "{message}"
+    );
+    assert!(!output.exists());
 }
 
 #[test]
@@ -4915,6 +5048,100 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "import"));
+}
+
+/// All bytes are authored headers or prefixes of existing synthetic fixtures.
+#[test]
+fn empty_and_truncated_inputs_give_recovery_advice() {
+    let headers: [(&str, Vec<u8>); 5] = [
+        ("step", b"ISO-10303-21;\nHEADER;\n".to_vec()),
+        ("f3d", b"PK\x03\x04".to_vec()),
+        (
+            "sldprt",
+            std::fs::read(fixture("solidworks_cube.sldprt")).unwrap()[..32].to_vec(),
+        ),
+        (
+            "ipt",
+            std::fs::read(fixture("synthetic_cube.ipt")).unwrap()[..32].to_vec(),
+        ),
+        ("par", vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+    ];
+    for (extension, header) in headers {
+        for bytes in [Vec::new(), header] {
+            for command in ["convert", "convert-all"] {
+                let dir = tempfile::tempdir().unwrap();
+                let input = dir.path().join(format!("input.{extension}"));
+                let output = dir.path().join("output.sc");
+                std::fs::write(&input, &bytes).unwrap();
+                let mut args = vec![command, "--no-verify", input.to_str().unwrap()];
+                args.extend(if command == "convert" {
+                    vec!["-o", output.to_str().unwrap()]
+                } else {
+                    vec!["--out-dir", output.to_str().unwrap()]
+                });
+                let result = dutchman(&args);
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(
+                    result.status.code(),
+                    Some(1),
+                    "{command} {extension}: {text}"
+                );
+                let text = text.to_lowercase();
+                let description = if bytes.is_empty() {
+                    "empty"
+                } else {
+                    "incomplete"
+                };
+                assert!(text.contains(description), "{command} {extension}: {text}");
+                if bytes.is_empty() {
+                    assert!(text.contains("export") && text.contains("copy"), "{text}");
+                } else {
+                    assert!(
+                        text.contains("export") || text.contains("save it again"),
+                        "{text}"
+                    );
+                }
+                assert!(
+                    !text.contains("corrupt") && !text.contains("panicked"),
+                    "{text}"
+                );
+                assert!(!output.is_file());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fusion_file_cut_short_exits_1_and_says_to_export_it_again() {
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for cut in [10, 400, 640, 1400, 5000, cube.len() - 10] {
+        let input = dir.path().join(format!("cut_{cut}.f3d"));
+        let output = dir.path().join(format!("cut_{cut}.solidcraft"));
+        std::fs::write(&input, &cube[..cut]).unwrap();
+        let out = dutchman(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        assert_ne!(
+            out.status.code(),
+            Some(101),
+            "cut at {cut} panicked: {stderr}"
+        );
+        if out.status.code() == Some(0) {
+            // The whole parts converted; the report says the file ends early.
+            continue;
+        }
+        assert_eq!(out.status.code(), Some(1), "cut at {cut}: {stderr}");
+        assert!(stderr.contains("incomplete"), "cut at {cut}: {stderr}");
+        assert!(stderr.contains("export"), "cut at {cut}: {stderr}");
+        for word in ["invalid", "corrupt", "panic"] {
+            assert!(!stderr.contains(word), "cut at {cut}: {word} in {stderr}");
+        }
+        assert!(!output.exists(), "cut at {cut} left an output");
+    }
 }
 
 #[test]

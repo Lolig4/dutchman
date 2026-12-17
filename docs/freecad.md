@@ -24,6 +24,12 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
+## Incomplete inputs
+
+A `.FCStd` document needs a readable ZIP container and a `Document.xml` member.
+If either cannot be read, the message names it and asks you to open the original
+in FreeCAD and save a new `.FCStd` copy.
+
 ## What converts
 
 The pinned reader lists child occurrences on their product definitions. Dutchman
@@ -212,7 +218,13 @@ the mapping and a closed-profile extrusion in SolidCraft independently of that r
 ## Building with FreeCAD
 
 FreeCAD support is the `freecad` cargo feature of `dutchman` and `dutchman-gui`, on by
-default. A build without it says it leaves FreeCAD files out:
+default. Converting a `.FCStd` input in a build without it exits with code 1 and says:
+
+> FreeCAD documents need a build with FreeCAD support (the `freecad` feature);
+> Dutchman's release builds convert them: https://dutchmancad.xyz/download
+
+This message appears on stderr, or in `error.message` with `--json`. Download a release
+build from that link to convert FreeCAD documents. To build without FreeCAD support:
 
 ```sh
 cargo build --release -p dutchman -p dutchman-gui --no-default-features
