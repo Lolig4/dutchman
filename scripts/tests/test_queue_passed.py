@@ -14,7 +14,7 @@ GREEN = {"fmt": "success", "clippy": "success", "test (ubuntu-latest)": "success
          "solidcraft-roundtrip (newest)": "success", "solidcraft-roundtrip (0.18.2)": "success",
          # The queue lists these too, under the name `test`.
          "test (macos-latest)": "skipped", "test (ubuntu-24.04-arm)": "skipped",
-         "wasm": "skipped", "placements / placements (railcore)": "success", "ci-result": "success"}
+         "wasm": "success", "placements / placements (railcore)": "success", "ci-result": "success"}
 
 
 class QueuePassedTests(unittest.TestCase):
@@ -27,10 +27,10 @@ class QueuePassedTests(unittest.TestCase):
         return queue.queue_passed(env, request, lambda *_: changed)
 
     def test_the_linux_set_is_not_repeated(self):
-        self.assertEqual(self.passed(), ["clippy", "fmt", "solidcraft-roundtrip", "test"])
+        self.assertEqual(self.passed(), ["clippy", "fmt", "solidcraft-roundtrip", "test", "wasm"])
 
     def test_cache_savers_run_again_when_the_cargo_files_changed(self):
-        self.assertEqual(self.passed(changed=True), ["fmt", "solidcraft-roundtrip"])
+        self.assertEqual(self.passed(changed=True), ["fmt", "solidcraft-roundtrip", "wasm"])
 
     def test_one_red_leg_repeats_the_job(self):
         self.assertNotIn("solidcraft-roundtrip", self.passed({**GREEN, "solidcraft-roundtrip (0.18.2)": "failure"}))
@@ -54,7 +54,7 @@ class QueuePassedTests(unittest.TestCase):
     def test_every_job_left_out_exists_and_asks(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text()
         outputs = {"fmt": "fmt_passed", "clippy": "clippy_passed", "test": "test_passed",
-                   "solidcraft-roundtrip": "roundtrip_passed"}
+                   "solidcraft-roundtrip": "roundtrip_passed", "wasm": "wasm_passed"}
         self.assertEqual(set(outputs), queue.REPEATED)
         for job, output in outputs.items():
             self.assertIn(f"{output}: ${{{{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), '{job}') }}}}", text)

@@ -15,7 +15,7 @@ import subprocess
 
 # The queue runs the other jobs of a main run never, only for some changes, or in part (no voron
 # placements), so main always runs those.
-REPEATED = {"fmt", "clippy", "test", "solidcraft-roundtrip"}
+REPEATED = {"fmt", "clippy", "test", "solidcraft-roundtrip", "wasm"}
 SAVES_CACHE = {"clippy", "test"}
 CARGO_FILES = ["Cargo.lock", "*Cargo.toml", "rust-toolchain*", ".cargo"]
 

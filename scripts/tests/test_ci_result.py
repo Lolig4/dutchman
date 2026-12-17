@@ -27,6 +27,8 @@ class CiResultTests(unittest.TestCase):
         active = {"changes", "release-notes", "fmt", "clippy", "test", "solidcraft-roundtrip"}
         if full or plugin or plugin_label:
             active.add("plugin-size")
+        if full or event == "merge_group":
+            active.add("wasm")
         if full:
             active |= {"wasm", "msrv", "test-macos", "docker", "test-arm", "placements"}
         if event == "workflow_dispatch" and release:
@@ -54,7 +56,7 @@ class CiResultTests(unittest.TestCase):
             if macos:
                 needs["test-macos"]["result"] = "success"
         if docs:
-            for job in ("fmt", "clippy", "plugin-size", "test", "placements", "solidcraft-roundtrip", "test-macos"):
+            for job in ("fmt", "clippy", "plugin-size", "test", "placements", "solidcraft-roundtrip", "test-macos", "wasm"):
                 needs[job]["result"] = "skipped"
             needs["docs"]["result"] = "success"
             needs["changes"]["outputs"].update(code="false", rust="false", docker="false")
@@ -164,7 +166,7 @@ class CiResultTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_queue_skips_platform_and_image_checks(self):
-        for job in ("test-arm", "wasm", "msrv"):
+        for job in ("test-arm", "msrv"):
             with self.subTest(job=job):
                 result = self.check_results("merge_group", results={job: "success"})
                 self.assertNotEqual(result.returncode, 0)
@@ -239,14 +241,15 @@ class CiResultTests(unittest.TestCase):
                       "needs.changes.outputs.rust": "true", "needs.changes.outputs.docker": "true",
                       "needs.changes.outputs.platform": "true",
                       "needs.changes.outputs.lockfile": "false", "needs.changes.outputs.roundtrip_passed": "false",
+                      "needs.changes.outputs.wasm_passed": "false",
                       "needs.placements.result": "success", "needs.test-arm.result": "failure"}
             for key, value in values.items():
                 condition = condition.replace(key, repr(value))
             condition = re.sub(r"!(?!=)", "not ", condition.replace("&&", "and").replace("||", "or"))
             with self.subTest(job=job):
-                # The SolidCraft replay is the one job the queue runs for every code change.
+                # The SolidCraft replay and the wasm builds are the jobs the queue runs for every code change.
                 scheduled = eval(condition, {"__builtins__": {}})
-                self.assertEqual(scheduled, job == "solidcraft-roundtrip")
+                self.assertEqual(scheduled, job in ("solidcraft-roundtrip", "wasm"))
 
     def test_full_ci_accepts_retry_after_timeout_or_shutdown(self):
         # A timeout can appear as failure or cancelled in the needs context.

@@ -10,6 +10,7 @@ mod evidence;
 mod regions;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
+#[cfg(not(target_family = "wasm"))]
 use dutchman_core::time::Instant;
 pub(crate) use evidence::{compare_report, record_unavailable};
 use std::path::{Path, PathBuf};

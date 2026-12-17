@@ -92,6 +92,7 @@ jobs:
       clippy_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'clippy') }}
       test_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'test') }}
       roundtrip_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'solidcraft-roundtrip') }}
+      wasm_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'wasm') }}
       docker: ${{ steps.diff.outputs.docker }}
       # A pull request that moves the cadmpeg pin or changes assembly code also runs the two
       # small placement sets, so a part that moves shows on the pull request, not first in the queue.
@@ -475,7 +476,9 @@ jobs:
   # dutchman-solidcraft turns on every input format plus FreeCAD, so the codecs are checked too.
   wasm:
     needs: changes
-    if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
+    # The merge queue checks the wasm builds too, so a change that only breaks them (an import
+    # used only by native code) stops before main.
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || github.event_name == 'merge_group') && needs.changes.outputs.wasm_passed != 'true'
     # 'flyer-wasm' runners (provisioned with both wasm targets) when the picker finds a free flyer slot,
     # GitHub-hosted otherwise. A job never installs targets on a shared box, and rust-cache stays off
     # there (its cleanup of a runner's cargo bin directory once removed the shared rustup).
@@ -1383,7 +1386,7 @@ jobs:
               "changes": True, "release-notes": True,
               "fmt": code, "clippy": code, "plugin-size": plugin_size,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
-              "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
+              "wasm": native or (code and event == "merge_group"), "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": code,
               "test-macos": (full and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("macos") == "true"),
               "placements": full or outputs.get("placements") == "true",
