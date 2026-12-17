@@ -162,6 +162,23 @@ add-in when a converted file keeps the shape but loses features you want to edit
 You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 or newer on the same computer.
 
 1. Start Fusion once, so its add-ins folder exists.
+2. In Dutchman, open **Settings** and, under **Export from inside Fusion and Inventor**, choose
+   **Install Fusion add-in**. Dutchman downloads the add-in's newest release, checks it against the
+   release's checksums, and writes it into Fusion's add-ins folder. Nothing needs a terminal.
+3. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
+4. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.
+5. Open the saved `.sc` file in SolidCraft.
+
+From a script: `dutchman addin install fusion` (`dutchman addin status` shows what is installed).
+**Reinstall** in Settings, or running the command again, replaces the add-in with the newest release.
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet. This add-in is not the one **Export from Fusion** uses
+below: that one downloads many designs from your account as files.
+
+### Without Dutchman
+
+1. Start Fusion once, so its add-ins folder exists.
 2. Download the zip for your system from the
    [release page](https://github.com/dutchman-cad/dutchman-export-fusion/releases/tag/v0.1.0-preview.2)
    and unzip it.
@@ -169,12 +186,6 @@ You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 
    - Windows: `.\bin\dutchman-export-fusion.exe install-addin`
    - Mac: `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
 4. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
-5. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.
-6. Open the saved `.sc` file in SolidCraft.
-
-A feature the add-in can't export exactly is refused by name, with the reason. The release page
-lists what exports and what doesn't yet. This add-in is not the one **Export from Fusion** uses
-below: that one downloads many designs from your account as files.
 
 ## Export from Fusion
 

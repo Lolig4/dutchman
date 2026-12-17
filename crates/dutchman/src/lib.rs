@@ -8,6 +8,7 @@
 /// candidate, a nightly's own version): see [`dutchman_launcher::BUILD_VERSION`].
 pub use dutchman_launcher::BUILD_VERSION;
 
+pub mod addins;
 pub mod anon;
 pub mod batch;
 pub mod batch_report;

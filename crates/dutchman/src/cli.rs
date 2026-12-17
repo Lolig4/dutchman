@@ -334,6 +334,9 @@ enum Command {
     /// Convert designs again when their source files change, using the link records beside them.
     #[command(verbatim_doc_comment)]
     Sync(dutchman::sync::Command),
+    /// Install the export add-ins that run inside Fusion and Inventor.
+    #[command(verbatim_doc_comment)]
+    Addin(dutchman::addins::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -1167,6 +1170,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             }
         },
         Command::Watch(command) => match dutchman::watch::run_with_progress(command, quiet) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(err) => {
+                eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Addin(command) => match dutchman::addins::run(&command) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {

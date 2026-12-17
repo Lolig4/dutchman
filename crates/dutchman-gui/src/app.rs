@@ -1066,6 +1066,20 @@ impl App {
             .preview_install(offered, presence, installed, app, step);
     }
 
+    /// Opens Settings with the export add-in rows in fixed states (UI tests and screenshots only).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_addins(
+        &mut self,
+        states: Vec<(dutchman::addins::Program, dutchman::addins::State)>,
+        running: Option<dutchman::addins::Program>,
+        outcomes: Vec<(dutchman::addins::Program, crate::addins_panel::Outcome)>,
+    ) {
+        self.updater.addins = crate::addins_panel::Panel::preview(states, running, outcomes);
+        self.updater.combined.locale = crate::i18n::current_locale();
+        self.updater.open_settings_for_test();
+    }
+
     /// Opens the Onshape panel without keys on `link`, with CAD Lifeboat's files under `cad` (UI
     /// tests and screenshots only).
     #[cfg(feature = "test-support")]

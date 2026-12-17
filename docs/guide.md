@@ -657,6 +657,12 @@ The desktop app uses one combined update check and prompt for Dutchman, the Elec
 module and the CAD Lifeboat app. Electronics updates are checked automatically under the same
 automatic-update switch. See [Desktop updates](desktop.md#updates).
 
+**Settings > Export from inside Fusion and Inventor** installs the export add-ins that run inside
+those programs: each row says whether the program and its add-in were found, and **Install Fusion
+add-in** or **Install Inventor add-in** downloads the newest release, checks it, and installs it.
+See [Export from inside Fusion](fusion.md#export-from-inside-fusion) and
+[Export from inside Inventor](inventor.md#export-from-inside-inventor).
+
 **Settings > Privacy** has the one switch for the optional daily conversion counts, which are
 off unless you say yes when the app first asks. Turning it off stops sending at once and deletes
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See

@@ -2,6 +2,7 @@
 //! convert, and read what became of each file. Conversions use the same shared code as the
 //! `dutchman` command, on background threads, so the window never waits on them.
 
+pub mod addins_panel;
 pub mod app;
 mod batch_summary;
 mod doctor;

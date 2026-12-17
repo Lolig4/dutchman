@@ -2462,6 +2462,31 @@ For example, a split row can contain `"output_ids": [12, 8], "output_match": "em
 ids follow timeline order rather than numeric order. A dropped row contains
 `"output_ids": [], "output_match": "no_output"`.
 
+## Export add-ins: `dutchman.addin/1`
+
+`dutchman addin status [fusion|inventor] --json` prints one document with an `addins` array, one
+object per program:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.addin/1`. |
+| `addins[].program` | `fusion` or `inventor`. |
+| `addins[].state` | `not_available` (no build for this computer), `program_not_found`, `not_installed`, or `installed`. |
+| `addins[].version` | The installed release, or the add-in's own version when Dutchman did not install it; null otherwise. |
+
+`dutchman addin install fusion|inventor --json` prints one document and exits 0 only when the
+add-in was installed:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.addin/1`. |
+| `ok` | True when the add-in was installed. |
+| `program` | `fusion` or `inventor`. |
+| `state` | `installed` when `ok`; otherwise the program's state, as above. |
+| `version` | When `ok`: the release installed. |
+| `next_step` | When `ok`: what to do in the program to start the add-in. |
+| `message` | When not `ok`: why nothing was installed, and what to do. |
+
 ## Preflight
 
 `dutchman preflight <file> --json` returns `dutchman.preflight/1`.

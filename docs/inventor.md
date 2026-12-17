@@ -108,16 +108,27 @@ if it can't, it says why and changes nothing.
 Inventor 2025 and newer aren't supported yet.
 
 1. Close Inventor.
+2. In Dutchman, open **Settings** and, under **Export from inside Fusion and Inventor**, choose
+   **Install Inventor add-in**. Dutchman downloads the add-in's newest release, checks it against
+   the release's checksums, and runs its installer for you.
+3. Start Inventor. If the add-in isn't loaded, open **Tools > Add-Ins**, select
+   **Dutchman Export to SolidCraft**, and check **Loaded**.
+4. Open a part or assembly and choose **Export to SolidCraft** on the **Tools** tab.
+5. Open the saved `.sc` file in SolidCraft.
+
+From a script: `dutchman addin install inventor` (`dutchman addin status` shows what is installed).
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet.
+
+### Without Dutchman
+
+1. Close Inventor.
 2. Download the zip from the
    [release page](https://github.com/dutchman-cad/dutchman-export-inventor/releases/tag/v0.1.0-preview.2)
    and unzip it.
 3. Open PowerShell in the unzipped folder and run
    `powershell -ExecutionPolicy Bypass -File install.ps1`.
-4. Start Inventor, open a part or assembly, and choose **Export to SolidCraft** on the **Tools** tab.
-5. Open the saved `.sc` file in SolidCraft.
-
-A feature the add-in can't export exactly is refused by name, with the reason. The release page
-lists what exports and what doesn't yet.
 
 ## Upstream gaps, in the order they block history
 

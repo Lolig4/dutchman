@@ -771,6 +771,133 @@ fn fusion_install_screenshots() {
     std::fs::write(dir.join(format!("index-{language}.md")), index).unwrap();
 }
 
+/// Settings > Export from inside Fusion and Inventor: not installed, installing, installed (with
+/// what to do next), and a failed install, light and dark at 1280x800 and light in a smaller
+/// window. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`; it re-runs itself per language.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn addin_install_screenshots() {
+    use dutchman::addins::{Problem, Program, State};
+    use dutchman_gui::addins_panel::Outcome;
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_ADDIN_SHOT_LANGUAGE") else {
+        std::fs::create_dir_all("/tmp/demo").unwrap();
+        for language in ["en", "de"] {
+            let screenshot_state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "addin_install_screenshots"])
+                .env("DUTCHMAN_ADDIN_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .current_dir("/tmp/demo")
+                .envs(screenshot_state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy().into_owned();
+    let version = "0.1.0-preview.2";
+    let installed = || State::Installed {
+        version: Some(version.into()),
+    };
+    let cases: Vec<(
+        &str,
+        Vec<(Program, State)>,
+        Option<Program>,
+        Vec<(Program, Outcome)>,
+        &str,
+    )> = vec![
+        (
+            "1-not-installed",
+            vec![
+                (Program::Fusion, State::NotInstalled),
+                (Program::Inventor, State::ProgramNotFound),
+            ],
+            None,
+            vec![],
+            "Fusion found without the add-in; Inventor not found.",
+        ),
+        (
+            "2-installing",
+            vec![
+                (Program::Fusion, State::NotInstalled),
+                (Program::Inventor, State::NotInstalled),
+            ],
+            Some(Program::Fusion),
+            vec![],
+            "Installing the Fusion add-in; the other button waits.",
+        ),
+        (
+            "3-installed",
+            vec![
+                (Program::Fusion, installed()),
+                (Program::Inventor, installed()),
+            ],
+            None,
+            vec![
+                (Program::Fusion, Outcome::Installed(version.into())),
+                (Program::Inventor, Outcome::Installed(version.into())),
+            ],
+            "Both installed, each with what to do next in the program.",
+        ),
+        (
+            "4-failed",
+            vec![
+                (Program::Fusion, State::NotInstalled),
+                (Program::Inventor, State::NotAvailable),
+            ],
+            None,
+            vec![(Program::Fusion, Outcome::Failed(Problem::InUse))],
+            "A failed install says why and what to do; Inventor is not available on a Mac.",
+        ),
+    ];
+    let mut index = String::new();
+    for (state, states, running, outcomes, description) in cases {
+        for (theme, preference, size) in [
+            ("day", ThemePreference::Light, egui::vec2(1280.0, 800.0)),
+            ("night", ThemePreference::Dark, egui::vec2(1280.0, 800.0)),
+            ("narrow", ThemePreference::Light, egui::vec2(820.0, 620.0)),
+        ] {
+            if language != "en" && theme != "day" {
+                continue;
+            }
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(|cc| test_app(cc));
+            harness.ctx.set_theme(preference);
+            harness.state_mut().preview_solidcraft(Some("0.66.0"));
+            harness
+                .state_mut()
+                .preview_addins(states.clone(), running, outcomes.clone());
+            harness.run_steps(8);
+            // The last row, so both rows and the heading above them are in view.
+            let last_row = match language.as_str() {
+                "de" => "Inventor-Add-in (früher Test)",
+                _ => "Inventor add-in (early test)",
+            };
+            harness.get_by_label(last_row).scroll_to_me();
+            harness.run_steps(8);
+            if language == "en" && state == "3-installed" {
+                harness.get_by_label(Program::Fusion.next_step());
+            }
+            shot(
+                &mut harness,
+                &dir,
+                &mut index,
+                &format!("addins-{state}-{language}"),
+                theme,
+                description,
+            );
+        }
+    }
+    std::fs::write(dir.join(format!("addins-index-{language}.md")), index).unwrap();
+}
+
 #[test]
 fn designs_convert_from_the_window() {
     let out = tempfile::tempdir().unwrap();

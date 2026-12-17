@@ -523,6 +523,8 @@ pub struct Updater {
     pub show_discord: bool,
     /// Usage statistics: the first-start notice, Settings > Privacy and the sender.
     privacy: crate::privacy::Privacy,
+    /// Settings > Export from inside Fusion and Inventor.
+    pub(crate) addins: crate::addins_panel::Panel,
 }
 
 impl Updater {
@@ -565,6 +567,7 @@ impl Updater {
             show_donate: get("show_donate").and_then(Value::as_bool).unwrap_or(true),
             show_discord: get("show_discord").and_then(Value::as_bool).unwrap_or(true),
             privacy: crate::privacy::Privacy::new(),
+            addins: crate::addins_panel::Panel::default(),
             skipped: get("skipped").and_then(Value::as_str).unwrap_or("").into(),
             remind_at: get("remind_at").and_then(Value::as_u64).unwrap_or(0),
             release: None,
@@ -754,6 +757,12 @@ impl Updater {
             self.settings = true;
         }
     }
+    /// Opens the Settings window (UI tests and screenshots only).
+    #[cfg(feature = "test-support")]
+    pub(crate) fn open_settings_for_test(&mut self) {
+        self.settings = true;
+    }
+
     /// `top` is the bottom edge of the header, so the update window opens below its controls.
     #[cfg(feature = "test-support")]
     pub fn preview_current(&mut self) {
@@ -873,118 +882,128 @@ impl Updater {
             .open(&mut settings)
             .collapsible(false)
             .show(ctx, |ui| {
-                let heading = ui.heading(crate::i18n::current_text(
-                    crate::i18n::Text::SettingsUpdates,
-                ));
-                heading.ctx.accesskit_node_builder(heading.id, |node| {
-                    node.set_role(egui::accesskit::Role::Heading);
-                    node.set_label(crate::i18n::current_text(
+                // More sections than a small window holds: they scroll.
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let heading = ui.heading(crate::i18n::current_text(
                         crate::i18n::Text::SettingsUpdates,
                     ));
-                });
-                let locale = self.combined.locale;
-                crate::theme::control_row(ui, |ui| {
-                    let changed = ui
-                        .add_enabled(
+                    heading.ctx.accesskit_node_builder(heading.id, |node| {
+                        node.set_role(egui::accesskit::Role::Heading);
+                        node.set_label(crate::i18n::current_text(
+                            crate::i18n::Text::SettingsUpdates,
+                        ));
+                    });
+                    let locale = self.combined.locale;
+                    crate::theme::control_row(ui, |ui| {
+                        let changed = ui
+                            .add_enabled(
+                                self.allowed,
+                                egui::Checkbox::new(
+                                    &mut self.automatic,
+                                    crate::i18n::text(locale, crate::i18n::Text::UpdatesAutomatic),
+                                ),
+                            )
+                            .changed();
+                        self.combined.scheduler.preferences.automatic = self.automatic;
+                        if changed {
+                            self.combined.persist();
+                        }
+                        if crate::updates::settings::check(ui, self.allowed, self.automatic, locale)
+                        {
+                            self.combined.scheduler.poll(true);
+                        }
+                    });
+                    ui.push_id("combined-update-rows", |ui| {
+                        if let Some(action) = crate::updates::settings::show(
+                            ui,
+                            &self.combined.scheduler.snapshot,
+                            &self.combined.scheduler.preferences,
                             self.allowed,
-                            egui::Checkbox::new(
-                                &mut self.automatic,
-                                crate::i18n::text(locale, crate::i18n::Text::UpdatesAutomatic),
-                            ),
-                        )
-                        .changed();
-                    self.combined.scheduler.preferences.automatic = self.automatic;
-                    if changed {
-                        self.combined.persist();
-                    }
-                    if crate::updates::settings::check(ui, self.allowed, self.automatic, locale) {
-                        self.combined.scheduler.poll(true);
-                    }
-                });
-                ui.push_id("combined-update-rows", |ui| {
-                    if let Some(action) = crate::updates::settings::show(
-                        ui,
-                        &self.combined.scheduler.snapshot,
-                        &self.combined.scheduler.preferences,
-                        self.allowed,
-                        self.activity || self.combined.installing(),
-                        self.combined.locale,
-                    ) {
-                        use crate::updates::settings::Action;
-                        match action {
-                            Action::Update(id) => self.combined.request_item(&id, self.activity),
-                            Action::Skip(id) => {
-                                if let Some(offer) =
-                                    self.combined.scheduler.snapshot.offers.get(&id)
-                                {
-                                    self.combined
-                                        .scheduler
-                                        .preferences
-                                        .skip(&id, &offer.version);
+                            self.activity || self.combined.installing(),
+                            self.combined.locale,
+                        ) {
+                            use crate::updates::settings::Action;
+                            match action {
+                                Action::Update(id) => {
+                                    self.combined.request_item(&id, self.activity)
                                 }
-                                self.combined.persist();
+                                Action::Skip(id) => {
+                                    if let Some(offer) =
+                                        self.combined.scheduler.snapshot.offers.get(&id)
+                                    {
+                                        self.combined
+                                            .scheduler
+                                            .preferences
+                                            .skip(&id, &offer.version);
+                                    }
+                                    self.combined.persist();
+                                }
                             }
                         }
+                        if let Some(progress) = self.combined.progress() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(progress);
+                            });
+                        }
+                    });
+                    if !self.allowed {
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::UpdatesDisabled,
+                            &[
+                                ("version", dutchman::BUILD_VERSION),
+                                ("reason", self.off_reason),
+                            ],
+                        ));
                     }
-                    if let Some(progress) = self.combined.progress() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(progress);
-                        });
-                    }
-                });
-                if !self.allowed {
-                    ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::UpdatesDisabled,
-                        &[
-                            ("version", dutchman::BUILD_VERSION),
-                            ("reason", self.off_reason),
-                        ],
+                    let heading =
+                        ui.heading(crate::i18n::current_text(crate::i18n::Text::SettingsHeader));
+                    heading.ctx.accesskit_node_builder(heading.id, |node| {
+                        node.set_role(egui::accesskit::Role::Heading);
+                        node.set_label(crate::i18n::current_text(
+                            crate::i18n::Text::SettingsHeader,
+                        ));
+                    });
+                    crate::theme::control_row(ui, |ui| {
+                        use crate::i18n::{self, Text};
+                        ui.label(i18n::text(locale, Text::SettingsShowButtons));
+                        for (value, label, accessible) in [
+                            (
+                                &mut self.show_donate,
+                                Text::SettingsDonate,
+                                Text::SettingsDonateAccessibility,
+                            ),
+                            (
+                                &mut self.show_discord,
+                                Text::SettingsDiscord,
+                                Text::SettingsDiscordAccessibility,
+                            ),
+                        ] {
+                            let response = ui.checkbox(value, i18n::text(locale, label));
+                            response.ctx.accesskit_node_builder(response.id, |node| {
+                                node.set_label(i18n::text(locale, accessible))
+                            });
+                        }
+                    });
+                    ui.add_space(12.0);
+                    self.addins.ui(ui, locale);
+                    ui.add_space(12.0);
+                    let updates_on = crate::telemetry_send::updates_allowed(self.automatic);
+                    self.privacy.settings_ui(ui, updates_on);
+                    ui.add_space(12.0);
+                    // Its own heading, so the button doesn't read as a privacy control.
+                    ui.heading(crate::i18n::current_text(crate::i18n::Text::Activity));
+                    ui.label(crate::i18n::current_text(
+                        crate::i18n::Text::ActivityExplain,
                     ));
-                }
-                let heading =
-                    ui.heading(crate::i18n::current_text(crate::i18n::Text::SettingsHeader));
-                heading.ctx.accesskit_node_builder(heading.id, |node| {
-                    node.set_role(egui::accesskit::Role::Heading);
-                    node.set_label(crate::i18n::current_text(crate::i18n::Text::SettingsHeader));
-                });
-                crate::theme::control_row(ui, |ui| {
-                    use crate::i18n::{self, Text};
-                    ui.label(i18n::text(locale, Text::SettingsShowButtons));
-                    for (value, label, accessible) in [
-                        (
-                            &mut self.show_donate,
-                            Text::SettingsDonate,
-                            Text::SettingsDonateAccessibility,
-                        ),
-                        (
-                            &mut self.show_discord,
-                            Text::SettingsDiscord,
-                            Text::SettingsDiscordAccessibility,
-                        ),
-                    ] {
-                        let response = ui.checkbox(value, i18n::text(locale, label));
-                        response.ctx.accesskit_node_builder(response.id, |node| {
-                            node.set_label(i18n::text(locale, accessible))
-                        });
+                    if ui
+                        .button(crate::i18n::current_text(crate::i18n::Text::ShowActivity))
+                        .clicked()
+                    {
+                        activity_requested = true;
                     }
                 });
-                ui.add_space(12.0);
-                let updates_on = crate::telemetry_send::updates_allowed(self.automatic);
-                self.privacy.settings_ui(ui, updates_on);
-                ui.add_space(12.0);
-                // Its own heading, so the button doesn't read as a privacy control.
-                ui.heading(crate::i18n::current_text(crate::i18n::Text::Activity));
-                ui.label(crate::i18n::current_text(
-                    crate::i18n::Text::ActivityExplain,
-                ));
-                if ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::ShowActivity))
-                    .clicked()
-                {
-                    activity_requested = true;
-                }
             });
         self.settings = settings;
         let locale = self.combined.locale;

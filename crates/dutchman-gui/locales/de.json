@@ -3394,5 +3394,93 @@
   "send_to_app.design_not_supported": {
     "source": "This SolidCraft container format is not supported yet. Update Dutchman, then send the design again.",
     "text": "Dieses SolidCraft-Dateiformat wird noch nicht unterstützt. Aktualisiere Dutchman und sende den Entwurf dann erneut."
+  },
+  "addins.heading": {
+    "source": "Export from inside Fusion and Inventor",
+    "text": "Aus Fusion und Inventor exportieren"
+  },
+  "addins.explain": {
+    "source": "These add-ins save the design open in Fusion or Inventor as a SolidCraft design with its feature history.",
+    "text": "Diese Add-ins speichern den in Fusion oder Inventor geöffneten Entwurf als SolidCraft-Entwurf mit seinem Feature-Verlauf."
+  },
+  "addins.fusion": {
+    "source": "Fusion add-in",
+    "text": "Fusion-Add-in"
+  },
+  "addins.inventor": {
+    "source": "Inventor add-in (early test)",
+    "text": "Inventor-Add-in (früher Test)"
+  },
+  "addins.not_available": {
+    "source": "Not available on this computer.",
+    "text": "Auf diesem Computer nicht verfügbar."
+  },
+  "addins.program_not_found": {
+    "source": "{program} was not found. Install it and start it once.",
+    "text": "{program} wurde nicht gefunden. Installiere es und starte es einmal."
+  },
+  "addins.not_installed": {
+    "source": "Not installed.",
+    "text": "Nicht installiert."
+  },
+  "addins.installed": {
+    "source": "Installed ({version}).",
+    "text": "Installiert ({version})."
+  },
+  "addins.installed_unknown": {
+    "source": "Installed.",
+    "text": "Installiert."
+  },
+  "addins.install_fusion": {
+    "source": "Install Fusion add-in",
+    "text": "Fusion-Add-in installieren"
+  },
+  "addins.install_inventor": {
+    "source": "Install Inventor add-in",
+    "text": "Inventor-Add-in installieren"
+  },
+  "addins.reinstall": {
+    "source": "Reinstall",
+    "text": "Neu installieren"
+  },
+  "addins.installing": {
+    "source": "Downloading and installing…",
+    "text": "Wird heruntergeladen und installiert …"
+  },
+  "addins.next_fusion": {
+    "source": "In Fusion, open Utilities > Add-Ins, select DutchmanExport, and press Run.",
+    "text": "Öffne in Fusion Dienstprogramme > Add-Ins, wähle DutchmanExport aus und klicke auf Ausführen."
+  },
+  "addins.next_inventor": {
+    "source": "Start Inventor. If the add-in isn't loaded, open Tools > Add-Ins, select Dutchman Export to SolidCraft, and check Loaded.",
+    "text": "Starte Inventor. Falls das Add-in nicht geladen ist, öffne Extras > Add-Ins, wähle Dutchman Export to SolidCraft aus und aktiviere Geladen."
+  },
+  "addins.no_release": {
+    "source": "No release of the add-in has a download for this computer yet.",
+    "text": "Für diesen Computer gibt es noch keine Version des Add-ins zum Herunterladen."
+  },
+  "addins.download_failed": {
+    "source": "The add-in could not be downloaded ({detail}). Check the connection and try again.",
+    "text": "Das Add-in konnte nicht heruntergeladen werden ({detail}). Prüfe die Verbindung und versuche es erneut."
+  },
+  "addins.checksum": {
+    "source": "The download does not match the release's checksum, so nothing was installed. Try again later.",
+    "text": "Der Download passt nicht zur Prüfsumme der Version, daher wurde nichts installiert. Versuche es später erneut."
+  },
+  "addins.package": {
+    "source": "The download is not an add-in package Dutchman can install ({detail}).",
+    "text": "Der Download ist kein Add-in-Paket, das Dutchman installieren kann ({detail})."
+  },
+  "addins.write_failed": {
+    "source": "The add-in could not be written: {detail}.",
+    "text": "Das Add-in konnte nicht geschrieben werden: {detail}."
+  },
+  "addins.in_use": {
+    "source": "{program} is using the old add-in. Close {program} and try again.",
+    "text": "{program} verwendet noch das alte Add-in. Schließe {program} und versuche es erneut."
+  },
+  "addins.script": {
+    "source": "The add-in's installer stopped: {detail}",
+    "text": "Das Installationsprogramm des Add-ins wurde beendet: {detail}"
   }
 }

@@ -25,10 +25,12 @@ crates/dutchman-gui/src/updates/lifeboat_install.rs	4	the CAD Lifeboat installer
 crates/dutchman-serve/src/upload.rs	2	upload staging in a job folder Dutchman made
 crates/dutchman-solidcraft/src/compare.rs	1	SolidCraft check scratch and version cache Dutchman owns
 crates/dutchman-solidcraft/src/evaluator.rs	1	SolidCraft check scratch and version cache Dutchman owns
+crates/dutchman-solidcraft/src/thumbnail.rs	1	the design staged in a temporary folder Dutchman made, for SolidCraft to render its Parts library picture
 crates/dutchman-solidcraft/src/verify.rs	2	SolidCraft check scratch files staged in a temporary folder Dutchman made (the count was hidden by an early test-only module)
 crates/dutchman-telemetry/src/lib.rs	2	the telemetry.json Dutchman owns in its per-user config folder (consent, install id, pending counts), written atomically under a lock
 crates/dutchman-web/src/lib.rs	6	web job folders (fresh, including background failure status) and the numbered save into the output folder (audit: move onto safe_output)
 crates/dutchman-web/src/save.rs	2	web job folders (fresh) and the numbered save into the output folder (audit: move onto safe_output)
+crates/dutchman/src/addins.rs	9	export add-in folders Dutchman installs itself: a fresh staging copy, swapped with the old copy, and its own install record
 crates/dutchman/src/batch.rs	2	journal file (append only) and the private folder a project ZIP unpacks into
 crates/dutchman/src/diagnose/narrow.rs	3	scratch and kit files in a folder Dutchman made
 crates/dutchman/src/diagnostics.rs	1	diagnostic log appended to a path the user named; never truncated
@@ -47,4 +49,3 @@ crates/dutchman/src/share_scratch.rs	1	scratch folder Dutchman made
 crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
 crates/dutchman/src/watch.rs	6	watch publishes only through its ownership ledger of files it wrote itself (audit: move onto safe_output)
 crates/dutchman/src/worker.rs	1	a private temporary copy of an archive the converter reads
-crates/dutchman-solidcraft/src/thumbnail.rs	1	the design staged in a temporary folder Dutchman made, for SolidCraft to render its Parts library picture

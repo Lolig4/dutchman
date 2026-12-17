@@ -789,6 +789,9 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman diagnose` | Rank parts and isolate a conversion failure. |
 | `dutchman watch` | Convert settled files from an inbox. |
 | `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
+| `dutchman addin status` | Show whether each export add-in is installed. |
+| `dutchman addin install` | Download, check, and install an export add-in's newest release. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |
