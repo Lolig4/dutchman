@@ -152,6 +152,30 @@ Dutchman asks you to download the design in Fusion and drop the file into the ap
 Downloads stay on allowlisted Autodesk HTTPS hosts, with a 200 MB cap and two-minute
 timeout. See [Public share links](guide.md#public-share-links) for limits and cleanup.
 
+## Export from inside Fusion
+
+A separate add-in, [Dutchman's Fusion exporter](https://github.com/dutchman-cad/dutchman-export-fusion)
+(preview), reads the timeline of the design you have open in Fusion and saves it as a SolidCraft
+design with its feature history. Dutchman Convert reads the saved `.f3d` file instead. Try the
+add-in when a converted file keeps the shape but loses features you want to edit.
+
+You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 or newer on the same computer.
+
+1. Start Fusion once, so its add-ins folder exists.
+2. Download the zip for your system from the
+   [release page](https://github.com/dutchman-cad/dutchman-export-fusion/releases/tag/v0.1.0-preview.2)
+   and unzip it.
+3. Open a terminal in the unzipped folder and run:
+   - Windows: `.\bin\dutchman-export-fusion.exe install-addin`
+   - Mac: `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
+4. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
+5. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.
+6. Open the saved `.sc` file in SolidCraft.
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet. This add-in is not the one **Export from Fusion** uses
+below: that one downloads many designs from your account as files.
+
 ## Export from Fusion
 
 On Windows and macOS, Dutchman Convert can ask the Fusion exporter, an add-in running inside
