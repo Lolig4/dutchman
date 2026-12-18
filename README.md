@@ -65,16 +65,15 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks, and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in v0.5.3
+## What's new in v0.6.1
 
-- **SolidCraft 0.60 is the default target; older targets down to 0.18.2 remain selectable.** Pick a newer target with `--solidcraft-version`. On Linux, Dutchman finds a Flatpak install of SolidCraft by itself.
-- **Electronics module 0.3.0:** Plain Gerber sets open by their file names, drill plating comes from KiCad's `-PTH`/`-NPTH` names, and Altium flex and rigid-flex boards open as flat boards.
-- **Larger Onshape assemblies fetch:** Parts used many times count once toward Onshape's limit, and parts from other documents, standard fasteners included, come with their geometry.
-- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes, Alibre parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
-- **Clearer progress and reports:** The SolidCraft plugin shows which feature it is mapping, and a design that can't be rebuilt is reported as flattened with the reason.
-- **Onshape Part Studio links fetch again:** Dutchman 0.5.1 and 0.5.2 stopped Part Studio fetches with a privacy error, because a table of feature creation IDs in the fetched snapshot was mistaken for account data.
+- **Install the export add-ins from Dutchman:** **Settings › Export from inside Fusion and Inventor** says whether each program and its add-in were found, and **Install Fusion add-in** or **Install Inventor add-in** downloads the newest release, checks it, and installs it.
+- **SolidCraft 0.66 is supported:** The SolidCraft version window shows which copy of SolidCraft is in use and where it was found, and checking with an older or newer CLI shows the supported range and what to do.
+- **More Solid Edge files convert:** Many more parts and assemblies convert, including files Dutchman refused before, and construction surfaces stay hidden.
+- **More history stays editable:** Fusion thin-wall extrusions, Base Mesh Features, and designs that hold only sketches and reference images keep their history.
+- **An activity log:** **Settings › Show activity** lists the programs Dutchman started, the files it wrote, and its network requests, and the saved full log includes them.
 
-[v0.5.3 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.3) · [Changelog](CHANGELOG.md)
+[v0.6.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.1) · [Changelog](CHANGELOG.md)
 
 ## How Dutchman checks a history
 
