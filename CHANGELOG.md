@@ -8,6 +8,38 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.6.2 (2026-12-18)
+
+### Known issues
+
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+
+### History
+
+- Keep a part's rebuilt feature history when only some geometry is missing, instead of replacing the whole design with its same-name STEP export, which has no history. The result is still reported as partial, with what is missing named.
+
+### Desktop app
+
+- Tell you when a dropped file or folder is not a supported design, naming it, and leave it out of the list; the other dropped files are still added.
+- Show the Discord link in the invitation to help as "(https://discord.gg/...)" without spaces inside the parentheses, in English and German.
+- Say what to do next in the empty results area, and in the Fusion export window when a search matches no designs.
+- Copy the selected file's complete text report from the report heading's context menu, with the same text as the command line's `--log` report.
+- Translate plain-language result notes, report actions, and help cards into German.
+- Translate input source headings, completion counts, checker hints, and the footer into German.
+- Translate the loss note, history summary, help intro, result status word, format lines, restored-imports note, invitation to help, and header in the German result row.
+
+### Command line and install
+
+- Use `-q` as well as `--quiet` to hide progress, including on shorthand conversions.
+- Keep command-line help within 100 columns while showing complete option descriptions.
+- Link directly to the SolidCraft setup heading from the web server's configuration error.
+- When Onshape cannot find a document, the error no longer says why it is missing: it lists the three possible causes (a wrong link, a deleted document, or a document not shared with the signed-in account). A 403 says that the account has no access. In the app, the message names the connected Onshape account, and the card for a refused link no longer offers a STEP match or a problem report for a file that was never fetched.
+- A large or slow Onshape download no longer stops after two minutes while data is still arriving, and a download that fails says why and how much had arrived.
+- Explain the allowed range when a numeric resource option is too small, too large, or not a number. Keep existing defaults and documented zero values.
+- Convert for SolidCraft 0.67, keeping the default target at 0.60.
+- Find the newest SolidCraft Flatpak CLI on Linux, with bounded installation probes.
+- Identify the Flatpak app in doctor and the desktop, and explain how to grant access when its sandbox cannot reach a file.
+
 ## 0.6.1 (2026-12-17)
 
 ### Known issues

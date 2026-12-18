@@ -3,22 +3,22 @@ resolver = "2"
 members = ["crates/dutchman-multicall", "crates/dutchman-telemetry", "crates/dutchman-plugin-measure", "crates/dutchman-plugin", "crates/dutchman-dxf", "crates/dutchman-launcher", "crates/dutchman", "crates/dutchman-core", "crates/dutchman-gui", "crates/dutchman-freecad", "crates/dutchman-solidworks", "crates/dutchman-solidcraft", "crates/dutchman-web", "crates/dutchman-serve"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/dutchman-cad/dutchman"
 
 [workspace.dependencies]
-dutchman-launcher = { path = "crates/dutchman-launcher", version = "0.6.1" }
+dutchman-launcher = { path = "crates/dutchman-launcher", version = "0.6.2" }
 # Without their default features, so each crate's own `freecad` feature decides (a build
 # without FreeCAD: `cargo build -p dutchman --no-default-features`).
-dutchman = { path = "crates/dutchman", version = "0.6.1", default-features = false }
-dutchman-core = { path = "crates/dutchman-core", version = "0.6.1", default-features = false }
-dutchman-solidcraft = { path = "crates/dutchman-solidcraft", version = "0.6.1", default-features = false }
-dutchman-dxf = { path = "crates/dutchman-dxf", version = "0.6.1" }
-dutchman-freecad = { path = "crates/dutchman-freecad", version = "0.6.1", default-features = false }
-dutchman-solidworks = { path = "crates/dutchman-solidworks", version = "0.6.1" }
+dutchman = { path = "crates/dutchman", version = "0.6.2", default-features = false }
+dutchman-core = { path = "crates/dutchman-core", version = "0.6.2", default-features = false }
+dutchman-solidcraft = { path = "crates/dutchman-solidcraft", version = "0.6.2", default-features = false }
+dutchman-dxf = { path = "crates/dutchman-dxf", version = "0.6.2" }
+dutchman-freecad = { path = "crates/dutchman-freecad", version = "0.6.2", default-features = false }
+dutchman-solidworks = { path = "crates/dutchman-solidworks", version = "0.6.2" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cadeeaadf22b343e936c38f9dd4fc007dcfc3" }
 aho-corasick = "1.1"
