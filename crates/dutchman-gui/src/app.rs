@@ -5891,16 +5891,16 @@ impl App {
         if !running {
             if let Some(pitch) = view.invitation.as_deref().map(crate::i18n::pitch_text) {
                 ui.horizontal_wrapped(|ui| {
-                    for (index, part) in pitch.split(json::FIXTURES_URL).enumerate() {
-                        if index > 0 {
-                            ui.hyperlink_to(json::FIXTURES_URL, json::FIXTURES_URL);
-                        }
-                        for (index, text) in part.split(json::DISCORD_URL).enumerate() {
-                            if index > 0 {
-                                ui.hyperlink_to(json::DISCORD_URL, json::DISCORD_URL);
-                            }
-                            if !text.is_empty() {
+                    // The text carries its own spaces; the layout's gap between a label and a
+                    // link would show as "( https://... )".
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for part in invitation_parts(&pitch) {
+                        match part {
+                            InvitationPart::Text(text) => {
                                 ui.label(text);
+                            }
+                            InvitationPart::Link(url) => {
+                                ui.hyperlink_to(url, url);
                             }
                         }
                     }
@@ -7744,6 +7744,32 @@ fn board_mask_supported() -> bool {
             .and_then(|info| info.read_options)
             .is_some_and(|v| v.get("mask").is_some())
     })
+}
+
+/// One piece of the invitation to help: plain text, or a link shown as its own address.
+#[derive(Debug, PartialEq)]
+enum InvitationPart<'a> {
+    Text(&'a str),
+    Link(&'static str),
+}
+
+/// Cuts the invitation at its two links, keeping every character of the text.
+fn invitation_parts(pitch: &str) -> Vec<InvitationPart<'_>> {
+    let mut parts = Vec::new();
+    for (index, part) in pitch.split(json::FIXTURES_URL).enumerate() {
+        if index > 0 {
+            parts.push(InvitationPart::Link(json::FIXTURES_URL));
+        }
+        for (index, text) in part.split(json::DISCORD_URL).enumerate() {
+            if index > 0 {
+                parts.push(InvitationPart::Link(json::DISCORD_URL));
+            }
+            if !text.is_empty() {
+                parts.push(InvitationPart::Text(text));
+            }
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -10806,3 +10832,47 @@ mod activity_screenshots {
 }
 
 mod format_expectations;
+
+#[cfg(test)]
+mod invitation_tests {
+    use super::*;
+
+    /// The links sit inside parentheses; no gap may open next to them, in text or layout.
+    #[test]
+    fn invitation_has_no_space_inside_parentheses() {
+        let pitch = format!(
+            "Want to help? If you have Fusion: {} or type /volunteer in our Discord ({}). Thanks.",
+            json::FIXTURES_URL,
+            json::DISCORD_URL
+        );
+        let parts = invitation_parts(&pitch);
+        assert!(parts.contains(&InvitationPart::Link(json::DISCORD_URL)));
+        assert!(parts.contains(&InvitationPart::Link(json::FIXTURES_URL)));
+        let shown: String = parts
+            .iter()
+            .map(|part| match part {
+                InvitationPart::Text(text) => *text,
+                InvitationPart::Link(url) => url,
+            })
+            .collect();
+        assert_eq!(shown, pitch);
+        assert!(!shown.contains("( ") && !shown.contains(" )"));
+        assert!(shown.contains(&format!("({})", json::DISCORD_URL)));
+    }
+
+    /// The real invitation, which is the same text in every language.
+    #[test]
+    fn real_invitation_has_no_space_inside_parentheses() {
+        let report = serde_json::json!({"ok": false, "input": {"program": "Fusion"}});
+        let pitch = json::fixtures_pitch([&report]).unwrap();
+        let shown: String = invitation_parts(&pitch)
+            .iter()
+            .map(|part| match part {
+                InvitationPart::Text(text) => *text,
+                InvitationPart::Link(url) => url,
+            })
+            .collect();
+        assert!(!shown.contains("( ") && !shown.contains(" )"));
+        assert!(shown.contains(&format!("({})", json::DISCORD_URL)));
+    }
+}

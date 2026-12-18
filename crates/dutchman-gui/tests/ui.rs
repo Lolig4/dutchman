@@ -1536,6 +1536,38 @@ fn screenshots() {
         "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
+    // The invitation to help under a result for a format we are still teaching Dutchman.
+    let creo = work.path().join("creo.prt");
+    std::fs::write(&creo, b"#UGC:2").unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 960.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        harness.state_mut().add_inputs([creo.clone()]);
+        harness
+            .state_mut()
+            .set_out_dir(work.path().join(format!("invitation-{name}")));
+        convert(&mut harness);
+        harness.run_steps(8);
+        assert_eq!(
+            harness
+                .query_all_by_label_contains("Want to help Dutchman read Creo")
+                .count(),
+            1
+        );
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "invitation-to-help",
+            name,
+            "A design in a format Dutchman is still learning: the invitation under its result, with the recipe and Discord links.",
+        );
+    }
     let note = work.path().join("notes.txt");
     std::fs::write(&note, "not a design").unwrap();
     let photo = work.path().join("photo.png");

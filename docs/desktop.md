@@ -285,6 +285,10 @@ Before anything has converted, the results area says to add a design and press *
 English or German. In the Fusion export window, a search that matches no design says so and
 suggests clearing it or typing a shorter part of the name.
 
+Below a result for a format we are still teaching Dutchman to read, the window may invite you to
+help: it links the short test-file recipes and our Discord, for example "type /volunteer in our
+Discord (https://discord.gg/yTcseBEdeu)". Both links open in your browser.
+
 ## SolidCraft version
 
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
