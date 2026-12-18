@@ -339,7 +339,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.fmt_passed != 'true'
     # fmt builds nothing, so it fits the small flyer-light runners and leaves flyer to builds.
-    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && (vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || fromJSON('["self-hosted", "flyer"]')) || 'ubuntu-latest' }}
+    # The light pair takes it whether or not a heavy place was handed out (a hosted slot is the last resort); a repo without it uses a heavy place, else GitHub's.
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       # A partial checkout left in a reused clone survives actions/checkout: it clears the

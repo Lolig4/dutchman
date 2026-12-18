@@ -125,5 +125,12 @@ class FlyerJobs(unittest.TestCase):
                     self.assertNotIn("sparse-checkout-cone-mode: false", block, f"{path.name}: {name}")
 
 
+    def test_fmt_uses_the_light_pair_without_a_heavy_place(self):
+        """fmt builds nothing: flyer-light takes it whether or not assign-flyer gave it a heavy place (12-17: it fell to GitHub with flyer-light idle)."""
+        block = dict(jobs((WORKFLOWS / "ci.yml").read_text()))["fmt"]
+        runs_on = next(l for l in block.splitlines() if l.strip().startswith("runs-on:"))
+        self.assertLess(runs_on.index("flyer-light"), runs_on.index("flyer_jobs"), runs_on)
+
+
 if __name__ == "__main__":
     unittest.main()
