@@ -192,6 +192,8 @@
   "onshape.test_connection": "Test connection",
   "onshape.save": "Save",
   "onshape.keys_work": "The keys work. Connected as {user}.",
+  "onshape.signed_in_as": "Signed in to Onshape as {user}.",
+  "onshape.link_row": "Onshape link",
   "onshape_lifeboat.waiting_to_open": "Waiting for CAD Lifeboat to open.",
   "onshape_lifeboat.not_started": "CAD Lifeboat could not be started. Is it installed?",
   "onshape_lifeboat.download": "Download CAD Lifeboat",

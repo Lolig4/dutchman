@@ -1,0 +1,2 @@
+### Command line and install
+- When Onshape cannot find a document, the error no longer says why it is missing: it lists the three possible causes (a wrong link, a deleted document, or a document not shared with the signed-in account). A 403 says that the account has no access. In the app, the message names the connected Onshape account, and the card for a refused link no longer offers a STEP match or a problem report for a file that was never fetched.

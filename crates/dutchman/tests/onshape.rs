@@ -3770,8 +3770,8 @@ fn fetch_http_failures_explain_the_outcome_and_next_step() {
     const REPLY: &str = "reply text that is not repeated";
     for (status, hint) in [
         (401, "API keys"),
-        (403, "read your own document"),
-        (404, "tab exists in this workspace or version"),
+        (403, "has no access to this document"),
+        (404, "couldn't find this document"),
         (409, "immutable version link"),
         (500, "retry later"),
         (503, "retry later"),
@@ -3788,6 +3788,29 @@ fn fetch_http_failures_explain_the_outcome_and_next_step() {
         assert!(error.message.contains(hint), "{error}");
         assert!(!error.to_string().contains(REPLY));
         assert!(!dir.path().join("test.onshape-bundle").exists());
+    }
+}
+
+#[test]
+fn a_missing_document_names_every_cause_and_a_refused_one_says_no_access() {
+    // Onshape answers 404 alike for a wrong link, a deleted document and one not shared with
+    // the account, so the message must not pick one of them.
+    for (status, expected) in [
+        (404, "Onshape couldn't find this document (document call, HTTP 404). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check."),
+        (403, "HTTP 403: The Onshape account you're signed in as has no access to this document; ask its owner to share it with that account, or connect an account that can open it."),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = Mock::default();
+        mock.replies
+            .push_back(partstudio_replies(MID, "1").pop_front().unwrap());
+        // Onshape answers these with a JSON body.
+        let mut refused = response(status, json!({"message": "not repeated"}));
+        refused
+            .headers
+            .insert("content-type".into(), "application/json;charset=UTF-8".into());
+        mock.replies.push_back(refused);
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert_eq!(error.message, expected);
     }
 }
 

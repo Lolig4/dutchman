@@ -430,7 +430,12 @@ impl<C: HttpClient> Session<'_, C> {
                     continue;
                 }
             }
-            if response.status == 401 || response.status == 403 {
+            if response.status == 403 {
+                let mut error = self.error(ErrorKind::Auth, "");
+                error.message = format!("HTTP 403: {}; ask its owner to share it with that account, or connect an account that can open it.", super::NO_ACCESS);
+                return Err(error);
+            }
+            if response.status == 401 {
                 let mut error = self.error(ErrorKind::Auth, self.credentials.denied_message());
                 error.message = format!("HTTP {}: {}", response.status, error.message);
                 return Err(error);
@@ -857,11 +862,15 @@ mod bearer_tests {
             let error = result.as_ref().err().unwrap();
             assert_eq!(error.kind, ErrorKind::Auth);
             assert_eq!(error.calls, 1);
-            assert!(error.message.contains("wrong, expired, or lacks access"));
-            assert!(error.message.contains("fresh token with read access"));
-            assert!(error
-                .message
-                .contains("replace the token file or DUTCHMAN_ONSHAPE_BEARER_TOKEN"));
+            if status == 403 {
+                assert!(error.message.contains(crate::onshape::NO_ACCESS));
+            } else {
+                assert!(error.message.contains("wrong, expired, or lacks access"));
+                assert!(error.message.contains("fresh token with read access"));
+                assert!(error
+                    .message
+                    .contains("replace the token file or DUTCHMAN_ONSHAPE_BEARER_TOKEN"));
+            }
             for text in [
                 error.to_string(),
                 format!("{error:?}"),

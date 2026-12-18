@@ -6578,6 +6578,109 @@ mod paste_inputs {
         }
     }
 
+    const NOT_FOUND: &str = "Onshape couldn't find this document (document call, HTTP 404). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check.";
+    const NO_ACCESS: &str = "HTTP 403: The Onshape account you're signed in as has no access to this document; ask its owner to share it with that account, or connect an account that can open it.";
+
+    type Fetch =
+        fn(String, &Path, &mut dyn dutchman::onshape::FetchProgress) -> Result<PathBuf, String>;
+
+    /// Onshape answers 404 for this document.
+    fn not_found_fetch(
+        _: String,
+        _: &Path,
+        _: &mut dyn dutchman::onshape::FetchProgress,
+    ) -> Result<PathBuf, String> {
+        Err(NOT_FOUND.into())
+    }
+
+    /// Onshape answers 403 for this document.
+    fn no_access_fetch(
+        _: String,
+        _: &Path,
+        _: &mut dyn dutchman::onshape::FetchProgress,
+    ) -> Result<PathBuf, String> {
+        Err(NO_ACCESS.into())
+    }
+
+    /// Pastes the link with `fetch` standing in for Onshape and returns the failed row's text.
+    fn refused_fetch_text(h: &mut Harness<'static, App>, output: &Path, fetch: Fetch) -> String {
+        h.state_mut().set_out_dir(output.into());
+        h.state_mut().set_verify(false);
+        h.state_mut()
+            .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
+        paste(h, LINK);
+        let started = Instant::now();
+        loop {
+            let text = h
+                .state()
+                .rows()
+                .first()
+                .and_then(|row| row.report.as_ref())
+                .and_then(|report| report.pointer("/error/message"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            if let Some(text) = text {
+                return text;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "no failed row");
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
+    }
+
+    #[test]
+    fn a_missing_or_refused_onshape_document_names_the_connected_account() {
+        for (fetch, message) in [
+            (not_found_fetch as Fetch, NOT_FOUND),
+            (no_access_fetch, NO_ACCESS),
+        ] {
+            let output = tempfile::tempdir().unwrap();
+            let mut h = window(true);
+            assert_eq!(
+                refused_fetch_text(&mut h, output.path(), fetch),
+                format!("{message} Signed in to Onshape as Test designer.")
+            );
+            h.run_steps(4);
+            // No document came, so the card names the link and offers nothing about a file.
+            assert_eq!(h.state().rows()[0].input, PathBuf::from("Onshape link"));
+            assert!(h.query_by_label_contains("Failed").is_some());
+            for hidden in [
+                "Report this file…",
+                "Add matching STEP",
+                "Is there a problem? Is something missing?",
+            ] {
+                assert!(h.query_by_label(hidden).is_none(), "{hidden} is shown");
+            }
+            assert!(h.query_by_label_contains("reads geometry").is_none());
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    #[ignore = "renders real GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn onshape_not_found_screenshots() {
+        let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        for (fetch, name) in [(not_found_fetch as Fetch, "404"), (no_access_fetch, "403")] {
+            let output = tempfile::tempdir().unwrap();
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.state_mut().preview_onshape(Some("Test designer"));
+            h.state_mut()
+                .set_clipboard_for_test(|| (vec![], String::new()));
+            h.run_steps(8);
+            h.state_mut().set_checker_for_test(true);
+            h.state_mut().preview_solidcraft(Some("0.60.0"));
+            refused_fetch_text(&mut h, output.path(), fetch);
+            h.run_steps(8);
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-{name}-en.png")))
+                .unwrap();
+        }
+    }
+
     /// Names the design after 12 calls, then holds until released.
     fn named_fetch(
         link: String,

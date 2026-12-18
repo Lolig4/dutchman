@@ -530,7 +530,7 @@ file** removes the selection. It is not saved across app restarts.
 Switching from API-key editing to a bearer token clears abandoned key inputs and
 restores the document-link controls.
 
-HTTP 401 and 403 return `onshape/auth`: the token expired or lacks document access. Obtain
+HTTP 401 and 403 return `onshape/auth`: for 401 the token expired; for 403 its account has no access to the document. Obtain
 a fresh token with read access, replace the file or environment variable, and retry. Token
 values are hidden in diagnostics and reports, including `--json` and MCP. Responses that
 echo a token are refused before their content is saved; response headers and error bodies
@@ -814,7 +814,7 @@ with legacy `sketches.json` attachment information as a fallback for older bundl
 
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
 
-Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type, or has no content type, something between the computer and Onshape answered (a VPN or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
+Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry. HTTP 404 reads "Onshape couldn't find this document (<call> call, HTTP 404)." and then names the three causes that Onshape does not tell apart: the link is wrong, the document or tab was deleted, or the document is not shared with the signed-in account. It says to open the link in a browser to check. In the desktop app, the message also names the connected account. Because no document was fetched, the result card for a 404 or 403 is titled "Onshape link" and offers no STEP match or problem report. For server errors (5xx), the hint says to retry later. When the reply is HTML, text, of another type, or has no content type, something between the computer and Onshape answered (a VPN or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
 
 Onshape API-key JSON config diagnostics name the file, line, and key and describe
 what value is expected, without printing credential values. Unknown keys produce a
@@ -822,12 +822,15 @@ warning and are ignored; existing API-key settings continue to work.
 
 Fetch troubleshooting:
 
-- **401 / 403 (`onshape/auth`)**: Onshape refused authentication or document access.
-  Check that the API keys can read the document. For a bearer token, obtain a fresh
+- **401 (`onshape/auth`)**: Onshape refused authentication.
+  Check that the API keys are complete and current. For a bearer token, obtain a fresh
   token with read access and replace its file or environment variable; for a saved
   sign-in, run `dutchman onshape login` and retry.
-- **404 (`onshape/response`)**: Check that the linked tab still exists in the selected
-  workspace or version, update Dutchman, and retry. An initial Part Studio probe
+- **403 (`onshape/auth`)**: The signed-in account has no access to the document. Ask the
+  document's owner to share it with that account, or connect an account that can open it.
+- **404 (`onshape/response`)**: Onshape gives the same answer for a wrong link, a deleted
+  document or tab, and a document that is not shared with the signed-in account. Open the
+  link in a browser while signed in as that account to see which one applies. An initial Part Studio probe
   returning 404 can be normal for an Assembly link: Dutchman resolves the tab type
   and fetches the assembly instead.
 - **409 (`onshape/response`)**: Onshape reported a conflict. Stop editing and retry,

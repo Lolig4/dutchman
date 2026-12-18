@@ -1095,6 +1095,14 @@
     "source": "The keys work. Connected as {user}.",
     "text": "Schlüssel funktionieren. Verbunden als {user}."
   },
+  "onshape.signed_in_as": {
+    "source": "Signed in to Onshape as {user}.",
+    "text": "Bei Onshape angemeldet als {user}."
+  },
+  "onshape.link_row": {
+    "source": "Onshape link",
+    "text": "Onshape-Link"
+  },
   "onshape_lifeboat.waiting_to_open": {
     "source": "Waiting for CAD Lifeboat to open.",
     "text": "Warte auf CAD Lifeboat."

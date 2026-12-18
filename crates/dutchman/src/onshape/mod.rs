@@ -235,6 +235,12 @@ impl Problem {
         }
     }
 }
+/// How a 404 from Onshape starts. Onshape answers 404 alike for a wrong link, a deleted
+/// document and one not shared with the account, so the message names all three.
+pub const NOT_FOUND: &str = "Onshape couldn't find this document";
+/// How a 403 from Onshape starts: the account is known and has no access.
+pub const NO_ACCESS: &str =
+    "The Onshape account you're signed in as has no access to this document";
 fn response_error(call: Call, problem: Problem) -> Error {
     let detail = match problem {
         Problem::Status(status, body) => match body.reply() {
@@ -250,7 +256,7 @@ fn response_error(call: Call, problem: Problem) -> Error {
     };
     let hint = match problem {
         Problem::Status(_, Body::Html) | Problem::NotJson(Body::Html | Body::Text | Body::Other | Body::Unlabeled) => "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry",
-        Problem::Status(400 | 404, _) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
+        Problem::Status(400, _) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
         Problem::Status(409, _) => "Onshape reported a conflict; stop editing the document and retry, or fetch an immutable version link (/v/) instead of the workspace link (/w/)",
         Problem::Status(500..=599, _) => "Onshape server error, retry later",
         Problem::NotJson(_) => "retry, and report it if it repeats",
@@ -258,10 +264,16 @@ fn response_error(call: Call, problem: Problem) -> Error {
         _ => "check document access, update Dutchman, and retry",
     };
     let mut error = Error::new(ErrorKind::Response, "");
-    error.message = format!(
-        "Onshape returned an unexpected response ({} call, {detail}); {hint}.",
-        call.label()
-    );
+    error.message = match problem {
+        Problem::Status(404, body) if !matches!(body, Body::Html) && call != Call::Sessioninfo => format!(
+            "{NOT_FOUND} ({} call, {detail}). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check.",
+            call.label()
+        ),
+        _ => format!(
+            "Onshape returned an unexpected response ({} call, {detail}); {hint}.",
+            call.label()
+        ),
+    };
     error.response = Some((call, problem));
     error
 }
@@ -3007,10 +3019,11 @@ mod optional_step_tests {
             element: "3".repeat(24),
         };
         let json = "application/json;charset=UTF-8";
+        let gone = "The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check.";
         let proxy = "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry.";
         for (endpoint, status, content_type, body, call, problem, message) in [
-            ("features", 404, json, "{}", Call::Features, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (features call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
-            ("elements", 404, json, "{}", Call::Elements, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (elements call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
+            ("features", 404, json, "{}", Call::Features, Problem::Status(404, Body::Json), format!("Onshape couldn't find this document (features call, HTTP 404). {gone}")),
+            ("elements", 404, json, "{}", Call::Elements, Problem::Status(404, Body::Json), format!("Onshape couldn't find this document (elements call, HTTP 404). {gone}")),
             ("features", 200, json, "not JSON: private response", Call::Features, Problem::NotJson(Body::Json), "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats.".to_owned()),
             ("features", 200, "text/html; charset=utf-8", "<html>private response</html>", Call::Features, Problem::NotJson(Body::Html), format!("Onshape returned an unexpected response (features call, body not JSON, HTML reply); {proxy}")),
             ("features", 200, "", "private response", Call::Features, Problem::NotJson(Body::Unlabeled), format!("Onshape returned an unexpected response (features call, body not JSON, reply without a content type); {proxy}")),
