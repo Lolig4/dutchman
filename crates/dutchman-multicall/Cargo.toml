@@ -20,7 +20,7 @@ dutchman-gui = { path = "../dutchman-gui", optional = true }
 dutchman-web = { path = "../dutchman-web", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.101.0", features = ["Win32_System_Console"] }
 
 # `forbid` cannot be overridden at the FFI function. Keep all other workspace
 # lints, and deny unsafe everywhere except that narrowly allowed function.
