@@ -83,7 +83,7 @@ and extracted files are cleaned up after the run.
 The plan reads Inventor and SolidWorks assembly references to select assemblies no other
 assembly in the project references. These convert with parts resolved inside the project,
 followed by parts no assembly uses. Reference cycles remain visible for error reporting. A STEP export beside a same-name native file is used only if native
-conversion fails. The batch report's `plan` describes its conversion list;
+conversion fails (not when the native result kept feature history and lacks only some geometry). The batch report's `plan` describes its conversion list;
 `native_failure` retains the native report when a STEP fallback was attempted.
 
 Everything the desktop app does is also a command. `dutchman convert --help` lists every option.

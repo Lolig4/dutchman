@@ -1831,6 +1831,20 @@ fn convert_options_job_with_progress(
     })
 }
 
+/// Whether a native result is partial only because some geometry is missing, while it kept
+/// feature history. The same-name STEP export carries no history, so replacing the design with
+/// it would trade every rebuilt feature for the missing faces; the report names what is missing
+/// and the STEP file can still be converted on its own.
+fn kept_history_lost_only_geometry(result: &Value) -> bool {
+    result.pointer("/error/message").is_none()
+        && report::missing_geometry_message(result).is_some()
+        && report::unplaced_message(result).is_none()
+        && result
+            .pointer("/history/rebuilt")
+            .and_then(Value::as_u64)
+            .is_some_and(|rebuilt| rebuilt > 0)
+}
+
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         return result;
@@ -1842,6 +1856,9 @@ fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) 
     let Some(input) = &job.fallback else {
         return result;
     };
+    if kept_history_lost_only_geometry(&result) {
+        return result;
+    }
     let mut fallback = job.clone();
     // A partial assembly can have a published design even though its report says
     // ok=false. The STEP attempt owns that output only while its mark is untouched.
@@ -3098,6 +3115,32 @@ mod tests {
             panic!("STEP must not run when native succeeds")
         });
         assert_eq!(result["ok"], true);
+    }
+
+    #[test]
+    fn a_native_result_with_history_that_lacks_only_geometry_is_not_replaced_by_step() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cube.SLDPRT"), b"native").unwrap();
+        std::fs::write(dir.path().join("cube.step"), b"export").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        let job = planned
+            .jobs
+            .iter()
+            .find(|job| job.fallback.is_some())
+            .unwrap();
+        let partial = |rebuilt: u64| {
+            json!({"ok": false, "history": {"rebuilt": rebuilt, "total": 4},
+                "missing_geometry": {"message": "1 face is missing.", "parts": []}})
+        };
+        let kept = with_fallback(job, partial(3), |_| {
+            panic!("STEP has no history and must not replace a native result that kept it")
+        });
+        assert_eq!(kept["history"]["rebuilt"], 3);
+        assert!(kept.get("native_failure").is_none());
+        // With no history to lose, the STEP export still completes the geometry.
+        let recovered = with_fallback(job, partial(0), |_| json!({"ok": true}));
+        assert_eq!(recovered["ok"], true);
+        assert!(recovered.get("native_failure").is_some());
     }
 
     #[test]

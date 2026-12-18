@@ -264,7 +264,7 @@ The `convert_all` tool accepts project ZIPs in `inputs` as well as files and fol
 4 GiB of extracted data, with traversal paths refused and symbolic links skipped.
 Planning reads Inventor and SolidWorks assembly references, selects assemblies no other
 assembly references, and converts them with their project parts, then unused parts. Adjacent same-name STEP exports
-are used only when native conversion fails. The batch report adds `plan`; a fallback's
+are used only when native conversion fails, and not when the native result kept feature history and lacks only some geometry. The batch report adds `plan`; a fallback's
 conversion result adds `native_failure` with the original native report.
 
 The `dutchman` command also dispatches installed Dutchman CAD tools such as `pilot` and

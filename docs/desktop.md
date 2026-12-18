@@ -143,7 +143,7 @@ of extracted data. Paths outside the project are refused and symbolic links are 
 Temporary files are removed when the conversion and its retained retry rows are released.
 Inventor and SolidWorks assembly references select the top-level roots, which convert
 with their parts resolved inside the project; unused parts convert afterwards. A same-name STEP export beside
-a native file is kept as a fallback if the native conversion fails.
+a native file is kept as a fallback if the native conversion fails. It is not used when the native result kept feature history and lacks only some geometry; that result is reported as partial.
 
 The **Inventor project** row under **Advanced** (the folder, **Automatic**, and **Choose…**) appears only for inputs containing Inventor files.
 Available memory is labeled as memory and hidden when unknown. Automatic SolidCraft
