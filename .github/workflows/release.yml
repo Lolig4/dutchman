@@ -24,6 +24,8 @@ concurrency:
 jobs:
   find:
     runs-on: ubuntu-latest
+    # require-green-ci.py waits up to 360 minutes for CI on the commit; this is that wait plus slack.
+    timeout-minutes: 370
     permissions:
       contents: read
       actions: read
@@ -95,6 +97,8 @@ jobs:
   draft-release:
     needs: find
     runs-on: ubuntu-latest
+    # Downloads, checks and uploads about 40 files; nothing is compiled.
+    timeout-minutes: 45
     permissions:
       contents: write
       actions: read
@@ -264,6 +268,7 @@ jobs:
     if: needs.find.outputs.dry != 'true'
     runs-on: ubuntu-latest
     container: archlinux:latest
+    timeout-minutes: 30
     permissions:
       contents: write
     env:

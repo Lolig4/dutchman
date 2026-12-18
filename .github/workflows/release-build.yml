@@ -73,6 +73,7 @@ jobs:
     needs: [plan, ci-gate, build, image-check]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       result: ${{ steps.result.outputs.result }}
     steps:
@@ -86,6 +87,7 @@ jobs:
   # Release tags and explicit dispatches build all requested targets.
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       full: ${{ steps.plan.outputs.full }}
     steps:
@@ -120,6 +122,8 @@ jobs:
   ci-gate:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    # require-green-ci.py waits up to 360 minutes for CI on the commit; this is that wait plus slack.
+    timeout-minutes: 370
     steps:
       - uses: actions/checkout@v7
       - name: Require full CI on the release commit
@@ -167,7 +171,10 @@ jobs:
               {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman-sync"}]') }}
     runs-on: ${{ matrix.platform.os }}
     container: ${{ matrix.platform.container || '' }}
-    timeout-minutes: 300
+    # A cached build takes about 55 minutes. 0.6.1's candidate had one Windows job hang at the
+    # build step for over three hours while its siblings finished, holding the whole release;
+    # 150 leaves room for a cold cache and fails a hung job well before that.
+    timeout-minutes: 150
     env:
       CARGO_BUILD_JOBS: ${{ matrix.platform.jobs }}
     steps:
@@ -357,6 +364,8 @@ jobs:
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-latest
+    # Packages and smoke-tests the binaries native-build compiled; no Rust build runs here.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -399,6 +408,7 @@ jobs:
   macos:
     needs: macos-build
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -483,6 +493,8 @@ jobs:
     needs: build
     if: inputs.targets != 'linux-x86_64'
     runs-on: ubuntu-latest
+    # Two multi-architecture image builds, the arm64 half under QEMU emulation.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
