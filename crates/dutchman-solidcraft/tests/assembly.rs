@@ -759,7 +759,7 @@ fn solidcraft_composes_nested_placements() {
         .map(|b| {
             let min = &b["bbox"]["min"];
             let max = &b["bbox"]["max"];
-            // Corner-independent: the box's centre, rounded to whole millimetres.
+            // Corner-independent: the box's center, rounded to whole millimeters.
             let centre = |axis: usize| {
                 ((min[axis].as_f64().unwrap() + max[axis].as_f64().unwrap()) / 2.0).round() as i64
             };
@@ -2240,7 +2240,7 @@ fn bound_components(mode: &str, stored: bool) -> Model {
 }
 
 #[test]
-fn component_appearance_bindings_colour_imports_and_stored_solids() {
+fn component_appearance_bindings_color_imports_and_stored_solids() {
     for stored in [false, true] {
         for mode in [
             "uniform",
@@ -2364,9 +2364,9 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
         return;
     };
     for stored in [false, true] {
-        // From SolidCraft 0.26.0, OBJ export writes body colours to a material file and the
+        // From SolidCraft 0.26.0, OBJ export writes body colors to a material file and the
         // appearance list names only faces that override their body. Older releases open the
-        // same coloured design and list every face with its effective colour.
+        // same colored design and list every face with its effective color.
         let current_listing = dutchman_solidcraft::solidcraft_version(
             &dutchman_solidcraft::Verification::With(cli.clone()),
         )
@@ -2401,7 +2401,7 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
                 .unwrap()["body_names"][0]
                 .clone();
             // Appearance queries address definition bodies. OBJ material export resolves
-            // their colours for each placed body, including the second world-name alias.
+            // their colors for each placed body, including the second world-name alias.
             let mesh = dir.path().join("pair.obj");
             let commands = vec![
                 json!({"command": "appearance.list", "params": {"body": name}}),
@@ -2477,7 +2477,7 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
 }
 
 #[test]
-fn component_appearance_bindings_do_not_colour_an_unpainted_namesake() {
+fn component_appearance_bindings_do_not_color_an_unpainted_namesake() {
     let mut model = bound_components("body", false);
     let assembly = model.assembly.as_mut().unwrap();
     let coloured = assembly.parts[0].clone();
@@ -3438,7 +3438,7 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
 }
 
 // Synthetic writer boundary: supply already placed mesh vertices in document
-// millimetres beside an assembly of solids. Native occurrence and Move/Align
+// millimeters beside an assembly of solids. Native occurrence and Move/Align
 // decoding are not exercised by these cases.
 fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
     use cadmpeg_ir::ids::ProductDefinitionId;

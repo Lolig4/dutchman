@@ -664,7 +664,7 @@ fn yearly_allowance_error_is_actionable_and_does_not_echo_body() {
         .contains("yearly"));
 }
 #[test]
-fn retry_after_seconds_and_http_date_are_honoured() {
+fn retry_after_seconds_and_http_date_are_honored() {
     let dir = tempfile::tempdir().unwrap();
     let mut mock = assembly_mock();
     mock.replies.push_front(Response {
@@ -1573,18 +1573,18 @@ fn sketch_only_features() -> Value {
         ));
     }
     constraints.push(constraint(
-        "centre-middle",
+        "center-middle",
         "MIDPOINT",
         json!([
-            string("localMidpoint", "centre"),
+            string("localMidpoint", "center"),
             string("localEntity1", "bottom.start"),
             string("localEntity2", "top.start")
         ]),
     ));
     constraints.push(constraint(
-        "centre-origin",
+        "center-origin",
         "COINCIDENT",
-        json!([string("localFirst", "centre"), {"btType":"BTMParameterQueryList-148","parameterId":"externalSecond",
+        json!([string("localFirst", "center"), {"btType":"BTMParameterQueryList-148","parameterId":"externalSecond",
             "queries":[{"btType":"BTMIndividualQuery-138","queryString":"","deterministicIds":["IB"]}]}]),
     ));
     constraints.push(constraint(
@@ -1600,7 +1600,7 @@ fn sketch_only_features() -> Value {
             line("right", [0.01, -0.005], [0.0, 1.0], 0.01),
             line("top", [0.01, 0.005], [-1.0, 0.0], 0.02),
             line("left", [-0.01, 0.005], [0.0, -1.0], 0.01),
-            {"btType":"BTMSketchPoint-158","entityId":"centre","x":0.0,"y":0.0},
+            {"btType":"BTMSketchPoint-158","entityId":"center","x":0.0,"y":0.0},
             {"btType":"BTMSketchCurve-4","entityId":"hole","centerId":"hole.center",
                 "geometry":{"btType":"BTCurveGeometryCircle-115","xCenter":0.02,"yCenter":0.0,"radius":0.003,"xDir":1.0,"yDir":0.0,"clockwise":false}},
             {"btType":"BTMSketchCurveSegment-155","entityId":"bend","startPointId":"bend.start","endPointId":"bend.end","centerId":"bend.center",
@@ -3699,13 +3699,19 @@ fn retry_after_is_still_honored_under_a_min_interval() {
 }
 
 #[test]
-fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
-    for good in [0.0, 0.5, 600.0] {
+fn min_interval_must_be_from_zero_to_one_year_of_seconds() {
+    for good in [0.0, 0.5, 601.0, 31_536_000.0] {
         assert!(parse_min_interval(good).is_ok(), "{good}");
     }
-    for bad in [-1.0, 600.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    for bad in [
+        -1.0,
+        31_536_000.1,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
         let error = parse_min_interval(bad).unwrap_err();
-        assert!(error.message.contains("0 to 600"), "{bad}");
+        assert!(error.message.contains("0 to 31536000"), "{bad}");
     }
 }
 

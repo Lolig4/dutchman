@@ -1156,8 +1156,8 @@ impl SolidCraftWriter {
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
-                    // The centres the source stores cannot tell a region chosen without proof
-                    // from the right one when both are centred alike. The final shape can,
+                    // The centers the source stores cannot tell a region chosen without proof
+                    // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
                     let conflict = if differs.is_none() {
                         let budget = self.timeout;

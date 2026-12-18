@@ -193,7 +193,7 @@ fn badge(ui: &mut egui::Ui, p: &Palette, number: usize, advice: bool) {
     );
 }
 
-/// The one primary button of a card: filled with the accent colour, no outline.
+/// The one primary button of a card: filled with the accent color, no outline.
 pub fn filled<'a>(p: &Palette, label: &'a str) -> egui::Button<'a> {
     egui::Button::new(
         RichText::new(label)

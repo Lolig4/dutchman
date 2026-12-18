@@ -16,13 +16,30 @@ def expected_changes(body):
     expected = set()
     active = False
     for line in body.splitlines():
-        heading = re.match(r'^#{1,6}\s+(.+?)\s*#*$', line)
+        heading = re.match(r'^#{1,6}\s+(.+)$', line)
         if heading:
-            active = heading[1].strip().lower() == 'expected changes'
+            active = heading[1].rstrip('#').strip().lower() == 'expected changes'
         elif active:
-            match = re.match(r'^\s*[-*]\s+`?([^`]+?)`?\s*:\s*(\S.*)$', line)
-            if match:
-                expected.add(match[1].strip())
+            bullet = re.match(r'^\s*[-*](\s+)', line)
+            if bullet:
+                entry = line[bullet.end():]
+                # Preserve greedy prefix whitespace, including its one-character
+                # fallback when the name itself consists only of whitespace.
+                candidates = [entry]
+                if len(bullet[1]) > 1:
+                    candidates.append(bullet[1][-1:] + entry)
+                for candidate in candidates:
+                    if candidate.startswith('`'):
+                        candidate = candidate[1:]
+                    delimiter = candidate.find(':', 1)
+                    if delimiter < 0:
+                        continue
+                    name = candidate[:delimiter]
+                    if name.rstrip().endswith('`'):
+                        name = name.rstrip()[:-1]
+                    if name and '`' not in name and candidate[delimiter + 1:].strip():
+                        expected.add(name.strip())
+                        break
     return expected
 
 

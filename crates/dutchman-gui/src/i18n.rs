@@ -524,6 +524,7 @@ texts! {
     FusionWindowChoose => "fusion_window.choose",
     FusionWindowSearch => "fusion_window.search",
     FusionWindowSearchHint => "fusion_window.search_hint",
+    FusionWindowNoMatch => "fusion_window.no_match",
     FusionWindowSelectAllShown => "fusion_window.select_all_shown",
     FusionWindowClear => "fusion_window.clear",
     FusionWindowShown => "fusion_window.shown" [shown, total],
@@ -613,6 +614,8 @@ texts! {
     DiagnoseClose => "diagnose.close",
     /// The "Is there a problem?" panel's heading, also pinned at the top while it scrolls away.
     ReportPanelQuestion => "report_panel.question",
+    /// Copy the selected file's complete text report from the heading context menu.
+    ReportPanelCopyReport => "report_panel.copy_report",
     /// The file the panel is about, by name.
     ReportPanelAbout => "report_panel.about" [name],
     /// Under the heading before any file has been converted.
@@ -2210,6 +2213,235 @@ mod tests {
             assert!(question.contains("24"));
             assert!(question.contains("45"));
             assert!(!question.contains('{'));
+        }
+    }
+
+    // Keep this inventory in sync with buttons (including conditional labels) and
+    // column headers. See CONTRIBUTING.md, "Desktop control text".
+    #[test]
+    fn button_and_column_header_strings_stay_within_length_budget() {
+        const MAX_CHARS: usize = 43;
+        let controls = [
+            Text::BatchCancel,
+            Text::BatchConfirm,
+            Text::BatchOpen,
+            Text::BatchSend,
+            Text::DiagnoseCheckSmallFile,
+            Text::DiagnoseClose,
+            Text::DiagnoseMakeReport,
+            Text::DiagnoseOpenFolder,
+            Text::DiagnoseResume,
+            Text::DoctorAddMatchingStep,
+            Text::DoctorBack,
+            Text::DoctorChooseFolder,
+            Text::DoctorStart,
+            Text::FusionWindowAppInstall,
+            Text::FusionWindowAppOpen,
+            Text::FusionWindowChooseOther,
+            Text::FusionWindowClear,
+            Text::FusionWindowContinue,
+            Text::FusionWindowConvert,
+            Text::FusionWindowExportMany,
+            Text::FusionWindowExportOne,
+            Text::FusionWindowListAgain,
+            Text::FusionWindowSelectAllShown,
+            Text::FusionWindowStop,
+            Text::FusionWindowStopWaiting,
+            Text::FusionWindowTryAgain,
+            Text::OnshapeBatchCancel,
+            Text::OnshapeBatchContinue,
+            Text::OnshapeBearerFile,
+            Text::OnshapeChangeKeys,
+            Text::OnshapeClearBearerFile,
+            Text::OnshapeDisconnect,
+            Text::OnshapeLifeboatOpen,
+            Text::OnshapeLifeboatStop,
+            Text::OnshapeNoKeyButton,
+            Text::OnshapeOpenLink,
+            Text::OnshapeSave,
+            Text::OnshapeSaveStep,
+            Text::OnshapeTestConnection,
+            Text::PrivacyHidePending,
+            Text::PrivacyNoticeNo,
+            Text::PrivacyNoticeSettings,
+            Text::PrivacyNoticeYes,
+            Text::PrivacyResetId,
+            Text::PrivacyShowPending,
+            Text::ReplaceWindowCancel,
+            Text::ReplaceWindowContinue,
+            Text::ReplaceWindowKeepAll,
+            Text::ReplaceWindowKeepBoth,
+            Text::ReplaceWindowReplace,
+            Text::ReplaceWindowReplaceAll,
+            Text::ReplaceWindowStart,
+            Text::ReportConsentClose,
+            Text::ReportConsentDiscordUpdates,
+            Text::ReportConsentSendBundlePrivately,
+            Text::ReportConsentSendFilePrivately,
+            Text::ReportPanelCloudReport,
+            Text::ReportPanelCopyReport,
+            Text::RunLogCopy,
+            Text::RunLogShow,
+            Text::SendToAppClose,
+            Text::SendToAppConvertAgain,
+            Text::SendToAppFetchAgain,
+            Text::SendToAppReport,
+            Text::SendToAppUpToDateButton,
+            Text::SendToAppUpdate,
+            Text::SolidCraftChoose,
+            Text::SolidCraftFind,
+            Text::SolidCraftUpdate,
+            Text::SyncOfferButton,
+            Text::SyncWindowAddFolder,
+            Text::SyncWindowBack,
+            Text::SyncWindowChoose,
+            Text::SyncWindowColumnAction,
+            Text::SyncWindowColumnDesign,
+            Text::SyncWindowColumnProgram,
+            Text::SyncWindowColumnStatus,
+            Text::SyncWindowFetchAgain,
+            Text::SyncWindowPause,
+            Text::SyncWindowResume,
+            Text::SyncWindowStart,
+            Text::SyncWindowUpdate,
+            Text::SyncWindowUpdateAll,
+            Text::SyncWindowWhy,
+            Text::UpdatePackageInstallCloses,
+            Text::UpdatePackageUpdateNow,
+            Text::UpdatePackageWithHomebrew,
+            Text::UpdatePackageWithScoop,
+            Text::UpdateWindowCancel,
+            Text::UpdateWindowCancelInstall,
+            Text::UpdateWindowCloseAndInstall,
+            Text::UpdateWindowCopyCommand,
+            Text::UpdateWindowDownload,
+            Text::UpdateWindowFinishFilesAndInstall,
+            Text::UpdateWindowRemindLater,
+            Text::UpdateWindowRestartDutchman,
+            Text::UpdateWindowRestartNow,
+            Text::UpdateWindowRetry,
+            Text::UpdateWindowSkipVersion,
+            Text::UpdateWindowTryAgain,
+            Text::UpdateWindowUpdateAndRestart,
+            Text::UpdatesCheck,
+            Text::UpdatesRemind,
+            Text::UpdatesRowSkip,
+            Text::UpdatesRowUpdate,
+            Text::UpdatesSkip,
+            Text::UpdatesUpdate,
+            Text::AddFiles,
+            Text::SyncTrayAddFolder,
+            Text::Change,
+            Text::DoctorTitle,
+            Text::OnshapeWindowTitle,
+            Text::ContinueFetching,
+            Text::ConvertAVariant,
+            Text::SettingsDiscord,
+            Text::SettingsDonate,
+            Text::FindAFile,
+            Text::Formats,
+            Text::FusionToolLibraryToolsJson,
+            Text::Layers,
+            Text::ConversionOnshapeConnected,
+            Text::OpenInSolidCraft,
+            Text::ReConvertChanged,
+            Text::Refresh,
+            Text::Rename,
+            Text::ReplaceTheOriginal,
+            Text::SaveTheFullLog,
+            Text::SearchAFolder,
+            Text::SettingsTitle,
+            Text::ShowInFolder,
+            Text::SolidCraftVersion,
+            Text::AddFiles,
+            Text::SyncTrayAddFolder,
+            Text::Change,
+            Text::DoctorTitle,
+            Text::OnshapeWindowTitle,
+            Text::ContinueFetching,
+            Text::ConvertAVariant,
+            Text::SettingsDiscord,
+            Text::SettingsDonate,
+            Text::FindAFile,
+            Text::Formats,
+            Text::FusionToolLibraryToolsJson,
+            Text::Layers,
+            Text::ConversionOnshapeConnected,
+            Text::OpenInSolidCraft,
+            Text::ReConvertChanged,
+            Text::Refresh,
+            Text::Rename,
+            Text::ReplaceTheOriginal,
+            Text::SaveTheFullLog,
+            Text::SearchAFolder,
+            Text::SettingsTitle,
+            Text::ShowInFolder,
+            Text::SolidCraftVersion,
+        ];
+        // These controls still use English literals in both locales. Check their
+        // source spellings too, so edits require updating this inventory.
+        let sources = [
+            include_str!("app.rs"),
+            include_str!("update.rs"),
+            include_str!("send_to_app.rs"),
+        ];
+        let english_controls = [
+            "Add link",
+            "Add matching STEP",
+            "Ask your AI about this file",
+            "Automatic",
+            "Batch report",
+            "Cancel",
+            "Choose a 3D models folder…",
+            "Choose…",
+            "Close",
+            "Convert",
+            "Copy",
+            "Diagnose this file",
+            "Dismiss",
+            "Export from Fusion…",
+            "Fetch again",
+            "Open diagnostics folder",
+            "Open its log folder",
+            "Report a problem…",
+            "Report this design…",
+            "Send to Dutchman",
+            "Show bundle",
+            "Stop",
+            "×",
+        ];
+        for label in english_controls {
+            let quoted = std::format!("{label:?}");
+            assert!(
+                sources.iter().any(|source| source.contains(&quoted)),
+                "refresh the literal control inventory for {label:?}"
+            );
+            assert!(
+                label.chars().count() <= MAX_CHARS,
+                "English control exceeds {MAX_CHARS} characters: {label:?}"
+            );
+        }
+        for label in [
+            dutchman::present::REPORT_BUTTON,
+            dutchman::present::SEND_JOIN_BUTTON,
+            dutchman::present::SEND_DM_BUTTON,
+            crate::report_panel::STOPPING_BUTTON,
+        ] {
+            assert!(
+                label.chars().count() <= MAX_CHARS,
+                "shared control exceeds {MAX_CHARS} characters: {label:?}"
+            );
+        }
+        for locale in [Locale::En, Locale::De] {
+            for control in controls {
+                let label = text(locale, control);
+                let length = label.chars().count();
+                assert!(
+                    length <= MAX_CHARS,
+                    "{locale:?}: {} has {length} characters (limit {MAX_CHARS}): {label:?}; shorten the control text and review its rendered fit",
+                    control.id()
+                );
+            }
         }
     }
 

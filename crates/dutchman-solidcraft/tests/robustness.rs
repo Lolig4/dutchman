@@ -61,7 +61,7 @@ impl Xorshift {
     }
 }
 
-/// `bytes` unchanged, then every hostile variant of it, each labelled with how it was made.
+/// `bytes` unchanged, then every hostile variant of it, each labeled with how it was made.
 fn variants(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out = vec![("unchanged".to_owned(), bytes.to_vec())];
     let len = bytes.len();

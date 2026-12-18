@@ -149,8 +149,8 @@
             "type": "integer"
           },
           "min_interval": {
-            "description": "Optional least number of seconds between Onshape API calls in this fetch, and before the next fetch in this session starts (0 to 600, default 0: no added wait). A 429 still waits for Retry-After.",
-            "maximum": 600,
+            "description": "Optional least number of seconds between Onshape API calls in this fetch, and before the next fetch in this session starts (0 to 31536000, default 0: no added wait). A 429 still waits for Retry-After.",
+            "maximum": 31536000,
             "minimum": 0,
             "type": "number"
           },

@@ -35,7 +35,7 @@ impl Drop for Pending {
 /// The side files kept beside a design, by the suffix that replaces its extension.
 pub const SIDE_SUFFIXES: [&str; 3] = ["report.json", "failed.json", "replay.json"];
 
-/// A name folded the way the strictest filesystem folds it: Unicode-normalised (the accented
+/// A name folded the way the strictest filesystem folds it: Unicode-normalized (the accented
 /// `e` as one character or as `e` plus a combining accent is one name on macOS) and
 /// case-folded (macOS and Windows keep one file for `Part.sc` and `part.sc`). Two names with
 /// the same key must never be two output files, so the output is the same on every system.
@@ -59,7 +59,7 @@ pub fn portable_path_key(path: &Path) -> String {
 }
 
 /// Whether something is already at `path`, by the filesystem's own answer, or a file in that
-/// folder has a name that is `path`'s apart from normalisation and case (the same file on
+/// folder has a name that is `path`'s apart from normalization and case (the same file on
 /// macOS and Windows). A path that cannot be checked counts as taken.
 pub fn present(path: &Path) -> bool {
     match path.try_exists() {
@@ -166,7 +166,7 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     if first == second {
         return true;
     }
-    // Names that differ only in normalisation or case in one folder are one file on macOS and
+    // Names that differ only in normalization or case in one folder are one file on macOS and
     // Windows, so they count as one here too (the safe side for "never write over the input").
     if first.parent() == second.parent()
         && first
@@ -599,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn portable_keys_fold_normalisation_and_case() {
+    fn portable_keys_fold_normalization_and_case() {
         assert_eq!(portable_key(NFC), portable_key(NFD));
         assert_eq!(portable_key("Part.SC"), portable_key("part.sc"));
         assert_eq!(portable_key("CAF\u{c9}"), portable_key(NFD));
@@ -607,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_differs_by_normalisation_or_case_takes_the_slot() {
+    fn a_name_that_differs_by_normalization_or_case_takes_the_slot() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(format!("{NFC}.sc")), b"mine").unwrap();
         std::fs::write(dir.path().join("Part.sc"), b"mine").unwrap();
@@ -646,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn variants_and_same_file_ignore_normalisation_and_case() {
+    fn variants_and_same_file_ignore_normalization_and_case() {
         let base = PathBuf::from(format!("o/{NFC}.sc"));
         assert!(is_variant_of(Path::new(&format!("o/{NFD}.sc")), &base));
         assert!(is_variant_of(Path::new(&format!("o/{NFD} (3).SC")), &base));

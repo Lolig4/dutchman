@@ -1,7 +1,7 @@
-//! Rigid placements, row-major 3 × 4 (a rotation and a translation in millimetres), and the
+//! Rigid placements, row-major 3 × 4 (a rotation and a translation in millimeters), and the
 //! little arithmetic the assembly code needs on them.
 
-/// A rigid placement: rows of a rotation followed by a translation, in millimetres.
+/// A rigid placement: rows of a rotation followed by a translation, in millimeters.
 pub type Placement3x4 = [[f64; 4]; 3];
 
 /// The identity placement.

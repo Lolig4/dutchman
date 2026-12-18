@@ -412,7 +412,7 @@ pub struct FetchOptions {
     pub bearer_token_file: Option<PathBuf>,
     /// Maximum HTTP attempts, including metadata, polling, retries and downloads. Without it
     /// the limit grows with the document's elements and parts, up to a fixed ceiling.
-    #[arg(long)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::max_calls, long)]
     #[arg(verbatim_doc_comment)]
     pub max_calls: Option<u32>,
     /// Fetch without asking when the estimate is above 50 calls. Onshape's Free plan
@@ -429,8 +429,8 @@ pub struct FetchOptions {
     #[arg(verbatim_doc_comment)]
     pub assembly_step: bool,
     /// Least seconds between Onshape API calls in a fetch, and between fetches one after
-    /// another (0 to 600). Default 0: no added wait. A 429 still waits for Retry-After.
-    #[arg(long, default_value_t = 0.0, value_name = "SECONDS")]
+    /// another (0 to 31536000). Default 0: no added wait. A 429 still waits for Retry-After.
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::min_interval, long, default_value_t = 0.0, value_name = "SECONDS")]
     #[arg(verbatim_doc_comment)]
     pub min_interval: f64,
 }

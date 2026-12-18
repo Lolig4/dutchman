@@ -36,10 +36,10 @@ pub const VOLUME_TOLERANCE: f64 = crate::tolerances::VOLUME_RELATIVE;
 /// size of its faces, and never closer than [`MESH_CHORD_FLOOR`].
 const MESH_CHORD: f64 = crate::tolerances::MESH_CHORD_RELATIVE;
 
-/// The closest, in millimetres, SolidCraft's measuring mesh keeps to a body's faces.
+/// The closest, in millimeters, SolidCraft's measuring mesh keeps to a body's faces.
 const MESH_CHORD_FLOOR: f64 = crate::tolerances::MESH_CHORD_FLOOR_MM;
 
-/// Position and box allowance: (minimum millimetres, share of the larger diagonal).
+/// Position and box allowance: (minimum millimeters, share of the larger diagonal).
 /// Separate evaluations of exact versus imported surfaces differed by at most 0.0022 mm
 /// on a 38 mm helix (5.7e-5 of its size); flat bodies agreed to about 1e-14 mm.
 /// Four mesh chord sags and a 0.01 mm floor leave margin above that measured noise,
@@ -141,9 +141,9 @@ pub(crate) struct Sources {
     pub path: Option<std::ffi::OsString>,
     /// The folder of the running program.
     pub program_folder: Option<PathBuf>,
-    /// Windows folders that may hold a `SolidCraft` folder, labelled.
+    /// Windows folders that may hold a `SolidCraft` folder, labeled.
     pub windows_bases: Vec<(&'static str, PathBuf)>,
-    /// Folders that hold `SolidCraft*.app` bundles (macOS), labelled.
+    /// Folders that hold `SolidCraft*.app` bundles (macOS), labeled.
     pub app_folders: Vec<(&'static str, PathBuf)>,
     /// Whether to read the Windows registry for the install folder.
     pub registry: bool,
@@ -982,7 +982,7 @@ impl SolidCraftVersion {
         format!("{major}.{minor}")
     }
 
-    /// The default design extension this release recognises.
+    /// The default design extension this release recognizes.
     pub fn extension(self) -> &'static str {
         if self >= Self::V0_25_1 {
             "sc"
@@ -1912,7 +1912,7 @@ pub(crate) fn prefix_misses_source(
         .map(|(low, high)| (high - low).powi(2))
         .sum::<f64>()
         .sqrt();
-    // The larger of half a millimetre and 1% of the final shape's diagonal.
+    // The larger of half a millimeter and 1% of the final shape's diagonal.
     let slack = (diagonal * 0.01).max(0.5);
     let axes = kept_low
         .iter()
@@ -2386,7 +2386,7 @@ mod extent_surface_tests {
     }
 }
 
-/// Where a replayed body is: the centre and diagonal of its box, when SolidCraft gives them.
+/// Where a replayed body is: the center and diagonal of its box, when SolidCraft gives them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Placed {
     pub center: Option<[f64; 3]>,
@@ -2395,7 +2395,7 @@ pub(crate) struct Placed {
     pub faces: Option<u64>,
 }
 
-/// A body the source stores in a history state: the centre of its box, and whether that box
+/// A body the source stores in a history state: the center of its box, and whether that box
 /// is the solid's own (`exact`) or one over points sampled on its edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StoredBody {
@@ -2405,15 +2405,15 @@ pub(crate) struct StoredBody {
     pub faces: Option<u64>,
 }
 
-// (Minimum millimetres, share of the replayed box diagonal). A box over the body's own
+// (Minimum millimeters, share of the replayed box diagonal). A box over the body's own
 // edge vertices, interior samples and proven arc extremes can only miss an extreme inside
-// a face or between samples. For the parts this checks, that moves the centre by a small
+// a face or between samples. For the parts this checks, that moves the center by a small
 // fraction of the size, never by a large share of it.
 const APPROXIMATE_BODY_CENTER_TOLERANCE: (f64, f64) = crate::tolerances::STORED_SAMPLED;
 
 /// What to say when a replayed partial history doesn't hold the bodies the source stores at
 /// the same point (`stored`): fewer bodies, or a stored body with no replayed body whose box
-/// centre is near enough. An exact stored box is the solid's own, so its centre must be within
+/// center is near enough. An exact stored box is the solid's own, so its center must be within
 /// the larger of 0.5 mm and 1% of the replayed body's box diagonal. A box over edge vertices,
 /// interior samples and proven arc extremes allows the larger of 1 mm and 2% of that diagonal.
 /// The source's list can leave bodies out, so a replay with more bodies than it lists isn't
@@ -2577,7 +2577,7 @@ pub(crate) struct Expected {
     pub single_body_regions: usize,
 }
 
-/// A body volume, in cubic millimetres, below which SolidCraft gives the body none.
+/// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
 const NO_VOLUME: f64 = crate::tolerances::NO_VOLUME_MM3;
 
 pub(crate) fn check_import(
@@ -2625,7 +2625,7 @@ pub(crate) struct Opened {
     pub closed_without_volume: u64,
     /// The faces of all bodies; `None` when SolidCraft doesn't count them for every body.
     pub faces: Option<u64>,
-    /// The valid volumes together, in cubic millimetres.
+    /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
@@ -2850,7 +2850,7 @@ fn mesh_slack(a: &Measured, b: &Measured) -> f64 {
     }
 }
 
-/// One body as SolidCraft measured it, in millimetres.
+/// One body as SolidCraft measured it, in millimeters.
 #[derive(Clone, Debug, PartialEq)]
 struct Measured {
     volume: f64,
@@ -2862,7 +2862,7 @@ struct Measured {
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
     size: Option<f64>,
-    /// The centre of its box, when SolidCraft gives it.
+    /// The center of its box, when SolidCraft gives it.
     center: Option<[f64; 3]>,
     /// The minimum and maximum corners of its box, when SolidCraft gives it.
     bounds: Option<([f64; 3], [f64; 3])>,
@@ -3027,7 +3027,7 @@ pub(crate) fn evaluate_json(
 }
 
 /// One edge of a body SolidCraft replayed, as `model.edges` gives it: its end vertices, the
-/// point halfway along it and its length, in millimetres. Circular carriers are measured
+/// point halfway along it and its length, in millimeters. Circular carriers are measured
 /// separately when a closed blend requests them; ordinary edge/face proofs need no carrier.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReplayedEdge {
@@ -3779,7 +3779,7 @@ mod tests {
 
     #[test]
     fn a_prefix_inside_the_final_shape_is_not_a_step_towards_it() {
-        // A 6.5 mm tube centred like the 15 mm block it was taken for: only rounds follow.
+        // A 6.5 mm tube centered like the 15 mm block it was taken for: only rounds follow.
         let tube = super::Extent {
             volume: 353.0,
             bounds: ([4.25, 4.25, 0.0], [10.75, 10.75, 15.0]),
@@ -3886,7 +3886,7 @@ mod tests {
             bodies_differ(Some(&one), Some(&[piece])).as_deref(),
             Some("a retained body sits 12.6 mm from where the source has it at the same point")
         );
-        // An approximate stored centre must also be close to the replayed centre.
+        // An approximate stored center must also be close to the replayed center.
         let near = Placed {
             center: Some([0.0, 26.0, 1.5]),
             size: Some(30.0),
@@ -3898,7 +3898,7 @@ mod tests {
             Some("a retained body sits 13.8 mm from where the source has it at the same point")
         );
         // An exact stored box is the solid's own: the same 13.8 mm is a different body, and
-        // only a centre within 1% of the size (at least 0.5 mm) matches.
+        // only a center within 1% of the size (at least 0.5 mm) matches.
         let exact = [StoredBody {
             center: [0.0, 12.2, 1.5],
             exact: true,
@@ -3950,7 +3950,7 @@ mod tests {
     }
 
     #[test]
-    fn approximate_stored_centres_allow_small_offsets_but_not_a_large_share_of_the_body() {
+    fn approximate_stored_centers_allow_small_offsets_but_not_a_large_share_of_the_body() {
         let stored = [StoredBody {
             center: [0.0; 3],
             exact: false,
@@ -4588,7 +4588,7 @@ mod tests {
                 match_bodies(&[noisy], std::slice::from_ref(&original)),
                 Outcome::Matches
             );
-            // The centre is unchanged; a bound beyond the allowance still differs.
+            // The center is unchanged; a bound beyond the allowance still differs.
             let enlarged = boxed([-size - allowed * 1.1; 3], [size + allowed * 1.1; 3]);
             assert!(matches!(match_bodies(&[enlarged], &[original]),
                 Outcome::Differs(why) if why.contains("box differs")));
@@ -4607,7 +4607,7 @@ mod tests {
             let [x, y, z] = [size * 2.0 / 3.0, size * 2.0 / 3.0, size / 3.0];
             let original = boxed([0.0; 3], [x, y, z]);
             let shifted = boxed([difference, 0.0, 0.0], [x + difference, y, z]);
-            // Change the bounds without moving the centre, to exercise both checks.
+            // Change the bounds without moving the center, to exercise both checks.
             let enlarged = boxed([-difference, 0.0, 0.0], [x + difference, y, z]);
             for (replayed, reason) in [(shifted, "position"), (enlarged, "box")] {
                 let outcome = match_bodies(&[replayed], std::slice::from_ref(&original));

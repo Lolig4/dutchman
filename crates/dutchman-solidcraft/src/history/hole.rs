@@ -908,7 +908,7 @@ struct Round {
     high: f64,
 }
 
-/// How far, in millimetres, a point may be from the cylinder and still be on it.
+/// How far, in millimeters, a point may be from the cylinder and still be on it.
 const ON: f64 = 1e-6;
 
 impl Round {
@@ -1454,7 +1454,7 @@ fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
     inside
 }
 
-/// The sketch points holes are drilled at, with their positions in the sketch: the centres of
+/// The sketch points holes are drilled at, with their positions in the sketch: the centers of
 /// its circles and arcs, and its points, as far as `filter` takes each, in the sketch's order.
 fn locations(
     sketch: &Mapped,

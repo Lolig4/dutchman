@@ -30,7 +30,7 @@ struct Args {
     #[arg(long, env = "DUTCHMAN_WEB_DATA", value_name = "DIR")]
     data_dir: Option<PathBuf>,
     /// The most one upload may hold, in megabytes, all its files together.
-    #[arg(
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::max_upload,
         long,
         env = "DUTCHMAN_WEB_MAX_UPLOAD",
         value_name = "MB",
@@ -38,10 +38,10 @@ struct Args {
     )]
     max_upload: u64,
     /// How many uploads may be received at once; more are refused.
-    #[arg(long, env = "DUTCHMAN_WEB_UPLOADS", default_value_t = 4)]
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::uploads, long, env = "DUTCHMAN_WEB_UPLOADS", default_value_t = 4)]
     uploads: usize,
     /// Refuse new jobs above this many megabytes of saved data.
-    #[arg(
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::max_data,
         long,
         env = "DUTCHMAN_WEB_MAX_DATA",
         value_name = "MB",
@@ -49,7 +49,7 @@ struct Args {
     )]
     max_data: u64,
     /// Refuse new jobs below this many megabytes of free space (Unix).
-    #[arg(
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::min_free,
         long,
         env = "DUTCHMAN_WEB_MIN_FREE",
         value_name = "MB",
@@ -60,7 +60,7 @@ struct Args {
     #[arg(long, env = "DUTCHMAN_WEB_PUBLIC_ORIGIN", value_delimiter = ',')]
     public_origin: Vec<String>,
     /// The most all zips of one upload may unpack to, in megabytes.
-    #[arg(
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::max_unzipped,
         long,
         env = "DUTCHMAN_WEB_MAX_UNZIPPED",
         value_name = "MB",
@@ -68,7 +68,7 @@ struct Args {
     )]
     max_unzipped: u64,
     /// Minutes a job's designs are kept before they are deleted (at least 1).
-    #[arg(
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::keep,
         long,
         env = "DUTCHMAN_WEB_KEEP",
         value_name = "MINUTES",
@@ -76,14 +76,14 @@ struct Args {
     )]
     keep: u64,
     /// How many uploads are converted at once; more wait their turn.
-    #[arg(long, env = "DUTCHMAN_WEB_RUNS", value_name = "N", default_value_t = 2)]
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::runs, long, env = "DUTCHMAN_WEB_RUNS", value_name = "N", default_value_t = 2)]
     runs: usize,
     /// How many files of one upload are converted at once (default: the machine's cores, at
     /// most 8).
-    #[arg(long, env = "DUTCHMAN_WEB_JOBS", value_name = "N")]
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::jobs, long, env = "DUTCHMAN_WEB_JOBS", value_name = "N")]
     jobs: Option<NonZeroUsize>,
     /// Seconds one file may take before it is stopped and reported as failed.
-    #[arg(
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::timeout,
         long,
         env = "DUTCHMAN_WEB_TIMEOUT",
         value_name = "SECONDS",
@@ -92,7 +92,7 @@ struct Args {
     timeout: u64,
     /// Megabytes of memory one file may hold before it is stopped and reported as failed
     /// (0: no limit).
-    #[arg(
+    #[arg(allow_hyphen_values = true, value_parser = dutchman::numeric_options::max_memory,
         long,
         env = "DUTCHMAN_WEB_MAX_MEMORY",
         value_name = "MB",
@@ -328,5 +328,83 @@ mod tests {
                 "https://three.example"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod numeric_range_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn numeric_cli_options_enforce_ranges_and_accept_defaults() {
+        // Parses one value through the option's own declaration, as the command line does.
+        fn parse(arg: &clap::Arg, long: &str, value: &str) -> Result<(), String> {
+            clap::Command::new("check")
+                .arg(arg.clone())
+                .try_get_matches_from(["check".to_owned(), format!("--{long}={value}")])
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+
+        fn check(command: clap::Command, mut path: Vec<String>) {
+            path.push(command.get_name().to_owned());
+            for arg in command.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                if !matches!(
+                    long,
+                    "jobs"
+                        | "threads"
+                        | "memory-mb"
+                        | "max-memory"
+                        | "memory-limit"
+                        | "timeout"
+                        | "freecad-timeout"
+                        | "verify-timeout"
+                        | "interval"
+                        | "settle"
+                        | "max-calls"
+                        | "min-interval"
+                        | "max-upload"
+                        | "max-data"
+                        | "min-free"
+                        | "max-unzipped"
+                        | "keep"
+                        | "uploads"
+                        | "runs"
+                        | "time-limit"
+                        | "step-time-limit"
+                        | "compare-time-limit"
+                ) {
+                    continue;
+                }
+                let zero_allowed = matches!(
+                    long,
+                    "threads" | "max-memory" | "settle" | "min-interval" | "min-free"
+                );
+                let mut values = vec!["-1", "NaN", "9999999999999999999999999999999999999999"];
+                if !zero_allowed {
+                    values.push("0");
+                }
+                for value in values {
+                    let error = parse(arg, long, value).unwrap_err();
+                    assert!(error.contains(long), "{path:?} {long}: {error}");
+                    assert!(error.contains("range"), "{path:?} {long}: {error}");
+                }
+                for default in arg.get_default_values() {
+                    let default = default.to_str().unwrap();
+                    assert!(parse(arg, long, default).is_ok(), "{long}");
+                }
+                if zero_allowed {
+                    assert!(parse(arg, long, "0").is_ok(), "{long}");
+                }
+            }
+            for subcommand in command.get_subcommands() {
+                check(subcommand.clone(), path.clone());
+            }
+        }
+        let mut command = Args::command();
+        command.build();
+        check(command, Vec::new());
     }
 }

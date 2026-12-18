@@ -1865,6 +1865,17 @@ fn builtin_typos_keep_clap_suggestions() {
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("similar subcommand"), "{text}");
     assert!(text.contains("convert"), "{text}");
+    assert!(text.contains("--help"), "{text}");
+}
+
+#[test]
+fn mistyped_options_get_a_suggestion_and_point_to_help() {
+    let out = dutchman(&["convert", "part.f3d", "--outptu", "part.sc"]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("similar argument"), "{text}");
+    assert!(text.contains("--output"), "{text}");
+    assert!(text.contains("--help"), "{text}");
 }
 
 #[cfg(unix)]
@@ -2342,10 +2353,10 @@ fn every_listed_format_has_reader_status() {
 }
 
 #[test]
-fn an_inconclusive_part_is_recognised_and_refused() {
+fn an_inconclusive_part_is_recognized_and_refused() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("inconclusive.prt");
-    std::fs::write(&input, b"no recognised signature").unwrap();
+    std::fs::write(&input, b"no recognized signature").unwrap();
     let output = dir.path().join("out.solidcraft");
     let out = dutchman(&[
         "convert",
@@ -2384,7 +2395,7 @@ fn numbered_saves_select_the_newest_and_report_the_older_revision() {
             args.push("--json");
         }
         let out = dutchman(&args);
-        // An unclassified part is recognised but does not supply geometry; only the newest is attempted.
+        // An unclassified part is recognized but does not supply geometry; only the newest is attempted.
         assert_eq!(out.status.code(), Some(1));
         if json {
             let report = json_of(&out);
@@ -2454,13 +2465,14 @@ fn conversion_progress_stays_on_stderr_and_quiet_suppresses_it() {
     let output = dir.path().join("progress.sc");
     for batch in [false, true] {
         for json in [false, true] {
-            for quiet in [false, true] {
+            for flag in [None, Some("--quiet"), Some("-q")] {
+                let quiet = flag.is_some();
                 let mut args = vec![if batch { "convert-all" } else { "convert" }, "--no-verify"];
                 if json {
                     args.push("--json");
                 }
-                if quiet {
-                    args.push("--quiet");
+                if let Some(flag) = flag {
+                    args.push(flag);
                 }
                 let input = fixture("generated_unit_cube.f3d");
                 args.push(&input);
@@ -3235,7 +3247,7 @@ fn part_threads_keep_assembly_json_and_design_bytes_identical() {
 }
 
 /// Conversion lines without the target line and optional installed-version notice.
-/// The report with its closing "notes are summarised ... --verbose" line removed.
+/// The report with its closing "notes are summarized ... --verbose" line removed.
 fn without_notes_hint(stdout: &str) -> String {
     stdout
         .lines()
@@ -5143,6 +5155,156 @@ fn a_fusion_file_cut_short_exits_1_and_says_to_export_it_again() {
         }
         assert!(!output.exists(), "cut at {cut} left an output");
     }
+}
+
+#[test]
+fn every_subcommand_help_fits_100_columns_without_columns() {
+    fn check(path: &[String]) {
+        let mut children = Vec::new();
+        for flag in ["-h", "--help"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+                .args(path)
+                .arg(flag)
+                .env_remove("COLUMNS")
+                .env("NO_COLOR", "1")
+                .test_output()
+                .unwrap();
+            assert!(output.status.success(), "{path:?} {flag}: {output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            for line in help.lines() {
+                assert!(
+                    line.chars().count() <= 100,
+                    "{path:?} {flag}: line exceeds 100 columns: {line}",
+                );
+            }
+            if flag == "--help" {
+                let mut in_commands = false;
+                for line in help.lines() {
+                    if line == "Commands:" {
+                        in_commands = true;
+                    } else if !line.is_empty() && !line.starts_with(' ') {
+                        in_commands = false;
+                    } else if in_commands && line.starts_with("  ") {
+                        // Command rows start in column three; wrapped descriptions do not.
+                        if let Some(name) = line.strip_prefix("  ") {
+                            if !name.starts_with(' ') {
+                                if let Some(name) = name.split_whitespace().next() {
+                                    if name != "help" {
+                                        children.push(name.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if path.is_empty() {
+            assert!(children.iter().any(|name| name == "convert"));
+            assert!(children.iter().any(|name| name == "onshape"));
+        }
+        for child in children {
+            let mut path = path.to_vec();
+            path.push(child);
+            check(&path);
+        }
+    }
+
+    check(&[]);
+}
+
+#[test]
+fn quiet_diagnose_keeps_results_and_hides_progress() {
+    for flag in [None, Some("--quiet"), Some("-q")] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = fixture("generated_unit_cube.f3d");
+        let mut args = vec!["diagnose", &input, "--out", dir.path().to_str().unwrap()];
+        if let Some(flag) = flag {
+            args.push(flag);
+        }
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!out.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["status"], "complete");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if flag.is_some() {
+            assert!(out.stderr.is_empty(), "{stderr}");
+        } else {
+            assert!(stderr.contains("reading the design"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn quiet_keeps_errors_on_stderr_and_preserves_exit_codes() {
+    for command in ["convert", "convert-all", "diagnose"] {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.f3d");
+        // Each run gets its own output, so a folder an earlier run made never changes the error.
+        let args = |run: &str| {
+            let mut args = vec![command.to_owned(), missing.to_str().unwrap().to_owned()];
+            let out = dir.path().join(run);
+            match command {
+                "convert" => args.extend([
+                    "--no-verify".to_owned(),
+                    "--no-memory-check".to_owned(),
+                    "-o".to_owned(),
+                    out.with_extension("sc").to_str().unwrap().to_owned(),
+                ]),
+                "convert-all" => args.extend([
+                    "--to".to_owned(),
+                    "dxf".to_owned(),
+                    "--out-dir".to_owned(),
+                    out.to_str().unwrap().to_owned(),
+                ]),
+                _ => args.extend(["--out".to_owned(), out.to_str().unwrap().to_owned()]),
+            }
+            args
+        };
+        let run = |args: &[String]| dutchman(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        let baseline = run(&args("baseline"));
+        assert!(!baseline.status.success(), "{command}: {baseline:?}");
+        for flag in ["--quiet", "-q"] {
+            let mut quiet_args = args(flag.trim_start_matches('-'));
+            quiet_args.insert(0, flag.to_owned());
+            let out = run(&quiet_args);
+            assert_eq!(out.status.code(), baseline.status.code(), "{command}");
+            // Quiet leaves out progress, plans and the invitation to help.
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(!stdout.contains("Want to help"), "{command}: {stdout}");
+            assert!(!stdout.contains("s elapsed"), "{command}: {stdout}");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(error.contains("dutchman:"), "{command}: {error}");
+            assert!(!error.contains("reading the design"), "{error}");
+            assert!(!error.contains("s elapsed"), "{error}");
+            assert_eq!(
+                error.lines().last(),
+                String::from_utf8_lossy(&baseline.stderr).lines().last(),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn quiet_short_flag_accepts_shorthand_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let output = dir.path().join("quiet.sc");
+    let out = dutchman(&[
+        "-q",
+        &input,
+        output.to_str().unwrap(),
+        "--no-verify",
+        "--json",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    assert_eq!(json_of(&out)["ok"], true);
 }
 
 #[test]

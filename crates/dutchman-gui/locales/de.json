@@ -1,4 +1,8 @@
 {
+  "report_panel.copy_report": {
+    "source": "Copy report",
+    "text": "Bericht kopieren"
+  },
   "doctor.occurrences": {
     "source": "Occurrences: {count} ({codes})",
     "text": "Vorkommen: {count} ({codes})"
@@ -981,7 +985,7 @@
   },
   "onshape.no_key_button": {
     "source": "Open with CAD Lifeboat (no API key)",
-    "text": "Mit CAD Lifeboat öffnen (ohne API-Schlüssel)"
+    "text": "In CAD Lifeboat öffnen (ohne API-Schlüssel)"
   },
   "onshape.api_heading": {
     "source": "Or use your own API keys",
@@ -3396,8 +3400,8 @@
     "text": "Designs mit dem Fusion-Exporter exportieren und dann konvertieren. Ein fehlender Exporter kann hier installiert werden."
   },
   "ui.audit_83": {
-    "source": "Converted designs appear here.",
-    "text": "Konvertierte Designs erscheinen hier."
+    "source": "Converted designs appear here. Add a design, then press Convert.",
+    "text": "Konvertierte Designs erscheinen hier. Fügen Sie ein Design hinzu und klicken Sie dann auf „Konvertieren“."
   },
   "ui.audit_84": {
     "source": "Convert a variant…",
@@ -3626,6 +3630,10 @@
   "ui.helper_18": {
     "source": "size unknown",
     "text": "Größe unbekannt"
+  },
+  "fusion_window.no_match": {
+    "source": "Nothing matches your search. Clear it or try a shorter part of the name.",
+    "text": "Nichts passt zu Ihrer Suche. Löschen Sie sie oder versuchen Sie einen kürzeren Teil des Namens."
   },
   "activity.title": {
     "source": "Activity",

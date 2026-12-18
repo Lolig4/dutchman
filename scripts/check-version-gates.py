@@ -31,7 +31,7 @@ LEX = re.compile(r'//[^\n]*|/\*|r(?P<hash>\#*)".*?"(?P=hash)|"(?:\\.|[^"\\])*"|'
                  r"'(?:\\(?:u\{[0-9A-Fa-f]{1,6}\}|x[0-9A-Fa-f]{2}|.)|[^'\\\n])'|"
                  r"\b\w+\b|::|=>|>=|<=|==|!=|[^\s]", re.S)
 NAMED = re.compile(r'\bV(\d+)_(\d+)_(\d+)\b')
-ARRAY = re.compile(r'\[\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*(\d+)\s*,?)?\s*\]')
+ARRAY = re.compile(r'\[\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+)(?:\s*,)?)?\s*\]')
 STRING = re.compile(r'"v?(\d+)\.(\d+)(?:\.(\d+))?"')
 
 

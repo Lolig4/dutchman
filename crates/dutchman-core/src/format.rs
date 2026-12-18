@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-/// A design format Dutchman recognises, whether or not it can read it yet.
+/// A design format Dutchman recognizes, whether or not it can read it yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Format {
@@ -48,7 +48,7 @@ pub enum Format {
 }
 
 impl Format {
-    /// Every recognised format.
+    /// Every recognized format.
     pub const ALL: [Format; 29] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,

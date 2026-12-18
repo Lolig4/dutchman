@@ -1023,7 +1023,7 @@ impl Mapper<'_, '_> {
         }
     }
 
-    /// The point a CADIR locus names: a point entity, or a curve's start, end or centre.
+    /// The point a CADIR locus names: a point entity, or a curve's start, end or center.
     fn point(&self, locus: &Value) -> Option<usize> {
         let shape = self.shape(locus.get("value")?)?;
         match (locus.get("kind")?.as_str()?, shape) {

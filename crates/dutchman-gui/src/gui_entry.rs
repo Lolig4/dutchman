@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn graphics_startup_has_a_deadline_until_ready_or_cancelled() {
+    fn graphics_startup_has_a_deadline_until_ready_or_canceled() {
         let (ready, receiver) = channel();
         assert!(graphics_timed_out(receiver, Duration::ZERO));
         let (initialized, receiver) = channel();

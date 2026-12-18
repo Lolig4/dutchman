@@ -1022,7 +1022,7 @@ fn rectangle(sketch: &super::sketch::Mapped) -> Option<[V3; 4]> {
     if lines.len() != 4 {
         return None;
     }
-    // The corner farthest from the first is its diagonal; the other two are its neighbours.
+    // The corner farthest from the first is its diagonal; the other two are its neighbors.
     let mut rest = [c1, c2, c3];
     rest.sort_by(|p, q| {
         let (dp, dq) = (difference(*p, c0), difference(*q, c0));

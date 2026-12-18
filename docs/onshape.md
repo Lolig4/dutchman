@@ -384,8 +384,8 @@ the same pacing as the CLI. Before fetching multiple queued links, the app asks 
 to confirm their approximate total call count once for the batch and shows the pacing
 time; network, processing, retries, and polling can add time. Listing documents to
 estimate them uses up to three calls per link. After a batch finishes or you stop
-it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. MCP's `onshape_fetch` accepts `min_interval` in seconds
-with the same range and default.
+it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. The CLI and MCP's `onshape_fetch` (`min_interval`, in seconds)
+accept up to 31536000, with the same default.
 
 - **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
   own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
@@ -414,7 +414,7 @@ with the same range and default.
   under Onshape's short-term rate limit ("too many requests"). Dutchman leaves at least that
   long between one API call and the next, and between one fetch and the next when it fetches
   several in a row, such as an estimate followed by its fetch or a series in one MCP session.
-  The value is a number from 0 to 600 and the default is 0, which adds no wait. It does not
+  The value is a number from 0 to 31536000 and the default is 0, which adds no wait. It does not
   change how a 429 is handled: Dutchman still waits for `Retry-After`, retries up to three
   times, and stops when Onshape asks for more than ten minutes. A paced fetch takes longer, by
   about the interval times its call count.

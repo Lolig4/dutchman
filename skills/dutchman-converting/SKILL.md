@@ -1340,7 +1340,7 @@ selection or omit the file option and use the process environment variable inste
 Fetch only the user's own documents.
 Requests go directly to Onshape; nothing is sent to Dutchman. Keep bundles and caches
 private. Version cache hits cost no calls; cached workspace URLs require two head checks.
-Use `min_interval` (CLI `--min-interval`) from 0 to 600 seconds to pace calls; 0 is the default.
+Use `min_interval` (CLI `--min-interval`) from 0 to 31536000 seconds to pace calls; 0 is the default.
 402 means the yearly allowance is exhausted; 429 honors Retry-After with bounded
 retries. Budget failures stop before the next request and retain cached responses.
 Part Studios include their raw features, input topology, optional variables/configuration,

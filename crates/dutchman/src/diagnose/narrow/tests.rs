@@ -14,7 +14,7 @@ struct Fake {
     failing: Vec<usize>,
     first_feature: usize,
     features: usize,
-    /// The part fails only beside its neighbours.
+    /// The part fails only beside its neighbors.
     only_together: bool,
     /// The part converts when tried again: the ranking's failure does not repeat.
     never_again: bool,
@@ -249,7 +249,7 @@ fn a_state_file_is_refused_for_another_design_and_holds_no_path() {
 }
 
 #[test]
-fn a_part_that_fails_only_beside_its_neighbours_is_narrowed_there() {
+fn a_part_that_fails_only_beside_its_neighbors_is_narrowed_there() {
     let mut fake = Fake {
         only_together: true,
         ..Fake::design()
@@ -301,7 +301,7 @@ fn a_failure_that_does_not_repeat_is_said_to_and_gets_no_signature() {
     let (state, _) = narrowed(&mut fake, &settings());
     assert_eq!(status(&state), "not_repeated");
     assert_eq!(state.signature, None);
-    // Each failing part, alone and with its neighbours.
+    // Each failing part, alone and with its neighbors.
     assert_eq!(fake.tried.len(), 4);
 }
 

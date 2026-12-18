@@ -248,7 +248,7 @@ impl Prompt {
     }
 }
 
-/// The smaller grey note under a row's name, for the one row that needs it (the CAD Lifeboat app,
+/// The smaller gray note under a row's name, for the one row that needs it (the CAD Lifeboat app,
 /// "Fusion and Onshape export").
 pub(super) fn note_label(ui: &mut egui::Ui, id: &str, locale: Locale, indent: f32) {
     let note = note_text(id, locale);

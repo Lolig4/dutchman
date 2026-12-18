@@ -133,6 +133,9 @@ impl Panel {
                 .max_height((height - 230.0).max(120.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    if self.shown.is_empty() {
+                        ui.label(tr(Text::FusionWindowNoMatch));
+                    }
                     for hub in &inventory.hubs {
                         hub_ui(ui, hub, &query, &mut self.picked);
                     }
@@ -567,6 +570,15 @@ mod tests {
                 "2 of your designs failed to export; 7 exported."
             );
         }
+    }
+
+    #[test]
+    fn a_search_with_no_match_says_what_to_do_next_in_both_languages() {
+        assert_eq!(
+            i18n::text(Locale::En, Text::FusionWindowNoMatch),
+            "Nothing matches your search. Clear it or try a shorter part of the name."
+        );
+        assert!(i18n::text(Locale::De, Text::FusionWindowNoMatch).starts_with("Nichts passt"));
     }
 
     #[test]

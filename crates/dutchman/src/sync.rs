@@ -29,19 +29,19 @@ pub struct Command {
     #[arg(verbatim_doc_comment)]
     pub watch: bool,
     /// With --watch: seconds between scans.
-    #[arg(long, default_value = "5")]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::interval, long, default_value = "5")]
     #[arg(verbatim_doc_comment)]
     pub interval: std::num::NonZeroU64,
     /// With --watch: seconds a source's size and modification time must stay unchanged.
-    #[arg(long, default_value_t = 10)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::settle, long, default_value_t = 10)]
     #[arg(verbatim_doc_comment)]
     pub settle: u64,
     /// Seconds allowed per conversion.
-    #[arg(long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::timeout, long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
     #[arg(verbatim_doc_comment)]
     pub timeout: u64,
     /// Megabytes allowed per conversion (0: unlimited).
-    #[arg(long, default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::max_memory, long, default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
     #[arg(verbatim_doc_comment)]
     pub max_memory: u64,
     /// Write history without checking it in SolidCraft.

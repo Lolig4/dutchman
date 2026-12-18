@@ -1096,7 +1096,7 @@ fn prepare_parts(
         return Vec::new();
     }
     if !writer.import_only {
-        // Initialise version detection on the coordinator; workers only read the cache.
+        // Initialize version detection on the coordinator; workers only read the cache.
         writer.resolved_version();
     }
     dutchman_core::parallel::prepare_ordered(&parts, workers, |part| {

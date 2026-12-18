@@ -14,7 +14,7 @@ use super::{constraints, name, Context};
 /// Positions closer than this (mm) are one point.
 pub(super) const COINCIDENT: f64 = 1e-6;
 
-/// The widest gap between two source points that are still one point: Fusion's modelling
+/// The widest gap between two source points that are still one point: Fusion's modeling
 /// tolerance. An arc's end comes from its angles and can miss the line that meets it by this
 /// much, and SolidCraft cannot extrude a profile left open there.
 const GAP: f64 = 1e-4;
@@ -724,7 +724,7 @@ pub(crate) struct Curve {
     pub(crate) id: String,
     /// The SolidCraft curve family, including ellipses, splines and conics.
     pub(crate) kind: &'static str,
-    /// Point indices of the source start, end and centre, where it has them.
+    /// Point indices of the source start, end and center, where it has them.
     pub(crate) start: Option<usize>,
     pub(crate) end: Option<usize>,
     pub(crate) center: Option<usize>,
@@ -851,7 +851,7 @@ impl Builder {
     }
 
     /// Adds a curve, recording it as the one the source `entity` became. Its start, end and
-    /// centre are the `a`, `b` and `c` points of `kind`.
+    /// center are the `a`, `b` and `c` points of `kind`.
     pub(crate) fn curve(
         &mut self,
         entity: Option<&str>,

@@ -734,7 +734,7 @@ fn run_points(
     if curve.kind == "line" {
         return Some(vec![first]);
     }
-    // SolidCraft arcs run counter-clockwise from their start to their end about their centre.
+    // SolidCraft arcs run counter-clockwise from their start to their end about their center.
     let center = at(curve.center)?;
     let radius = ((start[0] - center[0]).powi(2) + (start[1] - center[1]).powi(2)).sqrt();
     let from = (start[1] - center[1]).atan2(start[0] - center[0]);
@@ -1355,8 +1355,8 @@ fn region_points_at(
         }
     }
     // These sampled rings contain only lines, circles and arcs. A line moves by at
-    // most the largest defining-point displacement; a circle by its centre's.
-    // An arc's centre moves by d and its radius by at most 2d (both its centre
+    // most the largest defining-point displacement; a circle by its center's.
+    // An arc's center moves by d and its radius by at most 2d (both its center
     // and endpoint can move). Thus 3d bounds the emitted boundary displacement,
     // including endpoint-reference merges farther apart than the position tolerance.
     // Add this to sampling/closure error, rather than taking their maximum.
@@ -2098,7 +2098,7 @@ mod tests {
         .is_err());
     }
 
-    /// A mapped sketch from point positions and curves (id, kind, start, end, centre).
+    /// A mapped sketch from point positions and curves (id, kind, start, end, center).
     fn drawn(
         points: &[[f64; 2]],
         curves: &[(&str, &'static str, usize, usize, Option<usize>)],

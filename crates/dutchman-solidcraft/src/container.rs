@@ -305,7 +305,7 @@ fn encode(err: impl std::fmt::Display) -> Error {
     Error::Encode(format!("cannot build the design container: {err}"))
 }
 
-// Bounds are deliberately generous: millimetres (1,000 km), degrees/radians,
+// Bounds are deliberately generous: millimeters (1,000 km), degrees/radians,
 // repeat counts, and otherwise scalar values. IDs retain their full integer range.
 pub(crate) fn validate_numbers(value: &Value, path: &str, kind: &str) -> Result<(), Error> {
     let bound = match kind {

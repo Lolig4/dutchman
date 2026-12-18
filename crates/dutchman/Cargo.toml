@@ -40,7 +40,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls"] }
 ctrlc = { version = "3.5", features = ["termination"] }
 tempfile.workspace = true
 aho-corasick.workspace = true
-clap = { workspace = true, features = ["suggestions"] }
+clap = { workspace = true, features = ["suggestions", "wrap_help"] }
 dutchman-launcher.workspace = true
 dutchman-serve = { path = "../dutchman-serve" }
 dutchman-core = { workspace = true, features = ["formats"] }

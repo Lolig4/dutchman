@@ -52,12 +52,12 @@ fn archive(target: &str, web: bool) {
     }
     let fonts = dir.join("crates/dutchman-gui/assets/fonts");
     fs::create_dir_all(&fonts).unwrap();
-    fs::write(fonts.join("licence.txt"), "Font licence fixture\n").unwrap();
+    fs::write(fonts.join("licence.txt"), "Font license fixture\n").unwrap();
     let licences = dir.join("licences");
     fs::create_dir_all(&licences).unwrap();
     fs::write(
         licences.join("dependency-MIT.txt"),
-        "Dependency licence fixture\n",
+        "Dependency license fixture\n",
     )
     .unwrap();
     let release = dir.join("target").join(target).join("release");
@@ -89,7 +89,7 @@ fn archive(target: &str, web: bool) {
     let module = dir.join("electronics stub");
     let notices = module.join("THIRD-PARTY/dutchman-electronics");
     fs::create_dir_all(&notices).unwrap();
-    fs::write(notices.join("LICENSE"), "Module licence fixture\n").unwrap();
+    fs::write(notices.join("LICENSE"), "Module license fixture\n").unwrap();
     let executable = module.join("dutchman-electronics");
     fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
@@ -137,7 +137,7 @@ fn archive(target: &str, web: bool) {
         ("dutchman-electronics", "#!/bin/sh\nexit 0\n"),
         (
             "THIRD-PARTY/dutchman-electronics/LICENSE",
-            "Module licence fixture\n",
+            "Module license fixture\n",
         ),
     ] {
         assert!(files.lines().any(|path| path == format!("fixture/{name}")));

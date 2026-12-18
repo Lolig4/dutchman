@@ -6,7 +6,7 @@ use cadmpeg_ir::report::Severity as CadmpegSeverity;
 /// How much a [`Loss`] matters to the person reading the converted design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
-    /// Detail that has no effect on the geometry (a colour, a note).
+    /// Detail that has no effect on the geometry (a color, a note).
     Info,
     /// Something carried across in a degraded form (history flattened to a body).
     Degraded,
@@ -97,7 +97,7 @@ pub fn read_stage(code: &str) -> Stage {
 /// Stable, name-free categories for appearance assignments left out of the output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppearanceLoss {
-    /// A redundant face colour (retained assignments do not produce a loss).
+    /// A redundant face color (retained assignments do not produce a loss).
     RedundantFace,
     /// A wire body or saved free edge.
     Wire,

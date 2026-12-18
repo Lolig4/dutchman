@@ -118,7 +118,7 @@ fn a_package_becomes_components_occurrences_and_overlay_sheets() {
         "{:?}",
         report.losses()
     );
-    // The overlays' colours reach the design: solder mask green and the silkscreen's own.
+    // The overlays' colors reach the design: solder mask green and the silkscreen's own.
     let mut archive = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
     let mut steps = String::new();
     for index in 0..archive.len() {
@@ -133,7 +133,7 @@ fn a_package_becomes_components_occurrences_and_overlay_sheets() {
         steps.contains("COLOUR_RGB('',0.05,0.45,0.22)"),
         "mask green"
     );
-    assert!(steps.contains("COLOUR_RGB('',1.,0.93"), "silkscreen colour");
+    assert!(steps.contains("COLOUR_RGB('',1.,0.93"), "silkscreen color");
     if let Some(cli) = cli() {
         let bodies = evaluate(&cli, &bytes);
         let named: Vec<&str> = bodies.iter().filter_map(|b| b["name"].as_str()).collect();
@@ -205,7 +205,7 @@ fn a_package_a_module_wrote() {
 }
 
 #[test]
-fn a_part_colour_reaches_the_design_as_a_body_look() {
+fn a_part_color_reaches_the_design_as_a_body_look() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("part.step"), cube_step()).unwrap();
     let manifest = json!({
@@ -237,7 +237,7 @@ fn a_part_colour_reaches_the_design_as_a_body_look() {
 }
 
 #[test]
-fn a_mask_opacity_and_every_part_colour_reach_the_design_looks() {
+fn a_mask_opacity_and_every_part_color_reach_the_design_looks() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("part.step"), cube_step()).unwrap();
     let square = json!([[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]]);
@@ -283,7 +283,7 @@ fn a_mask_opacity_and_every_part_colour_reach_the_design_looks() {
     }
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "{names:?}");
-    // Every uncoloured part's import names its body too, not only the coloured one.
+    // Every uncolored part's import names its body too, not only the colored one.
     let imports = doc["features"]
         .as_array()
         .unwrap()
@@ -338,9 +338,9 @@ fn an_island_inside_a_pours_hole_is_written_as_its_own_face() {
 }
 
 /// SolidCraft's own account of the looks, on the CLI's version: the Board and the mask carry
-/// their colour and opacity on the body, with no face look painting over them.
+/// their color and opacity on the body, with no face look painting over them.
 #[test]
-fn the_cli_reads_the_board_colour_and_mask_opacity_back() {
+fn the_cli_reads_the_board_color_and_mask_opacity_back() {
     let Some(cli) = cli() else {
         eprintln!("skipped: set {CLI_ENV} to a SolidCraft CLI");
         return;

@@ -2,7 +2,7 @@
 use crate::{link, mark, sync};
 use std::path::{Path, PathBuf};
 
-/// Find a neighbouring record first, then match the provenance mark in known output folders.
+/// Find a neighboring record first, then match the provenance mark in known output folders.
 /// Ambiguous matches are refused rather than updating an arbitrary design.
 pub fn lookup(design: &Path, folders: &[PathBuf]) -> Option<sync::Entry> {
     if !design

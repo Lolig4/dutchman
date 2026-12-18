@@ -321,7 +321,7 @@ pub struct Placement {
     pub name: Option<String>,
     /// Which of [`Assembly::parts`] it places.
     pub part: usize,
-    /// Its placement in the assembly: a rigid transform, row-major 3 × 4, in millimetres.
+    /// Its placement in the assembly: a rigid transform, row-major 3 × 4, in millimeters.
     pub transform: [[f64; 4]; 3],
     /// Whether the source hides it: the occurrence is hidden or suppressed, or every body of
     /// the part it places is hidden. It is placed all the same, and the writer keeps it hidden.
@@ -1806,8 +1806,8 @@ fn place_by_joints(assembly: &mut Assembly, posed: &BTreeSet<Vec<usize>>) -> Vec
     place_by_joints_with(assembly, posed, &BTreeSet::new(), &BTreeSet::new())
 }
 
-/// Rebase the connector along with its endpoint when an identity organiser is the
-/// movable island. Otherwise a leaf-local frame would be applied to the organiser.
+/// Rebase the connector along with its endpoint when an identity organizer is the
+/// movable island. Otherwise a leaf-local frame would be applied to the organizer.
 fn lift_identity_joint_side(
     assembly: &Assembly,
     path: &mut Vec<usize>,
@@ -1842,7 +1842,7 @@ fn lift_identity_joint_side(
 /// group reaches no anchor, prefer a non-identity stored world pose over an
 /// identity partner, then the outermost occurrence, with B first on a tie.
 ///
-/// Identity organisers carry only connected children. A rejected organiser can
+/// Identity organizers carry only connected children. A rejected organizer can
 /// contain a smaller holder that should travel as a whole; an origin body can
 /// also identify a holder when no outside joint independently places its children.
 /// Internal joints solve before outer joints, and hold their parts relative to
@@ -2215,7 +2215,7 @@ fn place_by_joints_with(
 /// joint names, so it is moved only when internal joints or file poses bind that rest to the part, and when
 /// the joints that reach into it agree on where it goes. Parts nothing binds stay where the
 /// file puts them; and when each of many joints (a part to the origin, say) asks for a place
-/// of its own, the holder is only an organiser of parts that each joint places, and moving it
+/// of its own, the holder is only an organizer of parts that each joint places, and moving it
 /// for the first would carry the rest away from their joints.
 fn keep_holders_the_joints_agree_on(
     assembly: &Assembly,
@@ -2320,7 +2320,7 @@ fn keep_holders_the_joints_agree_on(
             joint.b.clone_from(&exact.b);
         }
     }
-    // A rejected outer organiser may still contain a smaller connected assembly.
+    // A rejected outer organizer may still contain a smaller connected assembly.
     // Also admit a non-identity holder when its origin body is the only connector
     // through which outside joints reach it.
     for (index, joint) in joints.iter_mut().enumerate() {
@@ -2414,7 +2414,7 @@ fn holder_requests_agree(assembly: &Assembly, holder: &[usize]) -> bool {
 }
 
 /// A holder's children must all belong to the joined group. An unrelated internal
-/// joint does not bind the rest of an organiser to the connector part.
+/// joint does not bind the rest of an organizer to the connector part.
 fn holder_is_bound(
     assembly: &Assembly,
     posed: &BTreeSet<Vec<usize>>,
@@ -7654,9 +7654,9 @@ mod tests {
     }
 
     #[test]
-    fn a_joint_carries_a_connected_holder_below_an_identity_organiser() {
+    fn a_joint_carries_a_connected_holder_below_an_identity_organizer() {
         // The inner holder has a stored local pose. Its two blocks are connected;
-        // the other block under the organiser has no connection to that holder.
+        // the other block under the organizer has no connection to that holder.
         let model = with_mid(nested(
             false,
             Some(json!([
@@ -7748,7 +7748,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_internal_joint_does_not_bind_an_identity_organiser() {
+    fn an_unrelated_internal_joint_does_not_bind_an_identity_organizer() {
         let model = nested(
             false,
             Some(json!([
@@ -8198,7 +8198,7 @@ mod tests {
     #[test]
     fn joints_that_place_the_parts_of_a_holder_apart_do_not_move_the_holder() {
         // An identity holder whose two blocks are each joined to the origin at a place of its
-        // own: the holder is an organiser, so each joint places its block and the holder stays.
+        // own: the holder is an organizer, so each joint places its block and the holder stays.
         let mut holder = placed(0, "frame", root(), 0.0);
         holder["native_ref"] = json!("f3d:xref:reference#0");
         let model = nested(

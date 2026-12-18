@@ -1,4 +1,4 @@
-//! Small ASCII DXF R2000 encoder. Coordinates and text heights are millimetres.
+//! Small ASCII DXF R2000 encoder. Coordinates and text heights are millimeters.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;

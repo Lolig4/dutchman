@@ -830,7 +830,7 @@ fn claim(document: &mut Value) -> Claimed {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    // A Body whose history cannot be attributed with certainty keeps today's behaviour:
+    // A Body whose history cannot be attributed with certainty keeps today's behavior:
     // its original Body stays placed and its features stay unowned.
     let mut clean: BTreeMap<String, String> = BTreeMap::new();
     for object in &placed {

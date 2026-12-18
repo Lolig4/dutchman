@@ -46,7 +46,7 @@ class CLI:
         with stem.with_suffix('.log').open('w') as log:
             result = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, timeout=10800)
         text = stem.with_suffix('.log').read_text()
-        failed = re.finditer(r'timeline feature\(s\) failed[^\n]*\n((?:  [^\n]*\n?)+)', text)
+        failed = re.finditer(r'timeline feature\(s\) failed[^\n]*\n(?=  )((?:  [^\n]*\n)*(?:  [^\n]*)?)', text)
         if design:
             self.timeline_errors += [(str(design), line.strip()) for block in failed
                                      for line in block.group(1).splitlines() if line.strip()]

@@ -13,7 +13,7 @@ use eframe::egui::{
     Theme, Visuals,
 };
 
-/// One theme's colour tokens.
+/// One theme's color tokens.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     /// Window background.
@@ -26,7 +26,7 @@ pub struct Palette {
     pub tide: Color32,
     /// Rules and borders; never text.
     pub hairline: Color32,
-    /// The brand colour: the primary button, links, the selected state.
+    /// The brand color: the primary button, links, the selected state.
     pub spectre: Color32,
     /// Text on a `spectre` fill.
     pub on_spectre: Color32,
@@ -141,7 +141,7 @@ pub fn header_button_with(ui: &mut egui::Ui, button: egui::Button<'_>) -> egui::
     )
 }
 
-/// Centres controls and reserves their full height before wrapping to another row.
+/// Centers controls and reserves their full height before wrapping to another row.
 pub fn control_row<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::splat(SPACE_2);
@@ -309,7 +309,7 @@ pub fn baseline_lift(ui: &egui::Ui, large: &TextStyle, small: &TextStyle) -> f32
 mod tests {
     use super::*;
 
-    /// WCAG relative luminance contrast between two colours.
+    /// WCAG relative luminance contrast between two colors.
     fn contrast(a: Color32, b: Color32) -> f32 {
         let lum = |c: Color32| {
             let ch = |v: u8| {
@@ -334,9 +334,9 @@ mod tests {
     }
 
     #[test]
-    fn text_colours_read_on_the_grounds_the_app_puts_them_on() {
+    fn text_colors_read_on_the_grounds_the_app_puts_them_on() {
         for p in [&DAY, &NIGHT] {
-            // Panels (surface-2) carry ink and tide; result cards (surface) carry every colour.
+            // Panels (surface-2) carry ink and tide; result cards (surface) carry every color.
             for text in [p.ink, p.tide, p.lantern_text] {
                 assert!(contrast(text, p.surface_2) >= 4.5, "{text:?} on surface-2");
             }

@@ -2435,7 +2435,7 @@ fn catia_incomplete_error() -> Error {
     )
 }
 
-/// Picks the codec for `bytes`: the one cadmpeg recognises from the contents, or, when the
+/// Picks the codec for `bytes`: the one cadmpeg recognizes from the contents, or, when the
 /// contents are not conclusive, the one the extension named. Contents that clearly belong to
 /// a different format are refused rather than decoded with the wrong codec.
 fn select_codec<'a>(

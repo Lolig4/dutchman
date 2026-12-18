@@ -859,7 +859,7 @@ fn unit(value: Option<&ParameterValue>) -> &'static str {
     }
 }
 
-/// The value as a SolidCraft expression: lengths in millimetres, angles in degrees.
+/// The value as a SolidCraft expression: lengths in millimeters, angles in degrees.
 /// The value of each parameter `map` writes, by its written name, as a quantity (`"40 mm"`,
 /// `"90 deg"`, a plain number): for a writer whose target cannot evaluate the expressions.
 pub(crate) fn values(model: &dutchman_core::Model) -> BTreeMap<String, String> {

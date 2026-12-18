@@ -707,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn box_centres_do_not_stand_in_for_missing_centroids() {
+    fn box_centers_do_not_stand_in_for_missing_centroids() {
         let mut written = cube();
         written["bodies"][0]
             .as_object_mut()

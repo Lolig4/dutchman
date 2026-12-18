@@ -34,6 +34,40 @@ class AmericanEnglishCheck(unittest.TestCase):
         source = 'let a = "the colour"; // the centre\n/* a grey */ let b = r#"its "behaviour""#; let c = \'x\';\n'
         self.assertEqual(literals(source), ["the colour", 'its "behaviour"'])
 
+    def test_comments_include_nested_blocks_and_doc_comments(self):
+        source = '// colour\n/* centre /* grey */ behaviour */\n//! modelling\n'
+        chunks = [(n, source[a:b]) for n, a, b, _ in check.rust_text(source)]
+        self.assertEqual(chunks, [
+            (1, '// colour'),
+            (2, '/* centre /* grey */ behaviour */'),
+            (3, '//! modelling'),
+        ])
+
+    def test_test_names_include_whole_words_between_underscores(self):
+        source = (
+            '#[test]\nfn modelling_colour_behaviour_centre_licence_grey_cancelled() {}\n'
+            '#[tokio::test(flavor = "current_thread")]\n#[ignore]\n'
+            'async fn grey_is_cancelled() {}\n'
+            'fn grey_helper() {}\n'
+            '// #[test] fn grey_comment() {}\n'
+            'let s = r####"#[test] fn grey_string() {}"####;\n'
+        )
+        names = [(n, source[a:b]) for n, a, b, ident in check.rust_text(source) if ident]
+        self.assertEqual(names, [
+            (2, 'modelling_colour_behaviour_centre_licence_grey_cancelled'),
+            (5, 'grey_is_cancelled'),
+        ])
+        self.assertEqual(words(names[0][1].replace('_', ' ')), [
+            'modelling', 'colour', 'behaviour', 'centre', 'licence', 'grey', 'cancelled',
+        ])
+
+    def test_strings_do_not_create_comments_and_chars_do_not_create_strings(self):
+        source = """let c = '"'; let s = "/* grey */"; /* colour */"""
+        self.assertEqual(
+            [source[a:b] for _, a, b, _ in check.rust_text(source)],
+            ['/* grey */', '/* colour */'],
+        )
+
     def test_a_literal_reports_its_own_line(self):
         source = 'fn f() {\n    let a = 1;\n    let b = "colour";\n}\n'
         self.assertEqual([n for n, _, _ in check.string_literals(source)], [3])

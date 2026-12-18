@@ -46,14 +46,14 @@ pub trait HttpClient {
 }
 
 /// The longest pace a fetch accepts between calls, in seconds.
-pub const MAX_MIN_INTERVAL: f64 = 600.0;
+pub const MAX_MIN_INTERVAL: f64 = 31_536_000.0;
 
 /// Checks a `--min-interval` / `min_interval` value and turns it into a [`Duration`].
 pub fn parse_min_interval(seconds: f64) -> Result<Duration> {
     if !seconds.is_finite() || !(0.0..=MAX_MIN_INTERVAL).contains(&seconds) {
         return Err(Error::new(
             ErrorKind::Url,
-            "The minimum interval must be a number of seconds from 0 to 600.",
+            "The minimum interval must be a number of seconds from 0 to 31536000.",
         ));
     }
     Ok(Duration::from_secs_f64(seconds))

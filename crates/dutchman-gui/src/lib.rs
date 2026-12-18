@@ -79,7 +79,7 @@ pub fn fit_size(monitor: [f32; 2]) -> [f32; 2] {
     ]
 }
 
-/// The top left corner that centres a window of `size` points on a monitor of `monitor` points.
+/// The top left corner that centers a window of `size` points on a monitor of `monitor` points.
 pub fn centred_position(monitor: [f32; 2], size: [f32; 2]) -> [f32; 2] {
     [
         ((monitor[0] - size[0]) / 2.0).max(0.0),
@@ -169,7 +169,7 @@ pub fn forget_unusable_window(path: &std::path::Path, min: [f32; 2]) -> bool {
 /// Earlier versions opened at 760 by 680 points, which shows the main screen in one column
 /// without Results, and eframe restores that saved size on every start. A state file with no
 /// [`WINDOW_LAYOUT_KEY`] was written by such a version, so a width under `wide` there is the old
-/// default and the window opens at the new default instead (fitted and centred on the monitor).
+/// default and the window opens at the new default instead (fitted and centered on the monitor).
 /// Files that have the key keep any size, so a window narrowed on purpose stays narrow.
 /// Returns whether the file was changed; a missing or unreadable file is left alone.
 pub fn forget_one_column_window(path: &std::path::Path, wide: f32) -> bool {

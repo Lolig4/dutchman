@@ -3,7 +3,7 @@
 //! and exits, and the running copy opens its window.
 //!
 //! The lock is the file's existence. A copy that died without removing it leaves a stale file,
-//! which a launch recognises by the port not answering, and replaces.
+//! which a launch recognizes by the port not answering, and replaces.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};

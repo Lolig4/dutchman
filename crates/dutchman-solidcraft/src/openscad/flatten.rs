@@ -103,7 +103,7 @@ impl Expr {
         })
     }
 
-    /// Every leaf's colour, in order.
+    /// Every leaf's color, in order.
     pub(crate) fn colors(&self, out: &mut Vec<Option<[f64; 4]>>) {
         match self {
             Expr::Leaf(leaf) => out.push(leaf.color),

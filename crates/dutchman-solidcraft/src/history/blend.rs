@@ -13,7 +13,7 @@
 //!   closed curves other than circles are refused. A closed circle requires the exact carrier
 //!   its input edge stores in the input topology, with a full-turn parameter range.
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
-//!   carrier's centre, axis, radius and analytic length. A circle must have one complete,
+//!   carrier's center, axis, radius and analytic length. A circle must have one complete,
 //!   non-overlapping covering by rebuilt circular pieces
 //!   on exactly one body (a history edge id names no body, so two bodies with the same rim are
 //!   refused). Their geometry, not their seams, identifies the circle. Picks use
@@ -56,7 +56,7 @@ use super::{describe, name, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
 const LIMIT: usize = 256;
-/// How far apart, in millimetres, two positions may be and still be the same.
+/// How far apart, in millimeters, two positions may be and still be the same.
 const TOLERANCE: f64 = crate::tolerances::EDGE_POSITION_MM;
 /// How far from square or parallel two unit directions may be.
 const ANGLE: f64 = crate::tolerances::EDGE_DIRECTION;
@@ -65,7 +65,7 @@ const INPUT: &str =
 /// How every failed edge proof's reason starts.
 pub(crate) const UNPROVEN: &str = INPUT;
 const INPUT_NONE: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge passes through it";
-/// How far, in millimetres, the nearest rebuilt edge must be for the reason to blame the rebuilt
+/// How far, in millimeters, the nearest rebuilt edge must be for the reason to blame the rebuilt
 /// body rather than the tolerance.
 const NEAR: f64 = crate::tolerances::EDGE_BLAME_MM;
 const INPUT_MANY: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: more than one rebuilt edge passes through it";
@@ -75,7 +75,7 @@ const INPUT_KIND: &str = "its input edge midpoint cannot be proven to select exa
 const INPUT_TANGENT: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edge through it does not run along its tangent";
 const INPUT_SOURCE: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: its own source geometry is inconsistent";
 const DIMENSION: &str = "its blend dimension is not a positive finite length";
-/// How far, in millimetres, an unequal chamfer's edges may be from a source face's plane or from
+/// How far, in millimeters, an unequal chamfer's edges may be from a source face's plane or from
 /// SolidCraft's edges.
 const PLANE: f64 = 1e-5;
 /// Most faces of the source's final body an unequal chamfer is looked for on.
@@ -2475,7 +2475,7 @@ fn closest(point: V3, edge: &ReplayedEdge) -> (f64, V3) {
         let t = dot(sub(point, edge.start), direction) / length2;
         let gap = distance(point, add(edge.start, scale(direction, t.clamp(0.0, 1.0))));
         // The pick is the edge's own midpoint: on the edge, off the ends where it would touch
-        // the neighbouring edges, and never between two parallel edges.
+        // the neighboring edges, and never between two parallel edges.
         (gap, add(edge.start, scale(direction, 0.5)))
     } else {
         let gap = [edge.start, edge.mid, edge.end]
@@ -4895,7 +4895,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_circle_is_found_by_its_centre_and_radius_wherever_its_seam_lies() {
+    fn a_full_circle_is_found_by_its_center_and_radius_wherever_its_seam_lies() {
         let pending = proof(vec![hole_top()]);
         let found = super::prove(&pending, &vec![holed("A")], &[]).unwrap();
         assert_eq!(found[0].body, "A");
@@ -4928,7 +4928,7 @@ mod tests {
             body.1.push(edge);
             super::prove(&pending, &vec![body], &[]).unwrap_err()
         };
-        // Another radius, or another plane through the same centre.
+        // Another radius, or another plane through the same center.
         let wider = reason(ring(10.0, 3.0, 1.0, ""));
         assert!(wider.contains("closed input edge"), "{wider}");
         let mut tilted = ring(10.0, 2.5, 0.0, "");

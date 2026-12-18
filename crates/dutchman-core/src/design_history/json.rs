@@ -1,7 +1,7 @@
 //! Readers of the design layer's JSON wire form.
 //!
 //! A tagged value is `{"kind": name, "value": payload}`; a unit variant has no payload. A
-//! dimension is a tagged literal or a parameter binding. Lengths are millimetres and angles
+//! dimension is a tagged literal or a parameter binding. Lengths are millimeters and angles
 //! radians, as in the legacy rows.
 
 use serde_json::{json, Value};

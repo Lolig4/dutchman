@@ -114,7 +114,7 @@ fn cap_frame(_query: &Value, _model: &Model) -> Mapping<Value> {
 }
 
 // Onshape's sketchMatrix is a row-major homogeneous sketch-to-world transform.
-// Its translation is in metres; the columns give the stored x, y and normal axes.
+// Its translation is in meters; the columns give the stored x, y and normal axes.
 fn information_plane(sketch: &Value) -> Mapping<Value> {
     if sketch.get("sketchMatrix").is_none() {
         let mut plane = sketch.clone();

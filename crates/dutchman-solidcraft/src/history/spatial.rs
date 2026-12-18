@@ -2,7 +2,7 @@
 //!
 //! SolidCraft stores a 3D sketch as a sketch whose `view.three_d` is set and whose drawn
 //! geometry is a list of wires: each has `fit` points, a dense `pts` polyline that carries the
-//! geometry, its coordinate `space`, and, for an exact arc, its centre, normal, radius and ends.
+//! geometry, its coordinate `space`, and, for an exact arc, its center, normal, radius and ends.
 //! Lines, exact arcs, full circles (as two half arcs), NURBS curves and points are written at
 //! their solved positions. A NURBS curve becomes a dense polyline of the exact curve with fit
 //! points along it. Relations to model edges and vertices, unsupported constraints, surfaces and
@@ -289,7 +289,7 @@ fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Res
     Ok(())
 }
 
-/// A circle in model space: its centre, unit normal and in-plane axes, and radius.
+/// A circle in model space: its center, unit normal and in-plane axes, and radius.
 struct Circle {
     center: V3,
     normal: V3,

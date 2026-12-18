@@ -373,7 +373,7 @@ struct TimedResolver(Duration);
 impl ureq::Resolver for TimedResolver {
     fn resolve(&self, netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
         use std::net::ToSocketAddrs;
-        // The lookup itself cannot be cancelled: the helper thread lives until getaddrinfo
+        // The lookup itself cannot be canceled: the helper thread lives until getaddrinfo
         // returns (the system bounds that) and at the latest until the program exits. Only
         // the wait for it is cut here.
         let (tx, rx) = channel();

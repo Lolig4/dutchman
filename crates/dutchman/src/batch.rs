@@ -793,7 +793,7 @@ pub struct Plan {
     pub skipped: usize,
     /// Unknown-format files, counted by their extension (see [`extension_of`]).
     pub skipped_by_extension: BTreeMap<String, usize>,
-    /// Older numbered saves omitted in favour of a newer save in the same folder.
+    /// Older numbered saves omitted in favor of a newer save in the same folder.
     pub skipped_revisions: Vec<Value>,
 }
 
@@ -1428,7 +1428,7 @@ fn unique(path: PathBuf, taken: &mut BTreeSet<String>) -> PathBuf {
     let mut n = 2;
     // Reserve portable names even on a case-sensitive source filesystem: outputs
     // may be written to a case-insensitive volume on the same machine; names that differ only
-    // in Unicode normalisation are one name on macOS.
+    // in Unicode normalization are one name on macOS.
     while taken.contains(&dutchman_core::safe_output::portable_path_key(&candidate)) {
         let stem = path
             .file_stem()
@@ -1955,7 +1955,7 @@ fn convert_isolated_job_with_stop(
                     );
                 }
                 // Stop applies to the whole job, including its optional STEP recovery. Starting that
-                // recovery now would restart work the user has cancelled.
+                // recovery now would restart work the user has canceled.
                 if stop.is_some_and(worker::StopSignal::requested) {
                     return report;
                 }

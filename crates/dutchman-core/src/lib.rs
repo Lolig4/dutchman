@@ -93,7 +93,7 @@ pub use progress::{
 #[derive(Clone, Debug)]
 pub struct Model {
     /// The design as cadmpeg's CADIR: exact B-rep, feature history and product structure, in
-    /// millimetres and radians.
+    /// millimeters and radians.
     pub ir: cadmpeg_ir::CadIr,
     /// Where each entity came from in the source file, when the decoder recorded it. Writers
     /// that restate geometry through cadmpeg's encoders pass it on.

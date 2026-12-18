@@ -451,7 +451,7 @@ fn a_flat_end_mill_is_carried_field_by_field() {
 }
 
 #[test]
-fn an_inch_library_is_converted_to_millimetres() {
+fn an_inch_library_is_converted_to_millimeters() {
     let mut t = tool(
         "flat end mill",
         "quarter inch",
@@ -475,7 +475,7 @@ fn an_inch_library_is_converted_to_millimetres() {
     assert!(near(f(d, "shank_len"), 19.05));
     assert!(near(f(d, "feed"), 1016.0), "40 in/min");
     assert!(near(f(d, "rpm"), 8000.0), "rpm is not a length");
-    // Holder segments are millimetres, whatever the tool's unit.
+    // Holder segments are millimeters, whatever the tool's unit.
     assert!(near(f(d, "holder_d"), 2.0));
     assert!(near(f(d, "holder_len"), 1.0));
 }
@@ -889,7 +889,7 @@ fn a_name_used_twice_is_renamed_and_a_missing_name_is_made_up() {
 }
 
 #[test]
-fn a_unit_that_is_neither_millimetres_nor_inches_is_listed() {
+fn a_unit_that_is_neither_millimeters_nor_inches_is_listed() {
     let mut t = tool(
         "flat end mill",
         "cubits",
@@ -1109,7 +1109,7 @@ fn turning_tools_carry_their_fields() {
 }
 
 /// A form mill's profile as Fusion writes it: `{"end": [radius, height]}` from the axis at the
-/// tip, round and back to the axis (millimetres here).
+/// tip, round and back to the axis (millimeters here).
 fn profile(points: &[(f64, f64)]) -> Value {
     Value::Array(points.iter().map(|(r, z)| json!({"end": [r, z]})).collect())
 }
@@ -1357,7 +1357,7 @@ fn generated_names_state_sizes_without_float_noise() {
 }
 
 #[test]
-fn a_library_json_is_recognised_with_holders_and_a_byte_order_mark() {
+fn a_library_json_is_recognized_with_holders_and_a_byte_order_mark() {
     let dir = tempfile::tempdir().unwrap();
     let mixed = dir.path().join("mixed.json");
     let lib = json!({"data": [

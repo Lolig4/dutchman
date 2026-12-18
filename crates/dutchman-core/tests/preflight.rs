@@ -80,7 +80,7 @@ fn fixtures_use_only_input_and_build_facts() {
 }
 
 #[test]
-fn recognised_suffix_refusals_follow_build_features() {
+fn recognized_suffix_refusals_follow_build_features() {
     for (name, enabled) in [
         ("part.FCStd", cfg!(feature = "freecad")),
         ("part.onshape-bundle", cfg!(feature = "onshape")),
@@ -112,7 +112,7 @@ fn recognised_suffix_refusals_follow_build_features() {
 }
 
 #[test]
-fn an_unrecognised_suffix_and_inconclusive_prefix_remain_unknown() {
+fn an_unrecognized_suffix_and_inconclusive_prefix_remain_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dutchman.log");
     let bytes = b"Conversion completed.\n";

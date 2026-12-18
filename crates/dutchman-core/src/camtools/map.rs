@@ -85,7 +85,7 @@ pub(super) struct Row {
     pub stepover: Option<f64>,
 }
 
-/// A tool as CamCraft's file states it. Lengths are millimetres, angles degrees.
+/// A tool as CamCraft's file states it. Lengths are millimeters, angles degrees.
 #[derive(Clone, Debug)]
 pub(super) struct Def {
     pub kind: Kind,
@@ -445,7 +445,7 @@ impl<'a> Src<'a> {
         found
     }
 
-    /// A length in `section`, in millimetres.
+    /// A length in `section`, in millimeters.
     fn len(&self, section: &str, keys: &[&str]) -> Option<f64> {
         self.raw(section, keys).map(|v| round6(v * self.to_mm))
     }
@@ -685,7 +685,7 @@ enum Unit {
 }
 
 /// A size for a generated tool name, without float noise: an inch size as a common fraction
-/// (up to 64ths) where it is one, else at most 4 decimals; a millimetre size at most 3 decimals;
+/// (up to 64ths) where it is one, else at most 4 decimals; a millimeter size at most 3 decimals;
 /// a size in no known unit at most 4 decimals and no unit word. Trailing zeros are trimmed.
 fn size_label(value: f64, unit: Unit) -> String {
     match unit {
@@ -1006,7 +1006,7 @@ fn holder_of(src: &Src<'_>, notes: &mut Vec<String>) -> (f64, f64) {
     };
     src.mark("holder.segments".into());
     src.mark("holder.unit".into());
-    // A holder's segments are in millimetres in Fusion's exports, whatever the tool's unit,
+    // A holder's segments are in millimeters in Fusion's exports, whatever the tool's unit,
     // unless the holder says its own unit.
     let to_mm = match holder.get("unit").and_then(Value::as_str) {
         Some("inches") => 25.4,

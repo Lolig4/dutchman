@@ -31,7 +31,7 @@ use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;
 const EDGES: usize = 4096;
-/// How far apart, in millimetres, two positions may be and still be the same.
+/// How far apart, in millimeters, two positions may be and still be the same.
 const NEAR: f64 = crate::tolerances::FACE_POSITION_MM;
 /// How far from square or parallel two unit directions may be.
 const ANGLE: f64 = crate::tolerances::FACE_DIRECTION;
@@ -958,7 +958,7 @@ fn point_in(face: &Boundary, planar_only: bool, deep: bool) -> Result<V3, String
     }
 }
 
-/// The point of a planar face farthest from its boundary among the centres of the triangles
+/// The point of a planar face farthest from its boundary among the centers of the triangles
 /// its outline corners make that lie inside it, holes left out. If those all land in holes,
 /// try interval midpoints on bounded scan lines through the same loops.
 fn planar_point(face: &Boundary, origin: V3, normal: V3) -> Result<V3, String> {
@@ -1164,14 +1164,14 @@ fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// A cylinder rebuilt from the boundary of one face: circles or arcs of one radius about one
 /// axis, joined by straight edges along the axis.
 struct Cylinder {
-    /// The centre of the first curved edge, a point on the axis.
+    /// The center of the first curved edge, a point on the axis.
     origin: V3,
     axis: V3,
     radius: f64,
     /// The extent of the face along the axis, from `origin`.
     low: f64,
     high: f64,
-    /// The curved edges: their centres, their middle (a circle's start), and whether each is a
+    /// The curved edges: their centers, their middle (a circle's start), and whether each is a
     /// whole circle.
     curved: Vec<(V3, f64, V3, bool)>,
 }
@@ -2164,7 +2164,7 @@ fn straight_runs(lines: Vec<(V3, V3)>) -> Vec<(V3, V3)> {
 /// lies along one of them, and together they run its whole length. SolidCraft may split a
 /// circle in two, and measures a curved edge from its mesh: a short arc can come back as a
 /// single chord. Straight runs are joined on both sides before comparing endpoints;
-/// an arc or circle is covered by the turn its pieces span about its centre.
+/// an arc or circle is covered by the turn its pieces span about its center.
 fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
     let source_lines = straight_runs(
         face.edges
@@ -2236,7 +2236,7 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
 /// How far apart, in radians, the turn a curved edge's rebuilt pieces span may be from its own.
 const TURN_SLACK: f64 = crate::tolerances::FACE_TURN_RAD;
 
-/// The centre, radius and axis of a curved edge.
+/// The center, radius and axis of a curved edge.
 fn carrier(edge: &Edge) -> Option<(V3, f64, V3)> {
     match edge {
         Edge::Line { .. } => None,
@@ -2255,7 +2255,7 @@ fn carrier(edge: &Edge) -> Option<(V3, f64, V3)> {
     }
 }
 
-/// The turn, about a curved edge's centre, that one rebuilt piece of it spans: from its start
+/// The turn, about a curved edge's center, that one rebuilt piece of it spans: from its start
 /// through its midpoint to its end. A piece that closes on itself spans a whole turn.
 fn piece_turn(edge: &Edge, rebuilt: &ReplayedEdge) -> Option<f64> {
     let (center, _, axis) = carrier(edge)?;
@@ -2833,7 +2833,7 @@ mod tests {
         );
         proof.entry = Some(([0.0, 0.0, 1.0], true));
         assert!(proof.entry_direction(mirrored).is_err());
-        // Equal area and plane alone are insufficient: the radius/centre must match.
+        // Equal area and plane alone are insufficient: the radius/center must match.
         replay.bodies[0].1[0].start[0] = 9.0;
         assert!(prove(&proof, &replay).is_err());
         replay.bodies[0].1[0].start[0] = 10.0;
@@ -3276,7 +3276,7 @@ mod tests {
     }
 
     fn arc_row(centre_z: f64, from: f64, to: f64) -> Value {
-        // A quarter arc of radius 5 about the z axis at height `centre_z`.
+        // A quarter arc of radius 5 about the z axis at height `center_z`.
         let at = |a: f64| json!({"x": 5.0 * a.cos(), "y": 5.0 * a.sin(), "z": centre_z});
         let mid = (from + to) / 2.0;
         json!({"edge": "e", "interior": at(mid), "start": at(from), "end": at(to), "tangent": {"x": -mid.sin(), "y": mid.cos(), "z": 0.0}, "faces": []})
@@ -3314,7 +3314,7 @@ mod tests {
 
     #[test]
     fn a_thin_frame_with_many_holes_gets_a_point_outside_every_hole() {
-        // Synthetic rectangular frame: every old corner-triangle centre lies in
+        // Synthetic rectangular frame: every old corner-triangle center lies in
         // the central opening. Twenty circular perforations occupy the top rail.
         let rectangle = |low: [f64; 2], high: [f64; 2]| {
             let corners = [low, [high[0], low[1]], high, [low[0], high[1]]];

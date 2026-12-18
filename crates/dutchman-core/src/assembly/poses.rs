@@ -234,7 +234,7 @@ pub(super) fn select(
             continue;
         }
         if let Some(pose) = displayed.get(id) {
-            // Scene rows are already millimetres in the root design's world frame,
+            // Scene rows are already millimeters in the root design's world frame,
             // including bound occurrences inside inserted member documents.
             current.insert(*id, Pose::Document(None, *pose));
             display.insert((*id).to_owned());
@@ -621,7 +621,7 @@ fn world(
     Ok(placement)
 }
 
-/// Native pose rows are centimetres; absent transform is the identity form.
+/// Native pose rows are centimeters; absent transform is the identity form.
 fn native_transform(value: Option<&Value>) -> Result<Placement3x4, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(IDENTITY);

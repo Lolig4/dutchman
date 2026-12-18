@@ -233,7 +233,7 @@ fn every_reason_code_has_plain_words_and_an_action() {
 }
 
 #[test]
-fn a_queued_job_is_cancelled_without_running() {
+fn a_queued_job_is_canceled_without_running() {
     let (dir, addin) = setup();
     let (id, request) = export_job(dir.path());
     job::submit(&addin.agent(), Kind::Export, &request).unwrap();

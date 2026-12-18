@@ -118,7 +118,7 @@ struct Job {
     edit: bool,
 }
 
-/// How far two positions may differ and still be lined up with each other, in millimetres.
+/// How far two positions may differ and still be lined up with each other, in millimeters.
 const ALIGNED_MM: f64 = 0.01;
 
 fn plan_view(plan: &Plan, sheet: usize, view: usize) -> Option<&ViewPlan> {
@@ -759,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn vertical_neighbours_line_up_on_their_x() {
+    fn vertical_neighbors_line_up_on_their_x() {
         let parent = plan_view("Front", [100.0, 100.0], None);
         let below = plan_view("Bottom", [100.0, 20.0], None);
         assert_eq!(

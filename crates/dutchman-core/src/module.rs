@@ -138,7 +138,7 @@ pub const INTERFACE: u64 = 1;
 /// Where to get the electronics module.
 pub const ELECTRONICS_URL: &str = "https://github.com/dutchman-cad/dutchman-electronics";
 
-/// The extensions recognised while the module is absent, so a board file gets "needs the
+/// The extensions recognized while the module is absent, so a board file gets "needs the
 /// electronics module" instead of an unknown-file error. With the module installed, its own
 /// `info` listing decides.
 pub const FALLBACK_EXTENSIONS: &[&str] = &["PcbDoc"];
@@ -420,7 +420,7 @@ pub fn reads_extension(ext: &str) -> bool {
     }
 }
 
-/// The compound suffixes recognised by file name when the module is absent, so a tscircuit
+/// The compound suffixes recognized by file name when the module is absent, so a tscircuit
 /// export gets "install the electronics module" and not "unknown format".
 const FALLBACK_COMPOUND_SUFFIXES: &[&str] = &["circuit.json"];
 

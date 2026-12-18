@@ -1,4 +1,4 @@
-//! Exact neutral curves placed in millimetre page space.
+//! Exact neutral curves placed in millimeter page space.
 
 use crate::entities::Entity;
 use cadmpeg_ir::drawings::{Drawing, DrawingCurveGeometry};

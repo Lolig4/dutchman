@@ -14,6 +14,7 @@ fn violations(source: &str, allow_helper: bool) -> Vec<usize> {
             helper = true;
         }
         if line.contains("Command::new(")
+            && !line.contains("clap::Command::new(")
             && !helper
             && !previous.starts_with("// visible:")
             && !previous.starts_with("// not windows")

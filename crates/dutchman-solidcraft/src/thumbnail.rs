@@ -195,7 +195,7 @@ impl SolidCraftWriter {
 mod tests {
     use super::*;
 
-    // A synthetic single-colour PNG. Construct the zlib stream with stored blocks,
+    // A synthetic single-color PNG. Construct the zlib stream with stored blocks,
     // so the fixture needs no image encoder or external design.
     fn png() -> Vec<u8> {
         fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {

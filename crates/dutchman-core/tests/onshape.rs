@@ -258,7 +258,7 @@ fn built_in_plane_queries_preserve_quoted_identity() {
 }
 
 #[test]
-fn exact_input_edges_are_converted_from_metres_at_the_feature_rollback() {
+fn exact_input_edges_are_converted_from_meters_at_the_feature_rollback() {
     let (model, _) = read(&fixture("plate-fillet")).unwrap();
     let wire = timeline(&model);
     let state = &wire["model"]["feature_input_topologies"][0];
@@ -528,7 +528,7 @@ fn up_to_face_uses_analytic_boundaries_of_that_feature_input() {
         .any(|loss| loss.detail.contains("non-planar terminating")));
 }
 
-/// A synthetic box body in metres: twelve straight edges and six planar faces whose
+/// A synthetic box body in meters: twelve straight edges and six planar faces whose
 /// `orientation` says whether the outward side follows the stored surface normal.
 fn box_body(low: [f64; 3], high: [f64; 3], tag: &str) -> (Vec<Value>, Vec<Value>) {
     let corner = |i: usize| -> [f64; 3] {

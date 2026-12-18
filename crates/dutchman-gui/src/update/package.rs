@@ -225,7 +225,7 @@ impl Install {
     }
 
     // Both inputs come from this user: LOCALAPPDATA and the installer's HKCU value.
-    // Normalise separators and case explicitly so the pure check is testable on Linux.
+    // Normalize separators and case explicitly so the pure check is testable on Linux.
     #[cfg(any(windows, test))]
     pub fn detect_msi(exe: &Path, local: &Path, registered: &Path) -> Self {
         let normal = |p: &Path| {

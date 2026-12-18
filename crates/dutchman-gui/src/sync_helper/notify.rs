@@ -1,4 +1,4 @@
-//! Desktop notifications: Windows toasts, the macOS notification centre, the freedesktop
+//! Desktop notifications: Windows toasts, the macOS notification center, the freedesktop
 //! notification service on Linux.
 
 use super::engine::Notifier;

@@ -68,7 +68,7 @@ def evaluate(expression, context):
 
 
 def condition(block):
-    match = re.search(r'^    if:\s*([^\n]*)(\n(?:(?:      [^\n]*|[ \t]*)\n)*)?', block, re.M)
+    match = re.search(r'^    if:\s*([^\n]*)(\n(?:(?:      [^\n]*|(?! {6})[ \t]*)\n)*)?', block, re.M)
     if not match:
         return ''
     first = match[1].strip()

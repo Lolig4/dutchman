@@ -21,7 +21,7 @@ pub enum Progress {
     Skipped,
 }
 
-/// The result of a file, independently of any UI's colours or icons.
+/// The result of a file, independently of any UI's colors or icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Waiting,

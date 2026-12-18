@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn a_many_component_f3z_with_few_documents_is_refused_by_work_and_says_so() {
         // 4 indexed design files holding many components: the count in the message is the
-        // design files the estimate uses, labelled as such, never "parts".
+        // design files the estimate uses, labeled as such, never "parts".
         let sizes = Sizes {
             format: Format::FusionMultiDocument,
             bytes: 400_000_000,

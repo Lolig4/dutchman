@@ -144,7 +144,7 @@ fn a_name_from_the_design_is_caught() {
 }
 
 #[test]
-fn a_given_report_is_summarised_kept_private_and_reused() {
+fn a_given_report_is_summarized_kept_private_and_reused() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("Gearbox 4471.f3d");
     std::fs::write(&input, b"not read: the report is given").unwrap();
@@ -212,7 +212,7 @@ fn sending_without_a_service_keeps_the_summary_locally() {
 }
 
 #[test]
-fn newer_builds_are_summarised_regressions_first_and_pass_the_check() {
+fn newer_builds_are_summarized_regressions_first_and_pass_the_check() {
     let input = Path::new("/somewhere/Gearbox 4471.f3d");
     let report = report(input);
     let scrub = scrubber(&report, input);

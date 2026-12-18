@@ -22,7 +22,7 @@ struct Known {
     upstream: &'static str,
 }
 
-/// Known refusals, first match wins. Add a row to recognise another one.
+/// Known refusals, first match wins. Add a row to recognize another one.
 const KNOWN: &[Known] = &[
     Known {
         pattern: "is larger than the faces beside its edges allow",
@@ -171,7 +171,7 @@ fn point_after<'a>(message: &'a str, label: &str) -> Option<(&'a str, usize)> {
     Some((rest.get(..len)?, open + len))
 }
 
-/// The number of millimetres that follows `label`, and where its unit ends.
+/// The number of millimeters that follows `label`, and where its unit ends.
 fn millimetres_after<'a>(message: &'a str, label: &str) -> Option<(&'a str, usize)> {
     let open = message.find(label)? + label.len();
     let rest = message.get(open..)?;

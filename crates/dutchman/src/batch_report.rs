@@ -188,7 +188,7 @@ pub fn render(reports: &[Value], folder: &Path) -> (String, String) {
     (md, csv_text)
 }
 
-/// Summarise an earlier run. If both success and failure exist, the newest report wins.
+/// Summarize an earlier run. If both success and failure exist, the newest report wins.
 pub fn write_folder(folder: &Path) -> Result<usize, String> {
     let paths = report_paths(folder)?;
     let mut reports = BTreeMap::new();

@@ -63,6 +63,68 @@ fn harness() -> Harness<'static, App> {
     h
 }
 
+/// Navigate through the real focus chain: never assign focus or send an accessibility click.
+fn keyboard_activate(h: &mut Harness<'static, App>, label: &str) {
+    for _ in 0..120 {
+        if h.get_by_label(label).accesskit_node().is_focused() {
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            return;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    panic!("Tab did not reach {label}");
+}
+
+#[test]
+fn keyboard_main_actions_work_with_tab_and_enter() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REVEALED: AtomicBool = AtomicBool::new(false);
+    for width in [760.0, 1280.0] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            let work = tempfile::tempdir().unwrap();
+            let input = work.path().join("cube.f3d");
+            std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+            let out = work.path().join("out");
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(width, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.ctx.set_theme(theme);
+            h.state_mut().set_files_picker_for_test(move |sender, ctx| {
+                sender
+                    .send(dutchman_gui::worker::Message::Picked {
+                        pick: dutchman_gui::worker::Pick::Files,
+                        paths: vec![input.clone()],
+                    })
+                    .unwrap();
+                ctx.request_repaint();
+            });
+            h.state_mut().set_out_dir(out.clone());
+            h.state_mut().set_verify(false);
+            h.state_mut().set_file_manager(|path| {
+                assert_eq!(path.file_name().unwrap(), "cube.sc");
+                assert!(path.exists());
+                REVEALED.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+            h.run_steps(8);
+            assert!(h.state().inputs_for_test().is_empty());
+            keyboard_activate(&mut h, "Add files…");
+            assert_eq!(h.state().inputs_for_test().len(), 1);
+            keyboard_activate(&mut h, "Convert");
+            wait_for_conversion(&mut h);
+            assert_eq!(h.state().rows()[0].status, Status::Converted);
+            assert!(out.join("cube.sc").exists());
+            REVEALED.store(false, Ordering::SeqCst);
+            keyboard_activate(&mut h, "Show in folder");
+            assert!(REVEALED.load(Ordering::SeqCst));
+            keyboard_activate(&mut h, "Settings");
+            assert!(h.query_by_label("Show the Donate button").is_some());
+        }
+    }
+}
+
 /// Presses Convert and runs the window until the run is over.
 fn convert(harness: &mut Harness<'static, App>) {
     harness.run_steps(8);
@@ -650,7 +712,7 @@ fn the_mark_shares_the_titles_line_at_every_width() {
             let off = mark.center().y - title.center().y;
             assert!(
                 off.abs() <= 2.0,
-                "{width} {theme:?}: mark centre {} is {off:.1} off the title line centre {}",
+                "{width} {theme:?}: mark center {} is {off:.1} off the title line center {}",
                 mark.center().y,
                 title.center().y,
             );
@@ -1474,6 +1536,39 @@ fn screenshots() {
         "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
+    let note = work.path().join("notes.txt");
+    std::fs::write(&note, "not a design").unwrap();
+    let photo = work.path().join("photo.png");
+    std::fs::write(&photo, "not a design").unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+    ] {
+        let mut harness = screenshot_harness(theme);
+        harness.set_size(egui::vec2(1280.0, 800.0));
+        harness.run_steps(8);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "empty-results",
+            name,
+            "Nothing added yet: the results area says what to do.",
+        );
+        drop_on_window(&mut harness, &[&note, &photo]);
+        harness.run_steps(8);
+        harness.get_by_label(
+            "notes.txt and 1 more are not supported designs, so they were not added.",
+        );
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "dropped-unsupported",
+            name,
+            "A .txt and a .png dropped on the window: named, and left out of the list.",
+        );
+    }
     for (theme, name) in [
         (ThemePreference::Light, "light"),
         (ThemePreference::Dark, "dark"),
@@ -2347,7 +2442,7 @@ fn homebrew_job_survives_window_close_and_offers_restart_on_success() {
 }
 
 #[test]
-fn scoop_confirmation_can_be_cancelled_without_starting_a_process() {
+fn scoop_confirmation_can_be_canceled_without_starting_a_process() {
     let mut harness = harness();
     harness
         .state_mut()
@@ -2899,7 +2994,7 @@ mod consent_e2e {
             json!({"ok": true, "mode": "history", "losses": [{"level": "Degraded", "subject": "feature", "message": "edge selection cannot resolve"}]}),
             // Parts unplaced.
             json!({"ok": true, "mode": "import", "completeness": {"placed": 2, "placed_empty": 1, "placements": 3, "left_out": []}}),
-            // Colours dropped.
+            // Colors dropped.
             json!({"ok": true, "mode": "import", "losses": [{"level": "Dropped", "subject": "appearance", "message": "Color omitted"}]}),
         ];
         for report in cases {
@@ -4788,7 +4883,7 @@ fn the_default_window_is_never_taller_than_wide() {
 }
 
 #[test]
-fn the_default_size_is_centred_and_capped_at_the_monitor() {
+fn the_default_size_is_centered_and_capped_at_the_monitor() {
     assert_eq!(
         dutchman_gui::fit_size([1920.0, 1080.0]),
         dutchman_gui::FIT_SIZE
@@ -6803,7 +6898,7 @@ mod paste_inputs {
             std::thread::sleep(Duration::from_millis(20));
             h.step();
         }
-        // The window is centred on the app window.
+        // The window is centered on the app window.
         let at = h
             .get_by_label_contains("This document needs about 120")
             .rect()
@@ -10555,4 +10650,92 @@ fn sync_window_german_screenshots() {
         pair.save(dir.join(format!("sync-window-german-first-screen-en-de-{name}.png")))
             .unwrap();
     }
+}
+
+/// Drops `paths` on the window the way a file manager does.
+fn drop_on_window(harness: &mut Harness<'static, App>, paths: &[&Path]) {
+    for path in paths {
+        harness.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(path.to_path_buf()),
+            ..Default::default()
+        });
+    }
+    harness.run_steps(3);
+}
+
+#[test]
+fn a_dropped_file_that_is_not_a_design_is_named_and_left_out_of_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("notes.txt");
+    let image = dir.path().join("photo.png");
+    let design = dir.path().join("bracket.f3d");
+    let empty = dir.path().join("empty folder");
+    std::fs::write(&note, b"plain text").unwrap();
+    std::fs::write(&image, b"\x89PNG").unwrap();
+    std::fs::write(&design, b"synthetic").unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(empty.join("readme.md"), b"text").unwrap();
+
+    let mut harness = harness();
+    drop_on_window(&mut harness, &[&note]);
+    harness.get_by_label("notes.txt is not a supported design, so it was not added.");
+    assert!(harness.state().inputs_for_test().is_empty());
+
+    drop_on_window(&mut harness, &[&empty]);
+    harness.get_by_label("empty folder has no supported designs, so it was not added.");
+    assert!(harness.state().inputs_for_test().is_empty());
+
+    drop_on_window(&mut harness, &[&image, &design, &note]);
+    harness.get_by_label("photo.png and 1 more are not supported designs, so they were not added.");
+    assert_eq!(harness.state().inputs_for_test(), [design]);
+}
+
+/// Copy the conversion's full text, including notes hidden in the panel, through egui's
+/// clipboard output hook. Convert the same synthetic design with the CLI for comparison.
+#[test]
+fn copy_report_matches_convert_text_report() {
+    let (mut harness, work) = ai_result_card(ThemePreference::Light);
+    let row = &harness.state().rows()[0];
+    let log = work.path().join("convert.txt");
+    assert_eq!(
+        dutchman::cli::run(vec![
+            "dutchman".into(),
+            "convert".into(),
+            row.input.clone().into_os_string(),
+            row.output.as_ref().unwrap().clone().into_os_string(),
+            "--no-verify".into(),
+            "--replace".into(),
+            "--log".into(),
+            log.clone().into_os_string(),
+        ]),
+        std::process::ExitCode::SUCCESS,
+    );
+    let heading = "Is there a problem? Is something missing?";
+    harness.get_by_label(heading).scroll_to_me();
+    harness.run_steps(8);
+    let pos = harness.get_by_label(heading).rect().center();
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    let copy_report = if std::env::var("DUTCHMAN_LANGUAGE")
+        .is_ok_and(|language| language == "de" || language == "de-DE")
+    {
+        "Bericht kopieren"
+    } else {
+        "Copy report"
+    };
+    harness.get_by_label(copy_report).click_accesskit();
+    harness.step();
+    assert_eq!(
+        copied_texts(&harness),
+        vec![std::fs::read_to_string(log).unwrap()]
+    );
 }

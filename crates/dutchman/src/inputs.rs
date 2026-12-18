@@ -334,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn the_count_cap_is_honoured_when_recording_and_checking() {
+    fn the_count_cap_is_honored_when_recording_and_checking() {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("a.tsx");
         std::fs::write(&entry, "x").unwrap();

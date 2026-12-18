@@ -875,7 +875,7 @@ mod tests {
         ]);
         let mut ctx = Context::new(&model);
         ctx.design = &design;
-        // The non-thin neighbour is left to the model projection.
+        // The non-thin neighbor is left to the model projection.
         assert!(map(&json!({"id":"synthetic:solid"}), &ctx)
             .unwrap()
             .is_none());

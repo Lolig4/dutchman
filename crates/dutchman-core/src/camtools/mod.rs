@@ -18,7 +18,7 @@
 //!
 //! `{"format": "camcraft-tools", "version": N, "units": "mm", "tools": [{"name", "definition"}]}`.
 //! `version` is 1, 2 when a tool is a left-hand tap, 3 when a cutting row has a stepdown or
-//! stepover (CamCraft's older readers refuse the newer numbers). Lengths are always millimetres.
+//! stepover (CamCraft's older readers refuse the newer numbers). Lengths are always millimeters.
 //! CamCraft refuses a whole library for one tool it dislikes (an unknown kind, a name twice, a
 //! tool that breaks its sanity rules), so this module checks each tool against those rules and
 //! lists the tool instead of writing it.
@@ -67,7 +67,7 @@
 //! | `plasma cutter` | `torch` |
 //! | `water jet cutter` | `waterjet` |
 //! | `turning general`, `turning grooving`, `turning threading`, `turning form` | `turning`, `groove`, `thread`, `form` |
-//! | `face mill` | `end_mill`, not centre cutting (degraded) |
+//! | `face mill` | `end_mill`, not center cutting (degraded) |
 //! | `slot mill` | `keyseat` (degraded) |
 //! | `center drill`, `spot drill` | `drill` (degraded) |
 //! | `counter sink` | `taper` with the countersink angle (degraded) |

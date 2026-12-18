@@ -126,7 +126,7 @@ fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Mode
 const TOP: &str = "f3d:model:sketch#2";
 
 /// The example cube built instead by a loft from its 10 mm base square to a square of side
-/// `top` centred above it, 10 mm up; `change` edits the loft's definition.
+/// `top` centered above it, 10 mm up; `change` edits the loft's definition.
 fn loft_section(section: Value) -> Value {
     let kind = match section["kind"].as_str() {
         Some("point" | "native_point" | "vertex") => "point",
@@ -4668,7 +4668,7 @@ fn curved_hole(rounded: bool, placement: Value) -> Model {
     };
     let geometry = &mut wire["model"]["feature_input_topologies"][0]["edge_geometry"];
     if rounded {
-        // The removed corner is outside the quarter circle centred at (2, 2).
+        // The removed corner is outside the quarter circle centered at (2, 2).
         let q = 2.0 - 2.0_f64.sqrt();
         *geometry = json!([
             sample(0, (2.0, 0.0), (6.0, 0.0), (10.0, 0.0), (1.0, 0.0)),
@@ -4925,7 +4925,7 @@ fn solidcraft_refuses_curved_hole_entries_with_wrong_side_or_unproven_boundaries
         "{}",
         history_line(&report)
     );
-    // The circle has another centre/radius, so it cannot prove the earlier hole's rim.
+    // The circle has another center/radius, so it cannot prove the earlier hole's rim.
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][3]["definition"]["value"]["value"]["placements"] =
         json!([directed([7.0, 5.0, 10.0], [0.0, 0.0, -1.0])]);
@@ -5041,7 +5041,7 @@ fn solidcraft_drills_a_radial_hole_into_a_cylinder() {
 }
 
 #[test]
-fn a_hole_can_select_sketch_points_or_circle_centres() {
+fn a_hole_can_select_sketch_points_or_circle_centers() {
     for point in [false, true] {
         let mut model = holed_cube(4.0, |hole| {
             hole["profile"] = json!({"kind": "sketch_entities", "value": {
@@ -6116,8 +6116,8 @@ fn trimmed_narrow_annulus_and_its_disc_select_exactly_their_own_interiors() {
     assert!(radius(&points[1]) < 0.9995, "{points:?}");
 }
 
-/// Synthetic construction point precedes both circles, so their written centres merge
-/// to it even though the source annulus stays centred at (20, 0).
+/// Synthetic construction point precedes both circles, so their written centers merge
+/// to it even though the source annulus stays centered at (20, 0).
 fn merged_centre_annulus_history(width: f64) -> Model {
     let mut model = narrow_annulus_history(width);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -6180,7 +6180,7 @@ fn assert_merged_circle_centres(document: &Value) {
 }
 
 #[test]
-fn wider_trimmed_annulus_with_merged_centres_is_inside_source_and_written_regions() {
+fn wider_trimmed_annulus_with_merged_centers_is_inside_source_and_written_regions() {
     let (document, report) = convert(
         &merged_centre_annulus_history(0.00001),
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -6571,7 +6571,7 @@ fn solidcraft_replays_loops_that_share_part_of_an_edge() {
 }
 
 /// The 10 mm square taken with two holes that cross: a 2 mm circle and a 3.4 mm square, both
-/// centred in it, so the square's corners stick out of the circle (a nut pocket over a bolt hole).
+/// centered in it, so the square's corners stick out of the circle (a nut pocket over a bolt hole).
 fn crossing_holes_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": [1, 2]}]}});
@@ -6632,7 +6632,7 @@ fn solidcraft_replays_a_region_whose_holes_cross() {
 }
 
 /// The square taken through a list of profile loops, with two circles about (5, 5), 3 mm and
-/// 1.75 mm, that no feature takes, and a line from the corner to their centre in no loop.
+/// 1.75 mm, that no feature takes, and a line from the corner to their center in no loop.
 fn listed_square_history() -> Model {
     let profile = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH,
         "profiles": [0]}});
@@ -6665,9 +6665,9 @@ fn a_list_of_profile_loops_leaves_unused_curves_construction() {
         "{}",
         history_line(&report)
     );
-    // The circles and the line to their centre bound nothing the extrude takes; the square's
+    // The circles and the line to their center bound nothing the extrude takes; the square's
     // four sides stay solid. (Written curves are numbered by kind: circles c*, lines l*.)
-    // The line to the centre is entity 13, which cadmpeg's id order puts second of the lines.
+    // The line to the center is entity 13, which cadmpeg's id order puts second of the lines.
     let centre_line = written_lines(&[1, 2, 3, 4, 13])[&13].clone();
     let flags = construction_flags(&document);
     assert_eq!(flags.len(), 7, "{flags:?}");
@@ -6871,7 +6871,7 @@ fn solidcraft_replays_a_native_annulus_with_its_hole() {
     assert!((volume[0] - expected).abs() / expected < dutchman_solidcraft::VOLUME_TOLERANCE);
 }
 
-/// A synthetic panel with twenty circular holes centred on an unused inner rectangle.
+/// A synthetic panel with twenty circular holes centered on an unused inner rectangle.
 /// The region selects the panel and circles; the inner rectangle is a layout helper.
 fn panel_region() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
@@ -7234,7 +7234,7 @@ fn assembly_with_face_colours() -> Model {
 }
 
 #[test]
-fn parts_inside_an_assembly_keep_their_own_body_and_face_colours() {
+fn parts_inside_an_assembly_keep_their_own_body_and_face_colors() {
     let (document, report) = convert(
         &assembly_with_face_colours(),
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -8195,7 +8195,7 @@ fn bounds(cli: &Path, design: &[u8]) -> Vec<([f64; 3], [f64; 3])> {
 }
 
 #[test]
-fn a_face_colour_becomes_a_face_look_on_that_face() {
+fn a_face_color_becomes_a_face_look_on_that_face() {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     for face in wire["geometry"]["faces"].as_array_mut().unwrap() {
@@ -8720,7 +8720,7 @@ fn solidcraft_extrudes_a_spline_profile() {
 }
 
 #[test]
-fn solidcraft_colours_the_face_of_each_parts_own_body() {
+fn solidcraft_colors_the_face_of_each_parts_own_body() {
     let Some(cli) = solidcraft() else { return };
     let dir = tempfile::tempdir().unwrap();
     let design = dir.path().join("pair.solidcraft");
@@ -9362,7 +9362,7 @@ fn a_helix_surface_is_written_to_the_step_and_needs_no_note() {
 }
 
 /// The holed cube's history with its sketch and extrude replaced by a base feature holding
-/// the cube's body as it is, as Fusion holds a body modelled directly or imported.
+/// the cube's body as it is, as Fusion holds a body modeled directly or imported.
 fn based_cube() -> Model {
     let mut model = holed_cube(4.0, |_| {});
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -11286,7 +11286,7 @@ fn attached_plates_use_the_actual_concave_base_edge_on_either_face_and_winding()
             points.reverse();
         }
         // The inside vertical edge, pointing outward toward +X. A direction from the
-        // bounding-box centre would point toward -X instead. Put the plate 1 mm inward
+        // bounding-box center would point toward -X instead. Put the plate 1 mm inward
         // to make that wrong sign observable in the flush-face proof.
         let edge = if reverse { 1 } else { 3 };
         for top in [false, true] {
@@ -13552,7 +13552,7 @@ fn positive_two_sided_extents_keep_their_distance2() {
 }
 
 #[test]
-fn cancelling_two_sided_extents_are_refused_with_a_reason() {
+fn canceling_two_sided_extents_are_refused_with_a_reason() {
     for reversed in [false, true] {
         let (_, report) = convert(
             &two_blind_sides(reversed, 5.0, -5.0),
@@ -15566,7 +15566,7 @@ fn solidcraft_replays_body_mirror_and_booleans() {
         mirror.iter().all(|v| (v - 1000.0).abs() < 1e-6),
         "{mirror:?}"
     );
-    // Two radius-5 spheres with centres 5 mm apart; overlap = 625π/12 mm³. SolidCraft measures
+    // Two radius-5 spheres with centers 5 mm apart; overlap = 625π/12 mm³. SolidCraft measures
     // curved booleans to about one part in ten thousand, so the check is relative, as for spheres.
     let sphere = 500.0 * std::f64::consts::PI / 3.0;
     let overlap = 625.0 * std::f64::consts::PI / 12.0;
@@ -17195,7 +17195,7 @@ fn asymmetric_chamfers() -> Vec<(Value, (f64, f64))> {
 
 /// SolidCraft cuts an unequal chamfer on the face the source body shows it on: the history
 /// rebuilds and verifies, and the corner taken off sits where the source has it, which the
-/// centre of mass tells apart from the same chamfer the other way round.
+/// center of mass tells apart from the same chamfer the other way round.
 #[test]
 fn solidcraft_cuts_unequal_chamfers_on_the_faces_the_source_shows() {
     let Some(cli) = solidcraft() else { return };
@@ -17669,7 +17669,7 @@ fn blend_measurement(cli: &Path, input: &Path, output: &Path) -> Value {
 
 /// The blend found on SolidCraft's own replay of the history before it, on the one-sided and
 /// on the symmetric cube, against the same blend made directly in SolidCraft: same volume,
-/// bounding box, face count and centre of mass, the last telling the symmetric edges apart.
+/// bounding box, face count and center of mass, the last telling the symmetric edges apart.
 #[test]
 fn solidcraft_blends_the_input_edge_and_matches_the_expected_body() {
     let Some(cli) = solidcraft() else { return };
@@ -17742,7 +17742,7 @@ fn solidcraft_blends_the_input_edge_and_matches_the_expected_body() {
                     );
                 }
                 // Volume, bounding box and face count are identical for these symmetric
-                // alternatives. The centre of mass proves which corner lost material.
+                // alternatives. The center of mass proves which corner lost material.
                 for axis in 0..2 {
                     let center = actual["center_of_mass"][axis].as_f64().unwrap();
                     assert!(
@@ -20936,7 +20936,7 @@ fn an_inventor_part_keeps_its_parameter_expressions() {
         }
         out
     };
-    // A length literal in millimetres, whether written as `40mm` or as metres (`0.04m`, with
+    // A length literal in millimeters, whether written as `40mm` or as meters (`0.04m`, with
     // whatever float noise the decoder leaves).
     let millimetres = |text: &str| -> f64 {
         match text.strip_suffix("mm") {
@@ -21219,7 +21219,7 @@ fn a_sketch_on_the_end_of_a_feature_moves_with_the_dimensions_that_place_it() {
     assert_eq!(sketch["plane"]["base"]["name"], "XY");
     let distance = sketch["plane"]["distance"].as_str().unwrap();
     assert!(distance.contains("d2"), "{distance}");
-    // Turned half a turn, the circle's centre keeps its place on the model.
+    // Turned half a turn, the circle's center keeps its place on the model.
     assert_eq!(sketch["sketch"]["points"][1]["pos"], json!([4.0, 3.0]));
     if let Some(cli) = solidcraft() {
         // Block 10 x 10 x 10 less the 2 mm deep pocket of radius 1: and the pocket still
@@ -21276,7 +21276,7 @@ fn an_empty_base_region_does_not_consume_an_import_name() {
 }
 
 #[test]
-fn an_omitted_base_region_does_not_discard_history_or_shift_body_colours() {
+fn an_omitted_base_region_does_not_discard_history_or_shift_body_colors() {
     let mut model = based_cube();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
@@ -21656,7 +21656,7 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
     }
 }
 
-/// The example cube with a circle of the given radius added to the history's sketch, centred
+/// The example cube with a circle of the given radius added to the history's sketch, centered
 /// in its square, as a second profile loop.
 fn cube_with_circle_profile(length: f64, profile: Value, radius: f64) -> Model {
     let mut model = cube_with_history(length, profile, None);
@@ -22140,7 +22140,7 @@ fn a_body_the_source_hides_stays_hidden_when_the_history_rebuilds_it() {
     );
 }
 
-/// The 10 mm square with a 4 mm circle centred in it, both taken as whole loops the way a
+/// The 10 mm square with a 4 mm circle centered in it, both taken as whole loops the way a
 /// source lists the ring and the disc inside it, and the whole square besides.
 fn square_and_disc_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH, "regions": [
@@ -23297,7 +23297,7 @@ impl MeasuringEvaluator {
         })?;
         let text = extrude["profiles"].to_string();
         if extrude["profiles"]["type"] == "points" {
-            // The left half named by its centre is the source's shape; the right half is not.
+            // The left half named by its center is the source's shape; the right half is not.
             return Some(Some(text.contains("[2.5,5.0]")));
         }
         Some(match (text.contains("\"l1\""), text.contains("\"l5\"")) {
@@ -23860,7 +23860,7 @@ fn scoped_extrude(operation: &str) -> Model {
 }
 
 /// A source join consumes the coincident second cube, leaving only the first identity.
-/// A later independent cube makes the join intermediate, with an exact stored centre.
+/// A later independent cube makes the join intermediate, with an exact stored center.
 fn intermediate_coincident_join() -> Model {
     let mut model = scoped_extrude("join");
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -23953,7 +23953,7 @@ fn a_join_that_loses_a_body_keeps_its_untargeted_mapping() {
 }
 
 /// Recorded cube evaluations preserve the count difference that the anonymous
-/// intermediate centre comparison permits: a scoped join leaves two coincident cubes.
+/// intermediate center comparison permits: a scoped join leaves two coincident cubes.
 #[derive(Debug, Default)]
 struct CoincidentJoinEvaluator {
     scoped_join_seen: std::sync::atomic::AtomicBool,
@@ -24011,7 +24011,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for CoincidentJoinEvaluator {
 }
 
 #[test]
-fn intermediate_coincident_join_does_not_confirm_scope_from_centres() {
+fn intermediate_coincident_join_does_not_confirm_scope_from_centers() {
     let host = std::sync::Arc::new(CoincidentJoinEvaluator::default());
     let (document, report) = convert(
         &intermediate_coincident_join(),
@@ -27253,7 +27253,7 @@ fn through_next_extrudes_replay_the_first_input_face() {
     assert_eq!(report.outcome().unwrap().check, Check::Verified);
     assert_eq!(document["features"][2]["extent"]["to"][2], 8.0);
     // A cut starting inside a taller box stops at its first exit face, leaving
-    // the same stored ten-millimetre cube. All dimensions remain synthetic.
+    // the same stored ten-millimeter cube. All dimensions remain synthetic.
     let mut cut = next_ended_extrude(false);
     let mut wire = dutchman_core::ir_wire::to_value(&cut.ir).unwrap();
     wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]

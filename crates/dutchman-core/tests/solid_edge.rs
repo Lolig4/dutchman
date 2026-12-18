@@ -399,7 +399,7 @@ fn cube_document(class: [u8; 16]) -> Vec<u8> {
 }
 
 #[test]
-fn the_three_document_kinds_are_recognised_by_suffix_and_route_to_the_solid_edge_codec() {
+fn the_three_document_kinds_are_recognized_by_suffix_and_route_to_the_solid_edge_codec() {
     let part = cube_document(PART_CLASS);
     for (file, expected, extension) in [
         ("x.par", Format::SolidEdgePart, "par"),

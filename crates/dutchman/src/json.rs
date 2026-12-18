@@ -557,7 +557,7 @@ impl Component<'_> {
     }
 }
 
-/// Up to this many losses are listed one by one; more are summarised by component.
+/// Up to this many losses are listed one by one; more are summarized by component.
 pub const LISTED: usize = 12;
 
 /// The components [`grouped_lines`] lists before saying how many more there are.
@@ -1209,7 +1209,7 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
             dutchman_core::InferredAgainst::OriginalShape => "original_shape",
             dutchman_core::InferredAgainst::StoredBodies => "stored_bodies",
         },
-        // Whole nanometres, as millimetres.
+        // Whole nanometres, as millimeters.
         "deviation_mm": inferred.deviation_nm.map(|nm| nm as f64 / 1e6),
     })
 }

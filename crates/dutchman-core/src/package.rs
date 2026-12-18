@@ -17,7 +17,7 @@
 //!
 //! An overlay is one sheet body named after it, one planar face per area (outer loop plus hole
 //! loops) at the overlay's height in its part's own frame, placed with that part's transform and
-//! coloured. The face is written as STEP text and read back through the same decode path, so
+//! colored. The face is written as STEP text and read back through the same decode path, so
 //! the writer treats it like any other STEP part.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -346,7 +346,7 @@ fn ring_edges<'a>(
     edges
 }
 
-/// How many millimetres one of the package's `units` is, when it names a known unit.
+/// How many millimeters one of the package's `units` is, when it names a known unit.
 fn unit_scale(units: Option<&str>) -> Option<f64> {
     match units.map(str::trim) {
         None | Some("") | Some("mm") => Some(1.0),
@@ -484,7 +484,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
     // The part each placed name became, with its transform, for the overlays.
     let mut placed: BTreeMap<String, Placement3x4> = BTreeMap::new();
     let mut dropped_parts: BTreeSet<String> = BTreeSet::new();
-    // The coloured copy of a model for each (model, colour) a part asks for.
+    // The colored copy of a model for each (model, color) a part asks for.
     let mut variants: BTreeMap<(String, String, String), usize> = BTreeMap::new();
 
     for value in &manifest.parts {
@@ -881,8 +881,8 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
 }
 
 /// Removes the parts no placement uses, such as a model every placement painted with its own
-/// colour: written as a component with no occurrence, SolidCraft 0.46 and 0.47 still draw its
-/// uncoloured body over the coloured copy's.
+/// color: written as a component with no occurrence, SolidCraft 0.46 and 0.47 still draw its
+/// uncolored body over the colored copy's.
 fn drop_unplaced_parts(assembly: &mut Assembly) {
     let used: BTreeSet<usize> = assembly.placements.iter().map(|p| p.part).collect();
     if used.len() == assembly.parts.len() {
@@ -924,8 +924,8 @@ fn surface(metallic: Option<f64>, roughness: Option<f64>) -> Result<Option<[f64;
     })
 }
 
-/// A copy of part `index` whose bodies carry the colour `text`, as appearance bindings, the way
-/// every reader gives a body its colour. A model that is a sheet (no solid bodies) keeps its
+/// A copy of part `index` whose bodies carry the color `text`, as appearance bindings, the way
+/// every reader gives a body its color. A model that is a sheet (no solid bodies) keeps its
 /// own look, with a note.
 fn colour_variant(
     assembly: &mut Assembly,
@@ -974,9 +974,9 @@ fn colour_variant(
     Ok(at)
 }
 
-/// Gives every body of `part` the colour `rgb` with opacity `alpha` as one appearance and a
+/// Gives every body of `part` the color `rgb` with opacity `alpha` as one appearance and a
 /// binding per body, replacing its other body and face bindings, so the writer records the look by body.
-/// The faces' and bodies' own colours are cleared, so the binding alone gives the look. `key`
+/// The faces' and bodies' own colors are cleared, so the binding alone gives the look. `key`
 /// names the appearance and its bindings.
 fn bind_body_colour(
     part: &mut Model,
@@ -1040,7 +1040,7 @@ fn bind_body_colour(
             Err(err) => return Err(format!("its color cannot be recorded: {err}")),
         }
     }
-    // The binding is the one source of the look. A colour left on a face would be written as a
+    // The binding is the one source of the look. A color left on a face would be written as a
     // face look of its own beside the body's, which paints those faces unlike the rest.
     for face in &mut part.ir.geometry.faces {
         face.color = None;
@@ -1058,7 +1058,7 @@ fn surface_key(surface: Option<[f64; 2]>) -> String {
     })
 }
 
-/// One colour component in 0 to 1 as two hex digits.
+/// One color component in 0 to 1 as two hex digits.
 fn rgb_hex(c: f64) -> String {
     format!("{:02x}", (c.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
@@ -2196,7 +2196,7 @@ impl Step {
 }
 
 /// An overlay as STEP: one open shell of planar faces at height `z`, one face per area (outer
-/// loop counter-clockwise and hole loops clockwise, so the normal is +z), each coloured `rgb`.
+/// loop counter-clockwise and hole loops clockwise, so the normal is +z), each colored `rgb`.
 fn sheet_step(
     name: &str,
     z: f64,
@@ -2284,7 +2284,7 @@ fn finish_painted(
     let styled: Vec<usize> = faces
         .iter()
         .map(|face| {
-            // The transparency is written for each face beside its colour.
+            // The transparency is written for each face beside its color.
             let mut styles = format!("#{surface_fill}");
             if let Some(t) = transparency {
                 let clear = w.add(format!("SURFACE_STYLE_TRANSPARENT({})", real(t)));
@@ -2319,7 +2319,7 @@ fn prism_faces(area: &Area) -> usize {
 /// An overlay as STEP with a thickness: one closed solid for each area, between heights `low`
 /// and `high`, all in one shape (so one part, one look). Every prism has a top face (normal +z) and a bottom face (-z),
 /// each bounded by the area's loops, and one planar side face for each loop edge with the
-/// normal pointing out of the solid. Every face is coloured `rgb`.
+/// normal pointing out of the solid. Every face is colored `rgb`.
 fn solid_step(
     name: &str,
     low: f64,
@@ -3071,7 +3071,7 @@ mod tests {
     }
 
     #[test]
-    fn overlays_become_one_coloured_sheet_each_placed_with_their_part() {
+    fn overlays_become_one_colored_sheet_each_placed_with_their_part() {
         let dir = package("overlays");
         write_models(&dir);
         let hole = json!([[1.0, 1.0], [1.0, 4.0], [4.0, 4.0], [4.0, 1.0]]);
@@ -3112,7 +3112,7 @@ mod tests {
         assert!(step.contains("1.601"));
         // Default masked copper is solder mask green.
         assert!(step.contains("COLOUR_RGB('',0.05,0.45,0.22)"));
-        // The silkscreen is placed with C1's transform, coloured from `color`.
+        // The silkscreen is placed with C1's transform, colored from `color`.
         let silk = assembly
             .placements
             .iter()
@@ -3347,7 +3347,7 @@ mod tests {
     }
 
     #[test]
-    fn default_colours_by_kind_and_finish() {
+    fn default_colors_by_kind_and_finish() {
         let green = sheet_step("a", 0.0, &[], MASKED_COPPER, None);
         assert!(green.contains("0.05,0.45,0.22"));
         let dir = package("colors");
@@ -3746,7 +3746,7 @@ mod tests {
         let tail = |l: &str| l.rsplit_once(",#").map(|(_, t)| t.to_owned()).unwrap();
         assert!(faces.iter().all(|f| tail(f) == tail(faces[0])), "{faces:?}");
         assert!(faces[0].ends_with(",.T.);"), "{faces:?}");
-        // The look is the binding's alone: no face or body carries a colour of its own.
+        // The look is the binding's alone: no face or body carries a color of its own.
         assert!(part.ir.geometry.faces.iter().all(|f| f.color.is_none()));
         assert!(part.ir.geometry.bodies.iter().all(|b| b.color.is_none()));
         assert_eq!(part.ir.model.appearance_bindings.len(), 1);
@@ -4078,7 +4078,7 @@ mod tests {
             .map(|a| a.properties.len())
             .collect();
         assert_eq!(board_props, [2]);
-        // A part with a colour and nothing else has none.
+        // A part with a color and nothing else has none.
         let cube = &assembly.placements[1];
         assert!(assembly.parts[cube.part]
             .ir
@@ -4120,7 +4120,7 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_that_is_not_rrggbb_refuses_that_overlay_or_part_by_name() {
+    fn a_color_that_is_not_rrggbb_refuses_that_overlay_or_part_by_name() {
         let dir = package("colors2");
         write_models(&dir);
         let mut m = manifest(json!({"overlays": [
@@ -4170,7 +4170,7 @@ mod tests {
     }
 
     #[test]
-    fn colours_parse_only_as_rrggbb() {
+    fn colors_parse_only_as_rrggbb() {
         assert_eq!(parse_color("#ff0000"), Some([1.0, 0.0, 0.0]));
         assert_eq!(parse_color("ff0000"), None);
         assert_eq!(parse_color("#ff00"), None);

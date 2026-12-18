@@ -75,7 +75,7 @@ pub(crate) fn map(
     } else if face_profile {
         // The sketch of the face's boundary runs along the face's outward normal; mapping
         // assumes that side and the replay corrects it, so nothing here may depend on the
-        // side beyond travelling along or against the profile normal.
+        // side beyond traveling along or against the profile normal.
         if !matches!(
             definition
                 .pointer("/direction/kind")
@@ -1141,8 +1141,8 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
 /// Captured historical identity/name bindings take precedence over final output names.
 /// Without final outputs, a sole generated result can instead be named by its producer.
 ///
-/// Each named body's colour is recorded in `ctx.looks` under its name, so the replayed body
-/// keeps the colour the source gave it.
+/// Each named body's color is recorded in `ctx.looks` under its name, so the replayed body
+/// keeps the color the source gave it.
 pub(super) fn body_names(
     feature: &Value,
     ctx: &mut Context,
@@ -1249,7 +1249,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// A CADIR colour (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.
+/// A CADIR color (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.
 pub(super) fn look(color: &Value) -> Option<Value> {
     let channel = |key: &str| number(color.get(key)).filter(|c| (0.0..=1.0).contains(c));
     let rgb = [channel("r")?, channel("g")?, channel("b")?].map(|c| (c * 255.0).round() as u8);
@@ -1366,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn colours_become_looks() {
+    fn colors_become_looks() {
         assert_eq!(
             look(&json!({"r": 1.0, "g": 0.5, "b": 0.0, "a": 0.25})),
             Some(json!({"name": "#ff8000", "color": [255, 128, 0], "opacity": 0.25}))

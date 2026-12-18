@@ -202,7 +202,7 @@ pub fn not_decoded_message(format: Format) -> String {
 pub struct ViewPlan {
     /// The view's name in the source.
     pub name: String,
-    /// Where its centre goes, in paper millimetres from the sheet's lower-left corner.
+    /// Where its center goes, in paper millimeters from the sheet's lower-left corner.
     pub position_mm: [f64; 2],
     /// The scale as paper:model text, when SolidCraft takes it.
     pub scale: Option<String>,
@@ -277,7 +277,7 @@ pub struct NotePlan {
     pub position_mm: [f64; 2],
     /// The text, one line per source line.
     pub text: String,
-    /// The height of a capital letter in millimetres, when the source gives a text size.
+    /// The height of a capital letter in millimeters, when the source gives a text size.
     pub cap_mm: Option<f64>,
 }
 
@@ -286,7 +286,7 @@ pub struct NotePlan {
 pub struct SheetPlan {
     /// The sheet's name in the source.
     pub name: String,
-    /// The paper, width and height in millimetres, when the source says.
+    /// The paper, width and height in millimeters, when the source says.
     pub size_mm: Option<[f64; 2]>,
     /// The views kept, in source order.
     pub views: Vec<ViewPlan>,

@@ -2,7 +2,7 @@
 //!
 //! Turning the whole neutral model into a JSON value costs several times the size of the
 //! model on a large assembly, and the reference sketches read a handful of its arenas. The
-//! value built here holds those arenas only, with the rows the model's own serialisation
+//! value built here holds those arenas only, with the rows the model's own serialization
 //! writes for them, so a lookup finds exactly what it would find in the full value.
 
 use serde::ser::{Error as _, Impossible, Serialize, SerializeStruct, Serializer};

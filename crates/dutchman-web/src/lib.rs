@@ -184,7 +184,7 @@ pub fn solidcraft(address: &str) -> Result<String, String> {
         .any(|c| c.is_control() || matches!(c, '\\' | '?' | '#'));
     let local = address.starts_with('/') && !address.starts_with("//");
     if !plain || !local {
-        return Err("--solidcraft must be the path SolidCraft is served at on this server's origin, such as /: one leading /, without backslashes, control characters, a query, or a fragment (see \"Open in SolidCraft\" in docs/web.md)".to_owned());
+        return Err("--solidcraft must be the path SolidCraft is served at on this server's origin, such as /: one leading /, without backslashes, control characters, a query, or a fragment (see \"Open in SolidCraft\" in docs/web.md#open-in-solidcraft)".to_owned());
     }
     Ok(address.to_owned())
 }

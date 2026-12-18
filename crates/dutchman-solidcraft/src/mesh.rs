@@ -1,7 +1,7 @@
 //! Mesh bodies: a Fusion mesh body (an imported STL, OBJ or 3MF, or a scan) is written as a
 //! SolidCraft Mesh feature (`mesh_import`), the way SolidCraft itself keeps an imported mesh.
 //!
-//! cadmpeg projects each decoded mesh body as a CADIR tessellation in model millimetres with
+//! cadmpeg projects each decoded mesh body as a CADIR tessellation in model millimeters with
 //! the occurrence placement applied, so the triangles go in as they are. SolidCraft holds them in
 //! the coordinates of the component that owns the feature; that component gets one occurrence
 //! carrying the same stand-up as the converted solids, so meshes and solids share one frame.
@@ -27,13 +27,13 @@ const NORMALS_FROM: SolidCraftVersion = SolidCraftVersion::V0_45_0;
 pub(crate) struct MeshBody {
     pub(crate) source_id: String,
     pub(crate) name: String,
-    /// x, y, z per vertex, millimetres.
+    /// x, y, z per vertex, millimeters.
     pub(crate) positions: Vec<f64>,
     /// Three vertex indices per triangle.
     pub(crate) triangles: Vec<u32>,
     /// Unit shading normals, x/y/z for each triangle corner; empty for flat shading.
     pub(crate) corner_normals: Vec<f64>,
-    /// Display colour, red, green, blue.
+    /// Display color, red, green, blue.
     pub(crate) color: Option<[f32; 3]>,
     /// Whether the source hides the mesh body.
     pub(crate) hidden: bool,

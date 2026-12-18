@@ -281,6 +281,10 @@ files are not found, its card names them: **Search a folder…** or **Find a fil
 again, searching there too. The app follows the system's light or dark setting, or can be set to
 Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 
+Before anything has converted, the results area says to add a design and press **Convert**, in
+English or German. In the Fusion export window, a search that matches no design says so and
+suggests clearing it or typing a shorter part of the name.
+
 ## SolidCraft version
 
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
@@ -476,6 +480,11 @@ Once a day at most, where update checks run, the app reads a newer copy from
 <https://dutchmancad.xyz/report-policy.json> in the background. The request says nothing
 about your files. `DUTCHMAN_UPDATE_CHECK=0`, turning off automatic update checks, and source
 builds all stop it, and the built-in copy is used.
+
+Right-click the report panel's heading and choose **Copy report** to copy the selected
+file's complete text report, including all loss notes. This is the same text that
+`dutchman convert --log FILE` writes. Reports can contain private file names and paths;
+review the text before sharing it.
 
 ## Provided as is, and your files
 

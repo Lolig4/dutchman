@@ -78,7 +78,7 @@ pub(crate) struct History {
     pub(crate) sources: BTreeMap<u64, usize>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
-    /// The centres of the bodies the source stores in the state right after a feature, by the
+    /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
     pub(crate) params: Vec<Value>,
@@ -234,11 +234,11 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
             .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
 }
 
-/// The bodies the source stores in the state right after `feature`: the centres of their
+/// The bodies the source stores in the state right after `feature`: the centers of their
 /// boxes, from `id:x,y,z;id:x,y,z` in its `body_centers`, each exact when its id is in
 /// `body_centers_exact`. `None` when it has none, which is unknown, when an entry can't be
-/// read, or when `body_centers_incomplete` names any body whose centre rests on incomplete
-/// edge evidence, even if that body has a centre entry.
+/// read, or when `body_centers_incomplete` names any body whose center rests on incomplete
+/// edge evidence, even if that body has a center entry.
 fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>> {
     let property = |name: &str| {
         feature
@@ -397,7 +397,7 @@ pub(crate) fn imported(
 }
 
 /// Like [`imported`], for a part whose `step` was restated from its geometry (an assembly
-/// part, whatever text it was read from): the model's own bindings and colours describe it.
+/// part, whatever text it was read from): the model's own bindings and colors describe it.
 pub(crate) fn imported_restated(
     model: &Model,
     step: &str,
@@ -456,7 +456,7 @@ enum Mapped {
 
 impl History {
     /// Names inferred from a STEP default select looks, but must not override
-    /// the import's existing naming behaviour or its automatic body numbering.
+    /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
         for feature in &mut self.features {
             if feature

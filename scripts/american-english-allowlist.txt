@@ -14,5 +14,9 @@ release-notes/0.4.0.md	`neighbours`	old MCP argument spelling, named in the brea
 release-notes/0.4.0.md	`cancelled`	old status spelling, named in the breaking-changes note
 skills/dutchman-converting/SKILL.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
 docs/mcp.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
+crates/dutchman/src/mcp.rs	older spelling `neighbours`	legacy MCP argument name, still accepted
+crates/dutchman-core/src/parts.rs	with_neighbours	public Rust function name in a documentation link
+crates/dutchman-gui/src/fusion_export/job.rs	writes `cancelled`	legacy Fusion exporter protocol state, still accepted
+
 docs/mcp.md	notifications/cancelled	MCP protocol notification name
 skills/dutchman-converting/SKILL.md	notifications/cancelled	MCP protocol notification name

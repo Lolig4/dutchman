@@ -683,7 +683,7 @@ mod tests {
     fn a_stale_path_never_stands_for_the_stated_version() {
         // The reference uses v1; its path is the newest export (v2).
         let reference = json!({"id": "urn:a:2", "version": 1, "path": "Screw v2.f3d"});
-        // v1 kept beside: it is v1 that is placed, labelled v1.
+        // v1 kept beside: it is v1 that is placed, labeled v1.
         let dir = two_versions(entry("urn:a:2", "Screw", 1, json!([])), reference.clone());
         let got = inserted(&dir.path().join("Asm v3.f3d"), None)
             .unwrap()

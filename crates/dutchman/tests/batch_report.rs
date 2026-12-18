@@ -91,7 +91,7 @@ fn flattened_history_uses_geometry_words_and_older_counts_still_read() {
 }
 
 #[test]
-fn latest_report_wins_and_cli_can_summarise_saved_results() {
+fn latest_report_wins_and_cli_can_summarize_saved_results() {
     let folder = tempfile::tempdir().unwrap();
     let output = folder.path().join("synthetic.sc");
     let mut failed = report("synthetic", "import");

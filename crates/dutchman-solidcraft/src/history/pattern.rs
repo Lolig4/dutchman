@@ -483,7 +483,7 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
                 "spacing1": format!("{spacing} mm"),
             });
             // A symmetric direction alternates sides from the original; SolidCraft's
-            // centre alignment places its slots the same way.
+            // center alignment places its slots the same way.
             if symmetric(pattern) {
                 if let Some(fields) = out.as_object_mut() {
                     fields.insert("alignment".to_owned(), json!("center"));
@@ -733,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn symmetric_directions_are_centred_on_the_original() {
+    fn symmetric_directions_are_centered_on_the_original() {
         let mut symmetric = json!({"kind": "linear", "direction": {"x": -1.0, "y": 0.0, "z": 0.0},
             "spacing": 2.0, "count": 4, "symmetric": true,
             "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 3.0, "count": 3,

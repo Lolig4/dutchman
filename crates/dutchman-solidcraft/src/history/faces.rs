@@ -553,7 +553,7 @@ fn asset_look(appearance: &Value) -> Option<Value> {
     Some(look)
 }
 
-/// Describe each source field we cannot carry, even when its base colour survives.
+/// Describe each source field we cannot carry, even when its base color survives.
 fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
     let mut fields = Vec::new();
     if let Some(properties) = appearance.get("properties").and_then(Value::as_object) {
@@ -594,7 +594,7 @@ fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
     fields
 }
 
-/// Body and face bindings override inline colours. Uniform, fully painted bodies need only
+/// Body and face bindings override inline colors. Uniform, fully painted bodies need only
 /// one body look; mixed bodies retain point-selected face looks in definition coordinates.
 pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Vec<Value> {
     use std::collections::{BTreeMap, BTreeSet};
@@ -927,7 +927,7 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             defaults = true;
             // A sibling can have topology that STEP cannot write at all. Prove
             // each body's shape count using the same guarded restatement before
-            // omitting its name; never shift colours by guessing which vanished.
+            // omitting its name; never shift colors by guessing which vanished.
             let Some(source) = ctx.source else {
                 return Vec::new();
             };
@@ -1170,7 +1170,7 @@ fn cylinder_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<V3> {
     angles.iter_mut().for_each(|a| *a = a.rem_euclid(tau));
     angles.sort_by(f64::total_cmp);
     angles.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-    // The empty stretches between neighbouring corner angles, going round.
+    // The empty stretches between neighboring corner angles, going round.
     let n = angles.len();
     let mut widest = (0.0, 0.0);
     for i in 0..n {
