@@ -3453,6 +3453,21 @@ fn dutchman_with(args: &[&str], env: &[(&str, &str)]) -> Output {
     command.test_output().unwrap()
 }
 
+/// As [`dutchman_with`], with no SolidCraft CLI to find, so a check that a test expects to be
+/// skipped is not run by a CLI the environment happens to name.
+#[cfg(feature = "freecad")]
+fn dutchman_without_solidcraft(args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+    command
+        .args(args)
+        .env("PATH", "")
+        .env_remove("SOLIDCRAFT_CLI");
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.test_output().unwrap()
+}
+
 #[cfg(feature = "freecad")]
 fn diagnose_report(out: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(out.join("diagnose/report.json")).unwrap()).unwrap()
@@ -4342,7 +4357,7 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
     let output = dir.path().join("history.sc");
     let input = fixture("design_history.FCStd");
     let (memory, _) = memory_between_conversion_and_check(&input);
-    let out = dutchman_with(
+    let out = dutchman_without_solidcraft(
         &[
             "convert",
             &input,
@@ -4370,7 +4385,7 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
     assert!(report["history_check_skipped"].is_object());
     assert!(report["history"]["mapped"].as_u64().unwrap() > 0);
     let ample = dir.path().join("ample.sc");
-    let checked = dutchman_with(
+    let checked = dutchman_without_solidcraft(
         &[
             "convert",
             &input,
