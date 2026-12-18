@@ -618,10 +618,14 @@ fn places_note(report: &Value, found: Option<&str>) -> String {
                     || i18n::text(locale, Text::SolidCraftChosen).to_owned(),
                     str::to_owned,
                 );
+            // A Flatpak copy runs through a launcher Dutchman keeps in its cache: name the app it
+            // runs, not the launcher's path.
+            let shown = dutchman_solidcraft::flatpak_app_of(std::path::Path::new(cli))
+                .map_or_else(|| cli.to_owned(), |id| format!("flatpak run {id}"));
             i18n::format(
                 locale,
                 Text::SolidCraftUsing,
-                &[("path", cli), ("place", &place)],
+                &[("path", &shown), ("place", &place)],
             )
         })
         .unwrap_or_default();
@@ -10402,6 +10406,91 @@ mod result_file_tests {
 #[cfg(all(test, feature = "test-support"))]
 mod replace_screenshots {
     use super::*;
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn solidcraft_flatpak_screenshots() {
+        use egui_kittest::kittest::Queryable;
+
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        let temp = tempfile::tempdir_in(&directory).unwrap();
+        let cli = temp
+            .path()
+            .join("cache/solidcraft-flatpak/io.tangencylabs.solidcraft/solidcraft-cli");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "").unwrap();
+        assert_eq!(
+            dutchman_solidcraft::flatpak_app_of(&cli).as_deref(),
+            Some("io.tangencylabs.solidcraft")
+        );
+        for (found, theme, name) in [
+            (true, egui::Theme::Light, "solidcraft-flatpak-light.png"),
+            (true, egui::Theme::Dark, "solidcraft-flatpak-dark.png"),
+            (
+                false,
+                egui::Theme::Light,
+                "solidcraft-flatpak-missing-light.png",
+            ),
+            (
+                false,
+                egui::Theme::Dark,
+                "solidcraft-flatpak-missing-dark.png",
+            ),
+        ] {
+            let cli = cli.clone();
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    crate::worker::convert_in_process_for_tests();
+                    crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_search_for_test(&[
+                        ("SOLIDCRAFT_CLI", "unset"),
+                        ("PATH", "not_found"),
+                        ("beside Dutchman", "not_found"),
+                        ("Flatpak", "not_found"),
+                    ]);
+                    assert!(!app.search_note.is_empty());
+                    if found {
+                        app.preview_solidcraft(Some("0.60.0"));
+                        // The window says where the copy in use was found: the Flatpak.
+                        // A neutral home folder in the picture, not the CI runner's temporary one.
+                        let shown = "/home/you/.cache/solidcraft-flatpak/io.tangencylabs.solidcraft/solidcraft-cli";
+                        app.search_note = super::places_note(
+                            &serde_json::json!({"outcome": "found", "cli": shown, "places": [
+                                {"place": "SOLIDCRAFT_CLI", "outcome": "unset"},
+                                {"place": "PATH", "outcome": "not_found"},
+                                {"place": "beside Dutchman", "outcome": "not_found"},
+                                {"place": "Flatpak", "outcome": "found", "path": shown},
+                            ]}),
+                            Some("0.60.0"),
+                        );
+                        assert!(!app.search_note.is_empty());
+                        app.checker = Ok(cli);
+                    }
+                    app.solidcraft_open = true;
+                    app
+                });
+            harness.ctx.set_theme(theme);
+            harness.run_steps(16);
+            if found {
+                harness
+                    .get_by_label_contains("flatpak run io.tangencylabs.solidcraft (from Flatpak)");
+            }
+            let image = harness.render().unwrap();
+            assert_eq!(image.dimensions(), (1280, 800));
+            image.save(directory.join(name)).unwrap();
+        }
+    }
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]

@@ -168,8 +168,8 @@ in this order:
 4. On Linux, a Flatpak install of SolidCraft (`io.tangencylabs.solidcraft`, or the older
    `ai.storyteller.solidcraft`), only when nothing above was found. A Flatpak puts no program
    on `PATH`, so Dutchman runs `flatpak run --command=solidcraft-cli` for you through a small
-   launcher script it keeps in `~/.cache/dutchman/solidcraft-flatpak`, and shares the folders
-   of the files it hands over with the app. The search list shows this place as `Flatpak`.
+   launcher script it keeps in `~/.cache/dutchman/solidcraft-flatpak`, and checks filesystem permissions before handing files to the app. Checks use the
+   app’s own cache for scratch files. Dutchman never grants filesystem access automatically. The search list shows this place as `Flatpak`.
 
 Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 to 4: only `SOLIDCRAFT_CLI` is used.
 Scripts and tests use it to behave the same on every machine, whatever SolidCraft is installed.

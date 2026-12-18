@@ -457,6 +457,7 @@ texts! {
     OnshapeConnected => "onshape.connected",
     /// `{name}` is the Onshape account's own name.
     OnshapeConnectedAs => "onshape.connected_as" [name],
+    /// The SolidCraft window's note that the chosen CLI runs from a Flatpak; `{id}` is its app ID.
     OnshapeChangeKeys => "onshape.change_keys",
     OnshapeDisconnect => "onshape.disconnect",
     OnshapeKeysHost => "onshape.keys_host",

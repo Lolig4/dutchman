@@ -25,8 +25,9 @@ crates/dutchman-gui/src/updates/lifeboat_install.rs	4	the CAD Lifeboat installer
 crates/dutchman-serve/src/upload.rs	2	upload staging in a job folder Dutchman made
 crates/dutchman-solidcraft/src/compare.rs	1	SolidCraft check scratch and version cache Dutchman owns
 crates/dutchman-solidcraft/src/evaluator.rs	1	SolidCraft check scratch and version cache Dutchman owns
+crates/dutchman-solidcraft/src/verify.rs	3	SolidCraft check scratch files staged in a temporary folder Dutchman made, and the Flatpak launcher's note of which flatpak runs it, in Dutchman's own launcher cache (the count was hidden by an early test-only module)
+
 crates/dutchman-solidcraft/src/thumbnail.rs	1	the design staged in a temporary folder Dutchman made, for SolidCraft to render its Parts library picture
-crates/dutchman-solidcraft/src/verify.rs	2	SolidCraft check scratch files staged in a temporary folder Dutchman made (the count was hidden by an early test-only module)
 crates/dutchman-telemetry/src/lib.rs	2	the telemetry.json Dutchman owns in its per-user config folder (consent, install id, pending counts), written atomically under a lock
 crates/dutchman-web/src/lib.rs	6	web job folders (fresh, including background failure status) and the numbered save into the output folder (audit: move onto safe_output)
 crates/dutchman-web/src/save.rs	2	web job folders (fresh) and the numbered save into the output folder (audit: move onto safe_output)

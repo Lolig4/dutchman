@@ -1982,6 +1982,22 @@ we couldn't read. Faces that SolidCraft merges are not missing.
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.
 
+### SolidCraft discovery on Linux
+
+An explicit desktop `solidcraft_cli` setting, `--solidcraft`, or `SOLIDCRAFT_CLI`
+takes precedence. Otherwise Dutchman chooses the newest CLI from PATH and install
+folders, then falls back to Flatpak. It probes `io.tangencylabs.solidcraft` before
+`ai.storyteller.solidcraft`, with a three-second deadline per probe. When both are
+installed it chooses the newest CLI version, preferring the newer app ID on a tie.
+Doctor names the Flatpak and its app ID, and the desktop version window says
+`Using: flatpak run <id> (from Flatpak)`.
+
+Verification and replay run through `flatpak run --command=solidcraft-cli <id>`.
+Dutchman stages scratch files in the app’s private cache and checks filesystem
+permissions for other files. If access is unavailable, the message names the path
+and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
+only for folders you want to share, then retry. Dutchman does not change overrides.
+
 ## Activity log
 
 Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where

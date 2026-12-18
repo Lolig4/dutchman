@@ -80,7 +80,8 @@ impl SolidCraftEvaluator for CliEvaluator {
     }
 
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
-        let dir = tempfile::tempdir().map_err(|err| format!("no scratch folder: {err}"))?;
+        let dir = crate::verify::scratch_folder(&self.path)
+            .map_err(|err| format!("no scratch folder: {err}"))?;
         crate::verify::evaluate_json(&self.path, timeout, dir.path(), label, design)
     }
 
@@ -123,7 +124,8 @@ impl SolidCraftEvaluator for CliEvaluator {
         label: &str,
     ) -> Result<Vec<Value>, String> {
         let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
-        let dir = tempfile::tempdir().map_err(|err| format!("no scratch folder: {err}"))?;
+        let dir = crate::verify::scratch_folder(&self.path)
+            .map_err(|err| format!("no scratch folder: {err}"))?;
         let extension = crate::verify::evaluator_extension(design);
         let input = dir.path().join(format!("history.{extension}"));
         std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;

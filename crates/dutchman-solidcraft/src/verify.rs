@@ -153,7 +153,7 @@ pub(crate) struct Sources {
 
 /// How to look for a Flatpak install of SolidCraft.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct FlatpakSearch {
     /// The app ids to try, newest first.
     pub app_ids: Vec<&'static str>,
@@ -319,7 +319,7 @@ pub(crate) fn discover_in(
     if candidates.is_empty() && sources.flatpak.is_some() {
         labels.push("Flatpak");
         if let Some(file) = sources.flatpak.as_ref().and_then(|search| {
-            flatpak_launcher(search, sources.path.as_deref().unwrap_or_default())
+            flatpak_launcher(search, sources.path.as_deref().unwrap_or_default(), version)
         }) {
             candidates.push(("Flatpak", file));
         }
@@ -355,7 +355,7 @@ pub(crate) fn discover_in(
 }
 
 /// The program `flatpak` on `path`.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn flatpak_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .map(|dir| dir.join("flatpak"))
@@ -370,47 +370,175 @@ pub fn flatpak_app_of(cli: &Path) -> Option<String> {
         .then(|| id.file_name()?.to_str().map(str::to_owned))?
 }
 
-/// The script that runs `solidcraft-cli` inside the Flatpak app `id`. Every absolute path in
-/// the arguments has its folder shared with the sandbox, so the design and the folder for the
-/// output are visible to the app; the arguments themselves pass through unchanged.
-#[cfg(unix)]
+/// Stage Flatpak evaluations in its own cache, which is visible inside the sandbox.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn scratch_folder(cli: &Path) -> std::io::Result<tempfile::TempDir> {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = flatpak_app_of(cli) {
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| std::io::Error::other("Set HOME to stage a SolidCraft Flatpak check"))?;
+        let cache = PathBuf::from(home)
+            .join(".var/app")
+            .join(id)
+            .join("cache/dutchman");
+        std::fs::create_dir_all(&cache)?;
+        return tempfile::tempdir_in(cache);
+    }
+    let _ = cli;
+    tempfile::tempdir()
+}
+
+/// A launcher keeps all existing CLI callers on the same Flatpak route.
+#[cfg(target_os = "linux")]
 fn launcher_script(flatpak: &Path, id: &str) -> String {
     format!(
-        r#"#!/usr/bin/env bash
-# Written by Dutchman: runs solidcraft-cli of the Flatpak app {id}.
-share=()
-for arg in "$@"; do
-  case "$arg" in
-    /*)
-      if [ -d "$arg" ]; then dir="$arg"; else dir=$(dirname -- "$arg"); fi
-      case "$dir" in
-        /|/usr|/usr/*|/etc|/etc/*|/app|/app/*|/bin|/lib|/lib64|/sbin|/proc|/proc/*|/dev|/dev/*|/sys|/sys/*|/run|/run/*|/tmp|/tmp/*|*:*) ;;
-        *) [ -d "$dir" ] && share+=("--filesystem=$dir") ;;
-      esac ;;
-  esac
-done
-exec '{flatpak}' run --command=solidcraft-cli "${{share[@]}}" {id} "$@"
-"#,
-        flatpak = flatpak.display().to_string().replace('\'', "'\\''"),
+        "#!/bin/sh\nexec '{}' run --command=solidcraft-cli {id} \"$@\"\n",
+        flatpak.display().to_string().replace('\'', "'\\''"),
     )
+}
+
+/// Run a small Flatpak probe with a deadline and bounded output.
+#[cfg(target_os = "linux")]
+fn flatpak_probe(flatpak: &Path, args: &[&str]) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut output = tempfile::tempfile().ok()?;
+    let mut child = dutchman_core::background_command(flatpak)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < VERSION_TIMEOUT => std::thread::sleep(POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    output.rewind().ok()?;
+    let mut text = String::new();
+    output.take(65536).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Conservative filesystem permission check. Sandbox-private system directories are never
+/// the host's files, even with a broad host grant.
+#[cfg(target_os = "linux")]
+fn flatpak_reachable(path: &Path, permissions: &str, home: &Path) -> bool {
+    if [
+        "/tmp", "/usr", "/etc", "/app", "/run", "/proc", "/sys", "/dev",
+    ]
+    .iter()
+    .any(|root| path.starts_with(root))
+    {
+        return false;
+    }
+    let mut allowed = false;
+    for grant in permissions
+        .lines()
+        .filter_map(|line| line.strip_prefix("filesystems="))
+        .flat_map(|line| line.split(';'))
+    {
+        let grant = grant
+            .strip_suffix(":rw")
+            .or_else(|| grant.strip_suffix(":create"))
+            .unwrap_or(grant);
+        // Read-only access is insufficient for replay output.
+        if grant.ends_with(":ro") {
+            continue;
+        }
+        let (deny, grant) = grant
+            .strip_prefix('!')
+            .map_or((false, grant), |g| (true, g));
+        let matches = match grant {
+            "host" => true,
+            "home" | "~" => path.starts_with(home),
+            _ if grant.starts_with("~/") => {
+                path.starts_with(home.join(grant.trim_start_matches("~/")))
+            }
+            _ if grant.starts_with('/') => path.starts_with(grant),
+            _ => false,
+        };
+        if matches {
+            if deny {
+                return false;
+            }
+            allowed = true;
+        }
+    }
+    allowed
+}
+
+#[cfg(target_os = "linux")]
+fn check_flatpak_paths(cli: &Path, command: &Command) -> std::io::Result<()> {
+    let Some(id) = flatpak_app_of(cli) else {
+        return Ok(());
+    };
+    let paths: Vec<PathBuf> = command
+        .get_args()
+        .filter_map(|arg| {
+            let path = Path::new(arg);
+            (path.is_absolute() || path.exists()).then(|| path.to_path_buf())
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let flatpak = std::fs::read_to_string(cli.with_extension("flatpak"))?;
+    let permissions = flatpak_probe(Path::new(&flatpak), &["info", "--show-permissions", &id])
+        .ok_or_else(|| std::io::Error::other(format!("Cannot read filesystem permissions for Flatpak {id}. Check flatpak info --show-permissions {id} and try again.")))?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    for path in paths {
+        let absolute = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let resolved = std::fs::canonicalize(&absolute).or_else(|_| {
+            absolute
+                .parent()
+                .and_then(|dir| std::fs::canonicalize(dir).ok())
+                .zip(absolute.file_name())
+                .map(|(dir, name)| dir.join(name))
+                .ok_or_else(|| std::io::Error::other("Cannot resolve the file's folder"))
+        })?;
+        if !resolved.starts_with(home.join(".var/app").join(&id))
+            && !flatpak_reachable(&resolved, &permissions, &home)
+        {
+            let dir = resolved.parent().unwrap_or(&resolved);
+            return Err(std::io::Error::other(format!(
+                "SolidCraft Flatpak {id} cannot reach {}. Grant access with flatpak override --user --filesystem='{}' {id}, then try again.",
+                resolved.display(), dir.display().to_string().replace('\'', "'\\''")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The launcher for the Flatpak SolidCraft that is installed, if any: for each app id (newest
 /// first), `flatpak info <id>` says whether it is installed, and a small script in the launcher
 /// folder then runs `flatpak run --command=solidcraft-cli <id>` with the arguments it is given.
 /// The launcher is a file, so every caller can run it like any other `solidcraft-cli`.
-#[cfg(unix)]
-fn flatpak_launcher(search: &FlatpakSearch, path: &std::ffi::OsStr) -> Option<PathBuf> {
+#[cfg(target_os = "linux")]
+fn flatpak_launcher(
+    search: &FlatpakSearch,
+    path: &std::ffi::OsStr,
+    version: &impl Fn(&Path) -> Option<[u64; 3]>,
+) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let flatpak = flatpak_program(path)?;
+    let mut candidates = Vec::new();
     for id in &search.app_ids {
-        let installed = dutchman_core::background_command(&flatpak)
-            .args(["info", id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
+        let installed = flatpak_probe(&flatpak, &["info", id]).is_some();
         if !installed {
             continue;
         }
@@ -424,13 +552,22 @@ fn flatpak_launcher(search: &FlatpakSearch, path: &std::ffi::OsStr) -> Option<Pa
             std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).ok()?;
             std::fs::rename(&partial, &file).ok()?;
         }
-        return Some(file);
+        std::fs::write(
+            file.with_extension("flatpak"),
+            flatpak.as_os_str().as_encoded_bytes(),
+        )
+        .ok()?;
+        candidates.push(file);
     }
-    None
+    newest_cli(candidates.into_iter().rev(), version)
 }
 
-#[cfg(not(unix))]
-fn flatpak_launcher(_: &FlatpakSearch, _: &std::ffi::OsStr) -> Option<PathBuf> {
+#[cfg(not(target_os = "linux"))]
+fn flatpak_launcher(
+    _: &FlatpakSearch,
+    _: &std::ffi::OsStr,
+    _: &impl Fn(&Path) -> Option<[u64; 3]>,
+) -> Option<PathBuf> {
     None
 }
 
@@ -3388,6 +3525,8 @@ pub(crate) fn spawn(
     loop {
         let mut command = dutchman_core::background_command(cli);
         configure(&mut command);
+        #[cfg(target_os = "linux")]
+        check_flatpak_paths(cli, &command)?;
         match command.spawn() {
             Err(err)
                 if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
@@ -3929,14 +4068,14 @@ mod tests {
 
     /// A `flatpak` on a fresh PATH that reports exactly `installed` as installed, and runs
     /// `solidcraft-cli` of any app as `solidcraft-cli 0.60.0`.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn fake_flatpak(dir: &Path, installed: &[&str]) -> Sources {
         use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let list = installed.join(" ");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = info ]; then case \" {list} \" in *\" $2 \"*) exit 0;; esac; exit 1; fi\n\
+            "#!/bin/sh\nif [ \"$1\" = info ]; then if [ \"$2\" = --show-permissions ]; then echo '[Context]'; exit 0; fi; case \" {list} \" in *\" $2 \"*) exit 0;; esac; exit 1; fi\n\
              if [ \"$1\" = run ]; then echo \"$@\" > \"{log}\"; echo 'solidcraft-cli 0.60.0'; exit 0; fi\nexit 2\n",
             log = dir.join("run.log").display()
         );
@@ -3953,7 +4092,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_installed_flatpak_is_found_last_and_runs_through_flatpak() {
         // Not under /tmp: the launcher never shares /tmp with the sandbox, which has its own.
@@ -3983,10 +4122,7 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("0.60.0"));
         let log = std::fs::read_to_string(dir.path().join("run.log")).unwrap();
-        assert!(
-            log.contains(&format!("--filesystem={}", design.display())),
-            "{log}"
-        );
+        assert!(!log.contains("--filesystem="), "{log}");
         assert!(log.contains("--command=solidcraft-cli"), "{log}");
         assert!(
             log.trim_end()
@@ -3996,7 +4132,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_older_flatpak_app_id_is_found_too() {
         let dir = tempfile::tempdir().unwrap();
@@ -4008,7 +4144,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn no_flatpak_install_is_reported_as_not_found() {
         let dir = tempfile::tempdir().unwrap();
@@ -4018,7 +4154,7 @@ mod tests {
         assert_eq!(outcomes(&found).last(), Some(&("Flatpak", "not_found")));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_cli_on_path_wins_over_a_flatpak_install() {
         let dir = tempfile::tempdir().unwrap();
@@ -4028,6 +4164,100 @@ mod tests {
         let found = discover_in(&sources, &|_| None);
         assert_eq!(found.cli, Some(on_path));
         assert!(found.places.iter().all(|place| place.label != "Flatpak"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_info_has_a_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let _sources = fake_flatpak(dir.path(), &FLATPAK_APP_IDS);
+        let program = dir.path().join("bin/flatpak");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let start = Instant::now();
+        assert!(flatpak_probe(&program, &["info", FLATPAK_APP_IDS[0]]).is_none());
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_info_failure_is_not_an_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &[]);
+        let program = dir.path().join("bin/flatpak");
+        assert!(flatpak_probe(&program, &["info", FLATPAK_APP_IDS[0]]).is_none());
+        assert!(discover_in(&sources, &|_| None).cli.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_versions_are_ranked_and_new_id_wins_ties() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &FLATPAK_APP_IDS);
+        let found = discover_in(&sources, &|path| {
+            Some(
+                if flatpak_app_of(path).as_deref() == Some(FLATPAK_APP_IDS[1]) {
+                    [0, 60, 1]
+                } else {
+                    [0, 60, 0]
+                },
+            )
+        });
+        assert_eq!(
+            flatpak_app_of(&found.cli.unwrap()).as_deref(),
+            Some(FLATPAK_APP_IDS[1])
+        );
+        let found = discover_in(&sources, &|_| Some([0, 60, 0]));
+        assert_eq!(
+            flatpak_app_of(&found.cli.unwrap()).as_deref(),
+            Some(FLATPAK_APP_IDS[0])
+        );
+        let explicit = touch(dir.path(), "chosen");
+        let mut sources = sources;
+        sources.env_cli = Some(explicit.clone().into_os_string());
+        assert_eq!(
+            discover_in(&sources, &|_| Some([99, 0, 0])).cli,
+            Some(explicit)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_permissions_and_unreachable_message() {
+        let home = Path::new("/home/person");
+        assert!(flatpak_reachable(
+            &home.join("design.sc"),
+            "[Context]\nfilesystems=home;",
+            home
+        ));
+        assert!(!flatpak_reachable(
+            Path::new("/tmp/design.sc"),
+            "filesystems=host;",
+            home
+        ));
+        assert!(!flatpak_reachable(
+            &home.join("denied/a.sc"),
+            "filesystems=home;!~/denied;",
+            home
+        ));
+        assert!(!flatpak_reachable(
+            &home.join("a.sc"),
+            "filesystems=home:ro;",
+            home
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &FLATPAK_APP_IDS);
+        let cli = discover_in(&sources, &|_| None).cli.unwrap();
+        let input = dir.path().join("part.sc");
+        std::fs::write(&input, "").unwrap();
+        let mut command = dutchman_core::background_command(&cli);
+        command.arg("eval").arg(&input);
+        let message = check_flatpak_paths(&cli, &command).unwrap_err().to_string();
+        assert!(message.contains("cannot reach"), "{message}");
+        assert!(
+            message.contains("flatpak override --user --filesystem="),
+            "{message}"
+        );
+        assert!(message.contains(FLATPAK_APP_IDS[0]), "{message}");
     }
 
     #[test]

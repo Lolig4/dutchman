@@ -996,6 +996,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             json: as_json,
             options,
         } => {
+            if !quiet && !as_json {
+                let verification = options
+                    .solidcraft
+                    .as_ref()
+                    .map_or(dutchman_solidcraft::Verification::Auto, |path| {
+                        dutchman_solidcraft::Verification::With(path.clone())
+                    });
+                if let Ok(cli) = dutchman_solidcraft::find_cli(&verification) {
+                    if let Some(id) = dutchman_solidcraft::flatpak_app_of(&cli) {
+                        eprintln!("dutchman: SolidCraft Flatpak ({id})");
+                    }
+                }
+            }
             let out = out.unwrap_or_else(|| dutchman::doctor::default_output(&input));
             let mut settings = dutchman::doctor::Settings {
                 jobs,
