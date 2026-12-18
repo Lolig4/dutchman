@@ -2934,7 +2934,9 @@ pub(crate) fn evaluate_json(
 ) -> Result<Value, String> {
     let extension = evaluator_extension(design);
     let input = dir.join(format!("{name}.{extension}"));
-    let output = dir.join(format!("{name}.json"));
+    // A script design is staged as `.json` itself, so the result needs a name of its own:
+    // otherwise a run that writes nothing would leave the input to be read as its result.
+    let output = dir.join(format!("{name}-result.json"));
     std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
     // Like every other run of the CLI, retry while the system says it is busy being written.
     let mut child = spawn(cli, "check the written design", |command| {
@@ -5149,6 +5151,24 @@ mod cli_tests {
                 evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
             assert!(value.get("evaluation_failed").is_some(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_script_design_that_writes_no_result_is_not_read_back_as_its_result() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("solidcraft-cli");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = br#"[{"cmd":"solid.box","params":{"length":1,"width":1,"height":1}}]"#;
+        assert_eq!(evaluator_extension(script), "json");
+        let result = evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", script);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|why| why.contains("wrote no result")),
+            "{result:?}"
+        );
     }
 
     fn eval(volume: f64, error: &str) -> String {
