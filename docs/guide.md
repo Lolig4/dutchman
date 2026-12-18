@@ -1803,6 +1803,8 @@ notes, or use `--verbose` in the CLI. Saved JSON retains every original loss ent
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
+In German mode, the desktop also translates plain-language result notes, report actions, help cards, input source headings, completion counts, checker hints, and the footer. Saved reports and logs keep their original wording.
+
 ### Review a completed batch
 
 The app groups completed results so you can review both successes and problems:

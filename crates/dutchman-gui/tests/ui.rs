@@ -4096,6 +4096,25 @@ fn plain_notes_screenshots() {
                 .get_by_label_contains(losses_label)
                 .click_accesskit();
             harness.run_steps(8);
+            if language == "german" {
+                for label in [
+                    "1. DESIGNS HINZUFÜGEN",
+                    "Von diesem Computer",
+                    "Dateien hinzufügen…",
+                    "Vorgabe",
+                    "Ausgabeformat",
+                ] {
+                    let rect = harness.get_by_label(label).rect();
+                    assert!(
+                        rect.left() >= 0.0 && rect.right() <= 1280.0 && rect.bottom() <= 800.0,
+                        "{label}: {rect:?}"
+                    );
+                }
+                harness.get_by_label("Einladung öffnen");
+                harness.get_by_label("Kopieren und Direktnachricht öffnen");
+                harness.get_by_label_contains("Schon dabei?");
+                harness.get_by_label_contains("Der Feature-Verlauf dieses Teils");
+            }
             shot(
                 &mut harness,
                 &dir,
@@ -4114,7 +4133,11 @@ fn plain_notes_screenshots() {
             harness.run_steps(8);
             // The results column scrolls; bring its last button into view so the whole list shows.
             harness
-                .get_by_label_contains("Report this file")
+                .get_by_label_contains(if language == "german" {
+                    "Diese Datei melden"
+                } else {
+                    "Report this file"
+                })
                 .scroll_to_me();
             harness.run_steps(8);
             shot(

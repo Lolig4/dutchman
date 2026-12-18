@@ -5,6 +5,11 @@
     "reason": "not a list: 'N features rebuilt, M kept and re-applied' pairs two counts; the second clause is one item"
   },
   {
+    "path": "crates/dutchman-gui/src/i18n.rs",
+    "text": ", 76 kept and ",
+    "reason": "test input copying present.rs's 'N features rebuilt, M kept and re-applied' message word for word; not a list"
+  },
+  {
     "path": "crates/dutchman-gui/src/update/notes/tests.rs",
     "text": ", *soft* and ",
     "reason": "test fixture: the expected Markdown must mirror the sample HTML input word for word"

@@ -92,6 +92,7 @@ pub fn cards(
                     .unwrap_or_else(|| card.title.to_owned());
                 #[cfg(not(feature = "test-support"))]
                 let title_text = card.title.to_owned();
+                let title_text = crate::i18n::result_text(&title_text);
                 let natural_id = base.with(("natural", number));
                 let natural = ui
                     .data(|data| data.get_temp::<f32>(natural_id))
@@ -120,7 +121,7 @@ pub fn cards(
                             fit_title(ui, p, &title_text);
                         });
                         if let Some((label, step)) = card.button {
-                            let response = ui.add(filled(p, label));
+                            let response = ui.add(filled(p, &crate::i18n::result_text(label)));
                             ui.data_mut(|data| data.insert_temp(button_id, response.rect.height()));
                             if response.clicked() {
                                 pressed = Some(step);
@@ -135,7 +136,11 @@ pub fn cards(
                                 ui.label(RichText::new(done).small().strong().color(p.ink));
                             }
                             None => {
-                                ui.label(RichText::new(card.hint).small().color(p.tide));
+                                ui.label(
+                                    RichText::new(crate::i18n::result_text(card.hint))
+                                        .small()
+                                        .color(p.tide),
+                                );
                             }
                         });
                         ui.add_space(spare);
