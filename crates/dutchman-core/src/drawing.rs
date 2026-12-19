@@ -75,6 +75,8 @@ pub mod code {
     pub const NOTE_STYLE_NOT_CARRIED: &str = "drawing.note.style_not_carried";
     /// A view's scale is not in the file; SolidCraft chooses one.
     pub const VIEW_SCALE_MISSING: &str = "drawing.view.scale_missing";
+    /// A perspective view is drawn orthographic from the same direction.
+    pub const VIEW_PERSPECTIVE_DROPPED: &str = "drawing.view.perspective_dropped";
 }
 
 /// Settings for [`plan_with`] that are still being rolled out.
@@ -665,6 +667,14 @@ fn plan_records(
                         ])
                         .unwrap_or([0.0, 0.0, 1.0])
                     };
+                    if drawing.perspective.is_some() {
+                        report.push_coded(
+                            Severity::Degraded,
+                            name(drawing),
+                            code::VIEW_PERSPECTIVE_DROPPED,
+                            "perspective drawing views are not supported yet; the view is drawn orthographic from the same direction",
+                        );
+                    }
                     let member = drawing.kind == DrawingKind::Projection && group.is_some();
                     let source_scale = if options.effective_scale {
                         let found = effective_scale(drawing, group.filter(|_| member), page);
@@ -1028,7 +1038,7 @@ mod tests {
     use cadmpeg_ir::design::names::{CodecId, NativeName, NativeNameValue};
     use cadmpeg_ir::drawings::{DrawingId, ProjectionAngle};
     use cadmpeg_ir::ids::Identity;
-    use cadmpeg_ir::scalar::PositiveReal;
+    use cadmpeg_ir::scalar::{PositiveLength, PositiveReal};
     use cadmpeg_ir::units::{FiniteVector, NonzeroVector};
     use cadmpeg_ir::ReferenceSelection;
 
@@ -1398,6 +1408,23 @@ mod tests {
         }
         let plan = plan_with(&model, &mut Report::default(), settings);
         assert_eq!(view(&plan, "Alone").scale.as_deref(), Some("2:1"));
+    }
+
+    #[test]
+    fn perspective_loss_is_named_by_default() {
+        let orthographic = group_model(
+            Some(ProjectionAngle::Third),
+            vec![member("Far", RIGHT.0, RIGHT.1, [80.0, 0.0])],
+        );
+        let mut far = member("Far", RIGHT.0, RIGHT.1, [80.0, 0.0]);
+        far.perspective = PositiveLength::new(400.0);
+        let model = group_model(Some(ProjectionAngle::Third), vec![far]);
+        let mut report = Report::default();
+        let drawn = plan(&model, &mut report);
+        // The view is still drawn, from the same direction and place.
+        assert_eq!(drawn, plan(&orthographic, &mut Report::default()));
+        assert_eq!(codes(&report, "Far"), [code::VIEW_PERSPECTIVE_DROPPED]);
+        assert!(!codes(&report, "Front").contains(&code::VIEW_PERSPECTIVE_DROPPED));
     }
 
     #[test]

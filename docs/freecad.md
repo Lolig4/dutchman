@@ -309,6 +309,9 @@ with an Info note `drawing.view.written_as_base` saying why, when:
 
 A rotated group view is projected without its rotation, with `drawing.view.rotation_dropped`.
 
+A view drawn in perspective (`Perspective` on) is written orthographic from the same direction,
+with `drawing.view.perspective_dropped`: SolidCraft drawing views have no perspective.
+
 A free text annotation (`DrawViewAnnotation`) is written as a note on its sheet, centered on
 its place on the page, one line per line of its `Text`. Its text size becomes the note's
 capital letter height (0.7 of the text size, kept between 0.5 and 100 millimeters); its font,

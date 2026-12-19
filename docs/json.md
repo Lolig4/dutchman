@@ -1703,6 +1703,8 @@ Reason codes: `drawing.format.not_decoded`, `drawing.format.content_mismatch`,
 own, not projected from its group's front view), `drawing.note.not_written` (a free text
 note's text or place was not read, it has no text, or it is too long),
 `drawing.note.rotation_dropped` (Degraded: a rotated note is written level),
+`drawing.view.perspective_dropped` (Degraded: a perspective view is drawn orthographic from
+the same direction),
 `drawing.note.style_not_carried` (Info, once per drawing: notes use SolidCraft's drawing font
 and a capital height of 0.7 of the source text size). A `message` is one
 line with no path and no sheet or view name; names go in `item`.
