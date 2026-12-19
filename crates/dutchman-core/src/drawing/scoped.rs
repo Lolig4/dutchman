@@ -13,7 +13,7 @@ use cadmpeg_ir::semantic_annotations::SemanticAnnotation;
 use crate::ir_read::{ReadView, Scope, ScopeRead};
 use crate::Report;
 
-use super::{plan_records, Plan, MAX_OBJECTS};
+use super::{plan_records, Options, Plan, MAX_OBJECTS};
 
 const MAX_DEPTH: usize = 128;
 
@@ -37,7 +37,7 @@ pub(super) fn read(
             return Ok(Vec::new());
         }
         let mut report = Report::default();
-        let plan = plan_records(&drawings, &annotations, &mut report);
+        let plan = plan_records(&drawings, &annotations, &mut report, Options::default());
         Ok(vec![Read { plan, report }])
     })
 }

@@ -38,6 +38,40 @@ pub fn with_solidworks_macro<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
     run()
 }
 
+/// Whether TechDraw views are drawn at their effective scale (the page's, or their projection
+/// group's) with a named loss when none is found. Only an explicit "1" in
+/// `DUTCHMAN_FEATURE_DRAWING_EFFECTIVE_SCALE` enables it while drawing support grows.
+pub fn drawing_effective_scale() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(enabled) = TEST_DRAWING_EFFECTIVE_SCALE.get() {
+        return enabled;
+    }
+    std::env::var("DUTCHMAN_FEATURE_DRAWING_EFFECTIVE_SCALE")
+        .ok()
+        .as_deref()
+        == Some("1")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_DRAWING_EFFECTIVE_SCALE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run a test with the drawing effective scale setting on or off for this thread, restoring it
+/// even on unwind.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn with_drawing_effective_scale<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_DRAWING_EFFECTIVE_SCALE.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_DRAWING_EFFECTIVE_SCALE.replace(Some(enabled)));
+    run()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,5 +93,16 @@ mod tests {
         });
         assert_eq!(TEST_SOLIDWORKS_MACRO.get(), None);
         assert_eq!(solidworks_macro(), before);
+    }
+
+    #[test]
+    fn drawing_effective_scale_is_off_unless_overridden() {
+        let before = drawing_effective_scale();
+        with_drawing_effective_scale(true, || {
+            assert!(drawing_effective_scale());
+            with_drawing_effective_scale(false, || assert!(!drawing_effective_scale()));
+        });
+        assert_eq!(TEST_DRAWING_EFFECTIVE_SCALE.get(), None);
+        assert_eq!(drawing_effective_scale(), before);
     }
 }

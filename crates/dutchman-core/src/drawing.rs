@@ -73,6 +73,16 @@ pub mod code {
     pub const NOTE_ROTATION_DROPPED: &str = "drawing.note.rotation_dropped";
     /// A note's font, color, line spacing and style are not carried.
     pub const NOTE_STYLE_NOT_CARRIED: &str = "drawing.note.style_not_carried";
+    /// A view's scale is not in the file; SolidCraft chooses one.
+    pub const VIEW_SCALE_MISSING: &str = "drawing.view.scale_missing";
+}
+
+/// Settings for [`plan_with`] that are still being rolled out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Give each view its effective scale: the page's when the view follows the page, its
+    /// projection group's when it has none of its own, and a named loss when none is found.
+    pub effective_scale: bool,
 }
 
 /// The most sheets, views and drawing objects read from one file.
@@ -366,17 +376,35 @@ pub fn scale_text(scale: f64) -> Option<String> {
 /// Reads the pages of a FreeCAD TechDraw drawing into a plan of sheets and views, recording
 /// everything it leaves out in `report` under the codes in [`code`].
 pub fn plan(model: &Model, report: &mut Report) -> Plan {
+    plan_with(model, report, Options::default())
+}
+
+/// [`plan`] with rollout settings.
+pub fn plan_with(model: &Model, report: &mut Report, options: Options) -> Plan {
     plan_records(
         &model.ir.model.drawings,
         &model.ir.model.semantic_annotations,
         report,
+        options,
     )
+}
+
+/// The scale a view is drawn at: the page's when the view (or its projection group) follows
+/// the page, else its own, else its group's.
+fn effective_scale(drawing: &Drawing, group: Option<&Drawing>, page: &Drawing) -> Option<f64> {
+    let follows_page = |d: &Drawing| d.scale_from == Some(cadmpeg_ir::drawings::ScaleFrom::Sheet);
+    let from_page = follows_page(drawing) || group.is_some_and(follows_page);
+    let page_scale = page.scale.filter(|_| from_page).map(|s| s.get());
+    page_scale
+        .or_else(|| drawing.scale.map(|s| s.get()))
+        .or_else(|| group.and_then(|g| g.scale).map(|s| s.get()))
 }
 
 fn plan_records(
     drawings: &[Drawing],
     semantic_annotations: &[cadmpeg_ir::semantic_annotations::SemanticAnnotation],
     report: &mut Report,
+    options: Options,
 ) -> Plan {
     let mut plan = Plan::default();
     if drawings.len() > MAX_OBJECTS {
@@ -637,7 +665,22 @@ fn plan_records(
                         ])
                         .unwrap_or([0.0, 0.0, 1.0])
                     };
-                    let scale = drawing.scale.map(|s| s.get()).and_then(|s| {
+                    let member = drawing.kind == DrawingKind::Projection && group.is_some();
+                    let source_scale = if options.effective_scale {
+                        let found = effective_scale(drawing, group.filter(|_| member), page);
+                        if found.is_none() {
+                            report.push_coded(
+                                Severity::Degraded,
+                                name(drawing),
+                                code::VIEW_SCALE_MISSING,
+                                "the view's scale is not in the file; SolidCraft chooses its scale",
+                            );
+                        }
+                        found
+                    } else {
+                        drawing.scale.map(|s| s.get())
+                    };
+                    let scale = source_scale.and_then(|s| {
                         let text = scale_text(s);
                         if text.is_none() {
                             report.push_coded(
@@ -649,7 +692,6 @@ fn plan_records(
                         }
                         text
                     });
-                    let member = drawing.kind == DrawingKind::Projection && group.is_some();
                     let rotation = drawing
                         .rotation
                         .map(|r| r.get())
@@ -1245,6 +1287,117 @@ mod tests {
         assert!(result.sheets[0].notes.is_empty());
         assert_eq!(codes(&report, "Rich"), [code::ANNOTATION_UNSUPPORTED]);
         assert!(!codes(&report, "drawing").contains(&code::NOTE_STYLE_NOT_CARRIED));
+    }
+
+    /// A page at 1:10 holding a group that follows it (its members store the group's 1:2), a
+    /// view of its own that follows it too, and a view with no scale in the file.
+    fn page_scaled_model() -> Model {
+        let mut model = group_model(
+            Some(ProjectionAngle::Third),
+            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])],
+        );
+        let mut alone = object("Alone", DrawingKind::View);
+        alone.direction = NonzeroVector::new(TOP.0);
+        alone.x_direction = NonzeroVector::new(TOP.1);
+        alone.scale = PositiveReal::new(2.0);
+        alone.scale_from = Some(cadmpeg_ir::drawings::ScaleFrom::Sheet);
+        let mut bare = object("Bare", DrawingKind::View);
+        bare.direction = NonzeroVector::new(FRONT.0);
+        bare.x_direction = NonzeroVector::new(FRONT.1);
+        let drawings = &mut model.ir.model.drawings;
+        for drawing in drawings.iter_mut() {
+            match name(drawing) {
+                "Page" => {
+                    drawing.scale = PositiveReal::new(0.1);
+                    hold(drawing, &["Group", "Alone", "Bare"]);
+                }
+                "Group" => drawing.scale_from = Some(cadmpeg_ir::drawings::ScaleFrom::Sheet),
+                _ => {}
+            }
+        }
+        drawings.extend([alone, bare]);
+        model
+    }
+
+    fn scales(plan: &Plan) -> Vec<(&str, Option<&str>)> {
+        plan.sheets[0]
+            .views
+            .iter()
+            .map(|v| (v.name.as_str(), v.scale.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn effective_scale_is_off_by_default() {
+        let model = page_scaled_model();
+        let mut by_default = Report::default();
+        let mut off = Report::default();
+        let default_plan = plan(&model, &mut by_default);
+        assert_eq!(
+            plan_with(&model, &mut off, Options::default()),
+            default_plan
+        );
+        assert_eq!(format!("{off:?}"), format!("{by_default:?}"));
+        assert_eq!(
+            scales(&default_plan),
+            [
+                ("Front", Some("1:2")),
+                ("Right", Some("1:2")),
+                ("Alone", Some("2:1")),
+                ("Bare", None),
+            ]
+        );
+        assert!(!codes(&by_default, "Bare").contains(&code::VIEW_SCALE_MISSING));
+    }
+
+    #[test]
+    fn effective_scale_follows_the_page_and_names_a_missing_scale() {
+        let model = page_scaled_model();
+        let mut report = Report::default();
+        let plan = plan_with(
+            &model,
+            &mut report,
+            Options {
+                effective_scale: true,
+            },
+        );
+        assert_eq!(
+            scales(&plan),
+            [
+                ("Front", Some("1:10")),
+                ("Right", Some("1:10")),
+                ("Alone", Some("1:10")),
+                ("Bare", None),
+            ]
+        );
+        assert_eq!(codes(&report, "Bare"), [code::VIEW_SCALE_MISSING]);
+        assert!(!codes(&report, "Front").contains(&code::VIEW_SCALE_MISSING));
+    }
+
+    #[test]
+    fn effective_scale_falls_back_to_the_group() {
+        let mut model = group_model(Some(ProjectionAngle::Third), Vec::new());
+        for drawing in model.ir.model.drawings.iter_mut() {
+            if name(drawing) == "Front" {
+                drawing.scale = None;
+            }
+        }
+        let settings = Options {
+            effective_scale: true,
+        };
+        let mut report = Report::default();
+        let plan = plan_with(&model, &mut report, settings);
+        assert_eq!(view(&plan, "Front").scale.as_deref(), Some("1:2"));
+        assert!(codes(&report, "Front").is_empty());
+        // Without the page's scale, a view that follows the page keeps its own.
+        let mut model = page_scaled_model();
+        for drawing in model.ir.model.drawings.iter_mut() {
+            if name(drawing) == "Page" {
+                drawing.scale = None;
+            }
+        }
+        let plan = plan_with(&model, &mut Report::default(), settings);
+        assert_eq!(view(&plan, "Alone").scale.as_deref(), Some("2:1"));
     }
 
     #[test]

@@ -231,7 +231,10 @@ fn fusion_section(input: &Path) -> Option<Value> {
 fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value) -> Option<Value> {
     let mut notes = Report::default();
     let model = dutchman_core::read_drawings(input, &mut Report::default()).ok()?;
-    let plan = drawing::plan(&model, &mut notes);
+    let settings = drawing::Options {
+        effective_scale: crate::features::drawing_effective_scale(),
+    };
+    let plan = drawing::plan_with(&model, &mut notes, settings);
     if plan.sheets_read == 0 {
         return None;
     }
