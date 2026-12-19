@@ -3220,7 +3220,7 @@ fn map_feature(
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
-        Some("split_face") => modify::split_face(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(

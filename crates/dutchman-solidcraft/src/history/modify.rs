@@ -726,13 +726,15 @@ fn consumed_target(
     super::base::import_consumed(source, target, ctx)
 }
 
-/// Partition historical input faces by an earlier datum plane, or by the plane of flat input
-/// faces with the tool surface extended, without removing material.
+/// Partition historical input faces by an earlier datum plane, by the plane of flat input
+/// faces, or by the curves of an earlier sketch swept along its normal, with the tool surface
+/// extended, without removing material.
 /// A single named body scopes the picks; final-body selections cannot stand in for input faces.
 pub(super) fn split_face(
     source: &Value,
     definition: &Value,
     ctx: &mut Context,
+    preceding: &[Value],
 ) -> Result<Value, String> {
     if !crate::VersionGate::SplitFaceHistory.supported(ctx.target_version) {
         return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
@@ -764,6 +766,7 @@ pub(super) fn split_face(
         _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
     };
     let tool = definition.get("tool").unwrap_or(&Value::Null);
+    let mut by_sketch = None;
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => {
             let datum = tool
@@ -785,14 +788,258 @@ pub(super) fn split_face(
             ctx,
             "input faces",
         )?,
-        _ => return Err("splitting input faces by tools other than one datum plane or flat faces is not supported yet".to_owned()),
+        // SolidCraft sweeps the sketch's curves along its normal; its plane is written too.
+        Some("path") => {
+            let found = sketch_tool(tool.get("value"), ctx, preceding)?;
+            let at = (found.origin, found.normal);
+            by_sketch = Some(found);
+            at
+        }
+        _ => return Err("splitting input faces by tools other than one datum plane, flat faces, or sketch curves is not supported yet".to_owned()),
     };
     let plane = plane(origin, normal)?;
+    let sketch = by_sketch.map(|found| match found.copy {
+        Some(mut copy) => {
+            let id = ctx.id();
+            if let Some(fields) = copy.as_object_mut() {
+                fields.insert("id".to_owned(), json!(id));
+                fields.insert(
+                    "name".to_owned(),
+                    json!(format!("{} tool", name(source).unwrap_or("Split Face"))),
+                );
+            }
+            ctx.extra.push(copy);
+            id
+        }
+        None => found.feature,
+    });
     let id = ctx.id();
-    Ok(
-        json!({"id": id, "name": name(source).map(str::to_owned).unwrap_or_else(|| format!("SplitFace{id}")),
-        "type": "split_face", "suppressed": false, "body": body, "faces": points, "plane": plane}),
-    )
+    let mut out = json!({"id": id, "name": name(source).map(str::to_owned).unwrap_or_else(|| format!("SplitFace{id}")),
+        "type": "split_face", "suppressed": false, "body": body, "faces": points, "plane": plane});
+    if let (Some(sketch), Some(fields)) = (sketch, out.as_object_mut()) {
+        fields.insert("sketch".to_owned(), json!(sketch));
+        // Joined end to end, a closed loop cuts along itself only and an open chain is
+        // extended past its ends only, as the source's extended tool surface is.
+        fields.insert("loops".to_owned(), json!(true));
+    }
+    Ok(out)
+}
+
+/// A Split Face tool of sketch curves, as SolidCraft writes it: the sketch whose solid curves
+/// are exactly the tool's, the mapped sketch itself or a copy (`copy`, without its id) with
+/// every other curve construction, and the sketch plane.
+struct SketchTool {
+    feature: u64,
+    copy: Option<Value>,
+    origin: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// The most curves a sketch tool may have; SolidCraft joins at most as many.
+const MAX_TOOL_CURVES: usize = 1000;
+
+/// Distance (mm) within which two curve ends of a sketch tool meet.
+const TOOL_ENDS_MEET: f64 = 1e-6;
+
+/// The sketch tool a Split Face path names. SolidCraft sweeps every solid curve of the sketch
+/// along its normal, joined end to end: a closed chain cuts along itself, and an open chain
+/// continues straight past its ends along their tangents. So the tool is mapped when its
+/// curves are lines, arcs and circles of one earlier planar sketch, no three of them meet at
+/// a point, and every open end is on a line, whose extension is the source's extended tool.
+fn sketch_tool(
+    path: Option<&Value>,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Result<SketchTool, String> {
+    let path = path.unwrap_or(&Value::Null);
+    let what = "split face tool";
+    let (sketch, picked) = match path.get("kind").and_then(Value::as_str) {
+        Some("sketch") => (
+            path.get("value")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("its {what} sketch is not resolved"))?,
+            None,
+        ),
+        Some("sketch_curves") => {
+            let value = path.get("value").unwrap_or(&Value::Null);
+            let sketch = value
+                .get("sketch")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("its {what} is malformed"))?;
+            let curves = value
+                .get("curves")
+                .and_then(Value::as_array)
+                .filter(|curves| !curves.is_empty())
+                .ok_or_else(|| format!("its {what} is malformed"))?
+                .iter()
+                .map(|curve| curve.as_str().map(str::to_owned))
+                .collect::<Option<std::collections::BTreeSet<String>>>()
+                .ok_or_else(|| format!("its {what} is malformed"))?;
+            (sketch, Some(curves))
+        }
+        Some("spatial_sketch_curves" | "spatial_sketch_selection") => {
+            return Err(format!("a {what} in a 3D sketch is not mapped yet"))
+        }
+        Some("unresolved") => return Err(format!("its {what} is not resolved")),
+        Some("native") => {
+            return Err(format!(
+                "a {what} given by a native reference is not mapped yet"
+            ))
+        }
+        Some("edges" | "historical_edges") => {
+            return Err(format!("a {what} of topological edges is not mapped yet"))
+        }
+        _ => {
+            return Err(format!(
+                "a {what} that is not a set of sketch curves is not mapped yet"
+            ))
+        }
+    };
+    let mapped = ctx
+        .sketches
+        .get(sketch)
+        .ok_or_else(|| format!("its {what} sketch is not an earlier mapped sketch"))?;
+    let entities: Vec<&Value> = ctx
+        .arena("sketch_entities")
+        .iter()
+        .filter(|entity| entity.get("sketch").and_then(Value::as_str) == Some(sketch))
+        .filter(|entity| {
+            !matches!(
+                entity.pointer("/geometry/kind").and_then(Value::as_str),
+                None | Some("point")
+            )
+        })
+        .collect();
+    let picked: Vec<&str> = match &picked {
+        // The whole sketch: its solid curves, as SolidCraft takes a sketch.
+        None => entities
+            .iter()
+            .filter(|entity| entity.get("construction").and_then(Value::as_bool) != Some(true))
+            .filter_map(|entity| entity.get("id").and_then(Value::as_str))
+            .collect(),
+        Some(curves) => {
+            let known = |id: &str| {
+                entities
+                    .iter()
+                    .any(|entity| entity.get("id").and_then(Value::as_str) == Some(id))
+            };
+            if let Some(stray) = curves.iter().find(|id| !known(id)) {
+                return Err(format!(
+                    "its {what} names \"{stray}\", which is not a curve of its sketch"
+                ));
+            }
+            curves.iter().map(String::as_str).collect()
+        }
+    };
+    if picked.is_empty() {
+        return Err(format!("its {what} sketch has no curves"));
+    }
+    if picked.len() > MAX_TOOL_CURVES {
+        return Err(format!(
+            "a {what} of more than {MAX_TOOL_CURVES} curves is not supported yet"
+        ));
+    }
+    let at = |index: Option<usize>| {
+        index
+            .and_then(|index| mapped.points.get(index))
+            .map(|(_, at)| *at)
+    };
+    // Each open curve's two ends, and whether the curve there is a line.
+    let mut ends: Vec<([f64; 2], bool)> = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    for entity in &picked {
+        let curve = mapped
+            .curve(entity)
+            .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))?;
+        if !curve.pieces.is_empty() {
+            return Err(format!(
+                "a {what} of a curve written in pieces is not supported yet"
+            ));
+        }
+        match curve.kind {
+            "circle" | "ellipse" => {}
+            "line" | "arc" => {
+                let (Some(start), Some(end)) = (at(curve.start), at(curve.end)) else {
+                    return Err(format!("its {what} has a curve whose ends are not placed"));
+                };
+                ends.push((start, curve.kind == "line"));
+                ends.push((end, curve.kind == "line"));
+            }
+            other => {
+                return Err(format!(
+                    "a {what} of {} curves is not supported yet",
+                    if other.is_empty() { "these" } else { other }
+                ))
+            }
+        }
+        ids.insert(curve.id.clone());
+    }
+    for (point, line) in &ends {
+        let meeting = ends
+            .iter()
+            .filter(|(other, _)| (other[0] - point[0]).hypot(other[1] - point[1]) <= TOOL_ENDS_MEET)
+            .count();
+        if meeting > 2 {
+            return Err(format!(
+                "a {what} whose curves branch, three or more meeting at a point, is not supported yet"
+            ));
+        }
+        if meeting == 1 && !*line {
+            return Err(format!(
+                "a {what} whose open end is on an arc is not supported yet: SolidCraft extends it along its tangent"
+            ));
+        }
+    }
+    let original = preceding
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_u64) == Some(mapped.feature))
+        .filter(|row| row.get("type").and_then(Value::as_str) == Some("sketch"))
+        .ok_or_else(|| format!("its {what} sketch is not an earlier mapped sketch"))?;
+    if original
+        .pointer("/sketch/wires")
+        .and_then(Value::as_array)
+        .is_some_and(|wires| !wires.is_empty())
+    {
+        return Err(format!(
+            "a {what} sketch with 3D curves is not supported yet"
+        ));
+    }
+    let curves = original
+        .pointer("/sketch/curves")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("its {what} sketch has no curves"))?;
+    let solid: std::collections::BTreeSet<String> = curves
+        .iter()
+        .filter(|curve| curve.get("construction").and_then(Value::as_bool) != Some(true))
+        .filter_map(|curve| curve.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    // The sketch splits with all its solid curves: when they are not the tool's, a copy
+    // keeps only the tool's solid.
+    let copy = if solid == ids {
+        None
+    } else {
+        let mut copy = original.clone();
+        let rows = copy
+            .pointer_mut("/sketch/curves")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| format!("its {what} sketch has no curves"))?;
+        for row in rows {
+            let tool = row
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.contains(id));
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("construction".to_owned(), json!(!tool));
+            }
+        }
+        Some(copy)
+    };
+    Ok(SketchTool {
+        feature: mapped.feature,
+        copy,
+        origin: mapped.origin,
+        normal: mapped.normal,
+    })
 }
 
 /// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece

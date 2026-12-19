@@ -26,9 +26,15 @@ Face partitions made by one datum plane, or by flat faces of the input that lie 
 can retain editable history on SolidCraft 0.52 or newer for surface intersection with an
 extended tool, when the historical input faces have resolved boundaries and lie on one
 uniquely named earlier body. A flat tool face extended is its plane, so the partition is
-written as a split by that plane. Sketch, edge, and curved-face tools, several planes, and
-incomplete face selections are left out with a named reason; a Split Face changes no
-shape, so the features after it keep their editable history on the unpartitioned faces.
+written as a split by that plane. A tool of sketch curves on an earlier planar sketch is
+written as a split by those curves swept along the sketch normal, joined end to end: a
+closed loop cuts along itself and an open chain is extended straight past its ends. Lines,
+arcs, circles, and ellipses are mapped when no three curve ends meet at one point and every
+open end is on a line; when the tool picks some of a sketch's curves, a copy of the sketch
+keeps only those curves solid. Branching curves, open chains that end on an arc, splines,
+3D sketch, edge, and curved-face tools, several planes, and incomplete face selections are
+left out with a named reason; a Split Face changes no shape, so the features after it keep
+their editable history on the unpartitioned faces.
 
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the

@@ -27613,7 +27613,7 @@ fn split_face_history_does_not_use_final_faces_or_native_tools() {
             reason.contains(if final_faces {
                 "split input face"
             } else {
-                "other than one datum plane"
+                "given by a native reference is not mapped yet"
             }),
             "{reason}"
         );
@@ -27836,6 +27836,212 @@ fn split_face_history_refuses_unresolved_tool_faces_and_unextended_tools() {
     }
 }
 
+const TOOL_SKETCH: &str = "f3d:model:sketch#9";
+
+/// A curve of the tool sketch, keyed past the base sketch's curves.
+fn tool_curve(key: u32, geometry: Value) -> Value {
+    json!({"id": format!("f3d:model:sketch-entity#{key}"), "sketch": TOOL_SKETCH,
+           "construction": false, "geometry": geometry, "endpoint_refs": []})
+}
+
+fn tool_line(key: u32, a: [f64; 2], b: [f64; 2]) -> Value {
+    tool_curve(
+        key,
+        json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}),
+    )
+}
+
+/// The square loop from `lo` to `hi` on both axes, keyed from `key`.
+fn tool_square(key: u32, lo: f64, hi: f64) -> Vec<Value> {
+    vec![
+        tool_line(key, [lo, lo], [hi, lo]),
+        tool_line(key + 1, [hi, lo], [hi, hi]),
+        tool_line(key + 2, [hi, hi], [lo, hi]),
+        tool_line(key + 3, [lo, hi], [lo, lo]),
+    ]
+}
+
+/// The cube's top face split by the `curves` of a sketch on the top face, named by `tool`
+/// (`None`: the whole sketch).
+fn sketch_split_face(curves: Vec<Value>, tool: Option<Value>) -> Model {
+    let model = datum_split_face();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let tool = tool.unwrap_or_else(|| json!({"kind": "sketch", "value": TOOL_SKETCH}));
+    let model_wire = &mut wire["model"];
+    model_wire["sketches"].as_array_mut().unwrap().push(json!({
+        "id": TOOL_SKETCH,
+        "name": "Split lines",
+        "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+        }},
+        "profiles": [],
+    }));
+    model_wire["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(curves);
+    let features = model_wire["features"].as_array_mut().unwrap();
+    let datum = features
+        .iter_mut()
+        .find(|f| f["id"] == "f3d:model:feature#99")
+        .unwrap();
+    datum["name"] = json!("Split lines");
+    datum["definition"] = json!({"kind": "operation", "value": {"kind": "sketch", "value": {
+        "sketch": {"kind": "planar", "sketch": TOOL_SKETCH}}}});
+    features
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "split_face")
+        .unwrap()["definition"]["value"]["value"]["tool"] = json!({"kind": "path", "value": tool});
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+/// The written Split Face and the sketch it splits by, or the reason it was left out.
+fn split_by_sketch(document: &Value, report: &Report) -> Result<(Value, Value), String> {
+    let features = document["features"].as_array().unwrap();
+    let split = features
+        .iter()
+        .find(|f| f["type"] == "split_face")
+        .ok_or_else(|| split_face_line(report))?;
+    let sketch = features
+        .iter()
+        .find(|f| f["type"] == "sketch" && f["id"] == split["sketch"])
+        .ok_or_else(|| format!("no tool sketch for {split}"))?;
+    Ok((split.clone(), sketch.clone()))
+}
+
+/// The ids of the curves a written sketch keeps solid.
+fn solid_curves(sketch: &Value) -> Vec<String> {
+    sketch["sketch"]["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["construction"] != true)
+        .map(|c| c["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Round trips `model` and checks the cube keeps its volume with its top face in two.
+fn split_round_trip(model: &Model, writer: &SolidCraftWriter) {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_52_0
+    {
+        eprintln!("skipped: split face round trips need SolidCraft 0.52 or newer");
+        return;
+    }
+    let evaluated = evaluated(&cli, &written_with(model, writer).0);
+    let got = evaluated["bodies"].as_array().unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(
+        (got[0]["volume_mm3"].as_f64().unwrap() - 1000.0).abs() < 1e-4,
+        "{got:?}"
+    );
+    assert_eq!(
+        got[0]["faces"], 7,
+        "the top face must be partitioned: {got:?}"
+    );
+}
+
+#[test]
+fn split_face_history_maps_an_open_sketch_line_extended_across_the_face() {
+    let model = sketch_split_face(vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])], None);
+    let writer = split_face_writer();
+    let (document, report) = convert(&model, &writer);
+    let (split, sketch) = split_by_sketch(&document, &report).unwrap();
+    assert_eq!(split["loops"], true);
+    assert_eq!(split["faces"].as_array().unwrap().len(), 1);
+    assert!(split["body"].is_string());
+    assert_eq!(split["plane"]["plane"]["origin"][2], 10.0);
+    assert_eq!(solid_curves(&sketch).len(), 1, "{sketch}");
+    split_round_trip(&model, &writer);
+}
+
+#[test]
+fn split_face_history_maps_a_closed_sketch_loop() {
+    let model = sketch_split_face(tool_square(91, 3.0, 7.0), None);
+    let writer = split_face_writer();
+    let (document, report) = convert(&model, &writer);
+    let (split, sketch) = split_by_sketch(&document, &report).unwrap();
+    assert_eq!(split["loops"], true);
+    assert_eq!(solid_curves(&sketch).len(), 4, "{sketch}");
+    split_round_trip(&model, &writer);
+}
+
+#[test]
+fn split_face_history_keeps_only_the_picked_sketch_curves_solid() {
+    let mut curves = tool_square(91, 3.0, 7.0);
+    curves.push(tool_line(95, [1.0, 1.0], [1.0, 9.0]));
+    let tool = json!({"kind": "sketch_curves", "value": {"sketch": TOOL_SKETCH,
+        "curves": ["f3d:model:sketch-entity#95"]}});
+    let model = sketch_split_face(curves, Some(tool));
+    let (document, report) = convert(&model, &split_face_writer());
+    let (split, sketch) = split_by_sketch(&document, &report).unwrap();
+    assert_eq!(solid_curves(&sketch).len(), 1, "{sketch}");
+    assert!(
+        sketch["name"].as_str().unwrap().ends_with(" tool"),
+        "{sketch}"
+    );
+    // The tool sketch comes before the split, and the square's own sketch stays as it was.
+    let features = document["features"].as_array().unwrap();
+    let at = |id: &Value| features.iter().position(|f| &f["id"] == id).unwrap();
+    assert!(at(&sketch["id"]) < at(&split["id"]));
+}
+
+#[test]
+fn split_face_history_refuses_sketch_tools_it_cannot_prove() {
+    let arc = |key: u32| {
+        tool_curve(
+            key,
+            json!({"kind": "arc", "center": {"u": 4.0, "v": 5.0}, "radius": 2.0,
+                   "start_angle": -std::f64::consts::FRAC_PI_2, "end_angle": 0.0}),
+        )
+    };
+    for (curves, tool, expected) in [
+        (
+            vec![
+                tool_line(91, [2.0, 5.0], [5.0, 5.0]),
+                tool_line(92, [5.0, 5.0], [8.0, 5.0]),
+                tool_line(93, [5.0, 5.0], [5.0, 8.0]),
+            ],
+            None,
+            "whose curves branch",
+        ),
+        (vec![arc(91)], None, "whose open end is on an arc"),
+        (
+            vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])],
+            Some(
+                json!({"kind": "sketch_curves", "value": {"sketch": TOOL_SKETCH,
+                "curves": ["f3d:model:sketch-entity#1"]}}),
+            ),
+            "which is not a curve of its sketch",
+        ),
+        (
+            vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])],
+            Some(json!({"kind": "sketch", "value": "f3d:model:sketch#404"})),
+            "not an earlier mapped sketch",
+        ),
+        (
+            vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])],
+            Some(json!({"kind": "native", "value": "synthetic tool"})),
+            "given by a native reference is not mapped yet",
+        ),
+    ] {
+        let (document, report) = convert(&sketch_split_face(curves, tool), &split_face_writer());
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split_face"));
+        let reason = split_face_line(&report);
+        assert!(reason.contains(expected), "{expected}: {reason}");
+    }
+}
+
 /// What the report says about a Split Face that was left out. Its refusal no longer stops the
 /// history, so the reason sits on the feature's own loss, not on the history's stop line.
 fn split_face_line(report: &Report) -> String {
@@ -27928,7 +28134,8 @@ fn a_split_face_that_cannot_be_mapped_is_left_out_and_the_history_continues() {
     }
     let line = split_face_line(&report);
     assert!(
-        line.contains("later features continue") && line.contains("other than one datum plane"),
+        line.contains("later features continue")
+            && line.contains("given by a native reference is not mapped yet"),
         "{line}"
     );
 }
