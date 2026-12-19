@@ -871,3 +871,7 @@ No command we write changed.
 SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
 We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
 No command we write changed.
+
+SolidCraft 0.68.0 still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.

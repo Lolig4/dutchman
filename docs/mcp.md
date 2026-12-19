@@ -691,7 +691,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.60). The rolling 14-day window
-is currently 0.55–0.67; older targets down to 0.18.2 get simplified features.
+is currently 0.56–0.68; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -1256,7 +1256,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.67 patches are current; 0.68 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.68 patches are current; 0.69 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
