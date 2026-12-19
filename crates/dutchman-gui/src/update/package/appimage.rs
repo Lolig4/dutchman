@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use super::{Install, Spec};
+use crate::i18n::Text;
 use crate::update::{version, RELEASES};
+use crate::updates::say;
 
 /// Starts the new file once this process has exited (the window closes when the restart is
 /// reported); `$0` is the AppImage's path.
@@ -48,10 +50,11 @@ pub(super) fn detect(env: Option<&OsStr>, appdir: Option<&OsStr>, exe: &Path) ->
 
 /// The release's AppImage for a processor, as the release workflow names it.
 pub(super) fn asset_name(tag: &str, arch: &str) -> Result<String, String> {
-    version(tag).ok_or("No stable AppImage version was found. Open the release page.")?;
+    version(tag).ok_or_else(|| say(Text::UpdatePackageAppImageNoVersion, &[]))?;
     if !matches!(arch, "x86_64" | "aarch64") {
-        return Err(format!(
-            "There is no AppImage for {arch}. Open the release page."
+        return Err(say(
+            Text::UpdatePackageAppImageNoProcessor,
+            &[("arch", arch)],
         ));
     }
     Ok(format!(
@@ -72,31 +75,54 @@ pub(super) fn asset_url(tag: &str, arch: &str) -> Result<String, String> {
 pub(crate) fn replace(downloaded: &Path, target: &Path) -> Result<(), String> {
     let folder = target
         .parent()
-        .ok_or("The AppImage has no folder. Open the release page for a manual update.")?;
+        .ok_or_else(|| say(Text::UpdatePackageAppImageNoFolder, &[]))?;
     let mut stage = tempfile::Builder::new()
         .prefix(".dutchman-update-")
         .tempfile_in(folder)
         .map_err(|e| {
-            format!(
-                "Could not write beside the AppImage ({}): {e}. Open the release page to download the new AppImage.",
-                folder.display()
+            say(
+                Text::UpdatePackageAppImageWriteFailed,
+                &[
+                    ("folder", &folder.display().to_string()),
+                    ("reason", &e.to_string()),
+                ],
             )
         })?;
-    let mut source = std::fs::File::open(downloaded).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
-    std::io::copy(&mut source, stage.as_file_mut()).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
-    stage.as_file().sync_all().map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    let mut source = std::fs::File::open(downloaded).map_err(|e| {
+        say(
+            Text::UpdatePackageAppImagePrepareFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
+    std::io::copy(&mut source, stage.as_file_mut()).map_err(|e| {
+        say(
+            Text::UpdatePackageAppImagePrepareFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
+    stage.as_file().sync_all().map_err(|e| {
+        say(
+            Text::UpdatePackageAppImagePrepareFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         stage
             .as_file()
             .set_permissions(std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+            .map_err(|e| {
+                say(
+                    Text::UpdatePackageAppImagePrepareFailed,
+                    &[("reason", &e.to_string())],
+                )
+            })?;
     }
     stage.persist(target).map_err(|e| {
-        format!(
-            "Could not replace the AppImage: {}. Your copy is unchanged. Open the release page to download the new AppImage.",
-            e.error
+        say(
+            Text::UpdatePackageAppImageReplaceFailed,
+            &[("reason", &e.error.to_string())],
         )
     })?;
     Ok(())
@@ -104,7 +130,7 @@ pub(crate) fn replace(downloaded: &Path, target: &Path) -> Result<(), String> {
 
 pub(super) fn restart(install: &Install) -> Result<(), String> {
     let Install::AppImage(path) = install else {
-        return Err("This copy is not an AppImage.".into());
+        return Err(say(Text::UpdatePackageAppImageNotAppImage, &[]));
     };
     let mut spec = Spec::new("/bin/sh", &["-c", WAIT_THEN_START]);
     spec.args.extend([
@@ -118,7 +144,10 @@ pub(super) fn restart(install: &Install) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     dutchman_core::activity::launch(&mut command, super::RESTART).map_err(|e| {
-        format!("Could not restart Dutchman: {e}. Close it and open the updated AppImage.")
+        say(
+            Text::UpdatePackageAppImageRestartFailed,
+            &[("reason", &e.to_string())],
+        )
     })
 }
 

@@ -679,12 +679,12 @@ fn execute(
 }
 
 fn download_progress_line(downloading: bool, seconds: u64) -> String {
-    let step = if downloading {
-        "Downloading the update: waiting for the server…"
+    let text = if downloading {
+        Text::UpdatePackageDownloadWaiting
     } else {
-        "Checking the update and getting it ready…"
+        Text::UpdatePackageDownloadChecking
     };
-    format!("{step} ({seconds} seconds elapsed).")
+    say(text, &[("seconds", &seconds.to_string())])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

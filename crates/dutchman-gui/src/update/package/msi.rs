@@ -3,7 +3,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::{scoop::Failure, Install, Spec};
+use crate::i18n::Text;
 use crate::update::version;
+use crate::updates::say;
 
 const SCRIPT: &str = include_str!("msi-update.ps1");
 const RESULT: &str = "msi-update-result.json";
@@ -46,21 +48,36 @@ pub(super) fn spawn(
     package: super::windows::Verified,
 ) -> Result<(), String> {
     let Install::Msi(installed) = install else {
-        return Err("This copy is not installed with the Windows installer. Retry, or download the installer from dutchmancad.xyz.".into());
+        return Err(say(Text::UpdatePackageMsiNotInstaller, &[]));
     };
     let logs = dutchman::diagnostics::default_folder()?;
     let folder = package.folder;
     let msi = package.path;
     let helper = folder.path().join("msi-update.ps1");
-    std::fs::write(&helper, SCRIPT).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    std::fs::write(&helper, SCRIPT).map_err(|e| {
+        say(
+            Text::UpdatePackageMsiPrepareFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
     let result = logs.join(RESULT);
     let log = logs.join("msi-update.log");
-    std::fs::write(&log, "Windows update is starting.\n").map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    std::fs::write(&log, "Windows update is starting.\n").map_err(|e| {
+        say(
+            Text::UpdatePackageMsiPrepareFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
     std::fs::write(
         &result,
         serde_json::json!({"tag": tag, "code": -1}).to_string(),
     )
-    .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    .map_err(|e| {
+        say(
+            Text::UpdatePackageMsiPrepareFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
     let mut spec = Spec::new(
         "powershell.exe",
         &[
@@ -90,7 +107,10 @@ pub(super) fn spawn(
     dutchman_core::activity::launch(&mut spec.command(), "start the installer helper").map_err(
         |e| {
             let _ = std::fs::remove_file(&result);
-            format!("Could not start the installer helper: {e}. Open the release page.")
+            say(
+                Text::UpdatePackageMsiHelperStartFailed,
+                &[("reason", &e.to_string())],
+            )
         },
     )?;
     // The helper owns cleanup after the parent exits.
@@ -129,9 +149,9 @@ fn read_result(folder: &Path) -> Option<Failure> {
             .filter(|tag| version(tag).is_some())
             .unwrap_or(&format!("v{}", dutchman::BUILD_VERSION))
             .into(),
-        error: format!(
-            "The Windows update did not finish. Read {} and open the release page to retry.",
-            folder.join("msi-update.log").display()
+        error: say(
+            Text::UpdatePackageMsiNotFinished,
+            &[("log", &folder.join("msi-update.log").display().to_string())],
         ),
         output: String::new(),
     })

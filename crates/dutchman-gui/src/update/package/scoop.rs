@@ -3,7 +3,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::{find_scoop, Install, Spec};
+use crate::i18n::Text;
 use crate::update::version;
+use crate::updates::say;
 
 const SCRIPT: &str = include_str!("scoop-update.ps1");
 const LOG: &str = "scoop-update.log";
@@ -39,21 +41,27 @@ fn handoff(pid: u32, scoop: &Path, shims: &Path, folder: &Path, tag: &str) -> Sp
 
 pub(super) fn spawn(install: &Install, tag: &str) -> Result<(), String> {
     let Install::Scoop(shims) = install else {
-        return Err("This copy is not installed with Scoop.".into());
+        return Err(say(Text::UpdatePackageScoopNotScoop, &[]));
     };
     let scoop = find_scoop(shims)?;
     let folder = dutchman::diagnostics::default_folder()?;
     std::fs::create_dir_all(&folder).map_err(|e| {
-        format!(
-            "Could not create the update log folder: {e}. Copy the command to retry in PowerShell."
+        say(
+            Text::UpdatePackageScoopLogFolderFailed,
+            &[("reason", &e.to_string())],
         )
     })?;
-    std::fs::write(folder.join("scoop-update.ps1"), SCRIPT)
-        .map_err(|e| format!("Could not write the Scoop update helper: {e}. Copy the command to retry in PowerShell."))?;
+    std::fs::write(folder.join("scoop-update.ps1"), SCRIPT).map_err(|e| {
+        say(
+            Text::UpdatePackageScoopHelperWriteFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
     // Initialize before launch so an interrupted helper is reported on the next start too.
     std::fs::write(folder.join(LOG), "Scoop update is starting.\n").map_err(|e| {
-        format!(
-            "Could not create the Scoop update log: {e}. Copy the command to retry in PowerShell."
+        say(
+            Text::UpdatePackageScoopLogCreateFailed,
+            &[("reason", &e.to_string())],
         )
     })?;
     let result = dutchman_core::activity::launch(
@@ -64,7 +72,10 @@ pub(super) fn spawn(install: &Install, tag: &str) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = std::fs::remove_file(folder.join(LOG));
-            Err(format!("Could not start the Scoop update helper: {e}. Copy the command to retry in PowerShell."))
+            Err(say(
+                Text::UpdatePackageScoopHelperStartFailed,
+                &[("reason", &e.to_string())],
+            ))
         }
     }
 }
@@ -95,14 +106,14 @@ fn parse_result(bytes: &[u8]) -> Option<Failure> {
     let (tag, error) = match result {
         Some((code, tag)) => (
             tag,
-            format!(
-                "Scoop update exited with code {code}. Copy the command to retry in PowerShell."
+            say(
+                Text::UpdatePackageScoopExited,
+                &[("code", &code.to_string())],
             ),
         ),
         None => (
             format!("v{}", dutchman::BUILD_VERSION),
-            "Scoop did not report a completed update. Copy the command to retry in PowerShell."
-                .into(),
+            say(Text::UpdatePackageScoopNoResult, &[]),
         ),
     };
     Some(Failure {
@@ -120,8 +131,9 @@ fn read_result(path: &Path) -> Option<Failure> {
             let _ = std::fs::remove_file(path);
             return Some(Failure {
                 tag: format!("v{}", dutchman::BUILD_VERSION),
-                error: format!(
-                    "Could not read the Scoop update log: {e}. Copy the command to retry."
+                error: say(
+                    Text::UpdatePackageScoopLogUnread,
+                    &[("reason", &e.to_string())],
                 ),
                 output: String::new(),
             });
@@ -139,7 +151,10 @@ fn read_result(path: &Path) -> Option<Failure> {
         Ok(_) => parse_result(&bytes),
         Err(e) => Some(Failure {
             tag: format!("v{}", dutchman::BUILD_VERSION),
-            error: format!("Could not read the Scoop update log: {e}. Copy the command to retry."),
+            error: say(
+                Text::UpdatePackageScoopLogUnread,
+                &[("reason", &e.to_string())],
+            ),
             output: String::new(),
         }),
     }

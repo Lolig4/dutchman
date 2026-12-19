@@ -2795,6 +2795,94 @@
     "source": "Could not start the restart worker: {reason}.",
     "text": "Neustartprozess nicht gestartet: {reason}."
   },
+  "update_package.appimage_no_version": {
+    "source": "No stable AppImage version was found. Open the release page.",
+    "text": "Keine stabile AppImage-Version gefunden. Veröffentlichungsseite öffnen."
+  },
+  "update_package.appimage_no_processor": {
+    "source": "There is no AppImage for {arch}. Open the release page.",
+    "text": "Kein AppImage für {arch} vorhanden. Veröffentlichungsseite öffnen."
+  },
+  "update_package.appimage_no_folder": {
+    "source": "The AppImage has no folder. Open the release page for a manual update.",
+    "text": "Das AppImage hat keinen Ordner. Für ein manuelles Update die Veröffentlichungsseite öffnen."
+  },
+  "update_package.appimage_write_failed": {
+    "source": "Could not write beside the AppImage ({folder}): {reason}. Open the release page to download the new AppImage.",
+    "text": "Neben dem AppImage ({folder}) nicht schreibbar: {reason}. Neues AppImage über die Veröffentlichungsseite herunterladen."
+  },
+  "update_package.appimage_prepare_failed": {
+    "source": "Could not prepare the update: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Update nicht vorbereitet: {reason}. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.appimage_replace_failed": {
+    "source": "Could not replace the AppImage: {reason}. Your copy is unchanged. Open the release page to download the new AppImage.",
+    "text": "AppImage nicht ersetzt: {reason}. Die Kopie ist unverändert. Neues AppImage über die Veröffentlichungsseite herunterladen."
+  },
+  "update_package.appimage_not_appimage": {
+    "source": "This copy is not an AppImage.",
+    "text": "Diese Kopie ist kein AppImage."
+  },
+  "update_package.appimage_restart_failed": {
+    "source": "Could not restart Dutchman: {reason}. Close it and open the updated AppImage.",
+    "text": "Dutchman nicht neu gestartet: {reason}. Dutchman schließen und das aktualisierte AppImage öffnen."
+  },
+  "update_package.msi_not_installer": {
+    "source": "This copy is not installed with the Windows installer. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Diese Kopie wurde nicht mit dem Windows-Installationsprogramm installiert. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.msi_prepare_failed": {
+    "source": "Could not prepare the update: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Update nicht vorbereitet: {reason}. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.msi_helper_start_failed": {
+    "source": "Could not start the installer helper: {reason}. Open the release page.",
+    "text": "Installationshilfsprogramm nicht gestartet: {reason}. Veröffentlichungsseite öffnen."
+  },
+  "update_package.msi_not_finished": {
+    "source": "The Windows update did not finish. Read {log} and open the release page to retry.",
+    "text": "Windows-Update nicht abgeschlossen. {log} lesen und für einen neuen Versuch die Veröffentlichungsseite öffnen."
+  },
+  "update_package.scoop_not_scoop": {
+    "source": "This copy is not installed with Scoop.",
+    "text": "Diese Kopie wurde nicht mit Scoop installiert."
+  },
+  "update_package.scoop_log_folder_failed": {
+    "source": "Could not create the update log folder: {reason}. Copy the command to retry in PowerShell.",
+    "text": "Ordner für das Update-Protokoll nicht erstellt: {reason}. Befehl für einen neuen Versuch in PowerShell kopieren."
+  },
+  "update_package.scoop_helper_write_failed": {
+    "source": "Could not write the Scoop update helper: {reason}. Copy the command to retry in PowerShell.",
+    "text": "Scoop-Update-Hilfsprogramm nicht geschrieben: {reason}. Befehl für einen neuen Versuch in PowerShell kopieren."
+  },
+  "update_package.scoop_log_create_failed": {
+    "source": "Could not create the Scoop update log: {reason}. Copy the command to retry in PowerShell.",
+    "text": "Scoop-Update-Protokoll nicht erstellt: {reason}. Befehl für einen neuen Versuch in PowerShell kopieren."
+  },
+  "update_package.scoop_helper_start_failed": {
+    "source": "Could not start the Scoop update helper: {reason}. Copy the command to retry in PowerShell.",
+    "text": "Scoop-Update-Hilfsprogramm nicht gestartet: {reason}. Befehl für einen neuen Versuch in PowerShell kopieren."
+  },
+  "update_package.scoop_exited": {
+    "source": "Scoop update exited with code {code}. Copy the command to retry in PowerShell.",
+    "text": "Scoop-Update mit Code {code} beendet. Befehl für einen neuen Versuch in PowerShell kopieren."
+  },
+  "update_package.scoop_no_result": {
+    "source": "Scoop did not report a completed update. Copy the command to retry in PowerShell.",
+    "text": "Scoop hat kein abgeschlossenes Update gemeldet. Befehl für einen neuen Versuch in PowerShell kopieren."
+  },
+  "update_package.scoop_log_unread": {
+    "source": "Could not read the Scoop update log: {reason}. Copy the command to retry.",
+    "text": "Scoop-Update-Protokoll nicht lesbar: {reason}. Befehl kopieren und erneut versuchen."
+  },
+  "update_package.download_waiting": {
+    "source": "Downloading the update: waiting for the server… ({seconds} seconds elapsed).",
+    "text": "Update wird heruntergeladen: Warten auf den Server… ({seconds} Sekunden vergangen)."
+  },
+  "update_package.download_checking": {
+    "source": "Checking the update and getting it ready… ({seconds} seconds elapsed).",
+    "text": "Update wird geprüft und vorbereitet… ({seconds} Sekunden vergangen)."
+  },
   "updates.stopped": {
     "source": "The update stopped. Try again.",
     "text": "Update gestoppt. Erneut versuchen."
