@@ -431,12 +431,19 @@ pub fn report_bundle(
     let mut zip = zip::ZipWriter::new(file);
     for (name, input) in [("design", Some(design)), ("source", source)] {
         if let Some(input) = input {
-            let mut file = std::fs::File::open(input)
-                .map_err(|e| format!("Cannot attach {}: {e}", input.display()))?;
+            let mut file = std::fs::File::open(input).map_err(|e| {
+                i18n::format(
+                    Locale::default(),
+                    Text::SendToAppAttachFailed,
+                    &[
+                        ("path", &input.display().to_string()),
+                        ("reason", &e.to_string()),
+                    ],
+                )
+            })?;
             if file.metadata().map_err(|e| e.to_string())?.len() > dutchman_core::MAX_INPUT_BYTES {
                 return Err(
-                    "The report attachment is too large. Share a smaller reproduction privately."
-                        .into(),
+                    i18n::text(Locale::default(), Text::SendToAppAttachmentTooLarge).into(),
                 );
             }
             let suffix = input.extension().unwrap_or_default().to_string_lossy();
@@ -458,27 +465,26 @@ pub fn original_options(entry: &dutchman::sync::Entry) -> Result<dutchman::Conve
     let folder = entry
         .record
         .parent()
-        .ok_or("The link record has no folder. Convert the source again to create a new record.")?;
-    let file = std::fs::File::open(&entry.record).map_err(|e| {
-        format!(
-            "Cannot read the link record: {e}. Convert the source again to create a new record."
-        )
-    })?;
+        .ok_or_else(|| i18n::text(Locale::default(), Text::SendToAppRecordNoFolder).to_owned())?;
+    let file = std::fs::File::open(&entry.record).map_err(record_unreadable)?;
     let mut bytes = Vec::new();
     file.take((1 << 20) + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() > 1 << 20 {
-        return Err(
-            "The link record is too large. Convert the source again to create a new record.".into(),
-        );
+        return Err(i18n::text(Locale::default(), Text::SendToAppRecordTooLarge).into());
     }
-    let record = serde_json::from_slice(&bytes).map_err(|e| {
-        format!(
-            "Cannot read the link record: {e}. Convert the source again to create a new record."
-        )
-    })?;
+    let record = serde_json::from_slice(&bytes).map_err(record_unreadable)?;
     dutchman::link::options_from_record(&record, folder)
+}
+
+/// The link record could not be opened or parsed.
+fn record_unreadable(e: impl std::fmt::Display) -> String {
+    i18n::format(
+        Locale::default(),
+        Text::SendToAppRecordUnreadable,
+        &[("reason", &e.to_string())],
+    )
 }
 
 #[cfg(test)]
@@ -603,6 +609,79 @@ mod tests {
                 "Onshape design"
             );
         }
+    }
+
+    /// Each error of the link record, design handoff and SolidCraft open with the English it had
+    /// before it moved to the catalogs, and sample values for its placeholders.
+    type Values = &'static [(&'static str, &'static str)];
+    const ERRORS: &[(Text, Values, &str)] = &[
+        (
+            Text::SendToAppAttachFailed,
+            &[("path", "/tmp/demo/part.f3d"), ("reason", "denied")],
+            "Cannot attach /tmp/demo/part.f3d: denied",
+        ),
+        (
+            Text::SendToAppAttachmentTooLarge,
+            &[],
+            "The report attachment is too large. Share a smaller reproduction privately.",
+        ),
+        (
+            Text::SendToAppRecordNoFolder,
+            &[],
+            "The link record has no folder. Convert the source again to create a new record.",
+        ),
+        (
+            Text::SendToAppRecordUnreadable,
+            &[("reason", "denied")],
+            "Cannot read the link record: denied. Convert the source again to create a new record.",
+        ),
+        (
+            Text::SendToAppRecordTooLarge,
+            &[],
+            "The link record is too large. Convert the source again to create a new record.",
+        ),
+        (
+            Text::PlatformCliOnly,
+            &[("cli", "/opt/sc/solidcraft-cli")],
+            "The SolidCraft you chose (/opt/sc/solidcraft-cli) is a command-line install with no \
+             SolidCraft app next to it, so Dutchman cannot open the design in it. Install the \
+             SolidCraft app of that release, or choose a different solidcraft-cli in the \
+             SolidCraft version window.",
+        ),
+        (
+            Text::PlatformStartFailed,
+            &[("program", "xdg-open"), ("reason", "not found")],
+            "could not start xdg-open: not found",
+        ),
+        (
+            Text::DesktopInstancePathTooLong,
+            &[],
+            "The design path is too long. Move it to a shorter folder path and try again.",
+        ),
+        (
+            Text::InstanceNotAnswering,
+            &[],
+            "Another Dutchman instance is not answering. Close it and try again.",
+        ),
+    ];
+
+    #[test]
+    fn the_handoff_errors_read_as_before_and_have_german() {
+        for (text, values, english) in ERRORS {
+            for locale in [Locale::En, Locale::Pending, Locale::default()] {
+                assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
+            }
+            let german = i18n::format(Locale::De, *text, values);
+            assert_ne!(german, *english, "{text:?}");
+            assert!(!german.contains('{'), "{text:?}: {german}");
+            for (_, value) in *values {
+                assert!(german.contains(value), "{text:?}: {german}");
+            }
+        }
+        assert_eq!(
+            record_unreadable("denied"),
+            "Cannot read the link record: denied. Convert the source again to create a new record."
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! The lock is the file's existence. A copy that died without removing it leaves a stale file,
 //! which a launch recognizes by the port not answering, and replaces.
 
+use crate::i18n::{self, Locale, Text};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -182,9 +183,10 @@ pub fn launch_request(dir: &Path, name: &str, request: &str) -> std::io::Result<
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other(
-        "Another Dutchman instance is not answering. Close it and try again.",
-    ))
+    Err(std::io::Error::other(i18n::text(
+        Locale::default(),
+        Text::InstanceNotAnswering,
+    )))
 }
 
 #[cfg(test)]

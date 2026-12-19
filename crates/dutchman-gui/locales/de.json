@@ -3955,6 +3955,42 @@
     "source": "This SolidCraft container format is not supported yet. Update Dutchman, then send the design again.",
     "text": "Dieses SolidCraft-Dateiformat wird noch nicht unterstützt. Aktualisiere Dutchman und sende den Entwurf dann erneut."
   },
+  "send_to_app.attach_failed": {
+    "source": "Cannot attach {path}: {reason}",
+    "text": "{path} lässt sich nicht anhängen: {reason}"
+  },
+  "send_to_app.attachment_too_large": {
+    "source": "The report attachment is too large. Share a smaller reproduction privately.",
+    "text": "Der Anhang des Berichts ist zu groß. Teile privat ein kleineres Beispiel, das das Problem zeigt."
+  },
+  "send_to_app.record_no_folder": {
+    "source": "The link record has no folder. Convert the source again to create a new record.",
+    "text": "Der Verknüpfungseintrag hat keinen Ordner. Konvertiere die Quelle erneut, um einen neuen Eintrag zu erstellen."
+  },
+  "send_to_app.record_unreadable": {
+    "source": "Cannot read the link record: {reason}. Convert the source again to create a new record.",
+    "text": "Der Verknüpfungseintrag lässt sich nicht lesen: {reason}. Konvertiere die Quelle erneut, um einen neuen Eintrag zu erstellen."
+  },
+  "send_to_app.record_too_large": {
+    "source": "The link record is too large. Convert the source again to create a new record.",
+    "text": "Der Verknüpfungseintrag ist zu groß. Konvertiere die Quelle erneut, um einen neuen Eintrag zu erstellen."
+  },
+  "platform.cli_only": {
+    "source": "The SolidCraft you chose ({cli}) is a command-line install with no SolidCraft app next to it, so Dutchman cannot open the design in it. Install the SolidCraft app of that release, or choose a different solidcraft-cli in the SolidCraft version window.",
+    "text": "Das gewählte SolidCraft ({cli}) ist eine Befehlszeilen-Installation ohne SolidCraft-App daneben, daher kann Dutchman den Entwurf darin nicht öffnen. Installiere die SolidCraft-App dieser Version oder wähle im Fenster für die SolidCraft-Version ein anderes solidcraft-cli."
+  },
+  "platform.start_failed": {
+    "source": "could not start {program}: {reason}",
+    "text": "{program} konnte nicht gestartet werden: {reason}"
+  },
+  "desktop_instance.path_too_long": {
+    "source": "The design path is too long. Move it to a shorter folder path and try again.",
+    "text": "Der Pfad des Entwurfs ist zu lang. Verschiebe ihn in einen Ordner mit kürzerem Pfad und versuche es erneut."
+  },
+  "instance.not_answering": {
+    "source": "Another Dutchman instance is not answering. Close it and try again.",
+    "text": "Eine andere Dutchman-Instanz antwortet nicht. Schließe sie und versuche es erneut."
+  },
   "addins.heading": {
     "source": "Export from inside Fusion and Inventor",
     "text": "Aus Fusion und Inventor exportieren"

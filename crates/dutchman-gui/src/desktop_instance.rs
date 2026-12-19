@@ -1,4 +1,5 @@
 //! File handoff using the Sync helper's lock and loopback listener.
+use crate::i18n::{self, Locale, Text};
 use crate::sync_helper::instance;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -21,9 +22,10 @@ impl Guard {
 pub fn launch(dir: &Path, path: &Path) -> std::io::Result<Launch> {
     let payload = serde_json::to_string(path).map_err(std::io::Error::other)?;
     if payload.len() > 60000 {
-        return Err(std::io::Error::other(
-            "The design path is too long. Move it to a shorter folder path and try again.",
-        ));
+        return Err(std::io::Error::other(i18n::text(
+            Locale::default(),
+            Text::DesktopInstancePathTooLong,
+        )));
     }
     match instance::launch_request(dir, "desktop.lock", &format!("{HELLO}{payload}"))? {
         instance::Launch::First(guard) => Ok(Launch::First(Guard(guard))),

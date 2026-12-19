@@ -1063,6 +1063,15 @@ texts! {
     SendToAppConvertAgain => "send_to_app.convert_again",
     SendToAppReport => "send_to_app.report",
     SendToAppClose => "send_to_app.close",
+    SendToAppAttachFailed => "send_to_app.attach_failed" [path, reason],
+    SendToAppAttachmentTooLarge => "send_to_app.attachment_too_large",
+    SendToAppRecordNoFolder => "send_to_app.record_no_folder",
+    SendToAppRecordUnreadable => "send_to_app.record_unreadable" [reason],
+    SendToAppRecordTooLarge => "send_to_app.record_too_large",
+    PlatformCliOnly => "platform.cli_only" [cli],
+    PlatformStartFailed => "platform.start_failed" [program, reason],
+    DesktopInstancePathTooLong => "desktop_instance.path_too_long",
+    InstanceNotAnswering => "instance.not_answering",
     /// One sentence under the heading of Dutchman Sync's first screen.
     SyncWindowExplain => "sync_window.explain",
     /// The line under a finished conversion offering Dutchman Sync.

@@ -19,6 +19,11 @@ in English, so the update card can shorten them by their English advice. The sys
 network details, HTTP codes, log paths, file names, and processor names inside them are not
 translated.
 
+Errors about a design's link record, the report attachment, handing a design to Dutchman or
+another Dutchman instance, and opening a design in SolidCraft also have catalog entries in both
+languages and are still shown in English. The paths, program names, and system reasons inside
+them are not translated.
+
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English

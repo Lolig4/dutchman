@@ -51,9 +51,10 @@ impl Os {
 
 /// The message for a chosen `solidcraft-cli` that has no SolidCraft app next to it.
 fn cli_only_message(cli: &Path) -> String {
-    format!(
-        "The SolidCraft you chose ({}) is a command-line install with no SolidCraft app next to it, so Dutchman cannot open the design in it. Install the SolidCraft app of that release, or choose a different solidcraft-cli in the SolidCraft version window.",
-        cli.display()
+    i18n::format(
+        Locale::default(),
+        Text::PlatformCliOnly,
+        &[("cli", &cli.display().to_string())],
     )
 }
 
@@ -221,9 +222,13 @@ fn unix_reveal_command(path: &Path, macos: bool) -> Command {
 /// Starts `command` to do `purpose` and reaps it in the background.
 fn spawn(command: &mut Command, purpose: &str) -> Result<(), String> {
     dutchman_core::activity::launch(command, purpose).map_err(|err| {
-        format!(
-            "could not start {}: {err}",
-            command.get_program().to_string_lossy()
+        i18n::format(
+            Locale::default(),
+            Text::PlatformStartFailed,
+            &[
+                ("program", &command.get_program().to_string_lossy()),
+                ("reason", &err.to_string()),
+            ],
         )
     })
 }
