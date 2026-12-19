@@ -12,10 +12,12 @@ service retain their supplied language. The Discord bot message also stays Engli
 because it is input to the bot. Translating a surrounding explanation does not
 rewrite these values.
 
-Install errors for Windows installer, Scoop, and AppImage updates, and the update download's
-progress line, have catalog entries in both languages. Like the other package-manager errors,
-they are still shown in English, so the update card can shorten them by their English advice.
-The system's reason, log paths, and processor names inside them are not translated.
+Install errors for Windows installer, Scoop, and AppImage updates, the release download and
+checksum errors, the portable ZIP update errors, and the update download's progress line have
+catalog entries in both languages. Like the other package-manager errors, they are still shown
+in English, so the update card can shorten them by their English advice. The system's reason,
+network details, HTTP codes, log paths, file names, and processor names inside them are not
+translated.
 
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The

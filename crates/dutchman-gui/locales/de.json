@@ -2883,6 +2883,142 @@
     "source": "Checking the update and getting it ready… ({seconds} seconds elapsed).",
     "text": "Update wird geprüft und vorbereitet… ({seconds} Sekunden vergangen)."
   },
+  "update_package.release_no_version": {
+    "source": "No stable Windows package version was found. Open the release page.",
+    "text": "Keine stabile Windows-Paketversion gefunden. Veröffentlichungsseite öffnen."
+  },
+  "update_package.release_unreachable": {
+    "source": "The update could not be downloaded: GitHub did not answer in time or the connection was blocked (a firewall or proxy may be in the way). Your installed Dutchman is unchanged. Use the manual download link to get the new version.",
+    "text": "Update nicht heruntergeladen: GitHub hat nicht rechtzeitig geantwortet oder die Verbindung wurde blockiert (möglicherweise durch eine Firewall oder einen Proxy). Das installierte Dutchman ist unverändert. Die neue Version über den Link zum manuellen Herunterladen laden."
+  },
+  "update_package.release_interrupted": {
+    "source": "The update download was interrupted ({detail}). Your installed Dutchman is unchanged. Use the manual download link to get the new version.",
+    "text": "Update-Download unterbrochen ({detail}). Das installierte Dutchman ist unverändert. Die neue Version über den Link zum manuellen Herunterladen laden."
+  },
+  "update_package.release_host_not_allowed": {
+    "source": "The update download host is not allowed. Open the release page.",
+    "text": "Der Download-Host des Updates ist nicht zugelassen. Veröffentlichungsseite öffnen."
+  },
+  "update_package.release_refused": {
+    "source": "The update download was refused (HTTP {code}). Open the release page to download it manually.",
+    "text": "Update-Download abgelehnt (HTTP {code}). Zum manuellen Herunterladen die Veröffentlichungsseite öffnen."
+  },
+  "update_package.release_no_location": {
+    "source": "The update redirect has no location. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Die Update-Weiterleitung hat kein Ziel. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_not_finished": {
+    "source": "The update download did not finish. Open the release page.",
+    "text": "Update-Download nicht abgeschlossen. Veröffentlichungsseite öffnen."
+  },
+  "update_package.release_download_unread": {
+    "source": "Could not read the update download. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Update-Download nicht lesbar. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_prepare_failed": {
+    "source": "Could not prepare the update: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Update nicht vorbereitet: {reason}. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_too_large": {
+    "source": "The update download is too large. Open the release page.",
+    "text": "Der Update-Download ist zu groß. Veröffentlichungsseite öffnen."
+  },
+  "update_package.release_too_many_redirects": {
+    "source": "The update download redirected too many times. Open the release page.",
+    "text": "Der Update-Download wurde zu oft weitergeleitet. Veröffentlichungsseite öffnen."
+  },
+  "update_package.release_checksum_encoding": {
+    "source": "Could not read the update checksum. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Update-Prüfsumme nicht lesbar. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_checksum_unread": {
+    "source": "Could not read the update checksum. Open the release page.",
+    "text": "Update-Prüfsumme nicht lesbar. Veröffentlichungsseite öffnen."
+  },
+  "update_package.release_no_package": {
+    "source": "This copy does not use a release package. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Diese Kopie verwendet kein Veröffentlichungspaket. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_no_file_name": {
+    "source": "The update has no file name. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Das Update hat keinen Dateinamen. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_checksum_too_large": {
+    "source": "The update checksum is too large. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Die Update-Prüfsumme ist zu groß. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_verify_too_large": {
+    "source": "The update download is too large. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Der Update-Download ist zu groß. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.release_checksum_mismatch": {
+    "source": "The update checksum does not match. The download was deleted; your installed copy is unchanged. Open the release page to retry.",
+    "text": "Die Update-Prüfsumme stimmt nicht überein. Der Download wurde gelöscht; die installierte Kopie ist unverändert. Für einen neuen Versuch die Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_not_zip": {
+    "source": "The update is not a ZIP package. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Das Update ist kein ZIP-Paket. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.zip_open_failed": {
+    "source": "Could not open the update ZIP: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Update-ZIP nicht geöffnet: {reason}. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.zip_too_many_entries": {
+    "source": "The update ZIP has too many entries. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Das Update-ZIP hat zu viele Einträge. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.zip_write_beside_failed": {
+    "source": "Could not write beside Dutchman: {reason}. Open the release page for a manual update.",
+    "text": "Neben Dutchman nicht schreibbar: {reason}. Für ein manuelles Update die Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_folder_in_use": {
+    "source": "The portable folder is in use or has unfinished update backups. Close other Dutchman copies and restart before updating this portable folder.",
+    "text": "Der portable Ordner wird verwendet oder enthält unvollständige Update-Sicherungen. Andere Dutchman-Kopien schließen und neu starten, bevor dieser portable Ordner aktualisiert wird."
+  },
+  "update_package.zip_missing": {
+    "source": "The update ZIP is missing {name}. Open the release page.",
+    "text": "Im Update-ZIP fehlt {name}. Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_too_big": {
+    "source": "The update ZIP unpacks to more than Dutchman accepts. Open the release page.",
+    "text": "Das Update-ZIP entpackt mehr, als Dutchman annimmt. Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_program_entry": {
+    "source": "The update ZIP has an unsupported program entry. Open the release page.",
+    "text": "Das Update-ZIP enthält einen nicht unterstützten Programmeintrag. Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_program_size": {
+    "source": "The update ZIP program size does not match. Open the release page.",
+    "text": "Die Programmgröße im Update-ZIP stimmt nicht überein. Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_guide_entry": {
+    "source": "The update ZIP has an unsupported guide entry. Open the release page.",
+    "text": "Das Update-ZIP enthält einen nicht unterstützten Anleitungseintrag. Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_guide_size": {
+    "source": "The update ZIP guide size does not match. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Die Anleitungsgröße im Update-ZIP stimmt nicht überein. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.zip_guides_incomplete": {
+    "source": "The update ZIP guidance is incomplete. Open the release page.",
+    "text": "Die Anleitungen im Update-ZIP sind unvollständig. Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_replace_failed_restored": {
+    "source": "Could not replace the portable programs: {reason}. The original programs were restored. Open the release page for a manual update.",
+    "text": "Portable Programme nicht ersetzt: {reason}. Die ursprünglichen Programme wurden wiederhergestellt. Für ein manuelles Update die Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_replace_failed_backups": {
+    "source": "Could not replace the portable programs: {reason}. Restore the .dutchman-old backups: {backups}. Open the release page for a manual update.",
+    "text": "Portable Programme nicht ersetzt: {reason}. Die .dutchman-old-Sicherungen wiederherstellen: {backups}. Für ein manuelles Update die Veröffentlichungsseite öffnen."
+  },
+  "update_package.zip_not_portable": {
+    "source": "This copy is not a portable Windows installation. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Diese Kopie ist keine portable Windows-Installation. Erneut versuchen oder Installationsprogramm von dutchmancad.xyz laden."
+  },
+  "update_package.zip_restart_failed": {
+    "source": "Could not restart Dutchman: {reason}. Close it and open the updated copy.",
+    "text": "Dutchman nicht neu gestartet: {reason}. Dutchman schließen und die aktualisierte Kopie öffnen."
+  },
   "updates.stopped": {
     "source": "The update stopped. Try again.",
     "text": "Update gestoppt. Erneut versuchen."

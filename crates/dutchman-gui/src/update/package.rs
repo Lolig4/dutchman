@@ -21,7 +21,7 @@ mod windows;
 
 /// The message shown when GitHub cannot be reached during a download.
 pub(super) fn unreachable_message() -> &'static str {
-    windows::UNREACHABLE
+    windows::unreachable()
 }
 
 /// Button cards show the failure alone; logs and standalone errors keep recovery advice.

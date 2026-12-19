@@ -404,7 +404,7 @@ mod blocked_network {
     /// Runs a whole update against the local server and checks it ends clearly and in time.
     fn run(mode: Mode) {
         let error = run_failing(mode);
-        assert_eq!(error, UNREACHABLE);
+        assert_eq!(error, unreachable());
         assert!(error.contains("unchanged"));
     }
 
@@ -465,7 +465,7 @@ mod blocked_network {
     #[test]
     fn a_connection_that_drops_midway_says_so_not_firewall() {
         let error = run_failing(Mode::Truncates);
-        assert_ne!(error, UNREACHABLE);
+        assert_ne!(error, unreachable());
         assert!(error.contains("interrupted"), "{error}");
         assert!(error.contains("unchanged"));
     }
@@ -544,6 +544,82 @@ fn a_dripping_download_hits_its_total_deadline() {
     .unwrap_err();
     // Well below the server's 120 s drip, with scheduling headroom.
     assert!(started.elapsed() < Duration::from_secs(30));
-    assert_eq!(error, UNREACHABLE);
+    assert_eq!(error, unreachable());
     server.join().unwrap();
+}
+
+#[test]
+fn release_download_errors_keep_their_english_and_have_german() {
+    let reason = "Access is denied. (os error 5)";
+    let values = [
+        ("reason", reason),
+        ("detail", "connection reset by peer"),
+        ("code", "403"),
+        ("name", "dutchman-gui.exe"),
+        ("backups", "dutchman.exe: Access is denied. (os error 5)"),
+    ];
+    let retry = "Retry, or download the installer from dutchmancad.xyz.";
+    let release = "Open the release page.";
+    let manual = "Open the release page for a manual update.";
+    let unchanged = "Your installed Dutchman is unchanged. Use the manual download link to get the new version.";
+    let expected: &[(Text, String)] = &[
+        (Text::UpdatePackageReleaseNoVersion, format!("No stable Windows package version was found. {release}")),
+        (Text::UpdatePackageReleaseUnreachable, format!("The update could not be downloaded: GitHub did not answer in time or the connection was blocked (a firewall or proxy may be in the way). {unchanged}")),
+        (Text::UpdatePackageReleaseInterrupted, format!("The update download was interrupted (connection reset by peer). {unchanged}")),
+        (Text::UpdatePackageReleaseHostNotAllowed, format!("The update download host is not allowed. {release}")),
+        (Text::UpdatePackageReleaseRefused, "The update download was refused (HTTP 403). Open the release page to download it manually.".into()),
+        (Text::UpdatePackageReleaseNoLocation, format!("The update redirect has no location. {retry}")),
+        (Text::UpdatePackageReleaseNotFinished, format!("The update download did not finish. {release}")),
+        (Text::UpdatePackageReleaseDownloadUnread, format!("Could not read the update download. {retry}")),
+        (Text::UpdatePackageReleasePrepareFailed, format!("Could not prepare the update: {reason}. {retry}")),
+        (Text::UpdatePackageReleaseTooLarge, format!("The update download is too large. {release}")),
+        (Text::UpdatePackageReleaseTooManyRedirects, format!("The update download redirected too many times. {release}")),
+        (Text::UpdatePackageReleaseChecksumEncoding, format!("Could not read the update checksum. {retry}")),
+        (Text::UpdatePackageReleaseChecksumUnread, format!("Could not read the update checksum. {release}")),
+        (Text::UpdatePackageReleaseNoPackage, format!("This copy does not use a release package. {retry}")),
+        (Text::UpdatePackageReleaseNoFileName, format!("The update has no file name. {retry}")),
+        (Text::UpdatePackageReleaseChecksumTooLarge, format!("The update checksum is too large. {retry}")),
+        (Text::UpdatePackageReleaseVerifyTooLarge, format!("The update download is too large. {retry}")),
+        (Text::UpdatePackageReleaseChecksumMismatch, "The update checksum does not match. The download was deleted; your installed copy is unchanged. Open the release page to retry.".into()),
+        (Text::UpdatePackageZipNotZip, format!("The update is not a ZIP package. {retry}")),
+        (Text::UpdatePackageZipOpenFailed, format!("Could not open the update ZIP: {reason}. {retry}")),
+        (Text::UpdatePackageZipTooManyEntries, format!("The update ZIP has too many entries. {retry}")),
+        (Text::UpdatePackageZipWriteBesideFailed, format!("Could not write beside Dutchman: {reason}. {manual}")),
+        (Text::UpdatePackageZipFolderInUse, "The portable folder is in use or has unfinished update backups. Close other Dutchman copies and restart before updating this portable folder.".into()),
+        (Text::UpdatePackageZipMissing, format!("The update ZIP is missing dutchman-gui.exe. {release}")),
+        (Text::UpdatePackageZipTooBig, format!("The update ZIP unpacks to more than Dutchman accepts. {release}")),
+        (Text::UpdatePackageZipProgramEntry, format!("The update ZIP has an unsupported program entry. {release}")),
+        (Text::UpdatePackageZipProgramSize, format!("The update ZIP program size does not match. {release}")),
+        (Text::UpdatePackageZipGuideEntry, format!("The update ZIP has an unsupported guide entry. {release}")),
+        (Text::UpdatePackageZipGuideSize, format!("The update ZIP guide size does not match. {retry}")),
+        (Text::UpdatePackageZipGuidesIncomplete, format!("The update ZIP guidance is incomplete. {release}")),
+        (Text::UpdatePackageZipReplaceFailedRestored, format!("Could not replace the portable programs: {reason}. The original programs were restored. {manual}")),
+        (Text::UpdatePackageZipReplaceFailedBackups, format!("Could not replace the portable programs: {reason}. Restore the .dutchman-old backups: dutchman.exe: {reason}. {manual}")),
+        (Text::UpdatePackageZipNotPortable, format!("This copy is not a portable Windows installation. {retry}")),
+        (Text::UpdatePackageZipRestartFailed, format!("Could not restart Dutchman: {reason}. Close it and open the updated copy.")),
+    ];
+    for (text, english) in expected {
+        assert_eq!(say(*text, &values), *english, "{text:?}");
+        for locale in [Locale::En, Locale::Pending] {
+            assert_eq!(i18n::format(locale, *text, &values), *english, "{text:?}");
+        }
+        let german = i18n::format(Locale::De, *text, &values);
+        assert!(
+            !german.is_empty() && german != *english,
+            "{text:?}: {german}"
+        );
+        assert!(!german.contains('{'), "{text:?}: {german}");
+    }
+    assert_eq!(
+        unreachable(),
+        say(Text::UpdatePackageReleaseUnreachable, &[])
+    );
+    assert_eq!(
+        prepare_failed("disk full"),
+        format!("Could not prepare the update: disk full. {retry}")
+    );
+    assert_eq!(
+        interrupted(&"timed out"),
+        format!("The update download was interrupted (timed out). {unchanged}")
+    );
 }
