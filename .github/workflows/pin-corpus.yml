@@ -4,21 +4,61 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  # pick-runners.sh reads the repository's queued and running jobs.
+  actions: read
 jobs:
+  pick:
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      flyer_jobs: ${{ steps.assign.outputs.flyer_jobs }}
+    steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
+      - uses: actions/checkout@v7
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_PLACES: ${{ vars.FLYER_PLACES }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
+          COUNT_SELF: 1
+        run: bash scripts/pick-runners.sh
+      - id: assign
+        env:
+          STAGE: pin-corpus
+          FREE: ${{ steps.runners.outputs.flyer_free }}
+          FLYER: ${{ vars.FLYER }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          OWN_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+        run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
+
   build:
-    runs-on: ubuntu-latest
+    needs: pick
+    runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'pin-corpus') && fromJSON('["self-hosted", "flyer", "dagger"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         revision: [before, after]
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.revision == 'before' && (github.event.pull_request.base.ref || github.event.merge_group.base_sha) || (github.event.pull_request.head.sha || github.event.merge_group.head_sha) }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: pin-corpus-${{ matrix.revision }}
       - name: Build release converter
@@ -31,14 +71,21 @@ jobs:
           path: target/release/dutchman
           if-no-files-found: error
   convert:
-    needs: build
-    runs-on: ubuntu-latest
+    needs: [pick, build]
+    runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'pin-corpus') && fromJSON('["self-hosted", "flyer", "dagger"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # Two at a time on ours, so the eight shards leave runners for the test jobs.
+      max-parallel: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'pin-corpus') && 2 || 8 }}
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

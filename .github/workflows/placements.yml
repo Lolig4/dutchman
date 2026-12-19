@@ -206,17 +206,24 @@ jobs:
 
   placements-voron:
     name: placements (voron)
-    needs: [changes, build]
-    if: ${{ !inputs.smoke-only && needs.changes.outputs.voron == 'true' }}
-    runs-on: ubuntu-latest
+    needs: [changes, build, pick]
+    if: ${{ !cancelled() && needs.build.result == 'success' && !inputs.smoke-only && needs.changes.outputs.voron == 'true' }}
+    runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: dutchman-bin
           path: bin
       - name: Add swap
+        # Ours have the memory; only a hosted runner needs the swap.
+        if: runner.environment == 'github-hosted'
         # The conversion needs about 15 GB; a runner has 16 GB. The image's own swap file is
         # replaced by a larger one on the big temporary disk.
         run: |

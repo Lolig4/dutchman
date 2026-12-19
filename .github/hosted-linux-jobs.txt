@@ -4,9 +4,6 @@
 # Format: workflow.yml job: reason
 ci.yml docker: builds and runs containers; our runners give jobs no Docker
 placements.yml build: runs in a debian:bookworm container so its programs match the Docker image's glibc; our runners give jobs no Docker
-placements.yml placements-voron: needs root to add 12 GB of swap
-pin-corpus.yml build: the programs built here run on the hosted convert shards, which may have an older glibc than our runners
-pin-corpus.yml convert: eight shards at once would take every flyer slot from the test jobs
 release-build.yml *: shipped programs need GitHub's older glibc; moving them needs matching builds from both first (docs/releasing.md)
 release-image.yml *: builds and publishes container images; our runners give jobs no Docker
 release.yml *: publishes releases with write access, kept off shared machines
@@ -19,6 +16,5 @@ nightly.yml *: scheduled; builds shipped programs against GitHub's older glibc a
 corpus-sweep.yml *: started by hand or on a schedule; its shards would take every flyer slot
 fixture-score.yml *: started by hand or on a schedule; its shards would take every flyer slot
 gate.yml *: started by hand or on a gate branch; its shards would take every flyer slot
-cadmpeg-canary.yml *: scheduled; no merge waits for it
 solidcraft-window.yml *: scheduled; no merge waits for it
 doc-links.yml report: scheduled; updates an issue after the weekly check

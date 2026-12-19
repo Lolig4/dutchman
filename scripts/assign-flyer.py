@@ -33,7 +33,11 @@ def wanted(env):
         ("gui-shots", event == "workflow_dispatch" or (pr and on("GUI"))),
     ]
     if env.get("STAGE") == "placements":
-        return ["placements railcore", "placements robot-arm"]
+        return ["placements railcore", "placements robot-arm", "placements-voron"]
+    # One place decides the whole comparison: its jobs share binaries, so they run on one kind of
+    # machine.
+    if env.get("STAGE") == "pin-corpus":
+        return ["pin-corpus"]
     # On main, what the merge queue already passed on this commit is not repeated.
     again = json.loads(env.get("QUEUE_PASSED") or "[]")
     return [name for name, runs in jobs if runs and name.split(" ")[0] not in again]

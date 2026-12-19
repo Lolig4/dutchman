@@ -1356,6 +1356,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     needs: changes
     if: needs.changes.outputs.pin == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     uses: ./.github/workflows/pin-corpus.yml
