@@ -1191,6 +1191,14 @@
     "source": "CAD Lifeboat returned an unknown state. Update CAD Lifeboat and try again.",
     "text": "CAD Lifeboat meldet einen unbekannten Zustand. Aktualisiere CAD Lifeboat und versuche es erneut."
   },
+  "onshape_lifeboat.job_id_failed": {
+    "source": "Cannot make a job id: {reason}",
+    "text": "Es lässt sich keine Auftrags-ID erstellen: {reason}"
+  },
+  "onshape_lifeboat.no_home": {
+    "source": "Set your home folder to use CAD Lifeboat.",
+    "text": "Lege deinen Benutzerordner fest, um CAD Lifeboat zu verwenden."
+  },
   "onshape_lifeboat.stop": {
     "source": "Stop",
     "text": "Stopp"
@@ -2338,6 +2346,18 @@
   "updates.cache_busy": {
     "source": "Update cache is busy. Try again.",
     "text": "Update-Cache beschäftigt. Erneut versuchen."
+  },
+  "updates.check_superseded": {
+    "source": "This update check was superseded.",
+    "text": "Diese Update-Prüfung wurde durch eine neuere ersetzt."
+  },
+  "updates.no_cached_update": {
+    "source": "The server has no cached update. Try again.",
+    "text": "Der Server hat kein zwischengespeichertes Update. Versuche es erneut."
+  },
+  "updates.response_too_large": {
+    "source": "Update response is too large. Try again later.",
+    "text": "Die Update-Antwort ist zu groß. Versuche es später erneut."
   },
   "updates.state_file_unsupported": {
     "source": "This update state file is not supported yet.",

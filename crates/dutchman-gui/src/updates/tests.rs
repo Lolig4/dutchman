@@ -438,6 +438,18 @@ fn update_messages_keep_their_english_for_a_pending_locale() {
         ),
         (Text::UpdatesCacheBusy, "Update cache is busy. Try again."),
         (
+            Text::UpdatesCheckSuperseded,
+            "This update check was superseded.",
+        ),
+        (
+            Text::UpdatesNoCachedUpdate,
+            "The server has no cached update. Try again.",
+        ),
+        (
+            Text::UpdatesResponseTooLarge,
+            "Update response is too large. Try again later.",
+        ),
+        (
             Text::UpdatesStateFileUnsupported,
             "This update state file is not supported yet.",
         ),
@@ -523,6 +535,15 @@ fn update_messages_keep_their_english_for_a_pending_locale() {
     }
     for (text, english) in PLAIN {
         assert_eq!(super::say(*text, &[]), *english, "{text:?}");
+    }
+    for text in [
+        Text::UpdatesCheckSuperseded,
+        Text::UpdatesNoCachedUpdate,
+        Text::UpdatesResponseTooLarge,
+    ] {
+        let german = i18n::text(Locale::De, text);
+        assert!(!german.is_empty(), "{text:?}");
+        assert_ne!(german, i18n::text(Locale::En, text), "{text:?}");
     }
 }
 

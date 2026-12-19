@@ -24,6 +24,10 @@ another Dutchman instance, and opening a design in SolidCraft also have catalog 
 languages and are still shown in English. The paths, program names, and system reasons inside
 them are not translated.
 
+The update check's cache and server errors, and the CAD Lifeboat request errors for a missing
+home folder or a job id that cannot be made, have catalog entries in both languages too. They
+are still shown in English, and the system's reason inside them is not translated.
+
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English

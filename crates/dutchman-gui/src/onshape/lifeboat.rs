@@ -61,7 +61,13 @@ fn present_at(cad: &Path, now: i64, pid_alive: &dyn Fn(u32) -> bool) -> bool {
 /// A random version 4 UUID, the suggested job id.
 fn uuid_v4() -> Result<String, String> {
     let mut b = [0u8; 16];
-    getrandom::fill(&mut b).map_err(|e| format!("Cannot make a job id: {e}"))?;
+    getrandom::fill(&mut b).map_err(|e| {
+        i18n::format(
+            Locale::default(),
+            Text::OnshapeLifeboatJobIdFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = b;
@@ -378,7 +384,7 @@ impl Request {
             .cad
             .clone()
             .or_else(agent::cad_export_dir)
-            .ok_or("Set your home folder to use CAD Lifeboat.")?;
+            .ok_or_else(|| i18n::text(Locale::default(), Text::OnshapeLifeboatNoHome).to_owned())?;
         let dir = cad.join(JOBS);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let id = uuid_v4()?;
@@ -583,6 +589,34 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use super::*;
     const LINK: &str = "https://acme.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/abcdef0123456789abcdef01";
+
+    #[test]
+    fn the_request_errors_keep_their_english_and_have_german() {
+        for locale in [Locale::En, Locale::Pending, Locale::default()] {
+            assert_eq!(
+                i18n::format(
+                    locale,
+                    Text::OnshapeLifeboatJobIdFailed,
+                    &[("reason", "no entropy")]
+                ),
+                "Cannot make a job id: no entropy"
+            );
+            assert_eq!(
+                i18n::text(locale, Text::OnshapeLifeboatNoHome),
+                "Set your home folder to use CAD Lifeboat."
+            );
+        }
+        let german = i18n::format(
+            Locale::De,
+            Text::OnshapeLifeboatJobIdFailed,
+            &[("reason", "no entropy")],
+        );
+        assert!(german.ends_with(": no entropy"), "{german}");
+        assert_ne!(german, "Cannot make a job id: no entropy");
+        let german = i18n::text(Locale::De, Text::OnshapeLifeboatNoHome);
+        assert!(!german.is_empty());
+        assert_ne!(german, "Set your home folder to use CAD Lifeboat.");
+    }
 
     fn request(cad: &Path, link: &str) -> Request {
         let mut r = Request {

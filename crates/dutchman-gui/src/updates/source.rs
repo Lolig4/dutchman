@@ -1,4 +1,5 @@
 use super::{cache::Cache, model::Offer};
+use crate::i18n::Text;
 use std::sync::{Arc, Mutex};
 pub trait Clock: Send + Sync {
     fn now(&self) -> u64;
@@ -50,9 +51,9 @@ impl Context {
             let cache = self
                 .cache
                 .lock()
-                .map_err(|_| "Update cache is busy. Try again.")?;
+                .map_err(|_| super::say(Text::UpdatesCacheBusy, &[]))?;
             if self.generation.is_some_and(|g| g != cache.generation) {
-                return Err("This update check was superseded.".into());
+                return Err(super::say(Text::UpdatesCheckSuperseded, &[]));
             }
             cache.get(source, endpoint).cloned()
         };
@@ -70,20 +71,20 @@ impl Context {
         let (bytes, etag) = match response {
             Response::Body { bytes, etag } => (bytes, etag),
             Response::Unchanged => {
-                let entry = old.ok_or("The server has no cached update. Try again.")?;
+                let entry = old.ok_or_else(|| super::say(Text::UpdatesNoCachedUpdate, &[]))?;
                 (entry.body, entry.etag)
             }
         };
         if bytes.len() > 1_048_576 {
-            return Err("Update response is too large. Try again later.".into());
+            return Err(super::say(Text::UpdatesResponseTooLarge, &[]));
         }
         validate(&bytes)?;
         let mut cache = self
             .cache
             .lock()
-            .map_err(|_| "Update cache is busy. Try again.")?;
+            .map_err(|_| super::say(Text::UpdatesCacheBusy, &[]))?;
         if self.generation.is_some_and(|g| g != cache.generation) {
-            return Err("This update check was superseded.".into());
+            return Err(super::say(Text::UpdatesCheckSuperseded, &[]));
         }
         cache.put(source, endpoint, bytes.clone(), etag, self.clock.now());
         Ok(bytes)
