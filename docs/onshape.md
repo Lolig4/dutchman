@@ -757,7 +757,7 @@ For Enterprise, configure `DUTCHMAN_ONSHAPE_HOST` as described above.
 
 ```sh
 DUTCHMAN_ONSHAPE_LIVE_URL='<Part Studio URL>' \
-  cargo test -p dutchman --test onshape_live -- --ignored --nocapture
+  cargo test -p dutchman --test all onshape_live:: -- --ignored --nocapture
 ```
 
 Run this deliberately before a release with a small Part Studio you may access.

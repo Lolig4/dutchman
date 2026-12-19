@@ -21,7 +21,7 @@ check cargo fmt --all --check
 check cargo clippy -p dutchman-gui --all-targets --features dutchman-gui/test-support --locked -- -D warnings
 export DUTCHMAN_GUI_SCREENSHOTS="$PWD/.lane/shots/onshape-pacing"
 mkdir -p "$DUTCHMAN_GUI_SCREENSHOTS"
-check cargo test -p dutchman-gui --features dutchman-gui/test-support --locked --test ui -- --ignored --exact onshape_pacing_screenshots
+check cargo test -p dutchman-gui --features dutchman-gui/test-support --locked --test all -- --ignored --exact ui::onshape_pacing_screenshots
 for name in onshape-pacing-en onshape-pacing-de onshape-batch-en onshape-batch-de; do
     file="$DUTCHMAN_GUI_SCREENSHOTS/$name.png"
     if [[ -f "$file" ]]; then wc -c "$file"; else echo "Missing PNG: $file"; status=1; fi

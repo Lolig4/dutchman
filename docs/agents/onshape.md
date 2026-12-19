@@ -36,7 +36,7 @@ docs work (#897) are Dutchman's.
    beside them. Never commit a bundle fetched from a real document unless its owner published it
    under CC0.
 6. **Spend few API calls.** Onshape counts API calls per year (2,500 on Free and Standard). Test
-   fetch code against the mock HTTP client in `crates/dutchman/tests/onshape.rs`; fetch from Onshape
+   fetch code against the mock HTTP client in `crates/dutchman/tests/all/onshape.rs`; fetch from Onshape
    only for a final check, and put the number of calls spent in the pull request.
 7. **Open the pull request.** Docs for the change (`docs/onshape.md`), a `changelog.d/` fragment,
    "Part of #891" and "Closes #N" in the description.

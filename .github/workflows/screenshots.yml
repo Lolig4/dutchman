@@ -1,6 +1,6 @@
 name: GUI screenshots
 
-# Renders the desktop app's GUI screenshot tests (crates/dutchman-gui/tests/ui.rs) on a
+# Renders the desktop app's GUI screenshot tests (crates/dutchman-gui/tests/all/ui.rs) on a
 # GitHub-hosted runner, so a pull request's screenshots come from CI and not from anyone's
 # machine. A pull request with the `needs-screenshots` label runs it on every push; anyone can
 # also start it by hand. It posts nothing: a person downloads the artifact and attaches the images.
@@ -127,7 +127,7 @@ jobs:
           fi
           # Keep all rendered images and name failures in the summary for diagnosis.
           set +e
-          xvfb-run -a cargo test --locked -p dutchman-gui --features test-support --test ui -- \
+          xvfb-run -a cargo test --locked -p dutchman-gui --features test-support --test all -- \
             --ignored "$FILTER" "${skip[@]}" --test-threads=1 2>&1 | tee "$RUNNER_TEMP/shots-test.log"
           status=${PIPESTATUS[0]}
           set -e

@@ -665,7 +665,7 @@ jobs:
       - name: Import the Fusion fixtures through the component
         env:
           DUTCHMAN_PLUGIN_COMPONENT: ${{ github.workspace }}/plugin-out/dutchman.wasm
-        run: cargo test --release --locked -p dutchman-plugin --features host-tests --test component fusion_designs_do_not_trap -- --nocapture
+        run: cargo test --release --locked -p dutchman-plugin --features host-tests --test all component::fusion_designs_do_not_trap -- --nocapture
 
   test:
     needs: changes
@@ -1022,8 +1022,8 @@ jobs:
         with:
           shared-key: test-ubuntu-latest-debug
           save-if: false
-      - run: cargo test --locked -p dutchman --test readme
-      - run: cargo test --locked -p dutchman --test cli formats_markdown_matches_the_formats_page
+      - run: "cargo test --locked -p dutchman --test all readme::"
+      - run: cargo test --locked -p dutchman --test all cli::formats_markdown_matches_the_formats_page
 
   # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
   # macOS-specific code or packaging. GitHub's hosted macOS capacity is small, so ordinary pull
@@ -1318,7 +1318,9 @@ jobs:
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
-          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges --test drawing --test drawing_rotation
+          for module in history assembly topological_edges drawing drawing_rotation; do
+            cargo test --locked -p dutchman-solidcraft --test all "${module}::"
+          done
       - name: Test written-design comparison in SolidCraft
         if: matrix.solidcraft.version == 'newest'
         env:

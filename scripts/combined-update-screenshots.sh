@@ -27,5 +27,5 @@ export DUTCHMAN_GUI_SCREENSHOTS="${DUTCHMAN_GUI_SCREENSHOTS:-$PWD/shots}"
 mkdir -p "$DUTCHMAN_GUI_SCREENSHOTS"
 cargo test -p dutchman-gui --locked --features dutchman-gui/test-support --lib combined_update_screenshots -- --ignored
 if [[ "${1:-}" == "--render-only" ]]; then
-    cargo test -p dutchman-gui --locked --features dutchman-gui/test-support --test ui -- --test-threads=1 --nocapture
+    cargo test -p dutchman-gui --locked --features dutchman-gui/test-support --test all ui:: -- --test-threads=1 --nocapture
 fi

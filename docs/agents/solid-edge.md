@@ -30,13 +30,13 @@ the pull request a draft. Never read Solid Edge bytes in Dutchman: that belongs 
 4. **Respect the SolidCraft versions.** Run `scripts/solidcraft-window.sh --print`. New mapping
    targets only the releases it lists; older targets keep the original geometry with a named
    reason. `python3 scripts/check-version-gates.py --base origin/main` checks it.
-5. **Test with synthetic models.** Add a test to `crates/dutchman-solidcraft/tests/history.rs`
+5. **Test with synthetic models.** Add a test to `crates/dutchman-solidcraft/tests/all/history.rs`
    that builds the CADIR operation in code (see the helpers near the top, such as
    `cube_with_history`), converts it and checks the mapped feature. Never commit a Solid Edge
    file or a private design.
 6. **Verify in SolidCraft.** With a SolidCraft release's `solidcraft-cli` at `SOLIDCRAFT_CLI`, the
    history tests replay the written design and compare volume and shape:
-   `SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history`.
+   `SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test all history::`.
 7. **Verify against the repro's STEP.** Convert the public repro and compare it with its STEP
    export: `dutchman diagnose repro.par --step repro.step --out checked`. Every visible body must
    match. Put the before/after numbers (features mapped, rebuilt, verified) in the pull request.

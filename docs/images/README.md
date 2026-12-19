@@ -2,7 +2,7 @@
 
 `readme-drop-day.png`, `readme-preset-day.png`, `readme-result-day.png`, and
 `readme-result-night.png` show the real desktop UI rendered by the ignored
-`readme_screenshots` GPU test in `crates/dutchman-gui/tests/ui.rs`.
+`readme_screenshots` GPU test in `crates/dutchman-gui/tests/all/ui.rs`.
 
 The source file is `crates/dutchman-core/tests/fixtures/design_history.FCStd`,
 shown as `Bracket.FCStd`. It is cadmpeg's CC0-1.0 synthetic FreeCAD history fixture;

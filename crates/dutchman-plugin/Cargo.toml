@@ -23,14 +23,6 @@ wit-bindgen = "0.57.1"
 [features]
 host-tests = ["dep:wasmtime"]
 
-[[test]]
-name = "component"
-required-features = ["host-tests"]
-
-[[test]]
-name = "solidcraft_host"
-required-features = ["host-tests"]
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime = { version = "51", optional = true, default-features = false, features = ["anyhow", "component-model", "cranelift", "runtime", "std", "parallel-compilation"] }
 
@@ -47,3 +39,7 @@ todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 indexing_slicing = "deny"
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"

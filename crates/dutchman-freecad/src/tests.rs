@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use super::{generate, readable, FreeCadWriter};
 
-// Synthetic CADIR, following dutchman-solidcraft/tests/history.rs. The B-rep is
+// Synthetic CADIR, following dutchman-solidcraft/tests/all/history.rs. The B-rep is
 // cadmpeg's generated cube; the history is authored here to test script text only.
 /// A synthetic part: a sketched circle extruded 5 mm, beside the unit cube's final shape. The
 /// extrude ends where the final shape has no face, so its profile is reported unverified rather

@@ -123,7 +123,7 @@ label stays inside the window. Its `sync-window-german-first-screen-{en,de}-{Day
 images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons use a distinct
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
-run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+run in the screenshot workflow's `--test all ui::` target; the Sync unit tests remain in place.
 
 Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
 (**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.

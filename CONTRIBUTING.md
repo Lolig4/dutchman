@@ -112,6 +112,17 @@ You need Rust 1.88 or newer.
 cargo build --release
 ```
 
+Development and test profiles disable debug information and strip linker symbols to keep
+local and CI test builds small. To debug a test, override these with
+`CARGO_PROFILE_TEST_DEBUG=2 CARGO_PROFILE_TEST_STRIP=none`. Each crate has one integration
+test target: `cargo test -p dutchman-solidcraft --test all history::` selects the history module.
+Plugin routing tests run with default features; its component and SolidCraft host modules require
+`--features host-tests`. Add new integration modules under `tests/all/` and register them in its `main.rs`.
+CLI and SolidCraft integration tests hold `let _integration_test = crate::parallel_test();`
+for the whole test. Watcher and robustness checks use `crate::exclusive_test()` instead,
+so their existing time budgets run without sibling test work. Stress tests that delegate to
+other tests let those tests take their own guards. Keep these guards when adding tests.
+
 The optional `dutchman-multicall` package combines the CLI, MCP server, desktop app,
 Sync helper, and web server. Build it with
 `cargo build --release -p dutchman-multicall --bin dutchman`; the output shares the
@@ -181,12 +192,12 @@ To run a round trip locally, put a SolidCraft release's `solidcraft-cli`
 where `SOLIDCRAFT_CLI` points:
 
 ```sh
-SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
+SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test all
 ```
 
 The desktop keyboard regression test uses `egui_kittest` to reach Add files, Convert,
 Show in folder, and Settings with Tab and Enter at narrow and wide window sizes in both
-themes. Run it with `cargo test -p dutchman-gui --test ui
+themes. Run it with `cargo test -p dutchman-gui --test all ui::
 keyboard_main_actions_work_with_tab_and_enter`. File selection and folder launches use
 injected handlers; conversion uses the synthetic cube fixture. Keep these tests on the
 real focus chain rather than assigning focus or clicking accessibility nodes.
@@ -198,7 +209,7 @@ real focus chain rather than assigning focus or clicking accessibility nodes.
 changed, regenerate it by running the test, and review the full diff:
 
 ```sh
-DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden
+DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test all cli::formats_json_matches_golden
 ```
 
 Run the same test without `DUTCHMAN_UPDATE_GOLDEN` to check the saved output. The golden
@@ -256,7 +267,7 @@ updates `Cargo.lock`; do not commit what it changes either.
 The conversion text report golden is in
 `crates/dutchman/tests/golden/partial-conversion.report.txt`. Its synthetic report is
 built in `crates/dutchman/tests/text_report.rs`; only the build identity header is
-normalized. Run `cargo test -p dutchman --test text_report` to compare it. To update
+normalized. Run `cargo test -p dutchman --test all text_report::` to compare it. To update
 it after an intentional report change, run the same command with
 `DUTCHMAN_UPDATE_GOLDEN=1` and review the golden diff before committing.
 
@@ -471,9 +482,9 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 3. Add its row to `dutchman formats` in `crates/dutchman/src/formats.rs`, saying plainly what
    converts.
 4. Add a synthetic fixture with its provenance, and tests: decoding in
-   `crates/dutchman-core/tests/decode.rs`, the written design against a golden file in
-   `crates/dutchman-solidcraft/tests/end_to_end.rs`. The hostile-input test
-   (`crates/dutchman-solidcraft/tests/robustness.rs`) picks up every fixture in that folder
+   `crates/dutchman-core/tests/all/decode.rs`, the written design against a golden file in
+   `crates/dutchman-solidcraft/tests/all/end_to_end.rs`. The hostile-input test
+   (`crates/dutchman-solidcraft/tests/all/robustness.rs`) picks up every fixture in that folder
    by itself. Add the fixture to the round-trip job's list in `.github/workflows/ci.yml`.
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),

@@ -227,7 +227,9 @@ jobs:
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
-          cargo test -p dutchman-solidcraft --test history --test assembly
+          for module in history assembly; do
+            cargo test -p dutchman-solidcraft --test all "${module}::"
+          done
 
   build:
     needs: [changes, probe]

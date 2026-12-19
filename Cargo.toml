@@ -64,3 +64,13 @@ indexing_slicing = "deny"
 lto = "thin"
 codegen-units = 16
 strip = true
+
+# Test and development builds share dependencies without DWARF or linker symbols.
+# Override debug/strip locally when stepping through Rust code in a debugger.
+[profile.dev]
+debug = 0
+strip = "symbols"
+
+[profile.test]
+debug = 0
+strip = "symbols"

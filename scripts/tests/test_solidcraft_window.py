@@ -37,7 +37,7 @@ json!({"known_newest": "0.28"})
 let eframe = "0.33"; let opacity = "0.35";
 """,
     "crates/dutchman/src/cli.rs": 'for version in ["0.18.2", "0.25.1", "0.28.0"] {}\n',
-    "crates/dutchman-gui/tests/ui.rs": '(Some("0.28.9"), "current"), (Some("0.29.0"), "newer"), "SolidCraft 0.28 is installed."\n',
+    "crates/dutchman-gui/tests/all/ui.rs": '(Some("0.28.9"), "current"), (Some("0.29.0"), "newer"), "SolidCraft 0.28 is installed."\n',
     "docs/ARCHITECTURE.md": """\
 format provides the 0.18.2 floor. This stays `solidcraft/23` for 0.28
 targets too: its format 45 additions are unused.

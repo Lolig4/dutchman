@@ -206,7 +206,7 @@ class CiResultTests(unittest.TestCase):
                      "crates/dutchman/src/cli.rs", "corpus/placements/railcore.json"):
             self.assertRegex(path, pattern)
         for path in ("docs/guide.md", "crates/dutchman-gui/src/app.rs", "scripts/changelog.py",
-                     "crates/dutchman/tests/cli.rs", "crates/dutchman-solidcraft/tests/history.rs"):
+                     "crates/dutchman/tests/all/cli.rs", "crates/dutchman-solidcraft/tests/all/history.rs"):
             self.assertNotRegex(path, pattern)
 
     def test_docs_only_queue_requires_focused_docs_checks(self):

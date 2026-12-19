@@ -32,7 +32,7 @@ class DockerSourceTests(unittest.TestCase):
         # Every other Linux job compiles and tests these; the daily Docker workflow rebuilds the
         # source image, so a code-only change does not pay for a cold source image build.
         self.assertFalse(SOURCE.required(['crates/dutchman/src/main.rs',
-                                          'crates/dutchman-solidcraft/tests/history.rs',
+                                          'crates/dutchman-solidcraft/tests/all/history.rs',
                                           'crates/dutchman-core/tests/fixtures/cube.f3d']))
         self.assertTrue(SOURCE.required(['crates/dutchman/src/main.rs', 'Cargo.lock']))
 

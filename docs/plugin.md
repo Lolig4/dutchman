@@ -289,24 +289,27 @@ The plugin uses one worker and no progress heartbeat thread.
 Threads do not exist on this target either: `std::thread::scope`'s `spawn` panics, which is a trap in the host. cadmpeg's Fusion
 decoder runs its scoped tasks through a shim that runs each one when it is spawned on `wasm32-unknown-unknown`. A panic inside the
 plugin is also written to SolidCraft's log by a panic hook before the trap. CI builds the component and runs
-`fusion_designs_do_not_trap` in `tests/component.rs`, which imports every Fusion fixture through it.
+`fusion_designs_do_not_trap` in `tests/all/component.rs`, which imports every Fusion fixture through it.
 
 The host tests are opt-in so the Wasmtime test compiler does not raise the normal
-workspace's Rust 1.88 requirement. `tests/solidcraft_host.rs` runs the package on a real
+workspace's Rust 1.88 requirement. `tests/all/solidcraft_host.rs` runs the package on a real
 SolidCraft instead of this crate's stand-in host: `plugin check` (registration), `plugin test`
 cases (a file handed over directly, an assembly with and without the `input_folder` approval,
 a folder named by a script) and `exec file.import` with a settings folder (settings saved by
 an accepted import only). It needs `SOLIDCRAFT_CLI` (a build from a commit with SolidCraft #20425)
 and `DUTCHMAN_PLUGIN_COMPONENT`, and fails when either is missing. The picked folder itself is granted
-only by the desktop dialog, which no command line can answer, so `tests/component.rs` covers
+only by the desktop dialog, which no command line can answer, so `tests/all/component.rs` covers
 it with its stand-in host: parts read through `folders`, a refusal without the grant, and the
 saved and offered settings. Use a toolchain supported by Wasmtime 50 for them.
+Routing checks run without host features with
+`cargo test -p dutchman-plugin --test all routing::`.
+
 They require an actual component and fail if it is absent:
 
 ```sh
 DUTCHMAN_PLUGIN_COMPONENT=/absolute/path/dutchman.wasm \
   buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
-  cargo +1.98.0 test --release -p dutchman-plugin --features host-tests --test component -- --nocapture
+  cargo +1.98.0 test --release -p dutchman-plugin --features host-tests --test all component:: -- --nocapture
 ```
 
 The harness uses a fresh instance per file, fuel, a limit per linear memory (2 GiB, which the manifest asks for; set `DUTCHMAN_PLUGIN_OPEN_LIMITS` for the host's 4 GiB with no fuel or time limit, as SolidCraft 0.53 grants), and a

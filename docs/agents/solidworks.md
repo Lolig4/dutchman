@@ -59,14 +59,14 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
 5. **Respect the SolidCraft versions.** Run `scripts/solidcraft-window.sh --print`. New mapping
    targets only the releases it lists; older targets keep the original geometry with a named
    reason. `python3 scripts/check-version-gates.py --base origin/main` checks it.
-6. **Test with synthetic models.** Add a test to `crates/dutchman-solidcraft/tests/history.rs`
-   (assemblies: `tests/assembly.rs`) that builds the CADIR operation in code (see the helpers
+6. **Test with synthetic models.** Add a test to `crates/dutchman-solidcraft/tests/all/history.rs`
+   (assemblies: `tests/all/assembly.rs`) that builds the CADIR operation in code (see the helpers
    near the top, such as `cube_with_history`, `loft_history`, `sweep_history`), converts it and
    checks the mapped feature. Never commit a SolidWorks file or a private design, not even a
    public fixture.
 7. **Verify in SolidCraft.** With a SolidCraft release's `solidcraft-cli` at `SOLIDCRAFT_CLI`,
    the history tests replay the written design and compare volume and shape:
-   `SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history`.
+   `SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test all history::`.
 8. **Verify on the public repro.** Convert it again with `solidcraft-cli` installed: the target
    row is `mapped` and `verification.status` is `verified` (Dutchman replays the history in
    SolidCraft and compares it with the part's own shape). Put the before/after numbers

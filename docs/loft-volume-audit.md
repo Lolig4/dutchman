@@ -1,6 +1,6 @@
 # Loft volume comparison (#792)
 
-The synthetic controls in `crates/dutchman-solidcraft/tests/history.rs` compare
+The synthetic controls in `crates/dutchman-solidcraft/tests/all/history.rs` compare
 CADIR section order with the written SolidCraft sketch references, in both
 forward and reverse order. For two unrailed sections, CADIR `ruled=false` and
 `ruled=true` produce the same SolidCraft loft: the target's two-section
@@ -21,7 +21,7 @@ Run the following targeted test through your build queue (or in CI), with
 `SOLIDCRAFT_CLI` pointing at the SolidCraft release under investigation:
 
 ```sh
-cargo test -p dutchman-solidcraft --test history solidcraft_loft_volume_control_for_issue_792 -- --exact
+cargo test -p dutchman-solidcraft --test all history::solidcraft_loft_volume_control_for_issue_792 -- --exact
 ```
 
 The test exports paired `loft-792-smooth.solidcraft` and

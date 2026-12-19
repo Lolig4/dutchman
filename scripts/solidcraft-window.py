@@ -26,7 +26,7 @@ RUST_FIXTURES = [
     "crates/dutchman-solidcraft/src/verify.rs",
     "crates/dutchman/src/json.rs",
     "crates/dutchman/src/cli.rs",
-    "crates/dutchman-gui/tests/ui.rs",
+    "crates/dutchman-gui/tests/all/ui.rs",
 ]
 # Prose files that state the newest minor or the window; each must hold at least one.
 PROSE = [
