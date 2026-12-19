@@ -196,7 +196,7 @@ jobs:
           else
             echo "lockfile=false" >> "$GITHUB_OUTPUT"
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE '^(crates/dutchman-plugin(-measure)?/|scripts/(build-shipping-plugin|package-plugin)\.sh$|\.cargo/config\.toml$)' \
+          if git diff --name-only "$BASE" HEAD | grep -qE '^(Cargo\.toml$|crates/dutchman-plugin(-measure)?/|scripts/(build-shipping-plugin|package-plugin)\.sh$|\.cargo/config\.toml$)' \
             || git diff "$BASE" HEAD -- Cargo.toml Cargo.lock | grep -qE '^[-+][^-+].*cadmpeg'; then
             echo "plugin=true" >> "$GITHUB_OUTPUT"
           else
@@ -588,8 +588,8 @@ jobs:
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           export VERSION
-          # CI's workflow-wide RUSTFLAGS would replace the wasm size settings in .cargo/config.toml
-          # (opt-level z, fat LTO, stripped symbols); build exactly as release.yml does.
+          # Keep the target memory and stack flags from .cargo/config.toml;
+          # build with the shipping plugin profile, exactly as release.yml does.
           env -u RUSTFLAGS bash scripts/build-shipping-plugin.sh
       # Packaging leaves the component in place even when it exceeds its budget.
       - name: Report shipping component size
@@ -654,14 +654,9 @@ jobs:
       - run: wasm-tools --version
         if: runner.environment == 'self-hosted'
       - name: Build and package the plugin
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
-          cargo build --release --locked --target wasm32-unknown-unknown -p dutchman-plugin
-          # The byte budget is for the release build; this one skips LTO.
-          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/dutchman_plugin.wasm" plugin-out
+          env -u RUSTFLAGS cargo build --profile plugin --locked --target wasm32-unknown-unknown -p dutchman-plugin
+          bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/plugin/dutchman_plugin.wasm" plugin-out
       - name: Import the Fusion fixtures through the component
         env:
           DUTCHMAN_PLUGIN_COMPONENT: ${{ github.workspace }}/plugin-out/dutchman.wasm

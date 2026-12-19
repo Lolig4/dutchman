@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build and verify the shipping plugin, with VERSION supplied by the caller.
 set -euo pipefail
-cargo build --release --locked --target wasm32-unknown-unknown -p dutchman-plugin
-bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/dutchman_plugin.wasm" plugin-out "$VERSION"
+cargo build --profile plugin --locked --target wasm32-unknown-unknown -p dutchman-plugin
+bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/plugin/dutchman_plugin.wasm" plugin-out "$VERSION"
 (cd plugin-out && sha256sum --check --strict "dutchman-plugin-$VERSION.zip.sha256")
 # The plugin users install must say the release's version, not the source manifest's.
 manifest=$(unzip -p "plugin-out/dutchman-plugin-$VERSION.zip" plugin.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')

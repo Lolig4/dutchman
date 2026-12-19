@@ -1,14 +1,10 @@
-# Keep desktop/CLI release settings unchanged. Apply size settings to the component
-# and all its target dependencies, including cadmpeg's codecs.
-# These rustflags apply to every `cargo build --target wasm32-unknown-unknown` in the
-# workspace, not only dutchman-plugin.
+# Size optimization belongs to the named plugin profile in Cargo.toml.
 [target.wasm32-unknown-unknown]
 # The module also declares the most memory a 32-bit guest can address, 4 GiB (SolidCraft 0.53
 # grants an import that much), and reserves a 16 MiB stack in linear memory. The plugin judges a
 # design against the memory the host reports (`craft:host/limits`), so a host that grants less
 # (2048 MiB on SolidCraft 0.52) still refuses a design that would not fit.
-rustflags = ["-C", "opt-level=z", "-C", "lto=fat", "-C", "embed-bitcode=yes", "-C", "codegen-units=1", "-C", "strip=symbols",
-  "-C", "link-arg=--max-memory=4294967296", "-C", "link-arg=-zstack-size=16777216"]
+rustflags = ["-C", "link-arg=--max-memory=4294967296", "-C", "link-arg=-zstack-size=16777216"]
 
 # Link the C runtime statically on Windows so the programs start on a clean Windows without
 # the Visual C++ redistributable (otherwise: "VCRUNTIME140.dll was not found").

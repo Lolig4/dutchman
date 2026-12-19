@@ -3,13 +3,14 @@
 set -euo pipefail
 unset RUSTC_WRAPPER
 unset RUSTC_WORKSPACE_WRAPPER
-plugin_measure_dir=$(mktemp -d "${TMPDIR:-/tmp}/dutchman-plugin-measure.XXXXXX")
+mkdir -p .lane
+plugin_measure_dir=$(mktemp -d "$(pwd)/.lane/plugin-measure.XXXXXX")
 export CARGO_TARGET_DIR="$plugin_measure_dir/target"
 # Configured [env] variables must not reinstall a wrapper for this measurement.
 plugin_build_code=0
 /usr/bin/time -v -o "$plugin_measure_dir/build-time.txt" \
     cargo --config 'env.RUSTC_WRAPPER.value=""' --config 'env.RUSTC_WRAPPER.force=true' \
-    build --jobs 1 --release --target wasm32-unknown-unknown -p dutchman-plugin || plugin_build_code=$?
+    build --jobs 1 --profile plugin --target wasm32-unknown-unknown -p dutchman-plugin || plugin_build_code=$?
 # Read the kernel's retained scope peak while this script still keeps the scope alive.
 plugin_cgroup_path=$(sed -n 's/^0:://p' /proc/self/cgroup)
 if [ -r "/sys/fs/cgroup${plugin_cgroup_path}/memory.peak" ]; then
@@ -24,11 +25,11 @@ printf 'Measurement artifacts: %s\n' "$plugin_measure_dir"
 if [ "$plugin_build_code" -ne 0 ]; then
     exit "$plugin_build_code"
 fi
-plugin_core="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/dutchman_plugin.wasm"
+plugin_core="$CARGO_TARGET_DIR/wasm32-unknown-unknown/plugin/dutchman_plugin.wasm"
 wc -c "$plugin_core"
 # The build makes a core module; SolidCraft loads a component with no WASI adapter.
 if command -v "${WASM_TOOLS:-wasm-tools}" >/dev/null; then
-    scripts/package-plugin.sh "$plugin_core" "$(pwd)/target/dutchman-plugin"
+    scripts/package-plugin.sh "$plugin_core" "$plugin_measure_dir/package"
 else
     printf 'Install wasm-tools, then: scripts/package-plugin.sh %s <folder>\n' "$plugin_core"
 fi

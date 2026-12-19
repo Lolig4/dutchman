@@ -65,6 +65,15 @@ lto = "thin"
 codegen-units = 16
 strip = true
 
+# Shipping SolidCraft component only; native release builds keep their existing settings.
+[profile.plugin]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
 # Test and development builds share dependencies without DWARF or linker symbols.
 # Override debug/strip locally when stepping through Rust code in a debugger.
 [profile.dev]
