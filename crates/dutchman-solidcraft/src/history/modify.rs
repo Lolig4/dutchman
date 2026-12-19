@@ -739,13 +739,19 @@ pub(super) fn split_face(
     if !crate::VersionGate::SplitFaceHistory.supported(ctx.target_version) {
         return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
     }
-    if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection")
-        || definition
-            .pointer("/method/extend")
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
-        return Err("splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet".to_owned());
+    const METHOD: &str = "splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet";
+    if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection") {
+        return Err(METHOD.to_owned());
+    }
+    let extend = definition
+        .pointer("/method/extend")
+        .and_then(Value::as_bool)
+        .ok_or(METHOD)?;
+    let tool = definition.get("tool").unwrap_or(&Value::Null);
+    // An unextended tool cuts only where it is; that is the extended cut only for a tool of
+    // closed sketch loops, which has no ends to extend.
+    if !extend && tool.get("kind").and_then(Value::as_str) != Some("path") {
+        return Err(METHOD.to_owned());
     }
     let selection = definition.get("targets").unwrap_or(&Value::Null);
     let points = match selection.get("kind").and_then(Value::as_str) {
@@ -765,7 +771,6 @@ pub(super) fn split_face(
         [name] if !ctx.unnamed_bodies => (*name).clone(),
         _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
     };
-    let tool = definition.get("tool").unwrap_or(&Value::Null);
     let mut by_sketch = None;
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => {
@@ -790,7 +795,7 @@ pub(super) fn split_face(
         )?,
         // SolidCraft sweeps the sketch's curves along its normal; its plane is written too.
         Some("path") => {
-            let found = sketch_tool(tool.get("value"), ctx, preceding)?;
+            let found = sketch_tool(tool.get("value"), extend, ctx, preceding)?;
             let at = (found.origin, found.normal);
             by_sketch = Some(found);
             at
@@ -846,8 +851,10 @@ const TOOL_ENDS_MEET: f64 = 1e-6;
 /// continues straight past its ends along their tangents. So the tool is mapped when its
 /// curves are lines, arcs and circles of one earlier planar sketch, no three of them meet at
 /// a point, and every open end is on a line, whose extension is the source's extended tool.
+/// A tool the source does not extend (`extend` false) is mapped only when it has no open end.
 fn sketch_tool(
     path: Option<&Value>,
+    extend: bool,
     ctx: &Context,
     preceding: &[Value],
 ) -> Result<SketchTool, String> {
@@ -982,6 +989,11 @@ fn sketch_tool(
         if meeting > 2 {
             return Err(format!(
                 "a {what} whose curves branch, three or more meeting at a point, is not supported yet"
+            ));
+        }
+        if meeting == 1 && !extend {
+            return Err(format!(
+                "a {what} that is not extended and has an open end is not supported yet: SolidCraft extends open ends"
             ));
         }
         if meeting == 1 && !*line {

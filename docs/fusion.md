@@ -31,7 +31,9 @@ written as a split by those curves swept along the sketch normal, joined end to 
 closed loop cuts along itself and an open chain is extended straight past its ends. Lines,
 arcs, circles, and ellipses are mapped when no three curve ends meet at one point and every
 open end is on a line; when the tool picks some of a sketch's curves, a copy of the sketch
-keeps only those curves solid. Branching curves, open chains that end on an arc, splines,
+keeps only those curves solid. A sketch tool that is not extended is mapped too when its
+curves close into loops with no open end, since a closed loop has nothing to extend; an
+unextended tool with an open end, plane, or face is left out. Branching curves, open chains that end on an arc, splines,
 3D sketch, edge, and curved-face tools, several planes, and incomplete face selections are
 left out with a named reason; a Split Face changes no shape, so the features after it keep
 their editable history on the unpartitioned faces.

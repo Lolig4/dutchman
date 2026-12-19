@@ -27992,6 +27992,79 @@ fn split_face_history_keeps_only_the_picked_sketch_curves_solid() {
     assert!(at(&sketch["id"]) < at(&split["id"]));
 }
 
+/// The model with its Split Face tool not extended past its own boundary.
+fn unextended(model: Model) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "split_face")
+        .unwrap()["definition"]["value"]["value"]["method"] =
+        json!({"kind": "surface_intersection", "extend": false});
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn split_face_history_maps_an_unextended_closed_sketch_loop() {
+    // A closed loop has no ends to extend, so the unextended tool cuts as the extended one.
+    let model = unextended(sketch_split_face(tool_square(91, 3.0, 7.0), None));
+    let writer = split_face_writer();
+    let (document, report) = convert(&model, &writer);
+    let (split, sketch) = split_by_sketch(&document, &report).unwrap();
+    assert_eq!(split["loops"], true);
+    assert_eq!(solid_curves(&sketch).len(), 4, "{sketch}");
+    split_round_trip(&model, &writer);
+}
+
+#[test]
+fn split_face_history_keeps_an_unextended_picked_loop_beside_an_open_line() {
+    let mut curves = tool_square(91, 3.0, 7.0);
+    curves.push(tool_line(95, [1.0, 1.0], [1.0, 9.0]));
+    let picked: Vec<String> = (91..95)
+        .map(|key| format!("f3d:model:sketch-entity#{key}"))
+        .collect();
+    let tool = json!({"kind": "sketch_curves", "value": {"sketch": TOOL_SKETCH, "curves": picked}});
+    let model = unextended(sketch_split_face(curves, Some(tool)));
+    let (document, report) = convert(&model, &split_face_writer());
+    let (_, sketch) = split_by_sketch(&document, &report).unwrap();
+    assert_eq!(solid_curves(&sketch).len(), 4, "{sketch}");
+}
+
+#[test]
+fn split_face_history_refuses_unextended_tools_with_open_ends() {
+    let square_and_line = {
+        let mut curves = tool_square(91, 3.0, 7.0);
+        curves.push(tool_line(95, [1.0, 1.0], [1.0, 9.0]));
+        curves
+    };
+    for curves in [vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])], square_and_line] {
+        let model = unextended(sketch_split_face(curves, None));
+        let (document, report) = convert(&model, &split_face_writer());
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split_face"));
+        let reason = split_face_line(&report);
+        assert!(
+            reason.contains("not extended and has an open end"),
+            "{reason}"
+        );
+    }
+    // Datum-plane and face tools that are not extended stay left out as before.
+    let (document, report) = convert(&unextended(datum_split_face()), &split_face_writer());
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "split_face"));
+    assert!(split_face_line(&report).contains("projection methods"));
+}
+
 #[test]
 fn split_face_history_refuses_sketch_tools_it_cannot_prove() {
     let arc = |key: u32| {
