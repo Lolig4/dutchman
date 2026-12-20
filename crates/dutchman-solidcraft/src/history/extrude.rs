@@ -94,6 +94,13 @@ pub(crate) fn map(
             ctx,
             None,
         )?
+    } else if reference
+        .and_then(|profile| profile.get("kind"))
+        .and_then(Value::as_str)
+        == Some("native")
+        && !surface
+    {
+        super::recovered_profile::map(feature, definition, ctx)?
     } else {
         profile(reference, ctx).map_err(|why| {
             if surface {
