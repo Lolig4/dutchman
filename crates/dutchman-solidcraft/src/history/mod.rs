@@ -14,13 +14,13 @@ mod cap;
 mod chain;
 mod constraints;
 mod crossing;
-mod curved_face;
 mod datum;
 mod delete_face;
 mod dof;
 mod draft;
 mod edge_path;
 mod extrude;
+mod curved_face;
 mod face_profile;
 pub(crate) mod faces;
 mod helix;
@@ -297,7 +297,13 @@ fn combine_consumed_slots(feature: &Value, features: &[Value]) -> Vec<String> {
             .iter()
             .filter(|slot| !numbered.contains(&slot.as_str()))
             .collect();
-        if unnumbered == rest.len() {
+        // Counting alone ties tools to slots only when the producer made exactly as many
+        // bodies as the slots it added.
+        let made_bodies = made
+            .pointer("/source_properties/affected_bodies")
+            .and_then(Value::as_str)
+            .map(|list| list.split(',').filter(|slot| !slot.trim().is_empty()).count());
+        if unnumbered == rest.len() && made_bodies == Some(added.len()) {
             consumed.extend(added.iter().cloned());
         } else {
             consumed.extend(numbered.iter().map(|slot| (*slot).to_owned()));
@@ -379,7 +385,11 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
 
 /// The volumes of the bodies the source recorded right after `feature`, for a profile that was
 /// recovered from them and has to rebuild them.
-fn stored_body_volumes(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
+fn stored_body_volumes(
+    feature: &Value,
+    ctx: &Context,
+    centers: &mut [crate::verify::StoredBody],
+) {
     let property = feature
         .pointer("/source_properties/body_centers")
         .and_then(Value::as_str);
@@ -472,9 +482,7 @@ impl History {
             .filter(|id| self.measured.get(id) == Some(&recovered_profile::KIND))
             .filter_map(|id| {
                 let stored = self.stored_bodies.get(&id).filter(|stored| {
-                    stored
-                        .iter()
-                        .any(|body| body.volume.is_some() && body.faces.is_some())
+                    stored.iter().any(|body| body.volume.is_some() && body.faces.is_some())
                 });
                 Some((id, *self.sources.get(&id)?, stored.cloned()))
             })
@@ -1978,10 +1986,7 @@ fn map_into(
             continue;
         }
         if crate::canvas::is_image(feature) {
-            let id = feature
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let id = feature.get("id").and_then(Value::as_str).unwrap_or_default();
             match images.outcome(id) {
                 Some(Ok(())) => {
                     history.mapped += 1;
@@ -5192,12 +5197,15 @@ mod consumed_slot_tests {
                     {"feature": "tool", "local_id": "2"},
                     {"feature": "copies", "local_id": "binding#1"},
                     {"feature": "copies", "local_id": "binding#2"}]}}}}}});
-        vec![
+        let mut rows = vec![
             row("base", 0, "1:0,0,0", plain.clone()),
             row("tool", 1, "1:0,0,0;2:1,0,0", plain.clone()),
             row("copies", 2, "1:0,0,0;2:1,0,0;3:2,0,0;4:3,0,0", plain),
             row("join", 3, "1:0.1,0,0;2:1,0,0;3:2,0,0;4:3,0,0", combine),
-        ]
+        ];
+        rows[1]["source_properties"]["affected_bodies"] = json!("2");
+        rows[2]["source_properties"]["affected_bodies"] = json!("3,4");
+        rows
     }
 
     #[test]
@@ -5213,6 +5221,18 @@ mod consumed_slot_tests {
     fn a_combine_that_keeps_its_tools_consumes_nothing() {
         let rows = rows(true);
         assert!(combine_consumed_slots(&rows[3], &rows).is_empty());
+    }
+
+    #[test]
+    fn tools_tied_to_slots_by_count_need_the_producers_own_body_count() {
+        let mut rows = rows(false);
+        rows[2]["source_properties"]["affected_bodies"] = json!("3");
+        let consumed = combine_consumed_slots(&rows[3], &rows);
+        assert_eq!(consumed, ["2"]);
+        rows[2]["source_properties"]["affected_bodies"] = json!("3,4");
+        let mut consumed = combine_consumed_slots(&rows[3], &rows);
+        consumed.sort();
+        assert_eq!(consumed, ["2", "3", "4"]);
     }
 
     #[test]
