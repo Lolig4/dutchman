@@ -65,6 +65,12 @@ lto = "thin"
 codegen-units = 16
 strip = true
 
+# For profilers (perf, heaptrack): release speed with line tables and symbols kept.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false
+
 # Shipping SolidCraft component only; native release builds keep their existing settings.
 [profile.plugin]
 inherits = "release"

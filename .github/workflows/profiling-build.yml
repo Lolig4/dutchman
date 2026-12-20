@@ -1,0 +1,49 @@
+name: Profiling build
+
+# Builds the dutchman program with line tables and symbols kept, for perf and heaptrack, and
+# uploads it for three days. It builds the branch it is dispatched on
+# (gh workflow run profiling-build.yml --ref <branch>), so a run never builds another ref in
+# main's context, and it saves no cache. The release profile overrides below give symbols even
+# where the branch's Cargo.toml predates the profiling profile.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: [self-hosted, flyer]
+    timeout-minutes: 90
+    steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build with symbols
+        env:
+          CARGO_BUILD_JOBS: "4"
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: "false"
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling"
+          cargo build --release --locked -p dutchman
+          mkdir -p "$RUNNER_TEMP/profiling"
+          cp "$CARGO_TARGET_DIR/release/dutchman" "$RUNNER_TEMP/profiling/dutchman"
+          git rev-parse HEAD > "$RUNNER_TEMP/profiling/commit.txt"
+      - name: Remove the build folder
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/target-profiling"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dutchman-profiling
+          path: ${{ runner.temp }}/profiling
+          retention-days: 3
+          if-no-files-found: error
