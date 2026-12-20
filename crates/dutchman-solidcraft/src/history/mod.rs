@@ -304,7 +304,7 @@ fn stored_body_volumes(
         .collect();
     // A feature that works on several bodies pairs its recorded bodies with the stored ones
     // by slot.
-    if produced.len() > 1 {
+    if produced.len() > 1 || ids.split(';').filter(|entry| !entry.is_empty()).count() > 1 {
         for (entry, center) in ids
             .split(';')
             .filter(|entry| !entry.is_empty())
