@@ -7421,6 +7421,24 @@ fn inspecting_an_assembly_maps_each_parts_history() {
         ]
     );
 }
+#[test]
+fn inspecting_a_part_without_geometry_maps_its_history_as_conversion_writes_it() {
+    let mut report = Report::default();
+    let outcome = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(NamedBodies::default()))
+        .plan(&assembly_of_a_part_without_geometry(true), &mut report);
+    let names: Vec<String> = outcome
+        .features
+        .iter()
+        .map(|f| f.name.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        names,
+        ["Moved away.ipt: Base sketch", "Moved away.ipt: Block"],
+        "{report:?}"
+    );
+}
+
 /// The cube history followed by a pattern of its extrude, laid out by `layout`.
 fn patterned(layout: Value) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);

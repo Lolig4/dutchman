@@ -64,8 +64,47 @@ pub fn bodies(model: &Model) -> Vec<BodyEntry> {
         .collect()
 }
 
+/// The ids of the parameters another component owns that the model carries along: a sketch
+/// carried in from that component brings its dimensions, but the component itself writes
+/// them. Only the parameters of features that build something are taken as the model's own.
+pub fn foreign_parameters(model: &Model) -> std::collections::BTreeSet<String> {
+    let own: std::collections::BTreeSet<&str> = model
+        .ir
+        .model
+        .features
+        .iter()
+        .filter(|feature| {
+            !matches!(
+                feature.evaluation.definition(),
+                cadmpeg_ir::features::FeatureDefinition::Operation(
+                    cadmpeg_ir::features::FeatureOperation::Sketch { .. }
+                )
+            )
+        })
+        .filter_map(|feature| feature.product_definition.as_ref())
+        .map(|id| id.as_str())
+        .collect();
+    if own.is_empty() {
+        return Default::default();
+    }
+    model
+        .ir
+        .model
+        .parameters
+        .iter()
+        .filter(|parameter| {
+            parameter
+                .product_definition
+                .as_ref()
+                .is_some_and(|id| !own.contains(id.as_str()))
+        })
+        .map(|parameter| parameter.id.to_string())
+        .collect()
+}
+
 /// The model's parameters: design parameters first, then each feature's, in source order.
 pub fn parameters(model: &Model) -> Vec<ParameterEntry> {
+    let foreign = foreign_parameters(model);
     let owners: BTreeMap<&str, &str> = model
         .ir
         .model
@@ -73,7 +112,13 @@ pub fn parameters(model: &Model) -> Vec<ParameterEntry> {
         .iter()
         .filter_map(|feature| Some((feature.id.as_str(), feature.name.as_deref()?)))
         .collect();
-    let mut ordered: Vec<_> = model.ir.model.parameters.iter().collect();
+    let mut ordered: Vec<_> = model
+        .ir
+        .model
+        .parameters
+        .iter()
+        .filter(|parameter| !foreign.contains(parameter.id.as_str()))
+        .collect();
     ordered.sort_by_key(|parameter| (parameter.owner.is_some(), parameter.ordinal));
     ordered
         .into_iter()
