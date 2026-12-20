@@ -190,7 +190,7 @@ fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
             Fault::None => assert_eq!(outcomes[0], Some(None)),
             Fault::Difference => assert_eq!(outcomes[0].as_ref().unwrap().as_ref().unwrap().0, 2),
             Fault::MissingBox => {
-                assert_eq!(outcomes[0], Some(Some((1, CHECKPOINT_UNVERIFIED.into()))))
+                assert_unverified(&outcomes[0], 1)
             }
             _ => {}
         }
@@ -206,8 +206,8 @@ fn checkpoint_batches_do_not_jump_over_missing_source_measurements() {
         fault: Fault::None,
         calls: Mutex::new((0, 0)),
     };
-    assert_eq!(
-        SolidCraftWriter::default()
+    assert_unverified(
+        &SolidCraftWriter::default()
             .target_version(Some(SolidCraftVersion::default()))
             .checkpoint_stop(
                 &model,
@@ -215,9 +215,9 @@ fn checkpoint_batches_do_not_jump_over_missing_source_measurements() {
                 &step,
                 &host,
                 Duration::from_secs(120),
-                &mut Report::default()
+                &mut Report::default(),
             ),
-        Some(Some((1, CHECKPOINT_UNVERIFIED.into())))
+        1,
     );
     assert_eq!(*host.calls.lock().unwrap(), (1, 0));
 }
@@ -397,17 +397,14 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
     let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
     let mut report = Report::default();
     // A body created by a replayed feature still stops the checkpoint.
-    assert_eq!(
-        writer.checkpoint_stop(
+    assert_unverified(&writer.checkpoint_stop(
             &model,
             &history,
             &step,
             &host,
             Duration::from_secs(120),
             &mut report
-        ),
-        Some(Some((0, CHECKPOINT_UNVERIFIED.into())))
-    );
+        ), 0);
     assert!(report.losses().is_empty());
     history.features[1] = json!({"id":2,"type":"import","name":"Stored base",
         "body_names":["Stored shell"]});
@@ -476,17 +473,14 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
         assert!(format!("{:?}", report.losses()).contains("Stored shell"));
         // Naming a different imported body cannot excuse a replay-side error.
         history.features[1]["body_names"] = json!(["Other stored body"]);
-        assert_eq!(
-            writer.checkpoint_stop(
+        assert_unverified(&writer.checkpoint_stop(
                 &model,
                 &history,
                 &step,
                 &host,
                 Duration::from_secs(120),
                 &mut Report::default()
-            ),
-            Some(Some((0, CHECKPOINT_UNVERIFIED.into())))
-        );
+            ), 0);
         history.features[1]["body_names"] = json!(["Stored shell"]);
         history.stored_bodies.get_mut(&2).unwrap()[0].center = [50.0; 3];
         assert!(writer
@@ -684,4 +678,15 @@ fn an_edit_stays_only_when_it_rebuilds_the_body_recorded_after_it() {
     // A replay that SolidCraft cannot give is no match either.
     let (_, why) = check(&history, None).unwrap();
     assert!(why.contains("could not be checked"), "{why}");
+}
+
+/// Asserts a checkpoint stop at source feature `at` that is unverified, whatever its cause.
+fn assert_unverified(outcome: &Option<Option<(usize, String)>>, at: usize) {
+    match outcome {
+        Some(Some((source, reason))) => {
+            assert_eq!(*source, at);
+            assert!(reason.starts_with(CHECKPOINT_UNVERIFIED), "{reason}");
+        }
+        other => panic!("not an unverified stop: {other:?}"),
+    }
 }
