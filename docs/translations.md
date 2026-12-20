@@ -28,6 +28,11 @@ The update check's cache and server errors, and the CAD Lifeboat request errors 
 home folder or a job id that cannot be made, have catalog entries in both languages too. They
 are still shown in English, and the system's reason inside them is not translated.
 
+The desktop app's startup errors in the terminal, for a missing or unknown command-line argument,
+a design or link record that cannot be found, another instance that cannot be reached, and
+graphics that do not start, have catalog entries in both languages as well. They are still
+printed in English, and the argument and system reason inside them are not translated.
+
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English

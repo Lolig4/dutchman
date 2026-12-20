@@ -1077,6 +1077,18 @@ texts! {
     PlatformStartFailed => "platform.start_failed" [program, reason],
     DesktopInstancePathTooLong => "desktop_instance.path_too_long",
     InstanceNotAnswering => "instance.not_answering",
+    StartupChooseDesign => "startup.choose_design",
+    StartupOneDesign => "startup.one_design",
+    StartupChooseLinkRecord => "startup.choose_link_record",
+    StartupUnknownArgument => "startup.unknown_argument" [argument],
+    StartupLocateDesign => "startup.locate_design" [reason],
+    StartupLocateLinkRecord => "startup.locate_link_record" [reason],
+    StartupCannotListen => "startup.cannot_listen" [reason],
+    StartupCannotOpen => "startup.cannot_open" [reason],
+    StartupGraphicsHelp => "startup.graphics_help",
+    StartupGraphicsTimeout => "startup.graphics_timeout" [help],
+    StartupCannotMonitorGraphics => "startup.cannot_monitor_graphics" [reason],
+    StartupWindowFailed => "startup.window_failed" [reason, help],
     /// One sentence under the heading of Dutchman Sync's first screen.
     SyncWindowExplain => "sync_window.explain",
     /// The line under a finished conversion offering Dutchman Sync.
