@@ -229,6 +229,15 @@ pub(super) fn has_body(feature: &Value, ctx: &Context) -> bool {
         .any(|body| body.get("produced_by").and_then(Value::as_str) == Some(id))
 }
 
+/// How many profiles the recorded bodies of `feature` fit when more than one does: each is a
+/// feature with a `recovered_choice` that [`map`] reads, for the replay to measure. Zero when the
+/// profile is determined or cannot be read.
+pub(super) fn choices(feature: &Value, definition: &Value, ctx: &Context) -> usize {
+    let mut trial = ctx.clone();
+    let _ = map(feature, definition, &mut trial);
+    if trial.recovered_among > 1 { trial.recovered_among } else { 0 }
+}
+
 /// Maps the profile of `feature` from its recorded result body: the sketch written for it,
 /// left in `ctx`, its key in `ctx.sketches` and the selection of all its loops.
 pub(super) fn map(
@@ -270,25 +279,24 @@ pub(super) fn map(
         .get("id")
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
-    let find = |consumed: bool| -> Result<Option<&Value>, String> {
-        let key = if consumed { "consumed_by" } else { "produced_by" };
-        let mut bodies = ctx
-            .arena("history_bodies")
-            .iter()
-            .filter(|body| body.get(key).and_then(Value::as_str) == Some(id));
-        let found = bodies.next();
-        if bodies.next().is_some() {
-            return Err(format!(
-                "{WHY}: the feature has several recorded bodies in the state {} it works on or makes",
+    let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
+        let found = super::recovered_pool::bodies(ctx, id, consumed);
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
+            several if op != "new_body" => {
+                super::recovered_pool::merged(several, WHY).map(|body| Some(std::borrow::Cow::Owned(body)))
+            }
+            _ => Err(format!(
+                "{WHY}: the feature has several recorded bodies in the state {} it makes a new body from",
                 if consumed { "before" } else { "after" }
-            ));
+            )),
         }
-        Ok(found)
     };
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
-    let tables = Tables::new(result, WHY)?;
-    if volume(result).is_none() {
+    let tables = Tables::new(&result, WHY)?;
+    if volume(&result).is_none() {
         return Err(format!(
             "{WHY}: the body has faces whose volume cannot be read, so the result could not be checked against it"
         ));
@@ -348,7 +356,8 @@ pub(super) fn map(
         let before_body = find(true)?.ok_or(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
-        let before = Tables::new(before_body, WHY)?;
+        ctx.recovered_among = 0;
+        let before = Tables::new(&before_body, WHY)?;
         let before_faces = before.faces(WHY)?;
         let given = Given {
             op,
@@ -358,12 +367,31 @@ pub(super) fn map(
             before: &before,
             before_faces: &before_faces,
             assumed: &assumed,
-            change: volume(before_body).map(|before| (volume(result).unwrap_or(f64::NAN) - before).abs()),
+            change: volume(&before_body).map(|before| (volume(&result).unwrap_or(f64::NAN) - before).abs()),
         };
         match attached(&given) {
-            Ok(found) => found,
-            Err(first) => from_changes(&given)
-                .map_err(|second| format!("{first}; read from the faces it changed instead: {second}"))?,
+            Ok(found) => {
+                ctx.recovered_among = 1;
+                found
+            }
+            Err(first) => {
+                let candidates = from_changes(&given)
+                    .map_err(|second| format!("{first}; read from the faces it changed instead: {second}"))?;
+                ctx.recovered_among = candidates.len();
+                // Every candidate is one the faces fit; the replay's comparison with the
+                // source tells them apart, so a feature offered without a choice is refused.
+                let index = match (candidates.len(), feature.get("recovered_choice").and_then(Value::as_u64)) {
+                    (1, _) => 0,
+                    (_, Some(choice)) => usize::try_from(choice).unwrap_or(usize::MAX),
+                    (many, None) => {
+                        return Err(format!(
+                            "{first}; read from the faces it changed instead, {many} profiles fit them, and only the replay's comparison with the source can tell them apart"
+                        ))
+                    }
+                };
+                let candidate = candidates.get(index).ok_or("it has no such profile candidate")?;
+                place(&given, candidate)?
+            }
         }
     };
     // One circular arc alone is the visible part of a circle whose rest lay inside material
@@ -475,7 +503,7 @@ struct Given<'a, 'b> {
 
 /// The profile of a join or cut from the faces the feature adds to the body before it.
 fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
-    let Given { op, span, tables, faces, before, before_faces, assumed, change } = *given;
+    let Given { op, span, tables, faces, before, before_faces, assumed, .. } = *given;
     let length = span.total;
     let held = before.face_slots();
     let added: Vec<&Face> = faces
@@ -856,8 +884,8 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
 /// it and within the slab the extrude sweeps, are the profile when they close into loops. The
 /// slab lies from the new end face the feature adds, or from a face of the body before it
 /// that the feature consumed (the extrude starts where it dug in), by the extrude length.
-fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
-    let Given { op, span, tables, faces, before, before_faces, assumed, change } = *given;
+fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
+    let Given { op, span, tables, faces, before, before_faces, change, .. } = *given;
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
     // Boundaries of every face of both bodies.
@@ -979,6 +1007,28 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String
                 slabs.push(slab);
             }
         }
+        // The faces it reshaped that are square to the axis give planes it may have started
+        // from, to either side; the bodies' regions refuse those that are not its slab.
+        {
+            let mut heights: Vec<f64> = Vec::new();
+            for (face, _, change) in &changed {
+                let Some((normal, origin)) = face.plane else { continue };
+                let h = dot(origin, axis);
+                if *change == Change::Reshaped
+                    && norm(cross(normal, axis)) <= ANGLE
+                    && !heights.iter().any(|known| (known - h).abs() <= NEAR)
+                {
+                    heights.push(h);
+                }
+            }
+            for h in heights {
+                for slab in [(h, h + length), (h, h - length)] {
+                    if !slabs.iter().any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR) {
+                        slabs.push(slab);
+                    }
+                }
+            }
+        }
         let mut rims: Vec<(f64, Edge)> = sure.clone();
         let spread = |rims: &[(f64, Edge)]| {
             rims.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), (h, _)| {
@@ -1033,6 +1083,34 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String
                         rim.push(edge);
                     }
                 }
+                // Where the bodies are readable, which regions the extrude took or added is
+                // decided from them, region by region, and says whether the slab is the extrude's.
+                if !rim.is_empty() {
+                    let then = classify::Solid { faces: before_faces, edges: &before_edges };
+                    let now = classify::Solid { faces, edges: &after_edges };
+                    match classify::profile(&rim, axis, (start, end), op, then, now) {
+                        classify::Outcome::Profile(edges) => {
+                            // The same slab run from the other end sweeps the same solid.
+                            let known = solved.iter().any(|(a, b, other)| {
+                                (a.min(*b) - start.min(end)).abs() <= NEAR
+                                    && (a.max(*b) - start.max(end)).abs() <= NEAR
+                                    && other.len() == edges.len()
+                                    && edges.iter().all(|edge| {
+                                        other.iter().any(|o| same_edge(&o.clone().moved(scale(axis, end - b)), edge))
+                                    })
+                            });
+                            if !known {
+                                solved.push((start, end, edges));
+                            }
+                            continue;
+                        }
+                        classify::Outcome::Refused(why) => {
+                            failures.push(why);
+                            continue;
+                        }
+                        classify::Outcome::Unsupported => {}
+                    }
+                }
                 // The walls have to show an end of the slab; one that began elsewhere than on its
                 // profile plane has to show both. Whether the length rebuilds the recorded body is
                 // for the replay's comparison to decide.
@@ -1051,17 +1129,17 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String
                 }
                 // Overlapping collinear rims, as where a wall of the body before lies along a wall
                 // of the feature, are split at each other's ends and read as one loop.
-                if !closed(&rim) {
-                    if let Some(loop_) = single_loop(&rim, axis, length, change) {
-                        rim = loop_;
+                let readings = if closed(&rim) { vec![rim] } else { loops(&rim, axis, length, change) };
+                for reading in readings {
+                    let known = solved.iter().any(|(a, b, other)| {
+                        (a - start).abs() <= NEAR
+                            && (b - end).abs() <= NEAR
+                            && other.len() == reading.len()
+                            && reading.iter().all(|edge| other.iter().any(|o| same_edge(o, edge)))
+                    });
+                    if !known {
+                        solved.push((start, end, reading));
                     }
-                }
-                if closed(&rim)
-                    && !solved
-                        .iter()
-                        .any(|(a, b, _)| (a - start).abs() <= NEAR && (b - end).abs() <= NEAR)
-                {
-                    solved.push((start, end, rim));
                 }
             }
             // The rims of the faces the feature added or consumed alone are the better
@@ -1070,31 +1148,47 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String
                 break;
             }
         }
-        match solved.as_slice() {
-            [] => failures.push(format!(
+        if solved.is_empty() {
+            failures.push(format!(
                 "the rims of its walls do not close into loops within any of the {} slabs the changed end faces give",
                 slabs.len()
-            )),
-            [(start, end, rim)] => found.push((axis, *start, *end, rim.clone())),
-            _ => failures.push("the changed faces fit more than one slab of the extrude length".to_owned()),
+            ));
         }
+        found.extend(solved.into_iter().map(|(start, end, rim)| (axis, start, end, rim)));
     }
-    let (axis, start, end, rim) = match found.as_slice() {
-        [one] => one.clone(),
-        [] => {
-            failures.dedup();
-            return Err(own(&format!(
-                "reading the faces it changed does not give its profile: {}",
-                failures.join("; ")
-            )));
-        }
-        _ => return Err(own("more than one extrude axis rebuilds the faces it changed")),
-    };
-    let (first, last) = orient(span, before_faces, axis, start, end, assumed);
+    if found.is_empty() {
+        failures.dedup();
+        return Err(own(&format!(
+            "reading the faces it changed does not give its profile: {}",
+            failures.join("; ")
+        )));
+    }
+    if found.len() > CANDIDATES {
+        return Err(own(&format!(
+            "the faces it changed fit {} profiles (axis, slab and region), more than the {CANDIDATES} the replay measures",
+            found.len()
+        )));
+    }
+    Ok(found)
+}
+
+/// The most profiles read from the changed faces that are offered to the replay's comparison,
+/// as many as it measures regions for an inferred selection.
+const CANDIDATES: usize = super::infer::MAX_CANDIDATES;
+
+/// One profile read from the changed faces: its axis, the slab it sweeps (where it starts and
+/// where it ends along the axis) and its loops in the plane the slab ends in.
+type Candidate = (V3, f64, f64, Vec<Edge>);
+
+/// A candidate as the extrude it is: the profile, its plane's origin, the way it travels.
+fn place(given: &Given<'_, '_>, candidate: &Candidate) -> Result<(Vec<Edge>, V3, V3, V3), String> {
+    let Given { span, before_faces, assumed, .. } = *given;
+    let (axis, start, end, rim) = candidate;
+    let (first, last) = orient(span, before_faces, *axis, *start, *end, assumed);
     let sign = if last > first { 1.0 } else { -1.0 };
     let corner = rim.first().map(|edge| edge.ends().0).ok_or("it has no profile edge")?;
     let plane = first + sign * span.before;
-    Ok((rim, add(corner, scale(axis, plane - end)), scale(axis, sign), [0.0; 3]))
+    Ok((rim.clone(), add(corner, scale(*axis, plane - end)), scale(*axis, sign), [0.0; 3]))
 }
 
 /// The straight edges that close a profile along the flat `sides` of the body it runs out of.
@@ -1163,25 +1257,88 @@ fn closed(edges: &[Edge]) -> bool {
     })
 }
 
-/// The one loop that straight rims make once they are split at each other's ends where they
-/// overlap or cross, with the pieces no loop uses left out. `None` unless there is exactly one
-/// simple loop, every rim is a straight line, and the prism the loop sweeps over `length` holds
-/// at least the `change` in volume the recorded bodies differ by (it may hold more where the
-/// profile reaches out of the material, never less).
-fn single_loop(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Option<Vec<Edge>> {
-    /// Most steps the search for loops takes before it gives up.
-    const STEPS: usize = 200_000;
-    let change = change.filter(|change| change.is_finite())?;
+/// A piece of the arrangement: a line, or an arc counter-clockwise about the extrude axis from
+/// its first vertex to its second.
+#[derive(Clone, Copy)]
+enum Piece {
+    Line,
+    Arc { center: V3, radius: f64, sweep: f64 },
+}
+
+/// The simple loops that the rims make once they are split at each other's ends where they
+/// overlap, touch or cross, each with the pieces no loop uses left out, the one that sweeps the
+/// least first, and then all the loops together. A loop is kept only if the prism it sweeps over
+/// `length` holds at least the `change` in volume the recorded bodies differ by (it may hold
+/// more where the profile reaches out of the material, never less). Lines, arcs and circles
+/// about the axis are split; any other rim, or a search past its step budget, gives none.
+fn loops(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Vec<Vec<Edge>> {
+    arranged(edges, axis, length, change).unwrap_or_default()
+}
+
+/// The straight and round rims of a profile, cut at each other's ends and crossings.
+struct Arrangement {
+    vertices: Vec<V3>,
+    pieces: Vec<(usize, usize, Piece)>,
+    /// Whole circles with fewer than two vertices on them.
+    free_rings: Vec<(V3, f64, V3, V3)>,
+    u: V3,
+    v: V3,
+}
+
+/// The arrangement of `edges` about `axis`; with `extremes` the arcs are also cut where they
+/// turn round in the direction `u`, so that each piece is the graph of a function of it.
+fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> {
+    let helper = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = unit(cross(axis, helper))?;
+    let v = cross(axis, u);
+    let angle = |center: V3, p: V3| {
+        let d = sub(p, center);
+        dot(d, v).atan2(dot(d, u))
+    };
+    // What the rims are: lines, arcs counter-clockwise about the axis, and whole circles.
     let mut lines: Vec<(V3, V3)> = Vec::new();
+    let mut arcs: Vec<(V3, f64, f64, f64)> = Vec::new();
+    let mut rings: Vec<(V3, f64, V3, V3)> = Vec::new();
     for edge in edges {
         match edge {
             Edge::Line { start, end } => lines.push((*start, *end)),
-            _ => return None,
+            Edge::Arc { center, radius, axis: a, from, to, sweep } => {
+                if norm(cross(*a, axis)) > ANGLE {
+                    return None;
+                }
+                let first = if dot(*a, axis) > 0.0 { *from } else { *to };
+                arcs.push((*center, *radius, angle(*center, first), *sweep));
+            }
+            Edge::Circle { center, radius, start, axis: a } => {
+                if norm(cross(*a, axis)) > ANGLE {
+                    return None;
+                }
+                rings.push((*center, *radius, *start, *a));
+            }
         }
     }
-    // The vertices: every end, and every crossing of two lines.
+    let tau = std::f64::consts::TAU;
+    let ahead = |from: f64, to: f64| {
+        let d = (to - from).rem_euclid(tau);
+        // Just short of a whole turn is no turn at all.
+        if d >= tau - ANGLE { 0.0 } else { d }
+    };
+    // The circles the rims lie on, each once.
+    let mut circles: Vec<(V3, f64)> = Vec::new();
+    for (center, radius, ..) in arcs.iter().map(|(c, r, a, s)| (c, r, a, s)).chain(
+        rings.iter().map(|(c, r, ..)| (c, r, &0.0, &0.0)),
+    ) {
+        if !circles.iter().any(|(c, r)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR) {
+            circles.push((*center, *radius));
+        }
+    }
+    let on_arc = |at: V3, center: V3, radius: f64, first: f64, sweep: f64| {
+        (norm(sub(at, center)) - radius).abs() <= NEAR
+            && dot(sub(at, center), axis).abs() <= NEAR
+            && ahead(first, angle(center, at)) <= sweep + NEAR / radius
+    };
     let mut vertices: Vec<V3> = Vec::new();
-    let mut vertex = |at: V3, vertices: &mut Vec<V3>| -> usize {
+    let vertex = |at: V3, vertices: &mut Vec<V3>| -> usize {
         match vertices.iter().position(|known| norm(sub(*known, at)) <= NEAR) {
             Some(i) => i,
             None => {
@@ -1194,11 +1351,21 @@ fn single_loop(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Op
         vertex(*a, &mut vertices);
         vertex(*b, &mut vertices);
     }
+    for (center, radius, first, sweep) in &arcs {
+        for turn in [0.0, *sweep] {
+            let t = first + turn;
+            vertex(add(*center, scale(add(scale(u, t.cos()), scale(v, t.sin())), *radius)), &mut vertices);
+        }
+    }
+    for (center, radius, start, _) in &rings {
+        let _ = (center, radius);
+        vertex(*start, &mut vertices);
+    }
+    // Where a line crosses another line or a circle, and where two circles cross.
     for (i, (a, b)) in lines.iter().enumerate() {
         for (c, d) in lines.iter().skip(i.saturating_add(1)) {
             let (r, t) = (sub(*b, *a), sub(*d, *c));
-            let across = cross(r, t);
-            let area = dot(across, axis);
+            let area = dot(cross(r, t), axis);
             if area.abs() <= ANGLE * norm(r) * norm(t) {
                 continue;
             }
@@ -1208,9 +1375,88 @@ fn single_loop(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Op
                 vertex(add(*a, scale(r, s_)), &mut vertices);
             }
         }
+        for (center, radius) in &circles {
+            let r = sub(*b, *a);
+            let (p, q) = (dot(r, r), dot(sub(*a, *center), r));
+            let k = dot(sub(*a, *center), sub(*a, *center)) - radius * radius;
+            let disc = q * q - p * k;
+            if p <= 0.0 || disc < 0.0 {
+                continue;
+            }
+            for t in [(-q - disc.sqrt()) / p, (-q + disc.sqrt()) / p] {
+                if t > 0.0 && t < 1.0 {
+                    let at = add(*a, scale(r, t));
+                    let covered = arcs.iter().any(|(c, rr, f, sw)| {
+                        norm(sub(*c, *center)) <= NEAR && (rr - radius).abs() <= NEAR && on_arc(at, *c, *rr, *f, *sw)
+                    }) || rings
+                        .iter()
+                        .any(|(c, rr, ..)| norm(sub(*c, *center)) <= NEAR && (rr - radius).abs() <= NEAR);
+                    if covered {
+                        vertex(at, &mut vertices);
+                    }
+                }
+            }
+        }
     }
-    // Each line, cut at the vertices on it.
-    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    for (i, (c1, r1)) in circles.iter().enumerate() {
+        for (c2, r2) in circles.iter().skip(i.saturating_add(1)) {
+            let d = sub(*c2, *c1);
+            let dist = norm(d);
+            if dist <= NEAR || dist > r1 + r2 || dist < (r1 - r2).abs() {
+                continue;
+            }
+            let along = (dist * dist + r1 * r1 - r2 * r2) / (2.0 * dist);
+            let height = (r1 * r1 - along * along).max(0.0).sqrt();
+            let (e, side) = (scale(d, 1.0 / dist), cross(axis, scale(d, 1.0 / dist)));
+            for sign in [1.0, -1.0] {
+                let at = add(add(*c1, scale(e, along)), scale(side, sign * height));
+                let on = |center: V3, radius: f64| {
+                    arcs.iter().any(|(c, r, f, s)| {
+                        norm(sub(*c, center)) <= NEAR && (r - radius).abs() <= NEAR && on_arc(at, *c, *r, *f, *s)
+                    }) || rings
+                        .iter()
+                        .any(|(c, r, ..)| norm(sub(*c, center)) <= NEAR && (r - radius).abs() <= NEAR)
+                };
+                if on(*c1, *r1) && on(*c2, *r2) {
+                    vertex(at, &mut vertices);
+                }
+            }
+        }
+    }
+    // Where an arc turns round in the direction `u`, so that every piece is a function of it.
+    if extremes {
+        for (center, radius) in &circles {
+            for sign in [1.0, -1.0] {
+                let at = add(*center, scale(u, sign * radius));
+                let covered = rings
+                    .iter()
+                    .any(|(c, r, ..)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR)
+                    || arcs.iter().any(|(c, r, f, s)| {
+                        norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR && on_arc(at, *c, *r, *f, *s)
+                    });
+                if covered {
+                    vertex(at, &mut vertices);
+                }
+            }
+        }
+    }
+    // The pieces: every line cut at the vertices on it, every arc and circle at those on it.
+    let mut pieces: Vec<(usize, usize, Piece)> = Vec::new();
+    let push = |p: usize, q: usize, piece: Piece, pieces: &mut Vec<(usize, usize, Piece)>| {
+        let same = |known: &(usize, usize, Piece)| match (known.2, piece) {
+            (Piece::Line, Piece::Line) => (known.0, known.1) == (p, q) || (known.0, known.1) == (q, p),
+            (Piece::Arc { center: c, radius: r, sweep: s }, Piece::Arc { center: d, radius: t, sweep: w }) => {
+                (known.0, known.1) == (p, q)
+                    && norm(sub(c, d)) <= NEAR
+                    && (r - t).abs() <= NEAR
+                    && (s - w).abs() <= NEAR / r.max(NEAR)
+            }
+            _ => false,
+        };
+        if p != q && !pieces.iter().any(same) {
+            pieces.push((p, q, piece));
+        }
+    };
     for (a, b) in &lines {
         let r = sub(*b, *a);
         let length2 = dot(r, r);
@@ -1220,28 +1466,72 @@ fn single_loop(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Op
         let mut on: Vec<(f64, usize)> = Vec::new();
         for (i, p) in vertices.iter().enumerate() {
             let t = dot(sub(*p, *a), r) / length2;
-            if (-NEAR..=1.0 + NEAR).contains(&t)
-                && norm(sub(add(*a, scale(r, t)), *p)) <= NEAR
-            {
+            if (-NEAR..=1.0 + NEAR).contains(&t) && norm(sub(add(*a, scale(r, t)), *p)) <= NEAR {
                 on.push((t, i));
             }
         }
         on.sort_by(|x, y| x.0.total_cmp(&y.0));
         for pair in on.windows(2) {
             let ((_, p), (_, q)) = (pair.first()?, pair.get(1)?);
-            let piece = (*p.min(q), *p.max(q));
-            if p != q && !pieces.contains(&piece) {
-                pieces.push(piece);
+            push(*p.min(q), *p.max(q), Piece::Line, &mut pieces);
+        }
+    }
+    let mut free_rings: Vec<(V3, f64, V3, V3)> = Vec::new();
+    for (center, radius) in &circles {
+        let mut on: Vec<(f64, usize)> = vertices
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                (norm(sub(**p, *center)) - radius).abs() <= NEAR && dot(sub(**p, *center), axis).abs() <= NEAR
+            })
+            .map(|(i, p)| (angle(*center, *p), i))
+            .collect();
+        on.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let ring = rings
+            .iter()
+            .find(|(c, r, ..)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR);
+        // A whole circle with fewer than two vertices on it is a loop of its own.
+        if on.len() < 2 {
+            if let Some(ring) = ring {
+                free_rings.push(*ring);
+            }
+            continue;
+        }
+        let whole = ring.is_some();
+        for k in 0..on.len() {
+            let (angle_p, p) = *on.get(k)?;
+            let last = k.saturating_add(1) == on.len();
+            let (angle_q, q) = *on.get(if last { 0 } else { k.saturating_add(1) })?;
+            let sweep = ahead(angle_p, angle_q);
+            let sweep = if sweep <= 0.0 { tau } else { sweep };
+            // On a bare arc the way round past its end is no piece of it.
+            let inside = whole
+                || arcs.iter().any(|(c, r, f, s)| {
+                    norm(sub(*c, *center)) <= NEAR
+                        && (r - radius).abs() <= NEAR
+                        && ahead(*f, angle_p) <= *s + NEAR / radius
+                        && ahead(*f, angle_p) + sweep <= *s + NEAR / radius
+                });
+            if inside {
+                push(p, q, Piece::Arc { center: *center, radius: *radius, sweep }, &mut pieces);
             }
         }
     }
+    Some(Arrangement { vertices, pieces, free_rings, u, v })
+}
+
+fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Option<Vec<Vec<Edge>>> {
+    /// Most steps the search for loops takes before it gives up.
+    const STEPS: usize = 200_000;
+    let change = change.filter(|change| change.is_finite())?;
+    let Arrangement { vertices, pieces, free_rings, .. } = arrangement(edges, axis, false)?;
     // Every simple loop, found from its lowest vertex.
     let mut next: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertices.len()];
-    for (k, (p, q)) in pieces.iter().enumerate() {
+    for (k, (p, q, _)) in pieces.iter().enumerate() {
         next.get_mut(*p)?.push((k, *q));
         next.get_mut(*q)?.push((k, *p));
     }
-    let mut loops: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+    let mut found: Vec<(Vec<usize>, Vec<usize>, Vec<usize>)> = Vec::new();
     let mut steps = 0usize;
     for first in 0..vertices.len() {
         let mut stack: Vec<(usize, usize, Vec<usize>, Vec<usize>)> =
@@ -1255,12 +1545,14 @@ fn single_loop(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Op
                 if *piece == via {
                     continue;
                 }
-                if *to == first && used.len() >= 2 {
-                    let mut found = used.clone();
-                    found.push(*piece);
-                    found.sort_unstable();
-                    if !loops.iter().any(|(known, _)| *known == found) {
-                        loops.push((found, path.clone()));
+                if *to == first && !used.is_empty() {
+                    let mut key = used.clone();
+                    key.push(*piece);
+                    key.sort_unstable();
+                    if !found.iter().any(|(known, ..)| *known == key) {
+                        let mut order = used.clone();
+                        order.push(*piece);
+                        found.push((key, path.clone(), order));
                     }
                 } else if *to > first && !path.contains(to) {
                     let (mut path, mut used) = (path.clone(), used.clone());
@@ -1271,19 +1563,74 @@ fn single_loop(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Op
             }
         }
     }
-    let [(_, path)] = loops.as_slice() else {
-        return None;
+    // Each loop as edges walked round it, and how much it encloses.
+    let build = |path: &[usize], order: &[usize]| -> Option<(Vec<Edge>, f64)> {
+        let mut out = Vec::new();
+        let mut twice = 0.0;
+        for (i, p) in path.iter().enumerate() {
+            let q = path.get(i.saturating_add(1)).or(path.first())?;
+            let piece = *order.get(i)?;
+            let (start, end) = (*vertices.get(*p)?, *vertices.get(*q)?);
+            match pieces.get(piece)?.2 {
+                Piece::Line => {
+                    twice += dot(cross(start, end), axis);
+                    out.push(Edge::Line { start, end });
+                }
+                Piece::Arc { center, radius, sweep } => {
+                    let forward = pieces.get(piece)?.0 == *p;
+                    let chord = dot(cross(center, sub(end, start)), axis);
+                    let turn = radius * radius * sweep;
+                    twice += chord + if forward { turn } else { -turn };
+                    out.push(Edge::Arc {
+                        center,
+                        radius,
+                        axis: if forward { axis } else { scale(axis, -1.0) },
+                        from: start,
+                        to: end,
+                        sweep,
+                    });
+                }
+            }
+        }
+        Some((out, twice.abs() / 2.0))
     };
-    let mut loop_: Vec<Edge> = Vec::new();
-    let mut twice = 0.0;
-    for (i, p) in path.iter().enumerate() {
-        let q = path.get(i.saturating_add(1)).or(path.first())?;
-        let (start, end) = (*vertices.get(*p)?, *vertices.get(*q)?);
-        twice += dot(cross(start, end), axis);
-        loop_.push(Edge::Line { start, end });
+    let holds = |area: f64| area * length >= change * (1.0 - 1e-9);
+    let mut candidates: Vec<(f64, Vec<Edge>)> = Vec::new();
+    for (_, path, order) in &found {
+        if let Some((loop_, area)) = build(path, order) {
+            if holds(area) {
+                candidates.push((area, loop_));
+            }
+        }
     }
-    // The prism over the loop has to hold the change; one that holds less is another feature.
-    (twice.abs() / 2.0 * length >= change * (1.0 - 1e-9)).then_some(loop_)
+    for (center, radius, start, a) in &free_rings {
+        let area = std::f64::consts::PI * radius * radius;
+        if holds(area) {
+            candidates.push((area, vec![Edge::Circle { center: *center, radius: *radius, start: *start, axis: *a }]));
+        }
+    }
+    candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out: Vec<Vec<Edge>> = candidates.into_iter().map(|(_, loop_)| loop_).collect();
+    // All the loops together, for a profile of several regions.
+    if out.len() > 1 {
+        let mut all: Vec<Edge> = Vec::new();
+        for (_, path, order) in &found {
+            if let Some((loop_, _)) = build(path, order) {
+                for edge in loop_ {
+                    if !all.iter().any(|known| same_edge(known, &edge)) {
+                        all.push(edge);
+                    }
+                }
+            }
+        }
+        for (center, radius, start, a) in &free_rings {
+            all.push(Edge::Circle { center: *center, radius: *radius, start: *start, axis: *a });
+        }
+        if closed(&all) {
+            out.push(all);
+        }
+    }
+    Some(out)
 }
 
 /// Whether two edges are one: the same kind of curve between the same ends.
@@ -1755,10 +2102,14 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
         })
 }
 
+mod classify;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    mod pool_tests;
 
     /// The recorded body of a box `x` by `y` by `z` from the origin.
     fn block(feature: &str, x: f64, y: f64, z: f64) -> Value {
@@ -2442,37 +2793,145 @@ mod tests {
             line((6.0, 2.0), (8.0, 2.0)),
         ];
         let axis = [0.0, 0.0, 1.0];
-        let found = single_loop(&rims, axis, 3.0, Some(36.0)).expect("one loop");
-        assert!(closed(&found));
-        assert_eq!(found.len(), 6, "the bottom side is cut at 2 and 4, and the loop has no spur");
+        let found = loops(&rims, axis, 3.0, Some(36.0));
+        let [one] = found.as_slice() else { panic!("{} loops", found.len()) };
+        assert!(closed(one));
+        assert_eq!(one.len(), 6, "the bottom side is cut at 2 and 4, and the loop has no spur");
         // The prism holds the change, or it is another feature; more is allowed where the
         // profile reaches out of the material.
-        assert!(single_loop(&rims, axis, 3.0, Some(30.0)).is_some());
-        assert!(single_loop(&rims, axis, 3.0, Some(37.0)).is_none());
-        assert!(single_loop(&rims, axis, 3.0, None).is_none());
+        assert_eq!(loops(&rims, axis, 3.0, Some(30.0)).len(), 1);
+        assert!(loops(&rims, axis, 3.0, Some(37.0)).is_empty());
+        assert!(loops(&rims, axis, 3.0, None).is_empty());
     }
 
     #[test]
-    fn rims_that_cross_or_give_two_loops_are_not_one_loop() {
+    fn rims_that_give_several_loops_give_every_loop_smallest_first() {
         let axis = [0.0, 0.0, 1.0];
-        let square = |x: f64| {
+        let square = |x: f64, side: f64| {
             vec![
-                line((x, 0.0), (x + 2.0, 0.0)),
-                line((x + 2.0, 0.0), (x + 2.0, 2.0)),
-                line((x + 2.0, 2.0), (x, 2.0)),
-                line((x, 2.0), (x, 0.0)),
+                line((x, 0.0), (x + side, 0.0)),
+                line((x + side, 0.0), (x + side, side)),
+                line((x + side, side), (x, side)),
+                line((x, side), (x, 0.0)),
             ]
         };
-        let mut two = square(0.0);
-        two.extend(square(5.0));
-        assert!(single_loop(&two, axis, 1.0, Some(0.0)).is_none());
-        // Two squares that overlap cut each other: three loops of the arrangement.
-        let mut crossing = square(0.0);
-        crossing.extend(square(1.0));
-        assert!(single_loop(&crossing, axis, 1.0, Some(0.0)).is_none());
-        // An arc is no straight rim.
-        let arc = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis };
-        assert!(single_loop(&[arc], axis, 1.0, Some(0.0)).is_none());
+        // Two squares apart: each alone, then both.
+        let mut two = square(0.0, 2.0);
+        two.extend(square(5.0, 3.0));
+        let found = loops(&two, axis, 1.0, Some(0.0));
+        assert_eq!(found.len(), 3);
+        assert_eq!(found.first().map(Vec::len), Some(4));
+        assert_eq!(found.last().map(Vec::len), Some(8));
+        // A volume only the larger square holds leaves it alone.
+        assert_eq!(loops(&two, axis, 1.0, Some(5.0)).len(), 1);
+        // Two squares that overlap cut each other: their outlines, the overlap and the union.
+        let mut crossing = square(0.0, 2.0);
+        crossing.extend(square(1.0, 2.0));
+        assert!(loops(&crossing, axis, 1.0, Some(0.0)).len() >= 3);
+        // A rim that is no line, arc or circle about the axis is no arrangement.
+        let tilted = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis: [1.0, 0.0, 0.0] };
+        assert!(loops(&[tilted], axis, 1.0, Some(0.0)).is_empty());
+    }
+
+    #[test]
+    fn arcs_and_circles_are_split_where_they_cross_lines() {
+        let axis = [0.0, 0.0, 1.0];
+        let circle = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis };
+        // A circle cut by a line through it: the two half discs, the whole disc and all together.
+        let found = loops(&[circle.clone(), line((-2.0, 0.0), (2.0, 0.0))], axis, 1.0, Some(0.0));
+        assert_eq!(found.len(), 4, "{}", found.len());
+        assert!(found.iter().all(|one| closed(one)));
+        // The half discs sweep half of the whole one.
+        assert_eq!(found.first().map(Vec::len), Some(2));
+        let half = loops(&[circle], axis, 1.0, Some(3.0));
+        assert_eq!(half.len(), 1, "a circle alone is one loop, and it holds 3.14");
+        // An arc and the chord under it, the arc given about the opposite axis.
+        let arc = Edge::Arc {
+            center: [0.0; 3],
+            radius: 1.0,
+            axis: [0.0, 0.0, -1.0],
+            from: [-1.0, 0.0, 0.0],
+            to: [1.0, 0.0, 0.0],
+            sweep: std::f64::consts::PI,
+        };
+        let found = loops(&[arc, line((-1.0, 0.0), (1.0, 0.0))], axis, 1.0, Some(1.5));
+        let [one] = found.as_slice() else { panic!("{} loops", found.len()) };
+        assert_eq!(one.len(), 2);
+        assert!(closed(one));
+        // The half disc holds 1.57 and no more.
+        assert!(loops(&[one.clone()].concat(), axis, 1.0, Some(1.6)).is_empty());
+    }
+
+    /// A recorded body read into the faces and boundaries `classify` works on.
+    fn solid_of(body: &Value) -> (Vec<Face<'_>>, Vec<Vec<Edge>>) {
+        let tables = Tables::new(body, "").unwrap();
+        let faces = tables.faces("").unwrap();
+        let edges = faces.iter().map(|face| tables.boundary(face.row).unwrap()).collect();
+        (faces, edges)
+    }
+
+    fn boss_rim(height: f64) -> Vec<Edge> {
+        let corner = |x: f64, y: f64| [x, y, height];
+        let ring = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        (0..4)
+            .map(|i| Edge::Line {
+                start: corner(ring[i].0, ring[i].1),
+                end: corner(ring[(i + 1) % 4].0, ring[(i + 1) % 4].1),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn material_along_the_axis_is_counted_on_the_faces() {
+        let body = plate(true);
+        let (faces, edges) = solid_of(&body);
+        let solid = classify::Solid { faces: &faces, edges: &edges };
+        let axis = [0.0, 0.0, 1.0];
+        let at = |x: f64, y: f64, slab: (f64, f64)| {
+            let intervals = classify::material_for_test(solid, [x, y, 0.0], axis, slab).unwrap();
+            intervals
+        };
+        // Over the boss the material runs to 4, over the plate to 2, off the plate there is none.
+        assert_eq!(at(5.0, 3.0, (0.0, 6.0)), vec![(0.0, 4.0)]);
+        assert_eq!(at(1.0, 1.0, (0.0, 6.0)), vec![(0.0, 2.0)]);
+        assert!(at(-1.0, -1.0, (0.0, 6.0)).is_empty());
+        // Within a slab the stretches are cut at it.
+        assert_eq!(at(5.0, 3.0, (1.0, 3.0)), vec![(1.0, 3.0)]);
+        assert_eq!(at(5.0, 3.0, (3.0, 6.0)), vec![(3.0, 4.0)]);
+    }
+
+    #[test]
+    fn the_regions_a_cut_took_are_read_from_the_bodies_on_both_sides_of_it() {
+        let before = plate(true);
+        let after = plate(false);
+        let (then_faces, then_edges) = solid_of(&before);
+        let (now_faces, now_edges) = solid_of(&after);
+        let then = classify::Solid { faces: &then_faces, edges: &then_edges };
+        let now = classify::Solid { faces: &now_faces, edges: &now_edges };
+        let axis = [0.0, 0.0, 1.0];
+        // From the top of the boss down to the plate: the boss is the profile.
+        match classify::profile(&boss_rim(2.0), axis, (4.0, 2.0), "cut", then, now) {
+            classify::Outcome::Profile(edges) => assert_eq!(edges.len(), 4),
+            classify::Outcome::Refused(why) => panic!("{why}"),
+            classify::Outcome::Unsupported => panic!("unsupported"),
+        }
+        // A slab that reaches into the plate holds material after the cut over the boss
+        // footprint: the extrude would have taken it, so this is not the extrude's slab.
+        assert!(matches!(
+            classify::profile(&boss_rim(1.0), axis, (4.0, 1.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // A slab above everything differs nowhere.
+        assert!(matches!(
+            classify::profile(&boss_rim(5.0), axis, (6.0, 5.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // As a join the other way round: the boss is added to the plate.
+        match classify::profile(&boss_rim(2.0), axis, (2.0, 4.0), "join", now, then) {
+            classify::Outcome::Profile(edges) => assert_eq!(edges.len(), 4),
+            classify::Outcome::Refused(why) => panic!("{why}"),
+            classify::Outcome::Unsupported => panic!("unsupported"),
+        }
     }
 
     #[test]

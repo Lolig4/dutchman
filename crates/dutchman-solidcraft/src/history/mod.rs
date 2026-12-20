@@ -36,6 +36,7 @@ mod pattern;
 mod primitive;
 mod profile;
 mod profile_group;
+mod recovered_pool;
 pub(crate) mod recovered_profile;
 mod reference;
 mod refusal;
@@ -401,6 +402,24 @@ fn stored_body_volumes(
         .iter()
         .filter(|body| body.get("produced_by").and_then(Value::as_str) == Some(id))
         .collect();
+    // A feature that works on several bodies pairs its recorded bodies with the stored ones
+    // by slot.
+    if produced.len() > 1 {
+        for (entry, center) in ids
+            .split(';')
+            .filter(|entry| !entry.is_empty())
+            .zip(centers.iter_mut())
+        {
+            let measures = entry
+                .rsplit_once(':')
+                .and_then(|(key, _)| recovered_pool::measures(ctx, id, key));
+            if let Some((volume, faces)) = measures {
+                center.volume = volume;
+                center.faces = faces;
+            }
+        }
+        return;
+    }
     // A recovered profile comes from the feature's one recorded body; with one stored body
     // beside it, the two are the same.
     if let ([body], 1, [center]) = (
@@ -1077,6 +1096,8 @@ pub(crate) struct Context<'a> {
     measured: Option<&'static str>,
     /// Set with `measured` by a recovered profile whose plane or side was chosen, not proven.
     assumed: bool,
+    /// How many profiles a recovered extrude's recorded bodies fit; set by the recovery.
+    recovered_among: usize,
 }
 
 impl<'a> Context<'a> {
@@ -1138,6 +1159,7 @@ impl<'a> Context<'a> {
             inferred: None,
             measured: None,
             assumed: false,
+            recovered_among: 0,
         }
     }
 
@@ -3458,6 +3480,14 @@ fn map_feature(
                     "history/profile-recovered",
                     "The source sketch of this extrude was deleted, so its profile was recovered from the boundary of the extrude's recorded result body; SolidCraft's check compares the rebuilt result with the source.",
                 );
+                if std::mem::take(&mut ctx.recovered_among) > 1 {
+                    report.push_coded(
+                        Severity::Degraded,
+                        describe(feature),
+                        "history/profile-candidate-measured",
+                        "The faces this extrude changed fit several profiles (axis, slab and region); the one reported rebuilt the source's recorded body in SolidCraft's replay, and where several would, the simplest was taken.",
+                    );
+                }
                 if std::mem::take(&mut ctx.assumed) {
                     report.push_coded(
                         Severity::Degraded,
