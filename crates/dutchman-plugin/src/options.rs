@@ -15,6 +15,8 @@ pub enum UpAxis {
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
+    /// Explicit host language tag; never persisted with conversion preferences.
+    pub locale: Option<String>,
     pub editable_history: bool,
     pub up_axis: UpAxis,
     pub include_hidden_bodies: bool,
@@ -25,6 +27,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            locale: None,
             editable_history: true,
             up_axis: UpAxis::Auto,
             include_hidden_bodies: false,

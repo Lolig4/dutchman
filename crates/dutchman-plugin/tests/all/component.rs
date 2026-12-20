@@ -19,6 +19,9 @@ pub(crate) mod notice;
 #[path = "../../src/preflight.rs"]
 #[allow(dead_code)]
 pub(crate) mod preflight;
+#[path = "../../src/report_catalog.rs"]
+#[allow(dead_code)]
+pub(crate) mod report_catalog;
 #[path = "../../src/stand_up.rs"]
 mod stand_up;
 use adapter::host::limits as host_limits;

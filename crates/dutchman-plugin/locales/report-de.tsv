@@ -1,0 +1,78 @@
+A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.	Ein Feature mit Ende auf einer gekrümmten Fläche konnte nicht rekonstruiert werden. Sein gespeichertes Ergebnis wurde als Volumenkörper importiert; spätere Features bauen darauf auf.
+A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.	Ein Feature konnte nicht aus seiner Skizze rekonstruiert werden. Sein gespeichertes Ergebnis wurde als Volumenkörper importiert; spätere Features bauen darauf auf.
+Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.	Die rekonstruierte Historie ergab nicht die Originalform. Die Originalform wurde beibehalten; vergleichen Sie das Ergebnis mit der Quelle.
+Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.	Dutchman hat den verwendeten Skizzenbereich durch Ausprobieren in SolidCraft ermittelt. Prüfen Sie ihn, falls die Form falsch aussieht.
+This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature by feature.	Die Feature-Historie dieses Teils konnte nicht gelesen werden. Es wurde als Volumenkörper ohne einzeln bearbeitbare Features importiert.
+Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable feature.	Der verwendete Skizzenbereich konnte nicht der Quelle zugeordnet werden. Das Feature wurde nicht als bearbeitbares Feature übernommen.
+Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not affected.	Einige interne Attribute haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben. Die Form bleibt unverändert.
+Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks wrong.	Dutchman hat den verwendeten Skizzenbereich ermittelt und mit der Quelle abgeglichen. Prüfen Sie ihn, falls die Form falsch aussieht.
+Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.	Einige Teile liegen am Ursprung ihres Designs, da ihre Position nicht gelesen werden konnte. Ihre Lage kann von der Quelle abweichen.
+SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.	SolidCraft konnte ein Feature nicht rekonstruieren. Dieser Teil der bearbeitbaren Historie fehlt; die Originalform wurde beibehalten.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.	Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben. Die Form bleibt unverändert.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.	Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben. Die Form bleibt unverändert.
+This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature b	Die Feature-Historie dieses Teils konnte nicht gelesen werden. Es wurde als Volumenkörper ohne einzeln bearbeitbare Features importiert.
+A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be	Ein Feature konnte nicht aus seiner Skizze rekonstruiert werden. Sein gespeichertes Ergebnis wurde als Volumenkörper importiert; spätere Features bauen darauf auf.
+A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that featu	Ein Feature mit Ende auf einer gekrümmten Fläche konnte nicht rekonstruiert werden. Sein gespeichertes Ergebnis wurde als Volumenkörper importiert; spätere Features bauen darauf auf.
+Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with yo	Die rekonstruierte Historie ergab nicht die Originalform. Die Originalform wurde beibehalten; vergleichen Sie das Ergebnis mit der Quelle.
+SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept in	SolidCraft konnte ein Feature nicht rekonstruieren. Dieser Teil der bearbeitbaren Historie fehlt; die Originalform wurde beibehalten.
+Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable	Der verwendete Skizzenbereich konnte nicht der Quelle zugeordnet werden. Das Feature wurde nicht als bearbeitbares Feature übernommen.
+Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks	Dutchman hat den verwendeten Skizzenbereich ermittelt und mit der Quelle abgeglichen. Prüfen Sie ihn, falls die Form falsch aussieht.
+Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape	Dutchman hat den verwendeten Skizzenbereich durch Ausprobieren in SolidCraft ermittelt. Prüfen Sie ihn, falls die Form falsch aussieht.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affe	Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben. Die Form bleibt unverändert.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affe	Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben. Die Form bleibt unverändert.
+Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not a	Einige interne Attribute haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben. Die Form bleibt unverändert.
+Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source ha	Einige Teile liegen am Ursprung ihres Designs, da ihre Position nicht gelesen werden konnte. Ihre Lage kann von der Quelle abweichen.
+The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.	Materialien und Darstellungen wurden nicht übernommen. Stellen Sie diese bei Bedarf in SolidCraft erneut ein.
+Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.	Einige Kantentoleranzen haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben. Die Form bleibt unverändert.
+Some of the file's internal records were kept but not interpreted; the shape and features are not affected.	Einige interne Datensätze wurden beibehalten, aber nicht interpretiert. Form und Features bleiben unverändert.
+Some of the file's internal records were kept but not interpreted; the shape and features are not affected.	Einige interne Datensätze wurden beibehalten, aber nicht interpretiert. Form und Features bleiben unverändert.
+The saved configuration couldn't be read, so bodies from other configurations may be included; check them.	Die gespeicherte Konfiguration konnte nicht gelesen werden. Prüfen Sie, ob Körper aus anderen Konfigurationen enthalten sind.
+Some of the file's standard STEP records were kept but not interpreted; the shape is not affected.	Einige Standard-STEP-Datensätze wurden beibehalten, aber nicht interpretiert. Die Form bleibt unverändert.
+Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.	Einige Skizzenmaße konnten nicht gelesen werden und fehlen möglicherweise. Ergänzen Sie benötigte Maße in SolidCraft.
+Some parts use a stored position that nothing else confirms; check them if one looks misplaced.	Einige Teile verwenden eine unbestätigte gespeicherte Position. Prüfen Sie Teile, die falsch platziert aussehen.
+Bodies that belong to configurations that aren't active were left out of the converted design.	Körper aus inaktiven Konfigurationen wurden ausgelassen.
+A face color that repeated its body's color was not written; nothing looks different.	Eine Flächenfarbe entsprach der Körperfarbe und wurde nicht geschrieben. Das Aussehen bleibt gleich.
+A modeled thread was kept in the shape but is not an editable thread feature yet.	Ein modelliertes Gewinde bleibt in der Form erhalten, ist aber noch kein bearbeitbares Gewinde-Feature.
+loss rows omitted from items; dropped and degraded losses are listed first.	Verlustzeilen ausgelassen; fehlende und geänderte Elemente stehen zuerst.
+Dutchman confirmed which bodies a feature acts on; there is nothing to do.	Dutchman hat bestätigt, auf welche Körper ein Feature wirkt. Es ist nichts zu tun.
+parts couldn't be placed (their position in the archive couldn't be read).	Teile konnten nicht platziert werden (ihre Position im Archiv konnte nicht gelesen werden).
+1 part couldn't be placed (its position in the archive couldn't be read).	1 Teil konnte nicht platziert werden (seine Position im Archiv konnte nicht gelesen werden).
+Some colors or appearances weren't carried over to the converted design.	Einige Farben oder Darstellungen wurden nicht übernommen.
+The features of each part were grouped into a folder in the timeline.	Die Features jedes Teils wurden in einem Ordner in der Zeitleiste gruppiert.
+Parts were placed with the position rule chosen for this conversion.	Die Teile wurden nach der gewählten Positionsregel platziert.
+Original shape kept without editable history	Originalform ohne bearbeitbare Historie beibehalten
+Convert fewer parts for a smaller report.	Konvertieren Sie weniger Teile für einen kleineren Bericht.
+Full loss details remain under Details.	Die vollständigen Verlustdetails stehen unter Details.
+technical notes from the file reader	technische Hinweise des Dateilesers
+Checked against the original shape	Mit der Originalform verglichen
+Full loss details are omitted.	Die vollständigen Verlustdetails wurden ausgelassen.
+appearance scopes not resolved	nicht zugeordnete Darstellungsbereiche
+No editable history to check	Keine bearbeitbare Historie zu prüfen
+Conversion report shortened	Konvertierungsbericht gekürzt
+approximate curve carriers	angenäherte Kurventräger
+sketch relations not read	nicht gelesene Skizzenbeziehungen
+The rebuilt shape differs	Die rekonstruierte Form weicht ab
+Full list under Details.	Vollständige Liste unter Details.
+Converted, no history	Konvertiert, ohne Historie
+Use the Dutchman app	Dutchman-App verwenden
+Not supported yet	Noch nicht unterstützt
+No further detail	Keine weiteren Angaben
+Partly converted	Teilweise konvertiert
+Partly checked	Teilweise geprüft
+Not checked	Nicht geprüft
+Incomplete	Unvollständig
+Not needed	Nicht erforderlich
+Converted	Konvertiert
+Degraded	Geändert
+Left out	Ausgelassen
+Losses:	Verluste:
+Dropped	Fehlt
+omitted	ausgelassen
+Info	Hinweis
+file reader	Dateileser
+plugin limits	Plugin-Grenzen
+report	Bericht
+technical note from the file reader	technischer Hinweis des Dateilesers
+approximate curve carrier	angenäherter Kurventräger
+sketch relation not read	nicht gelesene Skizzenbeziehung
+appearance scope not resolved	nicht zugeordneter Darstellungsbereich

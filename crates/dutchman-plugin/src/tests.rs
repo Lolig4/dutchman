@@ -677,6 +677,7 @@ fn only_the_three_dialog_options_are_saved_and_offered() {
         up_axis: crate::UpAxis::StandUp,
         include_hidden_bodies: true,
         parts_folder: Some("/a/folder/that/is/not/saved".into()),
+        locale: Some("de-DE".into()),
     };
     let saved = encode(&options, "f3d", None);
     assert_eq!(

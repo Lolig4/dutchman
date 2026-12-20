@@ -1,0 +1,78 @@
+A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.
+A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.
+Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.
+Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.
+This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature by feature.
+Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable feature.
+Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks wrong.
+Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.
+SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature b
+A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be
+A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that featu
+Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with yo
+SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept in
+Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable
+Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks
+Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affe
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affe
+Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not a
+Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source ha
+The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.
+Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
+Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
+The saved configuration couldn't be read, so bodies from other configurations may be included; check them.
+Some of the file's standard STEP records were kept but not interpreted; the shape is not affected.
+Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.
+Some parts use a stored position that nothing else confirms; check them if one looks misplaced.
+Bodies that belong to configurations that aren't active were left out of the converted design.
+A face color that repeated its body's color was not written; nothing looks different.
+A modeled thread was kept in the shape but is not an editable thread feature yet.
+loss rows omitted from items; dropped and degraded losses are listed first.
+Dutchman confirmed which bodies a feature acts on; there is nothing to do.
+parts couldn't be placed (their position in the archive couldn't be read).
+1 part couldn't be placed (its position in the archive couldn't be read).
+Some colors or appearances weren't carried over to the converted design.
+The features of each part were grouped into a folder in the timeline.
+Parts were placed with the position rule chosen for this conversion.
+Original shape kept without editable history
+Convert fewer parts for a smaller report.
+Full loss details remain under Details.
+technical notes from the file reader
+Checked against the original shape
+Full loss details are omitted.
+appearance scopes not resolved
+No editable history to check
+Conversion report shortened
+approximate curve carriers
+sketch relations not read
+The rebuilt shape differs
+Full list under Details.
+Converted, no history
+Use the Dutchman app
+Not supported yet
+No further detail
+Partly converted
+Partly checked
+Not checked
+Incomplete
+Not needed
+Converted
+Degraded
+Left out
+Losses:
+Dropped
+omitted
+Info
+file reader
+plugin limits
+report
+technical note from the file reader
+approximate curve carrier
+sketch relation not read
+appearance scope not resolved

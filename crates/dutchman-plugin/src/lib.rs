@@ -30,6 +30,7 @@ pub const EDITABLE_HISTORY_OFF: &str = "Keep editable history is turned off";
 pub const PARTS_FOLDER: &str = "parts_folder";
 
 mod options;
+mod report_catalog;
 pub use options::{Options, UpAxis};
 mod supported;
 
@@ -188,6 +189,10 @@ pub fn convert_with_progress(
     }
     Ok((
         design,
-        report::encode(&report, format == Format::OnshapeBundle)?,
+        report::encode_locale(
+            &report,
+            format == Format::OnshapeBundle,
+            report_catalog::host_locale(options.locale.as_deref()),
+        )?,
     ))
 }

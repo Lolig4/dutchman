@@ -1,0 +1,27 @@
+This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature by feature.
+A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.
+A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.
+Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.
+SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.
+Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable feature.
+Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks wrong.
+Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.
+A modeled thread was kept in the shape but is not an editable thread feature yet.
+Dutchman confirmed which bodies a feature acts on; there is nothing to do.
+The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.
+A face color that repeated its body's color was not written; nothing looks different.
+Some colors or appearances weren't carried over to the converted design.
+Bodies that belong to configurations that aren't active were left out of the converted design.
+The saved configuration couldn't be read, so bodies from other configurations may be included; check them.
+Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.
+Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
+Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+Some of the file's standard STEP records were kept but not interpreted; the shape is not affected.
+Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+The features of each part were grouped into a folder in the timeline.
+Parts were placed with the position rule chosen for this conversion.
+Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.
+Some parts use a stored position that nothing else confirms; check them if one looks misplaced.
