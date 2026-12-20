@@ -929,6 +929,7 @@ mod tests {
             .collect();
         let mut root = crate::testing::cube();
         root.assembly = Some(dutchman_core::Assembly {
+            links: Vec::new(),
             own_part: None,
             parts: vec![bad, good],
             definitions: vec![],
