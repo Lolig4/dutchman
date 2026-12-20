@@ -190,6 +190,8 @@ fn generated_names(
                 .into_iter()
                 .next()
                 .ok_or("it selects no generated bodies")?
+        } else if let Some(name) = changed_body(feature, local, ctx) {
+            (None, name)
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
             let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
             generated_output_bodies(source, &selected, ctx)?
@@ -207,6 +209,75 @@ fn generated_names(
         names.push(resolved);
     }
     Ok(names)
+}
+
+/// The slots of the bodies `feature` changed or made, as the source numbers them.
+fn affected_slots(feature: &Value) -> Option<Vec<u64>> {
+    feature
+        .pointer("/source_properties/affected_bodies")?
+        .as_str()?
+        .split(',')
+        .map(|slot| slot.trim().parse().ok())
+        .collect()
+}
+
+/// The name of the body in slot `local` after `feature` changed it. A body keeps its slot from
+/// the feature that makes it on, so it is the named body whose creator affected that slot
+/// alone. The creator must be one the feature depends on: another history numbers its own
+/// bodies. `None` unless exactly one named body fits.
+fn changed_body(feature: &str, local: &str, ctx: &Context) -> Option<String> {
+    let slot: u64 = local.parse().ok()?;
+    let changer = ctx
+        .feature_names
+        .contains_key(feature)
+        .then(|| ctx.row("features", feature))??;
+    if !affected_slots(changer)?.contains(&slot) {
+        return None;
+    }
+    let mut earlier = std::collections::BTreeSet::new();
+    let mut open = vec![changer];
+    while let Some(row) = open.pop() {
+        for id in row.get("dependencies").and_then(Value::as_array)? {
+            let id = id.as_str()?;
+            if earlier.insert(id) {
+                open.push(ctx.row("features", id)?);
+            }
+        }
+    }
+    let makes = |row: &Value| affected_slots(row) == Some(vec![slot]);
+    let mut found = std::collections::BTreeSet::new();
+    for (id, name) in &ctx.named_bodies {
+        let creator = ctx
+            .arena("features")
+            .iter()
+            .filter(|row| {
+                row.get("outputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+            })
+            .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
+        if creator.is_some_and(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| earlier.contains(id))
+                && makes(row)
+        }) {
+            if ctx.body_name_shared(id, name) {
+                return None;
+            }
+            found.insert(name);
+        }
+    }
+    for ((creator, _), name) in &ctx.generated_bodies {
+        if earlier.contains(creator.as_str()) && ctx.row("features", creator).is_some_and(makes) {
+            found.insert(name);
+        }
+    }
+    let mut found = found.into_iter();
+    match (found.next(), found.next()) {
+        (Some(name), None) => Some(name.clone()),
+        _ => None,
+    }
 }
 
 /// The body of a selection in the feature's own input state, when that state holds exactly
@@ -289,14 +360,6 @@ pub(super) fn slot_bodies(
 ) -> Option<Vec<(Option<String>, String)>> {
     let own_ordinal = source.get("ordinal").and_then(Value::as_u64)?;
     let slot_of = |id: &str| id.rsplit(':').next()?.parse::<u64>().ok();
-    let affected = |feature: &Value| -> Option<Vec<u64>> {
-        feature
-            .pointer("/source_properties/affected_bodies")?
-            .as_str()?
-            .split(',')
-            .map(|slot| slot.trim().parse().ok())
-            .collect()
-    };
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     let mut found: Vec<(Option<String>, String)> = Vec::new();
     for body in selected {
@@ -321,7 +384,7 @@ pub(super) fn slot_bodies(
                             })
                 })
                 .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
-            if creator.and_then(affected) == Some(vec![slot]) {
+            if creator.and_then(affected_slots) == Some(vec![slot]) {
                 matches.push((Some(id.clone()), name.clone()));
             }
         }
@@ -1317,6 +1380,48 @@ mod tests {
         let mut ctx = Context::testing(&model);
         assert!(super::super::extrude::body_names(&unnamed, &mut ctx, "join").is_none());
         assert!(!ctx.unnamed_bodies);
+    }
+
+    #[test]
+    fn a_body_an_earlier_feature_changed_keeps_the_name_of_its_creator() {
+        let row = |id: &str, ordinal: u64, slots: &str, outputs: &[&str], after: &[&str]| {
+            json!({"id": id, "ordinal": ordinal, "outputs": outputs, "dependencies": after,
+                "source_properties": {"affected_bodies": slots}})
+        };
+        let select = |feature: &str, local: &str| {
+            json!({"kind": "generated", "value": {"native": "n",
+                "bodies": [{"feature": feature, "local_id": local}]}})
+        };
+        let model = json!({"features": [
+            row("make", 0, "1", &["a"], &[]),
+            row("cut", 1, "1", &[], &["make"]),
+            row("move", 2, "1", &[], &["cut"]),
+            // Another history, whose first body has the same number.
+            row("foreign", 3, "1", &["b"], &[]),
+            row("foreign cut", 4, "1", &[], &["foreign"]),
+            row("several", 5, "2,3", &["c"], &["move"]),
+            row("later cut", 6, "2", &[], &["several"])]});
+        let mut ctx = Context::testing(&model);
+        for id in ["make", "cut", "move", "foreign", "foreign cut", "several", "later cut"] {
+            ctx.feature_names.insert(id.into(), id.into());
+        }
+        ctx.named_bodies = vec![
+            ("a".into(), "Body 1".into()),
+            ("b".into(), "Body 2".into()),
+            ("c".into(), "Body 3".into()),
+        ];
+        let named = |feature: &str, local: &str, ctx: &Context| {
+            body_names(&json!({}), &select(feature, local), ctx)
+        };
+        assert_eq!(named("cut", "1", &ctx).unwrap(), ["Body 1"]);
+        assert_eq!(named("move", "1", &ctx).unwrap(), ["Body 1"]);
+        assert_eq!(named("foreign cut", "1", &ctx).unwrap(), ["Body 2"]);
+        // A slot the feature did not change, and one of several bodies made together.
+        assert!(named("cut", "2", &ctx).is_err());
+        assert!(named("later cut", "2", &ctx).is_err());
+        // A feature that has not been mapped changed nothing in the replay.
+        ctx.feature_names.remove("cut");
+        assert!(named("cut", "1", &ctx).is_err());
     }
 
     #[test]
