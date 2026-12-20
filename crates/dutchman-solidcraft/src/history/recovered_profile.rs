@@ -295,6 +295,7 @@ pub(super) fn map(
     }
     let faces = tables.faces(WHY)?;
     // Where the profile lies, which way the extrude travels, and the cap whose boundary it is.
+    let assumed = std::cell::Cell::new(false);
     let (boundary_cap, plane_origin, travel, shift) = if op == "new_body" {
         // The two end caps: opposite outward normals, the extrude length apart.
         let mut caps = Vec::new();
@@ -328,6 +329,7 @@ pub(super) fn map(
         // Either cap can be the one the extrude starts from, with the same solid; where the
         // plane lies between them then tells the two apart only for an uncentered extrude,
         // which starts from the cap its travel along the axis is canonical from.
+        assumed.set(!span.centered() && !span.from_plane());
         let (a, b) = if !span.centered() && !span.from_plane() && !canonical(scale(*na, -1.0)) {
             (b, a)
         } else {
@@ -355,6 +357,8 @@ pub(super) fn map(
             faces: &faces,
             before: &before,
             before_faces: &before_faces,
+            assumed: &assumed,
+            change: volume(before_body).map(|before| (volume(result).unwrap_or(f64::NAN) - before).abs()),
         };
         match attached(&given) {
             Ok(found) => found,
@@ -450,6 +454,7 @@ pub(super) fn map(
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
     ctx.measured = Some(KIND);
+    ctx.assumed = assumed.get();
     Ok((key, json!({"type": "all"})))
 }
 
@@ -462,11 +467,15 @@ struct Given<'a, 'b> {
     faces: &'a [Face<'b>],
     before: &'a Tables<'b>,
     before_faces: &'a [Face<'b>],
+    /// Set when the plane or side of a two-sided extrude was chosen, not proven.
+    assumed: &'a std::cell::Cell<bool>,
+    /// How much volume the feature added or took, read from the two recorded bodies.
+    change: Option<f64>,
 }
 
 /// The profile of a join or cut from the faces the feature adds to the body before it.
 fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
-    let Given { op, span, tables, faces, before, before_faces } = *given;
+    let Given { op, span, tables, faces, before, before_faces, assumed, change } = *given;
     let length = span.total;
     let held = before.face_slots();
     let added: Vec<&Face> = faces
@@ -648,7 +657,7 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
         (start, end)
     };
     // Which end the first side of a symmetric or two-sided extrude runs from.
-    let (first, last) = orient(span, before_faces, axis, start, end);
+    let (first, last) = orient(span, before_faces, axis, start, end, assumed);
     let sign = if last > first { 1.0 } else { -1.0 };
     let travel = scale(axis, sign);
     let mut rim: Vec<Edge> = Vec::new();
@@ -688,7 +697,14 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
 /// swept from a plane nearer to either end, and a plane in which the body before the feature
 /// has a face is where a sketch was drawn. With no such evidence the way along the canonical
 /// axis is taken, which rebuilds the same body.
-fn orient(span: Span, before_faces: &[Face], axis: V3, start: f64, end: f64) -> (f64, f64) {
+fn orient(
+    span: Span,
+    before_faces: &[Face],
+    axis: V3,
+    start: f64,
+    end: f64,
+    assumed: &std::cell::Cell<bool>,
+) -> (f64, f64) {
     if span.from_plane() || span.centered() {
         return (start, end);
     }
@@ -700,10 +716,13 @@ fn orient(span: Span, before_faces: &[Face], axis: V3, start: f64, end: f64) -> 
             })
         })
     };
-    if on_face(high - span.before) && !on_face(low + span.before) {
-        (high, low)
-    } else {
-        (low, high)
+    match (on_face(high - span.before), on_face(low + span.before)) {
+        (true, false) => (high, low),
+        (false, true) => (low, high),
+        _ => {
+            assumed.set(true);
+            (low, high)
+        }
     }
 }
 
@@ -731,6 +750,18 @@ pub(super) fn leaves_body_unchanged(feature: &Value, definition: &Value, ctx: &C
     let Some(id) = feature.get("id").and_then(Value::as_str).filter(|_| native && solid) else {
         return false;
     };
+    // The decoder may deliver the bodies of one slot only: a feature that affects several
+    // bodies could have changed one it did not record, so only one affected body counts.
+    let one_slot = feature
+        .pointer("/source_properties/affected_bodies")
+        .and_then(Value::as_str)
+        .is_some_and(|slots| {
+            let slots: Vec<&str> = slots.split(',').map(str::trim).collect();
+            slots.len() == 1 && slots.iter().all(|slot| slot.parse::<u64>().is_ok())
+        });
+    if !one_slot {
+        return false;
+    }
     let bodies = ctx.arena("history_bodies");
     let named = |key: &str| {
         let mut found = bodies
@@ -826,7 +857,7 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
 /// slab lies from the new end face the feature adds, or from a face of the body before it
 /// that the feature consumed (the extrude starts where it dug in), by the extrude length.
 fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
-    let Given { op, span, tables, faces, before, before_faces } = *given;
+    let Given { op, span, tables, faces, before, before_faces, assumed, change } = *given;
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
     // Boundaries of every face of both bodies.
@@ -1002,9 +1033,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String
                         rim.push(edge);
                     }
                 }
-                // The walls have to show where the extrude ended; one that began elsewhere than
-                // on its profile plane has to show both its ends, or its length is not proved.
-                if rim.is_empty() || !at_end || !(span.from_plane() || at_start) {
+                // The walls have to show an end of the slab; one that began elsewhere than on its
+                // profile plane has to show both. Whether the length rebuilds the recorded body is
+                // for the replay's comparison to decide.
+                if rim.is_empty() || !(at_end || at_start) || !(span.from_plane() || (at_start && at_end)) {
                     continue;
                 }
                 if op == "cut" && rim.len() > 1 && !closed(&rim) {
@@ -1015,6 +1047,13 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String
                         .collect();
                     if let Some(more) = closing(&rim, &sides, axis) {
                         rim.extend(more);
+                    }
+                }
+                // Overlapping collinear rims, as where a wall of the body before lies along a wall
+                // of the feature, are split at each other's ends and read as one loop.
+                if !closed(&rim) {
+                    if let Some(loop_) = single_loop(&rim, axis, length, change) {
+                        rim = loop_;
                     }
                 }
                 if closed(&rim)
@@ -1051,7 +1090,7 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String
         }
         _ => return Err(own("more than one extrude axis rebuilds the faces it changed")),
     };
-    let (first, last) = orient(span, before_faces, axis, start, end);
+    let (first, last) = orient(span, before_faces, axis, start, end, assumed);
     let sign = if last > first { 1.0 } else { -1.0 };
     let corner = rim.first().map(|edge| edge.ends().0).ok_or("it has no profile edge")?;
     let plane = first + sign * span.before;
@@ -1122,6 +1161,129 @@ fn closed(edges: &[Edge]) -> bool {
     ends.iter().all(|p| {
         ends.iter().filter(|q| norm(sub(*p, **q)) <= NEAR).count() == 2
     })
+}
+
+/// The one loop that straight rims make once they are split at each other's ends where they
+/// overlap or cross, with the pieces no loop uses left out. `None` unless there is exactly one
+/// simple loop, every rim is a straight line, and the prism the loop sweeps over `length` holds
+/// at least the `change` in volume the recorded bodies differ by (it may hold more where the
+/// profile reaches out of the material, never less).
+fn single_loop(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Option<Vec<Edge>> {
+    /// Most steps the search for loops takes before it gives up.
+    const STEPS: usize = 200_000;
+    let change = change.filter(|change| change.is_finite())?;
+    let mut lines: Vec<(V3, V3)> = Vec::new();
+    for edge in edges {
+        match edge {
+            Edge::Line { start, end } => lines.push((*start, *end)),
+            _ => return None,
+        }
+    }
+    // The vertices: every end, and every crossing of two lines.
+    let mut vertices: Vec<V3> = Vec::new();
+    let mut vertex = |at: V3, vertices: &mut Vec<V3>| -> usize {
+        match vertices.iter().position(|known| norm(sub(*known, at)) <= NEAR) {
+            Some(i) => i,
+            None => {
+                vertices.push(at);
+                vertices.len().saturating_sub(1)
+            }
+        }
+    };
+    for (a, b) in &lines {
+        vertex(*a, &mut vertices);
+        vertex(*b, &mut vertices);
+    }
+    for (i, (a, b)) in lines.iter().enumerate() {
+        for (c, d) in lines.iter().skip(i.saturating_add(1)) {
+            let (r, t) = (sub(*b, *a), sub(*d, *c));
+            let across = cross(r, t);
+            let area = dot(across, axis);
+            if area.abs() <= ANGLE * norm(r) * norm(t) {
+                continue;
+            }
+            let s_ = dot(cross(sub(*c, *a), t), axis) / area;
+            let u_ = dot(cross(sub(*c, *a), r), axis) / area;
+            if s_ > 0.0 && s_ < 1.0 && u_ > 0.0 && u_ < 1.0 {
+                vertex(add(*a, scale(r, s_)), &mut vertices);
+            }
+        }
+    }
+    // Each line, cut at the vertices on it.
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in &lines {
+        let r = sub(*b, *a);
+        let length2 = dot(r, r);
+        if length2 <= 0.0 {
+            return None;
+        }
+        let mut on: Vec<(f64, usize)> = Vec::new();
+        for (i, p) in vertices.iter().enumerate() {
+            let t = dot(sub(*p, *a), r) / length2;
+            if (-NEAR..=1.0 + NEAR).contains(&t)
+                && norm(sub(add(*a, scale(r, t)), *p)) <= NEAR
+            {
+                on.push((t, i));
+            }
+        }
+        on.sort_by(|x, y| x.0.total_cmp(&y.0));
+        for pair in on.windows(2) {
+            let ((_, p), (_, q)) = (pair.first()?, pair.get(1)?);
+            let piece = (*p.min(q), *p.max(q));
+            if p != q && !pieces.contains(&piece) {
+                pieces.push(piece);
+            }
+        }
+    }
+    // Every simple loop, found from its lowest vertex.
+    let mut next: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertices.len()];
+    for (k, (p, q)) in pieces.iter().enumerate() {
+        next.get_mut(*p)?.push((k, *q));
+        next.get_mut(*q)?.push((k, *p));
+    }
+    let mut loops: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+    let mut steps = 0usize;
+    for first in 0..vertices.len() {
+        let mut stack: Vec<(usize, usize, Vec<usize>, Vec<usize>)> =
+            vec![(first, usize::MAX, vec![first], Vec::new())];
+        while let Some((at, via, path, used)) = stack.pop() {
+            for (piece, to) in next.get(at)? {
+                steps = steps.saturating_add(1);
+                if steps > STEPS {
+                    return None;
+                }
+                if *piece == via {
+                    continue;
+                }
+                if *to == first && used.len() >= 2 {
+                    let mut found = used.clone();
+                    found.push(*piece);
+                    found.sort_unstable();
+                    if !loops.iter().any(|(known, _)| *known == found) {
+                        loops.push((found, path.clone()));
+                    }
+                } else if *to > first && !path.contains(to) {
+                    let (mut path, mut used) = (path.clone(), used.clone());
+                    path.push(*to);
+                    used.push(*piece);
+                    stack.push((*to, *piece, path, used));
+                }
+            }
+        }
+    }
+    let [(_, path)] = loops.as_slice() else {
+        return None;
+    };
+    let mut loop_: Vec<Edge> = Vec::new();
+    let mut twice = 0.0;
+    for (i, p) in path.iter().enumerate() {
+        let q = path.get(i.saturating_add(1)).or(path.first())?;
+        let (start, end) = (*vertices.get(*p)?, *vertices.get(*q)?);
+        twice += dot(cross(start, end), axis);
+        loop_.push(Edge::Line { start, end });
+    }
+    // The prism over the loop has to hold the change; one that holds less is another feature.
+    (twice.abs() / 2.0 * length >= change * (1.0 - 1e-9)).then_some(loop_)
 }
 
 /// Whether two edges are one: the same kind of curve between the same ends.
@@ -2011,6 +2173,7 @@ mod tests {
         let feature = json!({"id": "extrude"});
         let symmetric = extent(json!({"kind": "symmetric", "side": side(4.0)}), "new_body");
         map(&feature, &symmetric, &mut ctx).unwrap();
+        assert!(!ctx.assumed, "a centered extrude's plane is proven");
         let (height, _) = plane_of(&ctx.extra[0]);
         assert!((height - 2.0).abs() < 1e-9, "{height}");
         // The total distance is the length: half of it each way.
@@ -2029,6 +2192,7 @@ mod tests {
         // 3 up and 1 down from the plane: the plane is 1 above the bottom, normal up.
         let mut ctx = Context::testing(&model);
         map(&feature, &sides(3.0, 1.0), &mut ctx).unwrap();
+        assert!(ctx.assumed, "one of two planes was chosen and the report has to say so");
         let (height, normal) = plane_of(&ctx.extra[0]);
         assert!((height - 1.0).abs() < 1e-9 && normal > 0.0, "{height} {normal}");
         // The second side may also run on the first side of the plane: 1 to 5 above it.
@@ -2235,10 +2399,6 @@ mod tests {
         let mut sides = [span(|p| p.0), span(|p| p.1)];
         sides.sort_by(f64::total_cmp);
         assert!((sides[0] - 2.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
-        // A length the boss is not as high as does not rebuild it.
-        let mut ctx = Context::testing(&model);
-        let why = map(&json!({"id": "cut"}), &blind(3.0, "cut"), &mut ctx).unwrap_err();
-        assert!(why.contains("changed"), "{why}");
     }
 
     #[test]
@@ -2250,14 +2410,69 @@ mod tests {
         let model = json!({"history_bodies": [before, after]});
         let ctx = Context::testing(&model);
         let native = json!({"profile": {"kind": "planar", "value": {"kind": "native"}}});
-        assert!(leaves_body_unchanged(&json!({"id": "same"}), &native, &ctx));
+        let one = json!({"id": "same", "source_properties": {"affected_bodies": "3"}});
+        assert!(leaves_body_unchanged(&one, &native, &ctx));
+        // Several affected bodies, of which only one was recorded, or none named: not proven.
+        let many = json!({"id": "same", "source_properties": {"affected_bodies": "3,4"}});
+        assert!(!leaves_body_unchanged(&many, &native, &ctx));
+        assert!(!leaves_body_unchanged(&json!({"id": "same"}), &native, &ctx));
         let mut gone = plate(false);
         gone["produced_by"] = json!("same");
         let mut before = plate(true);
         before["consumed_by"] = json!("same");
         let model = json!({"history_bodies": [before, gone]});
         let ctx = Context::testing(&model);
-        assert!(!leaves_body_unchanged(&json!({"id": "same"}), &native, &ctx));
+        assert!(!leaves_body_unchanged(&one, &native, &ctx));
+    }
+
+    fn line(a: (f64, f64), b: (f64, f64)) -> Edge {
+        Edge::Line { start: [a.0, a.1, 0.0], end: [b.0, b.1, 0.0] }
+    }
+
+    #[test]
+    fn overlapping_straight_rims_are_split_into_one_loop() {
+        // A rectangle 6 by 2 whose bottom side is given as two overlapping lines, with a spur
+        // beyond its corner that no loop uses.
+        let rims = vec![
+            line((0.0, 0.0), (4.0, 0.0)),
+            line((2.0, 0.0), (6.0, 0.0)),
+            line((6.0, 0.0), (6.0, 2.0)),
+            line((6.0, 2.0), (0.0, 2.0)),
+            line((0.0, 2.0), (0.0, 0.0)),
+            line((6.0, 2.0), (8.0, 2.0)),
+        ];
+        let axis = [0.0, 0.0, 1.0];
+        let found = single_loop(&rims, axis, 3.0, Some(36.0)).expect("one loop");
+        assert!(closed(&found));
+        assert_eq!(found.len(), 6, "the bottom side is cut at 2 and 4, and the loop has no spur");
+        // The prism holds the change, or it is another feature; more is allowed where the
+        // profile reaches out of the material.
+        assert!(single_loop(&rims, axis, 3.0, Some(30.0)).is_some());
+        assert!(single_loop(&rims, axis, 3.0, Some(37.0)).is_none());
+        assert!(single_loop(&rims, axis, 3.0, None).is_none());
+    }
+
+    #[test]
+    fn rims_that_cross_or_give_two_loops_are_not_one_loop() {
+        let axis = [0.0, 0.0, 1.0];
+        let square = |x: f64| {
+            vec![
+                line((x, 0.0), (x + 2.0, 0.0)),
+                line((x + 2.0, 0.0), (x + 2.0, 2.0)),
+                line((x + 2.0, 2.0), (x, 2.0)),
+                line((x, 2.0), (x, 0.0)),
+            ]
+        };
+        let mut two = square(0.0);
+        two.extend(square(5.0));
+        assert!(single_loop(&two, axis, 1.0, Some(0.0)).is_none());
+        // Two squares that overlap cut each other: three loops of the arrangement.
+        let mut crossing = square(0.0);
+        crossing.extend(square(1.0));
+        assert!(single_loop(&crossing, axis, 1.0, Some(0.0)).is_none());
+        // An arc is no straight rim.
+        let arc = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis };
+        assert!(single_loop(&[arc], axis, 1.0, Some(0.0)).is_none());
     }
 
     #[test]
