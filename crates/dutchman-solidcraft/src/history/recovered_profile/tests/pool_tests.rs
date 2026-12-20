@@ -1,0 +1,151 @@
+//! Extrudes that work on several recorded bodies at once.
+
+use super::*;
+use crate::history::recovered_pool;
+
+/// `body` with every identity of its rows under `tag`; the slot at the end of a face identity
+/// stays what it was.
+fn tagged(body: &Value, tag: &str, slot: usize) -> Value {
+    fn walk(value: &mut Value, tag: &str) {
+        match value {
+            Value::String(text)
+                if !matches!(text.as_str(), "forward" | "reversed" | "plane" | "line") =>
+            {
+                *text = format!("{tag}/{text}");
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, tag)),
+            Value::Object(map) => map.values_mut().for_each(|item| walk(item, tag)),
+            _ => {}
+        }
+    }
+    let mut body = body.clone();
+    if let Some(topology) = body.get_mut("topology") {
+        walk(topology, tag);
+        topology["body"]["id"] = json!(format!("f3d:history-body:entity#h0001-{slot}"));
+        topology["body"]["transform"] =
+            json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    }
+    body
+}
+
+fn owned(mut body: Value, key: &str, feature: &str) -> Value {
+    body[key] = json!(feature);
+    body
+}
+
+/// A block 10 by 6 by 4 before a cut, with the identities of its sides.
+fn block_before() -> Value {
+    prism(&[([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 13), ([0.0, 6.0], 14)])
+}
+
+/// The two pieces a slot across the whole block leaves. The slot has a small tab on one
+/// side, which gives the cut walls in two directions.
+fn pieces() -> [Value; 2] {
+    [
+        prism(&[([0.0, 0.0], 11), ([4.0, 0.0], 21), ([4.0, 6.0], 13), ([0.0, 6.0], 14)]),
+        prism(&[
+            ([6.0, 0.0], 11),
+            ([10.0, 0.0], 12),
+            ([10.0, 6.0], 13),
+            ([6.0, 6.0], 22),
+            ([6.0, 4.0], 23),
+            ([7.0, 4.0], 24),
+            ([7.0, 2.0], 25),
+            ([6.0, 2.0], 26),
+        ]),
+    ]
+}
+
+fn split_model(slots: [usize; 2]) -> Value {
+    let [left, right] = pieces();
+    json!({"history_bodies": [
+        owned(tagged(&block_before(), "before", 2), "consumed_by", "cut"),
+        owned(tagged(&left, "left", slots[0]), "produced_by", "cut"),
+        owned(tagged(&right, "right", slots[1]), "produced_by", "cut"),
+    ]})
+}
+
+#[test]
+fn a_cut_that_splits_a_body_is_read_from_all_its_pieces() {
+    let model = split_model([2, 7]);
+    let mut ctx = Context::testing(&model);
+    let (_, selection) = map(&json!({"id": "cut"}), &blind(4.0, "cut"), &mut ctx).unwrap();
+    assert_eq!(selection, json!({"type": "all"}));
+    let sketch = &ctx.extra[0]["sketch"];
+    assert_eq!(sketch["curves"].as_array().unwrap().len(), 8);
+    let points: Vec<(f64, f64)> = sketch["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|point| point["id"] != "origin")
+        .map(|point| (point["pos"][0].as_f64().unwrap(), point["pos"][1].as_f64().unwrap()))
+        .collect();
+    let span = |pick: fn(&(f64, f64)) -> f64| {
+        let values = points.iter().map(pick);
+        values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min)
+    };
+    // The slot is 2 wide with a tab of 1 more, and runs the whole 6 of the block.
+    let mut spans = [span(|p| p.0), span(|p| p.1)];
+    spans.sort_by(f64::total_cmp);
+    assert!((spans[0] - 3.0).abs() < 1e-9 && (spans[1] - 6.0).abs() < 1e-9, "{spans:?}");
+    assert_eq!(ctx.measured, Some(KIND));
+}
+
+#[test]
+fn several_bodies_are_not_read_for_a_new_body() {
+    let model = split_model([2, 7]);
+    let mut ctx = Context::testing(&model);
+    let why = map(&json!({"id": "cut"}), &blind(4.0, "new_body"), &mut ctx).unwrap_err();
+    assert!(why.contains("several recorded bodies"), "{why}");
+    assert!(ctx.extra.is_empty());
+}
+
+#[test]
+fn bodies_placed_differently_are_not_read_together() {
+    let mut model = split_model([2, 7]);
+    model["history_bodies"][2]["topology"]["body"]["transform"][0][3] = json!(5.0);
+    let mut ctx = Context::testing(&model);
+    let why = map(&json!({"id": "cut"}), &blind(4.0, "cut"), &mut ctx).unwrap_err();
+    assert!(why.contains("not placed alike"), "{why}");
+}
+
+#[test]
+fn too_many_bodies_in_one_state_are_not_read_together() {
+    let piece = tagged(&pieces()[0], "a", 3);
+    let many: Vec<&Value> = std::iter::repeat_n(&piece, 17).collect();
+    let why = recovered_pool::merged(&many, "why").unwrap_err();
+    assert!(why.contains("17 recorded bodies"), "{why}");
+    assert!(recovered_pool::merged(&many[..16], "why").is_ok());
+}
+
+#[test]
+fn the_pieces_pair_with_stored_bodies_by_slot() {
+    let model = split_model([2, 7]);
+    let ctx = Context::testing(&model);
+    let (volume, faces) = recovered_pool::measures(&ctx, "cut", "7").unwrap();
+    assert!(volume.is_some_and(|v| (v - 88.0).abs() < 1e-9), "{volume:?}");
+    assert_eq!(faces, Some(10));
+    // A slot the feature recorded no body for has nothing to pair with.
+    assert_eq!(recovered_pool::measures(&ctx, "cut", "9"), None);
+    // Two bodies of one slot are no pairing.
+    let twice = split_model([7, 7]);
+    let ctx = Context::testing(&twice);
+    assert_eq!(recovered_pool::measures(&ctx, "cut", "7"), None);
+}
+
+#[test]
+fn a_body_without_a_placement_lies_where_its_geometry_says() {
+    let mut model = split_model([2, 7]);
+    for body in model["history_bodies"].as_array_mut().unwrap() {
+        body["topology"]["body"].as_object_mut().unwrap().remove("transform");
+    }
+    let mut ctx = Context::testing(&model);
+    assert!(map(&json!({"id": "cut"}), &blind(4.0, "cut"), &mut ctx).is_ok());
+    // A placement that moves the body is still refused.
+    let mut moved = split_model([2, 7]);
+    moved["history_bodies"][0]["topology"]["body"]["transform"][0][3] = json!(1.0);
+    moved["history_bodies"][1]["topology"]["body"]["transform"][0][3] = json!(1.0);
+    moved["history_bodies"][2]["topology"]["body"]["transform"][0][3] = json!(1.0);
+    let mut ctx = Context::testing(&moved);
+    assert!(map(&json!({"id": "cut"}), &blind(4.0, "cut"), &mut ctx).is_err());
+}

@@ -197,29 +197,28 @@ pub(super) fn map(
         .get("id")
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
-    let find = |consumed: bool| -> Result<Option<&Value>, String> {
-        let key = if consumed { "consumed_by" } else { "produced_by" };
-        let mut bodies = ctx
-            .arena("history_bodies")
-            .iter()
-            .filter(|body| body.get(key).and_then(Value::as_str) == Some(id));
-        let found = bodies.next();
-        if bodies.next().is_some() {
-            return Err(format!(
-                "{WHY}: the feature has several recorded bodies in the state {} it works on or makes",
+    let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
+        let found = super::recovered_pool::bodies(ctx, id, consumed);
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
+            several if op != "new_body" => {
+                super::recovered_pool::merged(several, WHY).map(|body| Some(std::borrow::Cow::Owned(body)))
+            }
+            _ => Err(format!(
+                "{WHY}: the feature has several recorded bodies in the state {} it makes a new body from",
                 if consumed { "before" } else { "after" }
-            ));
+            )),
         }
-        Ok(found)
     };
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
-    if volume(result).is_none() {
+    if volume(&result).is_none() {
         return Err(format!(
             "{WHY}: the body has faces whose volume cannot be read, so the result could not be checked against it"
         ));
     }
-    let tables = Tables::new(result, WHY)?;
+    let tables = Tables::new(&result, WHY)?;
     let faces = tables.faces(WHY)?;
     // Where the profile lies, which way the extrude travels, and the cap whose boundary it is.
     let (boundary_cap, plane_origin, travel, shift) = if op == "new_body" {
@@ -264,7 +263,7 @@ pub(super) fn map(
         let before_body = find(true)?.ok_or(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
-        let before = Tables::new(before_body, WHY)?;
+        let before = Tables::new(&before_body, WHY)?;
         let held = before.face_slots();
         let before_faces = before.faces(WHY)?;
         let added: Vec<&Face> = faces
@@ -668,7 +667,9 @@ impl<'a> Tables<'a> {
     fn new(body: &'a Value, why: &str) -> Result<Self, String> {
         let topology = body.get("topology").ok_or(why.to_owned())?;
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-        let placed = topology
+        // A body without a placement lies where its geometry says.
+        let placed = topology.pointer("/body/transform").is_none_or(|rows| rows.is_null())
+            || topology
             .pointer("/body/transform")
             .and_then(Value::as_array)
             .is_some_and(|rows| {
@@ -1101,6 +1102,8 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    mod pool_tests;
 
     /// The recorded body of a box `x` by `y` by `z` from the origin.
     fn block(feature: &str, x: f64, y: f64, z: f64) -> Value {
