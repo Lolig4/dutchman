@@ -64,6 +64,10 @@ const IR_VERSIONS: [&str; 6] = ["6", "7", "8", "9", "10", "11"];
 pub(crate) const AFTER_BLOCKER: &str =
     "after the first blocking feature; kept in the imported final shape";
 
+/// What `History::measured` holds for a face or body edit that the source recorded bodies
+/// around: its replay has to give the body recorded after it.
+pub(crate) const EDIT_KIND: &str = "edit of a recorded body";
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -304,7 +308,11 @@ fn stored_body_volumes(
         .collect();
     // A feature that works on several bodies pairs its recorded bodies with the stored ones
     // by slot.
-    if produced.len() > 1 {
+    let edit = matches!(
+        operation_kind(feature),
+        Some("delete_face" | "move_face" | "move_body")
+    );
+    if produced.len() > 1 || edit {
         for (entry, center) in ids
             .split(';')
             .filter(|entry| !entry.is_empty())
@@ -393,17 +401,31 @@ impl History {
 
     /// The features whose profile was recovered from the recorded bodies, in order: each id
     /// with its source row and what the source stores after it.
-    pub(crate) fn recovered(&self) -> Vec<(u64, usize, Option<Vec<crate::verify::StoredBody>>)> {
+    pub(crate) fn recovered(&self) -> Vec<Recovered> {
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
             .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
-            .filter(|id| self.measured.get(id) == Some(&recovered_profile::KIND))
             .filter_map(|id| {
+                let edit = match self.measured.get(&id) {
+                    Some(&recovered_profile::KIND) => false,
+                    Some(&EDIT_KIND) => true,
+                    _ => return None,
+                };
                 let stored = self.stored_bodies.get(&id).filter(|stored| {
                     stored.iter().any(|body| body.volume.is_some() && body.faces.is_some())
                 });
-                Some((id, *self.sources.get(&id)?, stored.cloned()))
+                // An edit with no recorded bodies around it has nothing to be checked against
+                // and stays as it is; a recovered profile without them is refused.
+                if edit && stored.is_none() {
+                    return None;
+                }
+                Some(Recovered {
+                    id,
+                    source: *self.sources.get(&id)?,
+                    stored: stored.cloned(),
+                    edit,
+                })
             })
             .collect()
     }
@@ -433,7 +455,7 @@ impl History {
                      profiles, and SolidCraft's check could not confirm which it takes"
                 )
             } else {
-                let kind = self.measured.get(&id)?;
+                let kind = self.measured.get(&id).filter(|kind| **kind != EDIT_KIND)?;
                 format!(
                     "feature \"{name}\": its {kind} was inferred by measurement, and \
                      the complete replay does not match the source"
@@ -455,6 +477,15 @@ impl History {
     pub(crate) fn needing(&self) -> usize {
         self.total.saturating_sub(self.not_needed)
     }
+}
+
+/// A feature checked against the bodies the source recorded after it.
+pub(crate) struct Recovered {
+    pub(crate) id: u64,
+    pub(crate) source: usize,
+    pub(crate) stored: Option<Vec<crate::verify::StoredBody>>,
+    /// A face or body edit, not a profile recovered from them.
+    pub(crate) edit: bool,
 }
 
 /// Looks and explicit names for bodies carried by an Import, independent of feature history.
@@ -2217,7 +2248,18 @@ fn map_into(
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
         }
-        let measured = ctx.measured.take();
+        let mut measured = ctx.measured.take();
+        // A face or body edit that the source recorded bodies around is checked against them
+        // one feature at a time, as a recovered profile is.
+        if measured.is_none()
+            && history.features.len() > before
+            && matches!(
+                operation_kind(feature),
+                Some("delete_face" | "move_face" | "move_body")
+            )
+        {
+            measured = Some(EDIT_KIND);
+        }
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -2239,7 +2281,7 @@ fn map_into(
                         .and_then(|outcome| compared_state(outcome, feature))
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
-                        if measured == Some(recovered_profile::KIND) {
+                        if matches!(measured, Some(recovered_profile::KIND | EDIT_KIND)) {
                             stored_body_volumes(feature, &ctx, &mut centers);
                         }
                         history.stored_bodies.insert(id, centers);

@@ -1007,7 +1007,15 @@ impl SolidCraftWriter {
     ) -> Option<(usize, String)> {
         use history::infer::Fit;
         const WHY: &str = "its source sketch is gone, and the profile recovered from the recorded result body";
-        for (id, source, stored) in history.recovered() {
+        const EDIT_WHY: &str = "the body this edit gives, replayed on the history before it,";
+        for history::Recovered {
+            id,
+            source,
+            stored,
+            edit,
+        } in history.recovered()
+        {
+            let why_prefix = if edit { EDIT_WHY } else { WHY };
             let prefix = through_last(history, &[id]);
             let prefix = prefix.as_ref().unwrap_or(history);
             let fit = match &stored {
@@ -1024,9 +1032,12 @@ impl SolidCraftWriter {
             };
             let why = match fit {
                 Fit::Matches(_) => continue,
-                Fit::Differs(why) => format!("{WHY} does not rebuild it: {why}"),
-                Fit::Exhausted(why) => format!("{WHY} could not be checked: {why}"),
-                Fit::Unknown => format!("{WHY} could not be checked in SolidCraft"),
+                Fit::Differs(why) if edit => {
+                    format!("{why_prefix} is not the body the source recorded after it: {why}")
+                }
+                Fit::Differs(why) => format!("{why_prefix} does not rebuild it: {why}"),
+                Fit::Exhausted(why) => format!("{why_prefix} could not be checked: {why}"),
+                Fit::Unknown => format!("{why_prefix} could not be checked in SolidCraft"),
             };
             return Some((source, why));
         }

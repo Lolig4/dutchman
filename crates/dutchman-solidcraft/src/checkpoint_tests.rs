@@ -655,3 +655,33 @@ fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
     // Without an answer from SolidCraft it is refused too.
     assert!(check(&history, None).is_some());
 }
+
+#[test]
+fn an_edit_stays_only_when_it_rebuilds_the_body_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    history.measured.insert(3, history::EDIT_KIND);
+    // An edit the source recorded no body around has nothing to be checked against.
+    assert_eq!(check(&history, Some((990.0, 7))), None);
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // An edit that rebuilds another body is refused, whatever else it does right.
+    for (replay, part) in [((990.0, 6), "volume"), ((1000.0, 7), "face count")] {
+        let (source, why) = check(&history, Some(replay)).unwrap();
+        assert_eq!(source, 1);
+        assert!(
+            why.contains("not the body the source recorded after it") && why.contains(part),
+            "{why}"
+        );
+    }
+    // A replay that SolidCraft cannot give is no match either.
+    let (_, why) = check(&history, None).unwrap();
+    assert!(why.contains("could not be checked"), "{why}");
+}
