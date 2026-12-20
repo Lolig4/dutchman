@@ -347,6 +347,38 @@ pub(crate) fn plan(model: &Model, stand_up: bool) -> Plan {
     plan
 }
 
+/// The canvases of `plan` that `refusal` accepts: it gets a plan of one canvas and returns why
+/// SolidCraft cannot open a design holding it. A canvas it refuses moves to the images left out.
+pub(crate) fn keep_openable(
+    plan: Plan,
+    mut refusal: impl FnMut(&Plan) -> Result<Option<String>, Error>,
+) -> Result<Plan, Error> {
+    let mut kept = Plan {
+        canvases: Vec::new(),
+        lost: plan.lost,
+    };
+    for canvas in plan.canvases {
+        let single = Plan {
+            canvases: vec![canvas],
+            lost: Vec::new(),
+        };
+        match refusal(&single)? {
+            None => kept.canvases.extend(single.canvases),
+            Some(why) => {
+                for canvas in single.canvases {
+                    kept.lost.push(Lost {
+                        feature: canvas.feature,
+                        label: canvas.name,
+                        kind: Kind::Canvas,
+                        reason: format!("SolidCraft could not open a design holding it ({why})"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(kept)
+}
+
 /// Reports what became of the images: each one left out by name, with its reason, and a total.
 pub(crate) fn report(plan: &Plan, report: &mut Report) {
     for lost in &plan.lost {
@@ -685,6 +717,24 @@ mod tests {
                 .iter()
                 .any(|detail| detail.contains("decal \"Backdrop\""))
         );
+    }
+
+    #[test]
+    fn a_canvas_solidcraft_refuses_is_left_out_and_named() {
+        let mut model = model(&png(40, 20), reference([[0.0, 0.0], [40.0, 20.0]]));
+        let second = model.ir.model.features[0].clone();
+        model.ir.model.features.push(second);
+        let planned = plan(&model, false);
+        let mut calls = 0;
+        let kept = keep_openable(planned, |_| {
+            calls += 1;
+            Ok((calls == 2).then(|| "bad image".to_owned()))
+        })
+        .unwrap();
+        assert_eq!(kept.canvases.len(), 1);
+        assert_eq!(kept.lost.len(), 1);
+        assert!(kept.lost[0].reason.contains("could not open"));
+        assert!(kept.lost[0].reason.contains("bad image"));
     }
 
     #[test]
