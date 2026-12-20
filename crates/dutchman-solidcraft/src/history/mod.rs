@@ -2216,6 +2216,7 @@ fn map_into(
             !(is_sketch(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
+                || crate::canvas::is_image(feature)
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
         })
@@ -2241,6 +2242,7 @@ fn map_into(
             && !(is_sketch(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
+                || crate::canvas::is_image(feature)
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
     });
@@ -2273,6 +2275,9 @@ fn map_into(
         })
         .collect();
     let mut unresolved_sketches = false;
+    // What becomes of the design's images (canvases and decals): they build no geometry, so
+    // they never stop the history; the writer adds the canvases and reports the rest.
+    let images = crate::canvas::plan(model, false);
     let timeline = progress.map(|p| p.features(features.len() as u64));
     let growth: Vec<Growth> = features
         .iter()
@@ -2410,13 +2415,38 @@ fn map_into(
         let structural = matches!(
             operation_kind(feature),
             Some("datum_principal_plane" | "tree_node" | "reference_image")
-        ) || is_assembly_feature(feature)
+        ) || crate::canvas::is_image(feature)
+            || is_assembly_feature(feature)
             || helpers::is_helper(feature);
         if blocked.is_some() && (!is_sketch(feature) || !keep_sketches) && !structural {
             out.push(outcome(
                 FeatureStatus::Blocked,
                 Some(AFTER_BLOCKER.to_owned()),
             ));
+            continue;
+        }
+        if crate::canvas::is_image(feature) {
+            let id = feature
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match images.outcome(id) {
+                Some(Ok(())) => {
+                    history.mapped += 1;
+                    history.not_needed += 1;
+                    out.push(outcome(
+                        FeatureStatus::NotNeeded,
+                        Some("written as a SolidCraft canvas".to_owned()),
+                    ));
+                }
+                other => {
+                    let reason = match other {
+                        Some(Err(reason)) => reason.to_owned(),
+                        _ => "its image was not carried over".to_owned(),
+                    };
+                    out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
+                }
+            }
             continue;
         }
         let binding = operation(feature);
@@ -6408,7 +6438,7 @@ mod tests {
     }
 
     #[test]
-    fn native_canvases_are_not_needed_and_history_continues() {
+    fn native_canvases_are_left_out_by_name_and_history_continues() {
         let model = with(
             cube(),
             vec![
@@ -6423,16 +6453,17 @@ mod tests {
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // This synthetic native row has no proven no-op transition. The
-        // refusal names the feature once and includes its typed kind.
-        assert_eq!(
-            mapping.result.unwrap_err(),
-            "feature \"Reference\": the source states only its own kind (\"test:Canvas\")"
-        );
+        // An image builds nothing: the history goes on to the feature after it.
+        assert!(mapping.result.unwrap_err().starts_with("feature \"Later\""));
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
-            Some(FeatureStatus::Blocked)
+            Some(FeatureStatus::LeftOut)
         );
+        assert!(mapping
+            .features
+            .get(1)
+            .and_then(|f| f.reason.as_deref())
+            .is_some_and(|reason| reason.contains("native record")));
 
         // A display name alone must never exempt an unknown geometry operation.
         let model = with(

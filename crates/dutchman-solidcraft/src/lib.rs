@@ -11,6 +11,7 @@
 //! so it carries none of SolidCraft's kernel or renderer.
 
 mod assembly;
+mod canvas;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
@@ -712,6 +713,57 @@ impl SolidCraftWriter {
         } else {
             summary
         }
+    }
+
+    /// Adds the design's canvases, and says in the report what became of every image. Each
+    /// canvas is first opened on its own in a bare design, when a SolidCraft CLI is at hand:
+    /// one SolidCraft cannot open is left out and reported, so it cannot cost the conversion.
+    /// This runs before the opening check, so the check covers the canvases that stay.
+    fn with_images(
+        &self,
+        model: &Model,
+        bytes: Vec<u8>,
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut images = canvas::plan(model, self.should_stand_up());
+        if !images.canvases.is_empty() && self.memory_refusal().is_none() {
+            if let Ok(cli) = evaluator
+                .cloned()
+                .map(Ok)
+                .unwrap_or_else(|| self.selected_evaluator(&self.verification))
+            {
+                let bare = container::Container::empty()
+                    .finish(&document::parameters_design(model, &[]))?;
+                images = canvas::keep_openable(images, |single| {
+                    let probe = canvas::add_to_container(bare.clone(), single)?;
+                    match cli.measure(&probe, self.opening_budget(), "canvas") {
+                        Ok(result) => Ok(result
+                            .get("evaluation_failed")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                result
+                                    .get("timeline")
+                                    .and_then(Value::as_array)
+                                    .into_iter()
+                                    .flatten()
+                                    .find_map(|row| {
+                                        row.get("error")
+                                            .and_then(Value::as_str)
+                                            .filter(|why| !why.is_empty())
+                                            .map(str::to_owned)
+                                    })
+                            })),
+                        // Time spent is not a verdict on the canvas.
+                        Err(why) if why.contains("timed out") => Ok(None),
+                        Err(why) => Ok(Some(why)),
+                    }
+                })?;
+            }
+        }
+        canvas::report(&images, report);
+        canvas::add_to_container(bytes, &images)
     }
 
     fn import_design(
@@ -3240,6 +3292,7 @@ impl SolidCraftWriter {
                 final_evaluator.as_ref(),
             );
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
+            let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
                 // Keep the root design outstanding through final checks and output writing.
@@ -3283,6 +3336,7 @@ impl SolidCraftWriter {
             let bytes = container::Container::empty()
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
+            let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
         }
@@ -3326,6 +3380,7 @@ impl SolidCraftWriter {
                 },
                 features: mapping.features,
             });
+            let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
@@ -3623,6 +3678,7 @@ impl SolidCraftWriter {
         } else {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
+        let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
         let bytes = self.with_thumbnail(bytes, report);
         Ok(bytes)
