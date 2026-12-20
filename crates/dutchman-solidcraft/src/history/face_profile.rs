@@ -3160,6 +3160,8 @@ mod tests {
         let mut row = dutchman_core::FeatureOutcome {
             source_id: Some("feature-a".to_owned()),
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: None,
             kind: "extrude".to_owned(),

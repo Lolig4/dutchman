@@ -1732,9 +1732,12 @@ fn map_into(
         if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
+        let blend_diagnostics = blend::diagnostics(feature, &ctx);
         let outcome = |status, reason: Option<String>| FeatureOutcome {
             source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: blend_diagnostics.clone(),
             output: Default::default(),
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
@@ -2511,7 +2514,11 @@ fn orient_unequal(
                     .get_mut(index)
                     .and_then(Value::as_object_mut)
                 {
-                    fields.insert("flip".to_owned(), Value::Bool(true));
+                    // A two-offset fillet keeps its face order in its style.
+                    match fields.get_mut("style").and_then(Value::as_object_mut) {
+                        Some(style) => style.insert("flip".to_owned(), Value::Bool(true)),
+                        None => fields.insert("flip".to_owned(), Value::Bool(true)),
+                    };
                 }
             }
             match replay(history, &[id], false)?.first() {
@@ -2733,6 +2740,18 @@ pub(crate) fn prove_blends(
             }
             proven => proven,
         };
+        if let Some(unequal) = pending.unequal.as_ref().filter(|u| u.fillet) {
+            if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                outcome.fillet_order_evidence = Some(
+                    if proven.is_ok() {
+                        unequal.evidence
+                    } else {
+                        "none"
+                    }
+                    .to_owned(),
+                );
+            }
+        }
         let admitted = proven.is_ok();
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
@@ -3606,6 +3625,8 @@ mod tests {
             .map(|_| FeatureOutcome {
                 source_id: None,
                 selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
                 output: Default::default(),
                 name: None,
                 kind: "fillet".to_owned(),
@@ -4808,6 +4829,8 @@ mod tests {
         let outcome = |final_body: bool| FeatureOutcome {
             source_id: None,
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: Some("Base Feature 1".to_owned()),
             kind: "base_feature".to_owned(),
@@ -4896,5 +4919,43 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+
+    /// A two-offset fillet is flipped inside its style, where SolidCraft reads it.
+    #[test]
+    fn two_offset_fillets_keep_their_flip_in_the_style() {
+        let mut history = History {
+            features: vec![json!({"id": 5, "type": "fillet", "body": "A",
+                "style": {"type": "two_distance", "distance2": "3 mm"}})],
+            ..History::default()
+        };
+        let cuts = [blend::Cut::testing(
+            "A",
+            [1.0, 0.0, 0.0],
+            [[0.0, 1.0, 10.0], [0.0, 0.0, 7.0]],
+            ([0.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+        )];
+        let mut replay = |history: &History, _: &[u64], _: bool| -> Replayed {
+            let flipped = history.features.iter().any(|f| f["style"]["flip"] == true);
+            let edges = [[1.0, 10.0], [0.0, 7.0]].map(|[y, z]| crate::verify::ReplayedEdge {
+                start: [0.0, y, z],
+                end: [10.0, y, z],
+                mid: [5.0, y, z],
+                length: 10.0,
+                name: String::new(),
+                index: None,
+                circle: None,
+            });
+            let edges = if flipped { edges.to_vec() } else { Vec::new() };
+            Ok(vec![Ok(crate::verify::Replay {
+                bodies: vec![("A".to_owned(), edges)],
+                faces: Vec::new(),
+            })])
+        };
+        assert_eq!(
+            orient_unequal(&mut history, 0, 0, &cuts, &mut replay),
+            Ok(true)
+        );
+        assert!(history.features[0].get("flip").is_none());
     }
 }

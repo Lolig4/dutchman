@@ -2888,6 +2888,19 @@ roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
 
+`history.features[].fillet_order_evidence` is optional for two-offset fillets:
+`schema convention` identifies order established by CADIR's forward-loop or first-face-set
+convention; `none` means it was not established. Absent when that proof was not attempted.
+Stored-result faces, or final faces when there is no stored result, cross-check this order.
+
+`history.features[].blend_diagnostics` is an optional array of enum-only four-element
+rows: blend kind (`fillet`, `chamfer`), cross-section kind (`offsets`, `radius`, `chord`,
+`variable`, `distance`, `two_distances`, `distance_angle`, `unknown`), set kind (`edge`,
+`face`, `unknown`), and input edge seed resolution (`resolved`, `unresolved`). Resolution
+means the seed identities exist in the feature's composed input evaluation; it does
+not mean that all side geometry or the eventual SolidCraft cut was proven. No source
+names, IDs, paths, dimensions, or topology are included.
+
 MCP calls refused by `DUTCHMAN_MCP_ROOT` return a tool error with schema
 `dutchman.mcp-path/1`, `ok: false`, a null `input`, and the standard failure
 message naming the allowed root. Validation happens before tool execution, including

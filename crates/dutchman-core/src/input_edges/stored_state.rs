@@ -69,6 +69,33 @@ pub(crate) fn read(
     )
 }
 
+/// Resolve the unique unconfigured evaluation immediately before a feature.
+/// Uses the same bounded composer as the scoped history readers.
+pub(crate) fn blend_input(design: &Value, feature: &str) -> Result<Value, String> {
+    let evaluations = design
+        .get("evaluations")
+        .and_then(Value::as_array)
+        .ok_or("the blend input evaluation is missing")?;
+    let position = serde_json::json!({"kind":"state","value":{"kind":"before",
+        "value":{"kind":"feature","value":feature}}});
+    let mut forest = Forest::new(evaluations)?;
+    let mut matches = evaluations
+        .iter()
+        .filter(|row| row.get("of") == Some(&position) && row.get("configuration").is_none());
+    let evaluation = matches
+        .next()
+        .ok_or("the blend input evaluation is missing")?;
+    if matches.next().is_some() {
+        return Err("the blend input evaluation is ambiguous".into());
+    }
+    let state = forest.at(text(evaluation, "scope")?, None, &position)?;
+    Ok(serde_json::json!(state
+        .records
+        .into_iter()
+        .map(|(arena, records)| (arena, records.into_values().collect::<Vec<_>>()))
+        .collect::<BTreeMap<_, _>>()))
+}
+
 type PositionKey = (String, Option<String>, String);
 
 struct Forest<'a> {

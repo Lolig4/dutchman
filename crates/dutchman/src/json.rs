@@ -1243,6 +1243,12 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                     dutchman_core::OutputMatch::NotWritten => "not_written",
                 },
             });
+            if let (false, Some(fields)) = (feature.blend_diagnostics.is_empty(), row.as_object_mut()) {
+                fields.insert("blend_diagnostics".to_owned(), json!(feature.blend_diagnostics));
+            }
+            if let (Some(evidence), Some(fields)) = (&feature.fillet_order_evidence, row.as_object_mut()) {
+                fields.insert("fillet_order_evidence".to_owned(), json!(evidence));
+            }
             if let (Some(id), Some(fields)) = (&feature.source_id, row.as_object_mut()) {
                 fields.insert("source_id".to_owned(), json!(id));
             }
@@ -2509,6 +2515,8 @@ mod tests {
             features: vec![FeatureOutcome {
                 source_id: None,
                 selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
                 output: Default::default(),
                 name: Some("Fillet3".to_owned()),
                 kind: "fillet".to_owned(),
@@ -2848,6 +2856,8 @@ mod tests {
         FeatureOutcome {
             source_id: None,
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: Some(format!("{kind}1")),
             kind: kind.to_owned(),
@@ -3164,6 +3174,8 @@ mod compact_loss_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    fillet_order_evidence: None,
+                    blend_diagnostics: Vec::new(),
                 },
                 verdict: Verdict::Mapped,
             }],
@@ -3416,6 +3428,8 @@ mod output_link_tests {
                 features: vec![dutchman_core::FeatureOutcome {
                     source_id: None,
                     selected_face_ids: Vec::new(),
+                    fillet_order_evidence: None,
+                    blend_diagnostics: Vec::new(),
                     output: dutchman_core::FeatureOutput { ids, method },
                     name: Some("Feature".into()),
                     kind: "extrude".into(),

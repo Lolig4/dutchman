@@ -254,3 +254,29 @@ fn stored_topology_matches_legacy_edge_rows_for_blends_and_sweep_paths() {
         assert_eq!(changes.len(), usize::from(matches!(case, 0 | 6 | 7)));
     }
 }
+
+#[test]
+fn blend_input_resolves_the_before_state_and_rejects_stale_or_ambiguous_evaluations() {
+    let mut before = evaluation(
+        "before",
+        "f",
+        empty(),
+        delta(json!({"edges":[{"id":"seed"}]})),
+    );
+    before["of"]["value"]["kind"] = json!("before");
+    let after = evaluation(
+        "after",
+        "f",
+        empty(),
+        delta(json!({"edges":[{"id":"later"}]})),
+    );
+    let design = json!({"evaluations":[before.clone(), after]});
+    assert_eq!(
+        blend_input(&design, "f").unwrap()["edges"],
+        json!([{"id":"seed"}])
+    );
+    let mut stale = before.clone();
+    stale["status"] = json!("stale");
+    assert!(blend_input(&json!({"evaluations":[stale]}), "f").is_err());
+    assert!(blend_input(&json!({"evaluations":[before.clone(),before]}), "f").is_err());
+}

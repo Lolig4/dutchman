@@ -678,3 +678,11 @@ pub mod design_port {
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
     pub use crate::joints::read as read_joints;
 }
+
+/// Resolve a blend seed against its own input evaluation, with bounded state composition.
+pub fn resolve_blend_input(
+    design: &serde_json::Value,
+    feature: &str,
+) -> Result<serde_json::Value, String> {
+    crate::input_edges::stored_state::blend_input(design, feature)
+}
