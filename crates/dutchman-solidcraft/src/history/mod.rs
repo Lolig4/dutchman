@@ -975,6 +975,8 @@ pub(crate) struct Context<'a> {
     /// The selection's label when it was chosen by measuring every candidate.
     /// A final shape that differs suspects it first.
     measured: Option<&'static str>,
+    /// Set with `measured` by a recovered profile whose plane or side was chosen, not proven.
+    assumed: bool,
 }
 
 impl<'a> Context<'a> {
@@ -1035,6 +1037,7 @@ impl<'a> Context<'a> {
             final_body: false,
             inferred: None,
             measured: None,
+            assumed: false,
         }
     }
 
@@ -1738,6 +1741,7 @@ fn map_into(
             !(is_sketch(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
+                || crate::canvas::is_image(feature)
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
         })
@@ -1753,6 +1757,7 @@ fn map_into(
             && !(is_sketch(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
+                || crate::canvas::is_image(feature)
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
     });
@@ -1784,6 +1789,9 @@ fn map_into(
         })
         .collect();
     let mut unresolved_sketches = false;
+    // What becomes of the design's images (canvases and decals): they build no geometry, so
+    // they never stop the history; the writer adds the canvases and reports the rest.
+    let images = crate::canvas::plan(model, false);
     let timeline = progress.map(|p| p.features(features.len() as u64));
     let growth: Vec<Growth> = features.iter().map(|feature| growth_of(feature)).collect();
     for (position, feature) in features.into_iter().enumerate() {
@@ -1829,7 +1837,10 @@ fn map_into(
             ));
             continue;
         }
-        if unchanged_geometry(feature) {
+        if unchanged_geometry(feature)
+            || (kind(feature) == "extrude"
+                && recovered_profile::leaves_body_unchanged(feature, operation(feature), &ctx))
+        {
             report.push(
                 Severity::Info,
                 describe(feature),
@@ -1852,13 +1863,35 @@ fn map_into(
         let structural = matches!(
             operation_kind(feature),
             Some("datum_principal_plane" | "tree_node" | "reference_image")
-        ) || is_assembly_feature(feature)
+        ) || crate::canvas::is_image(feature)
+            || is_assembly_feature(feature)
             || helpers::is_helper(feature);
         if blocked.is_some() && (!is_sketch(feature) || !keep_sketches) && !structural {
             out.push(outcome(
                 FeatureStatus::Blocked,
                 Some(AFTER_BLOCKER.to_owned()),
             ));
+            continue;
+        }
+        if crate::canvas::is_image(feature) {
+            let id = feature.get("id").and_then(Value::as_str).unwrap_or_default();
+            match images.outcome(id) {
+                Some(Ok(())) => {
+                    history.mapped += 1;
+                    history.not_needed += 1;
+                    out.push(outcome(
+                        FeatureStatus::NotNeeded,
+                        Some("written as a SolidCraft canvas".to_owned()),
+                    ));
+                }
+                other => {
+                    let reason = match other {
+                        Some(Err(reason)) => reason.to_owned(),
+                        _ => "its image was not carried over".to_owned(),
+                    };
+                    out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
+                }
+            }
             continue;
         }
         let binding = operation(feature);
@@ -3297,6 +3330,14 @@ fn map_feature(
                     "history/profile-recovered",
                     "The source sketch of this extrude was deleted, so its profile was recovered from the boundary of the extrude's recorded result body; SolidCraft's check compares the rebuilt result with the source.",
                 );
+                if std::mem::take(&mut ctx.assumed) {
+                    report.push_coded(
+                        Severity::Degraded,
+                        describe(feature),
+                        "history/profile-plane-assumed",
+                        "The recorded bodies do not show on which plane of this two-sided extrude the deleted sketch lay or which side it ran first, so one of the placements that rebuild the same solid was chosen; the sketch's position and the extent's sides may differ from the source.",
+                    );
+                }
             }
             Ok(Mapped::Feature(mapped))
         }
@@ -4556,7 +4597,7 @@ mod tests {
     }
 
     #[test]
-    fn native_canvases_are_not_needed_and_history_continues() {
+    fn native_canvases_are_left_out_by_name_and_history_continues() {
         let model = with(
             cube(),
             json!([
@@ -4577,8 +4618,13 @@ mod tests {
         );
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
-            Some(FeatureStatus::NotNeeded)
+            Some(FeatureStatus::LeftOut)
         );
+        assert!(mapping
+            .features
+            .get(1)
+            .and_then(|f| f.reason.as_deref())
+            .is_some_and(|reason| reason.contains("native record")));
 
         // A display name alone must never exempt an unknown geometry operation.
         let empty = Value::Null;

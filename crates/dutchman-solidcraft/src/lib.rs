@@ -11,6 +11,7 @@
 //! so it carries none of SolidCraft's kernel or renderer.
 
 mod assembly;
+mod canvas;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
@@ -702,6 +703,18 @@ impl SolidCraftWriter {
         } else {
             summary
         }
+    }
+
+    /// Adds the design's canvases, and says in the report what became of every image.
+    fn with_images(
+        &self,
+        model: &Model,
+        bytes: Vec<u8>,
+        report: &mut Report,
+    ) -> Result<Vec<u8>, Error> {
+        let images = canvas::plan(model, self.should_stand_up());
+        canvas::report(&images, report);
+        canvas::add_to_container(bytes, &images)
     }
 
     fn import_design(
@@ -2717,6 +2730,7 @@ impl SolidCraftWriter {
                 final_evaluator.as_ref(),
             );
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
+            let bytes = self.with_images(model, bytes, report)?;
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
                 p.finish_work((model.ir.model.features.len() as u64).max(1));
@@ -2759,6 +2773,7 @@ impl SolidCraftWriter {
             let bytes = container::Container::empty()
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
+            let bytes = self.with_images(model, bytes, report)?;
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
         }
@@ -2803,6 +2818,7 @@ impl SolidCraftWriter {
                 features: mapping.features,
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes = self.with_images(model, bytes, report)?;
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
         }
@@ -3094,6 +3110,7 @@ impl SolidCraftWriter {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+        let bytes = self.with_images(model, bytes, report)?;
         let bytes = self.with_thumbnail(bytes, report);
         Ok(bytes)
     }
