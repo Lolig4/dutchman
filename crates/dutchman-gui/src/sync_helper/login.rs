@@ -6,6 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
+use super::say;
+use crate::i18n::Text;
+
 /// The program's name as the system lists it (the Run key's value name, the entry's name).
 pub const NAME: &str = "Dutchman Sync";
 /// The LaunchAgent's label, and its file's name without `.plist`.
@@ -186,15 +189,17 @@ pub fn apply(entry: &Entry, on: bool) -> Result<(), String> {
     match entry {
         Entry::File { path, contents } => {
             if on {
-                let dir = path.parent().ok_or("the login entry has no folder")?;
+                let dir = path
+                    .parent()
+                    .ok_or_else(|| say(Text::SyncLoginNoFolder, &[]))?;
                 std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                    .map_err(|e| file_error(Text::SyncLoginCannotCreate, dir, &e))?;
                 std::fs::write(path, contents)
-                    .map_err(|e| format!("cannot write {}: {e}", path.display()))
+                    .map_err(|e| file_error(Text::SyncLoginCannotWrite, path, &e))
             } else {
                 match std::fs::remove_file(path) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        Err(format!("cannot remove {}: {e}", path.display()))
+                        Err(file_error(Text::SyncLoginCannotRemove, path, &e))
                     }
                     _ => Ok(()),
                 }
@@ -209,16 +214,34 @@ pub fn apply(entry: &Entry, on: bool) -> Result<(), String> {
                 .stderr(std::process::Stdio::null());
             match dutchman_core::activity::status(&mut reg, "turn Start at login on or off") {
                 Ok(status) if status.success() || !on => Ok(()),
-                Ok(status) => Err(format!("reg failed: {status}")),
-                Err(e) => Err(format!("cannot run reg: {e}")),
+                Ok(status) => Err(say(
+                    Text::SyncLoginRegFailed,
+                    &[("status", &status.to_string())],
+                )),
+                Err(e) => Err(say(
+                    Text::SyncLoginCannotRunReg,
+                    &[("reason", &e.to_string())],
+                )),
             }
         }
     }
 }
 
+/// A file the login entry could not create, write or remove, and why.
+fn file_error(text: Text, path: &Path, error: &std::io::Error) -> String {
+    say(
+        text,
+        &[
+            ("path", &path.display().to_string()),
+            ("reason", &error.to_string()),
+        ],
+    )
+}
+
 /// Turns Start at login on or off for this user and this program.
 pub fn set(on: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find the program: {e}"))?;
+    let exe = std::env::current_exe()
+        .map_err(|e| say(Text::SyncStartupNoProgram, &[("reason", &e.to_string())]))?;
     let appimage = std::env::var_os("APPIMAGE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
@@ -228,7 +251,7 @@ pub fn set(on: bool) -> Result<(), String> {
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from)
         })
-        .ok_or("cannot find the home folder")?;
+        .ok_or_else(|| say(Text::SyncLoginNoHome, &[]))?;
     let config_home = dutchman_telemetry::isolated_dir("config").unwrap_or_else(|| {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)

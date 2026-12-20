@@ -39,6 +39,11 @@ the two engine reasons in its cannot-watch notification, for an output folder th
 created and a converter that cannot start, have catalog entries in both languages as well. They are still shown in English, and the system
 reason inside them is not translated.
 
+Its Start at login errors, for a login entry that cannot be written or removed, its `--add` and
+unknown-argument usage messages, and the message for a pause or resume that cannot be saved
+have catalog entries in both languages too. They are still shown in English, and the folder,
+argument, and system reason inside them are not translated.
+
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English

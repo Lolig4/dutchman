@@ -4091,6 +4091,50 @@
     "source": "cannot start the converter: {reason}",
     "text": "der Konverter lässt sich nicht starten: {reason}"
   },
+  "sync_login.no_folder": {
+    "source": "the login entry has no folder",
+    "text": "der Anmeldeeintrag hat keinen Ordner"
+  },
+  "sync_login.cannot_create": {
+    "source": "cannot create {path}: {reason}",
+    "text": "{path} lässt sich nicht anlegen: {reason}"
+  },
+  "sync_login.cannot_write": {
+    "source": "cannot write {path}: {reason}",
+    "text": "{path} lässt sich nicht schreiben: {reason}"
+  },
+  "sync_login.cannot_remove": {
+    "source": "cannot remove {path}: {reason}",
+    "text": "{path} lässt sich nicht entfernen: {reason}"
+  },
+  "sync_login.reg_failed": {
+    "source": "reg failed: {status}",
+    "text": "reg ist fehlgeschlagen: {status}"
+  },
+  "sync_login.cannot_run_reg": {
+    "source": "cannot run reg: {reason}",
+    "text": "reg lässt sich nicht ausführen: {reason}"
+  },
+  "sync_login.no_home": {
+    "source": "cannot find the home folder",
+    "text": "der Benutzerordner lässt sich nicht finden"
+  },
+  "sync_args.add_usage": {
+    "source": "--add takes a source folder and an output folder. Run dutchman-sync --help for usage.",
+    "text": "--add braucht einen Quellordner und einen Ausgabeordner. Führe dutchman-sync --help aus, um die Verwendung zu sehen."
+  },
+  "sync_args.cannot_add": {
+    "source": "cannot keep {folder} up to date: {reason}",
+    "text": "{folder} lässt sich nicht aktuell halten: {reason}"
+  },
+  "sync_args.unknown_argument": {
+    "source": "unknown argument '{argument}'. Run dutchman-sync --help for usage.",
+    "text": "unbekanntes Argument '{argument}'. Führe dutchman-sync --help aus, um die Verwendung zu sehen."
+  },
+  "sync_controller.cannot_save_pause": {
+    "source": "Dutchman Sync could not save pause or resume: {reason}",
+    "text": "Dutchman Sync konnte Pause oder Fortsetzen nicht speichern: {reason}"
+  },
   "addins.heading": {
     "source": "Export from inside Fusion and Inventor",
     "text": "Aus Fusion und Inventor exportieren"

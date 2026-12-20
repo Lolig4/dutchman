@@ -1097,6 +1097,17 @@ texts! {
     SyncStartupWindow => "sync_startup.window" [reason],
     SyncEngineOutputFolder => "sync_engine.output_folder" [reason],
     SyncEngineConverter => "sync_engine.converter" [reason],
+    SyncLoginNoFolder => "sync_login.no_folder",
+    SyncLoginCannotCreate => "sync_login.cannot_create" [path, reason],
+    SyncLoginCannotWrite => "sync_login.cannot_write" [path, reason],
+    SyncLoginCannotRemove => "sync_login.cannot_remove" [path, reason],
+    SyncLoginRegFailed => "sync_login.reg_failed" [status],
+    SyncLoginCannotRunReg => "sync_login.cannot_run_reg" [reason],
+    SyncLoginNoHome => "sync_login.no_home",
+    SyncArgsAddUsage => "sync_args.add_usage",
+    SyncArgsCannotAdd => "sync_args.cannot_add" [folder, reason],
+    SyncArgsUnknownArgument => "sync_args.unknown_argument" [argument],
+    SyncControllerCannotSavePause => "sync_controller.cannot_save_pause" [reason],
     /// One sentence under the heading of Dutchman Sync's first screen.
     SyncWindowExplain => "sync_window.explain",
     /// The line under a finished conversion offering Dutchman Sync.

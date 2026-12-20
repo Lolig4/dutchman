@@ -7,6 +7,8 @@ use std::time::Duration;
 use dutchman::sync_state::{self, State};
 
 use super::engine::Supervisor;
+use super::say;
+use crate::i18n::Text;
 
 /// What the user asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +72,13 @@ pub fn run(
                     sync_state::update_at(state_file, |state| state.paused = !state.paused)
                 {
                     // Say so instead of leaving the menu showing a state Sync isn't in.
-                    eprintln!("Dutchman Sync could not save pause or resume: {error}");
+                    eprintln!(
+                        "{}",
+                        say(
+                            Text::SyncControllerCannotSavePause,
+                            &[("reason", &error.to_string())]
+                        )
+                    );
                     shell.show_paused(sync_state::read_from(state_file).paused);
                 }
             }

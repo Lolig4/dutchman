@@ -96,9 +96,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         Some(app::WINDOW_ARG) => window::run(),
         Some(app::ADD_ARG) => {
             let Some((source, output)) = app::parse_add(&args) else {
-                eprintln!(
-                    "dutchman-sync: --add takes a source folder and an output folder. Run dutchman-sync --help for usage."
-                );
+                eprintln!("dutchman-sync: {}", say(Text::SyncArgsAddUsage, &[]));
                 return ExitCode::from(2);
             };
             let added = dutchman::sync_state::path()
@@ -107,8 +105,11 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             if let Err(why) = added {
                 // The window still opens, so the folders can be chosen by hand.
                 eprintln!(
-                    "dutchman-sync: cannot keep {} up to date: {why}",
-                    source.display()
+                    "dutchman-sync: {}",
+                    say(
+                        Text::SyncArgsCannotAdd,
+                        &[("folder", &source.display().to_string()), ("reason", &why)],
+                    )
                 );
             }
             app::run_tray_showing_window()
@@ -117,7 +118,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         None => app::run_tray(false),
         Some(other) => {
             eprintln!(
-                "dutchman-sync: unknown argument '{other}'. Run dutchman-sync --help for usage."
+                "dutchman-sync: {}",
+                say(Text::SyncArgsUnknownArgument, &[("argument", other)])
             );
             return ExitCode::from(2);
         }
