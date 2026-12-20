@@ -502,6 +502,12 @@ pub(super) fn slot_bodies(
                 matches.push((Some(id.clone()), name.clone()));
             }
         }
+        matches.extend(
+            ctx.imported_slots
+                .iter()
+                .filter(|(held, _)| *held == slot)
+                .map(|(_, name)| (None, name.clone())),
+        );
         matches.dedup_by(|a, b| a.1 == b.1);
         let [one] = matches.as_slice() else {
             return None;
@@ -512,6 +518,34 @@ pub(super) fn slot_bodies(
         found.push(one.clone());
     }
     (!found.is_empty()).then_some(found)
+}
+
+/// Whether any body this history names, or generates, was made by a feature before `source` that
+/// affects `slot`: then the slot is this history's own, and a recorded body is not imported for it.
+pub(super) fn slot_claimed(source: &Value, slot: u64, ctx: &Context) -> bool {
+    let Some(own_ordinal) = source.get("ordinal").and_then(Value::as_u64) else {
+        return true;
+    };
+    let affects = |row: &Value| {
+        row.get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|ordinal| ordinal < own_ordinal)
+            && affected_slots(row).is_none_or(|slots| slots.contains(&slot))
+    };
+    ctx.imported_slots.iter().any(|(held, _)| *held == slot)
+        || ctx.named_bodies.iter().any(|(id, _)| {
+            ctx.arena("features").iter().any(|row| {
+                affects(row)
+                    && row
+                        .get("outputs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+            })
+        })
+        || ctx
+            .generated_bodies
+            .iter()
+            .any(|((creator, _), _)| ctx.row("features", creator).is_some_and(affects))
 }
 
 /// The history slot a final-model body id carries: its entity number in the body's own file.

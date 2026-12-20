@@ -583,6 +583,72 @@ pub(super) fn import_consumed(
     Ok(Some(body))
 }
 
+/// Imports the body of history slot `slot` that `feature` works on, when no feature of this
+/// history made it: the source records it as the body `feature` consumed, in the state before
+/// it, and another component's history made it. It is imported once, where it first enters,
+/// and every later feature of the slot edits that import. None when the source keeps no
+/// single complete body of that slot for `feature`.
+pub(super) fn import_recorded_slot(
+    feature: &Value,
+    slot: u64,
+    ctx: &mut Context,
+) -> Result<Option<String>, String> {
+    let id = feature.get("id").and_then(Value::as_str);
+    let mut nests = ctx
+        .source
+        .into_iter()
+        .flat_map(|model| &model.ir.model.history_bodies)
+        .filter(|nest| id.is_some() && nest.consumed_by.as_ref().map(|by| by.as_str()) == id)
+        .filter(|nest| {
+            nest.topology
+                .body
+                .id
+                .as_str()
+                .rsplit_once('#')
+                .and_then(|(_, tail)| tail.rsplit_once('-'))
+                .and_then(|(_, tail)| tail.parse::<u64>().ok())
+                == Some(slot)
+        });
+    let (Some(nest), None) = (nests.next(), nests.next()) else {
+        return Ok(None);
+    };
+    let feature_id = ctx.id();
+    let label = format!(
+        "{} import of body {slot}",
+        name(feature).unwrap_or("Edit")
+    );
+    let text = nest_step("recorded body", &label, nest, ctx)?;
+    let base = nest
+        .topology
+        .body
+        .name
+        .as_deref()
+        .filter(|body| !body.trim().is_empty())
+        .unwrap_or("Body")
+        .to_owned();
+    let mut body = base.clone();
+    let mut n = 2;
+    while ctx.named_bodies.iter().any(|(_, known)| *known == body)
+        || ctx.imported_slots.iter().any(|(_, known)| *known == body)
+    {
+        body = format!("{base} ({n})");
+        n += 1;
+    }
+    ctx.builds = true;
+    ctx.extra.push(json!({
+        "id": feature_id,
+        "name": label,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{label}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [body],
+    }));
+    ctx.imported_slots.push((slot, body.clone()));
+    Ok(Some(body))
+}
+
 /// Whether a later feature re-applies to a body that already holds its result without
 /// changing it: a join, cut or intersection by an extrude, revolve, sweep, loft or hole.
 fn reapplies(row: &Value) -> bool {

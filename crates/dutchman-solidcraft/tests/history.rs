@@ -20359,6 +20359,64 @@ fn deleted_faces_name_the_one_body_that_owns_them_in_a_several_body_input() {
     }
 }
 
+/// The several body input of `two_body_face_delete`, where the faces' owner is the body of slot 2,
+/// which no feature of the history made. With `recorded`, the source keeps that body as the
+/// one the delete consumed.
+fn delete_in_a_body_of_another_history(recorded: bool, made_here: bool) -> Model {
+    let model = two_body_face_delete(&[("target", "2"), ("side0", "1")], &["target"]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    if made_here {
+        wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1,2"});
+    }
+    if recorded {
+        let delete = wire["model"]["features"][2]["id"].clone();
+        let original = wire["geometry"]["bodies"][0]["id"].as_str().unwrap().to_owned();
+        let renamed = |value: &Value| -> Value {
+            serde_json::from_str(
+                &value.to_string().replace(&original, "test:nest:body#state-2"),
+            )
+            .unwrap()
+        };
+        let mut topology = serde_json::Map::new();
+        for arena in [
+            "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
+            "curves", "pcurves", "points",
+        ] {
+            topology.insert(arena.to_owned(), renamed(&wire["geometry"][arena]));
+        }
+        topology.insert("body".to_owned(), renamed(&wire["geometry"]["bodies"][0]));
+        wire["model"]["history_bodies"] = json!([{
+            "id": "test:history-body:nest#h0",
+            "consumed_by": delete,
+            "state": {"ordinal": 3, "identifier": 7},
+            "topology": topology,
+        }]);
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_delete_in_a_body_another_history_made_works_on_its_recorded_import() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let features = |model: &Model| {
+        let (doc, report) = convert(model, &writer);
+        (doc["features"].as_array().cloned().unwrap_or_default(), history_line(&report))
+    };
+    // No recorded body, or a slot an earlier feature of this history claims: refused as before.
+    for (recorded, made_here) in [(false, false), (true, true)] {
+        let (features, line) = features(&delete_in_a_body_of_another_history(recorded, made_here));
+        assert!(features.iter().all(|f| f["type"] != "delete_face"), "{line}");
+    }
+    let (features, line) = features(&delete_in_a_body_of_another_history(true, false));
+    let at = |kind: &str| features.iter().position(|f| f["type"] == kind);
+    let (import, delete) = (at("import").expect(&line), at("delete_face").expect(&line));
+    assert!(import < delete, "{features:?}");
+    assert_eq!(features[delete]["body"], features[import]["body_names"][0]);
+}
+
 #[test]
 fn deleted_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
     for (owners, faces, reason) in [

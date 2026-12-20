@@ -980,6 +980,9 @@ pub(crate) struct Context<'a> {
     /// captured history body registered beside the final body it becomes. An alias shares
     /// its body's name without making that name ambiguous.
     body_aliases: std::collections::BTreeSet<String>,
+    /// Bodies another component's history made and the source records only as bodies of the
+    /// history slots here: (history slot, name of the import that brought the body in).
+    imported_slots: Vec<(u64, String)>,
     /// Whether an earlier feature made a body the history could not name. Then the one
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
@@ -1069,6 +1072,7 @@ impl<'a> Context<'a> {
             topological_replay_required: false,
             named_bodies: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
+            imported_slots: Vec::new(),
             unnamed_bodies: false,
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
