@@ -36,6 +36,7 @@ mod pattern;
 mod primitive;
 mod profile;
 mod profile_group;
+mod recovered_pool;
 pub(crate) mod recovered_profile;
 mod reference;
 mod refusal;
@@ -301,6 +302,24 @@ fn stored_body_volumes(
         .iter()
         .filter(|body| body.get("produced_by").and_then(Value::as_str) == Some(id))
         .collect();
+    // A feature that works on several bodies pairs its recorded bodies with the stored ones
+    // by slot.
+    if produced.len() > 1 {
+        for (entry, center) in ids
+            .split(';')
+            .filter(|entry| !entry.is_empty())
+            .zip(centers.iter_mut())
+        {
+            let measures = entry
+                .rsplit_once(':')
+                .and_then(|(key, _)| recovered_pool::measures(ctx, id, key));
+            if let Some((volume, faces)) = measures {
+                center.volume = volume;
+                center.faces = faces;
+            }
+        }
+        return;
+    }
     // A recovered profile comes from the feature's one recorded body; with one stored body
     // beside it, the two are the same.
     if let ([body], 1, [center]) = (

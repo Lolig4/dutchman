@@ -270,25 +270,24 @@ pub(super) fn map(
         .get("id")
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
-    let find = |consumed: bool| -> Result<Option<&Value>, String> {
-        let key = if consumed { "consumed_by" } else { "produced_by" };
-        let mut bodies = ctx
-            .arena("history_bodies")
-            .iter()
-            .filter(|body| body.get(key).and_then(Value::as_str) == Some(id));
-        let found = bodies.next();
-        if bodies.next().is_some() {
-            return Err(format!(
-                "{WHY}: the feature has several recorded bodies in the state {} it works on or makes",
+    let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
+        let found = super::recovered_pool::bodies(ctx, id, consumed);
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
+            several if op != "new_body" => {
+                super::recovered_pool::merged(several, WHY).map(|body| Some(std::borrow::Cow::Owned(body)))
+            }
+            _ => Err(format!(
+                "{WHY}: the feature has several recorded bodies in the state {} it makes a new body from",
                 if consumed { "before" } else { "after" }
-            ));
+            )),
         }
-        Ok(found)
     };
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
-    let tables = Tables::new(result, WHY)?;
-    if volume(result).is_none() {
+    let tables = Tables::new(&result, WHY)?;
+    if volume(&result).is_none() {
         return Err(format!(
             "{WHY}: the body has faces whose volume cannot be read, so the result could not be checked against it"
         ));
@@ -348,7 +347,7 @@ pub(super) fn map(
         let before_body = find(true)?.ok_or(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
-        let before = Tables::new(before_body, WHY)?;
+        let before = Tables::new(&before_body, WHY)?;
         let before_faces = before.faces(WHY)?;
         let given = Given {
             op,
@@ -358,7 +357,7 @@ pub(super) fn map(
             before: &before,
             before_faces: &before_faces,
             assumed: &assumed,
-            change: volume(before_body).map(|before| (volume(result).unwrap_or(f64::NAN) - before).abs()),
+            change: volume(&before_body).map(|before| (volume(&result).unwrap_or(f64::NAN) - before).abs()),
         };
         match attached(&given) {
             Ok(found) => found,
@@ -1759,6 +1758,8 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    mod pool_tests;
 
     /// The recorded body of a box `x` by `y` by `z` from the origin.
     fn block(feature: &str, x: f64, y: f64, z: f64) -> Value {
