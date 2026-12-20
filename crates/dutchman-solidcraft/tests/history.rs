@@ -20202,6 +20202,97 @@ fn offset_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
     }
 }
 
+/// A two-body input state whose deleted faces belong to the body the first feature made.
+fn two_body_face_delete(owners: &[(&str, &str)], faces: &[&str]) -> Model {
+    let mut model = face_delete(
+        |state, face| {
+            json!({"kind": "historical", "value": {
+                "state": state, "faces": [face], "native": "synthetic selection"}})
+        },
+        true,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1"});
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    state["bodies"] = json!(["test:face:historical-body:1", "test:face:historical-body:2"]);
+    state["face_owners"] = json!(owners
+        .iter()
+        .map(
+            |(face, body)| json!({"face": format!("test:face:historical-face#{face}"),
+            "body": format!("test:face:historical-body:{body}")})
+        )
+        .collect::<Vec<_>>());
+    wire["model"]["features"][2]["definition"]["value"]["value"]["faces"]["value"]["faces"] =
+        json!(faces
+            .iter()
+            .map(|face| format!("test:face:historical-face#{face}"))
+            .collect::<Vec<_>>());
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn deleted_faces_name_the_one_body_that_owns_them_in_a_several_body_input() {
+    let model = two_body_face_delete(&[("target", "1"), ("side0", "2")], &["target"]);
+    for (target, scoped) in [("0.52.0", true), ("0.44.1", false)] {
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(target.parse().unwrap()))
+            .verification(Verification::Off);
+        let (doc, report) = convert(&model, &writer);
+        let features = doc["features"].as_array().unwrap();
+        let deleted = features
+            .iter()
+            .find(|f| f["type"] == "delete_face")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        if scoped {
+            let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+            assert_eq!(deleted["body"], extrude["body_names"][0]);
+            assert!(deleted["body"].is_string());
+        } else {
+            assert!(deleted.get("body").is_none());
+        }
+    }
+}
+
+#[test]
+fn deleted_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
+    for (owners, faces, reason) in [
+        (
+            vec![("target", "1"), ("side0", "2")],
+            vec!["target", "side0"],
+            "its faces belong to several bodies",
+        ),
+        (
+            vec![("target", "1")],
+            vec!["target", "side0"],
+            "has no single owner body",
+        ),
+        (
+            vec![],
+            vec!["target"],
+            "several bodies without face ownership",
+        ),
+    ] {
+        let model = two_body_face_delete(&owners, &faces);
+        let (doc, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some("0.52.0".parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+        assert!(!doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "delete_face"));
+    }
+}
+
 #[test]
 fn solidcraft_offsets_coincident_local_faces_on_their_own_bodies() {
     let Some(cli) = solidcraft() else { return };
@@ -26619,6 +26710,56 @@ fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
                 (measured[0] - 90.0 * std::f64::consts::PI).abs() < 1e-5,
                 "{measured:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn an_offset_of_a_whole_cylinder_wall_is_a_point_on_it_from_052() {
+    let model = face_move(json!({"kind": "offset", "distance": -0.5}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([circle(1, [0.0, 0.0], 3.0)]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
+    let wall = "test:face:historical-face#target";
+    let ring = |i: usize, z: f64| {
+        json!({"edge":format!("ring{i}"),"faces":[wall],"supports":[],
+            "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":3.0,"y":0.0,"z":z},
+            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":1.0,"z":0.0}})
+    };
+    wire["model"]["feature_input_topologies"][0]["edges"] = json!(["ring0", "ring1"]);
+    wire["model"]["feature_input_topologies"][0]["faces"] = json!([wall]);
+    wire["model"]["feature_input_topologies"][0]["edge_geometry"] =
+        json!([ring(0, 0.0), ring(1, 10.0)]);
+    let whole = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    for (target, expected) in [("0.52.0", true), ("0.51.2", false)] {
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(target.parse().unwrap()))
+            .verification(Verification::Off);
+        let (document, report) = convert(&whole, &writer);
+        let offset = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "offset_face");
+        assert_eq!(offset.is_some(), expected, "{target}: {report:?}");
+        if let Some(offset) = offset {
+            let point: Vec<f64> = offset["faces"][0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect();
+            assert!(
+                (point[0].hypot(point[1]) - 3.0).abs() < 1e-9 && (point[2] - 5.0).abs() < 1e-9,
+                "a point on the wall, half way up: {point:?}"
+            );
+            assert_eq!(offset["distance"], json!("-0.5 mm"));
+        } else {
+            assert!(history_line(&report).contains("a face that is not planar cannot be moved yet"));
         }
     }
 }
