@@ -1,4 +1,5 @@
 mod assembly;
+mod canvas;
 mod cc0_partial_measure;
 #[path = "../common/mod.rs"]
 mod common;
