@@ -242,7 +242,7 @@ pub(super) fn map(
                 "The source body check confirmed the extrude's selected target bodies",
             );
         }
-        if inferred_profile {
+        if inferred_profile && candidate.get("recovered_choice").is_none() {
             report.push_coded(
             Severity::Degraded,
             describe(feature),
@@ -942,6 +942,29 @@ fn unchanged_join_targets(
 /// strings are opaque: only exact matches to mapped entity ids can supply curve identities.
 /// There are at most two trials, including when a loft has several unresolved sections.
 fn candidates(feature: &Value, ctx: &Context) -> Vec<Value> {
+    // A deleted sketch's profile that the recorded bodies leave several ways to read: each
+    // reading is a candidate, simplest first, for the replay to measure against the source.
+    if super::operation_kind(feature) == Some("extrude") {
+        let definition = super::operation(feature);
+        let native = definition
+            .get("profile")
+            .map(super::profile::planar)
+            .and_then(|profile| profile.get("kind").and_then(Value::as_str).map(str::to_owned))
+            .as_deref()
+            == Some("native");
+        if native && super::recovered_profile::has_body(feature, ctx) {
+            let count = super::recovered_profile::choices(feature, definition, ctx);
+            if count > 1 {
+                return (0..count)
+                    .filter_map(|choice| {
+                        let mut candidate = feature.clone();
+                        candidate.as_object_mut()?.insert("recovered_choice".to_owned(), json!(choice));
+                        Some(candidate)
+                    })
+                    .collect();
+            }
+        }
+    }
     let Some(refs) = unresolved(feature, ctx) else {
         return Vec::new();
     };
