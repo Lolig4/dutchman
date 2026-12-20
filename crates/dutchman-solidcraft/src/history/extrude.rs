@@ -72,6 +72,13 @@ pub(crate) fn map(
         (thin.sketch.clone(), json!({"type":"all"}))
     } else if spatial_profile {
         super::spatial::profile::map(reference.ok_or("it has no profile")?, ctx)?
+    } else if let Some(group) = reference
+        .filter(|r| r.get("kind").and_then(Value::as_str) == Some("native"))
+        .map(|_| super::profile_group::map(feature, ctx))
+        .transpose()?
+        .flatten()
+    {
+        group
     } else if face_profile {
         // The sketch of the face's boundary runs along the face's outward normal; mapping
         // assumes that side and the replay corrects it, so nothing here may depend on the

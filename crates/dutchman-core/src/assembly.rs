@@ -4493,6 +4493,32 @@ fn slice(
             .is_some_and(|ids| !ids.is_empty())
             && !ours(row.get("outputs"))
     };
+    // The sketches a feature's typed design record picks its profile from. A group of
+    // profiles from several sketches has only a native profile in the model history, so the
+    // typed record is the one place that names the sketches.
+    let mut picked_sketches: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in document
+        .pointer("/design/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(id), Some(profile)) = (
+            row.get("id").and_then(Value::as_str),
+            row.pointer("/definition/operation/value/profile"),
+        ) else {
+            continue;
+        };
+        let mut refs = Vec::new();
+        strings(profile, &mut refs);
+        refs.retain(|reference| {
+            rows.get(*reference)
+                .is_some_and(|entry| entry.arena == "sketches")
+        });
+        if !refs.is_empty() {
+            picked_sketches.insert(id, refs);
+        }
+    }
     // Each sketch's features: a profile reaches its sketch, not the feature that builds it.
     let mut binders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     if history && !bodies.is_empty() {
@@ -4559,6 +4585,9 @@ fn slice(
                     strings(value, &mut refs);
                 }
             }
+            if history {
+                refs.extend(picked_sketches.get(id).into_iter().flatten().copied());
+            }
         } else {
             strings(row, &mut refs);
         }
@@ -4617,6 +4646,7 @@ fn slice(
             }
             let mut refs = Vec::new();
             strings(row.get("definition").unwrap_or(&Value::Null), &mut refs);
+            refs.extend(picked_sketches.get(id).into_iter().flatten().copied());
             used.extend(
                 refs.into_iter()
                     .filter(|id| rows.get(*id).is_some_and(|entry| entry.arena == "sketches"))
@@ -6741,6 +6771,52 @@ mod tests {
             .find(|part| part.name == "Block")
             .unwrap();
         assert!(!feature_ids(block).contains(&builder));
+    }
+
+    #[test]
+    fn a_sketch_only_the_design_record_picks_is_carried_in_with_its_extrude() {
+        let (model, builder) = with_layout_sketch(0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let sketch = wire["model"]["sketches"][0]["id"].clone();
+        let entity = wire["model"]["sketch_entities"][0]["id"].clone();
+        let id = "synthetic:block:feature#extrude";
+        // The model row keeps only a native profile, as for a group over several sketches.
+        let row = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        row["definition"]["value"]["value"]["profile"] =
+            json!({"kind": "planar", "value": {"kind": "native", "value": "synthetic:native"}});
+        wire["design"]["features"] = json!([{
+            "id": id, "name": "Extrude", "component": "f3d:model:component#block",
+            "suppressed": {"kind": "literal", "value": false},
+            "definition": {"operation": {"kind": "extrude", "value": {
+                "direction": {"kind": "profile_normal", "reversed": {"kind": "literal", "value": false}},
+                "native_options": {}, "origin": {"kind": "profile_plane"},
+                "output": {"body": {"kind": "solid"}, "boolean": {"kind": "apply",
+                    "op": {"kind": "cut"}, "targets": {"kind": "selected", "at": {"kind": "input"},
+                    "picks": {"kind": "unread"}}}},
+                "source_settings": {},
+                "span": {"kind": "between", "start": {"kind": "at_origin"},
+                    "end": {"kind": "through_all"}},
+                "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "sketch_region", "value": {
+                        "sketch": sketch, "region": {"outer": [{"entity": entity}], "holes": []}}}}
+                ]}}}}}
+        }]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        assert!(feature_ids(block).contains(&builder));
     }
 
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.

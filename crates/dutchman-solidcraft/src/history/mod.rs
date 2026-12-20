@@ -35,6 +35,7 @@ pub(crate) mod params;
 mod pattern;
 mod primitive;
 mod profile;
+mod profile_group;
 mod reference;
 mod refusal;
 mod revolve;
