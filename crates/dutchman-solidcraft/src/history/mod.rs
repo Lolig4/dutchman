@@ -1824,7 +1824,10 @@ fn map_into(
             ));
             continue;
         }
-        if unchanged_geometry(feature) {
+        if unchanged_geometry(feature)
+            || (kind(feature) == "extrude"
+                && recovered_profile::leaves_body_unchanged(feature, operation(feature), &ctx))
+        {
             report.push(
                 Severity::Info,
                 describe(feature),
