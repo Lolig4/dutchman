@@ -996,6 +996,8 @@ pub(crate) struct Context<'a> {
     measured: Option<&'static str>,
     /// Set with `measured` by a recovered profile whose plane or side was chosen, not proven.
     assumed: bool,
+    /// How many profiles a recovered extrude's recorded bodies fit; set by the recovery.
+    recovered_among: usize,
 }
 
 impl<'a> Context<'a> {
@@ -1057,6 +1059,7 @@ impl<'a> Context<'a> {
             inferred: None,
             measured: None,
             assumed: false,
+            recovered_among: 0,
         }
     }
 
@@ -3349,6 +3352,14 @@ fn map_feature(
                     "history/profile-recovered",
                     "The source sketch of this extrude was deleted, so its profile was recovered from the boundary of the extrude's recorded result body; SolidCraft's check compares the rebuilt result with the source.",
                 );
+                if std::mem::take(&mut ctx.recovered_among) > 1 {
+                    report.push_coded(
+                        Severity::Degraded,
+                        describe(feature),
+                        "history/profile-candidate-measured",
+                        "The faces this extrude changed fit several profiles (axis, slab and region); the one reported rebuilt the source's recorded body in SolidCraft's replay, and where several would, the simplest was taken.",
+                    );
+                }
                 if std::mem::take(&mut ctx.assumed) {
                     report.push_coded(
                         Severity::Degraded,
