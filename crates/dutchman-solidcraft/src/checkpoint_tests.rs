@@ -650,15 +650,6 @@ fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
     assert!(check(&history, None).is_some());
 }
 
-/// Asserts a checkpoint stop at source feature `at` that is unverified, whatever its cause.
-fn assert_unverified(outcome: &Option<Option<(usize, String)>>, at: usize) {
-    match outcome {
-        Some(Some((source, reason))) => {
-            assert_eq!(*source, at);
-            assert!(reason.starts_with(CHECKPOINT_UNVERIFIED), "{reason}");
-        }
-        other => panic!("not an unverified stop: {other:?}"),
-    }
 #[test]
 fn an_edit_stays_only_when_it_rebuilds_the_body_recorded_after_it() {
     let (model, step, mut history) = fixture();
@@ -687,4 +678,15 @@ fn an_edit_stays_only_when_it_rebuilds_the_body_recorded_after_it() {
     // A replay that SolidCraft cannot give is no match either.
     let (_, why) = check(&history, None).unwrap();
     assert!(why.contains("could not be checked"), "{why}");
+}
+
+/// Asserts a checkpoint stop at source feature `at` that is unverified, whatever its cause.
+fn assert_unverified(outcome: &Option<Option<(usize, String)>>, at: usize) {
+    match outcome {
+        Some(Some((source, reason))) => {
+            assert_eq!(*source, at);
+            assert!(reason.starts_with(CHECKPOINT_UNVERIFIED), "{reason}");
+        }
+        other => panic!("not an unverified stop: {other:?}"),
+    }
 }
