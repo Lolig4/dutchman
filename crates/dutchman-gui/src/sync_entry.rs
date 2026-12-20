@@ -8,7 +8,8 @@ use crate as dutchman_gui;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use dutchman_gui::sync_helper::{app, login, window};
+use dutchman_gui::i18n::Text;
+use dutchman_gui::sync_helper::{app, login, say, window};
 
 // A symlink's argv[0] carries the program selection; current_exe resolves its target.
 static REEXEC_PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -101,7 +102,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
                 return ExitCode::from(2);
             };
             let added = dutchman::sync_state::path()
-                .ok_or_else(|| "cannot find the per-user config folder".to_owned())
+                .ok_or_else(|| say(Text::SyncStartupNoConfigFolder, &[]))
                 .and_then(|state_file| app::add_folders(&state_file, &source, &output));
             if let Err(why) = added {
                 // The window still opens, so the folders can be chosen by hand.

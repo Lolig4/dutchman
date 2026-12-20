@@ -125,8 +125,9 @@ impl Engine for RealEngine {
             }
             if let Some(parent) = job.output.parent() {
                 if let Err(e) = std::fs::create_dir_all(parent) {
-                    events(Event::Broken(format!(
-                        "cannot create the output folder: {e}"
+                    events(Event::Broken(super::say(
+                        Text::SyncEngineOutputFolder,
+                        &[("reason", &e.to_string())],
                     )));
                     return;
                 }
@@ -147,7 +148,10 @@ impl Engine for RealEngine {
             ) {
                 Ok(child) => child,
                 Err(e) => {
-                    events(Event::Broken(format!("cannot start the converter: {e}")));
+                    events(Event::Broken(super::say(
+                        Text::SyncEngineConverter,
+                        &[("reason", &e.to_string())],
+                    )));
                     return;
                 }
             };

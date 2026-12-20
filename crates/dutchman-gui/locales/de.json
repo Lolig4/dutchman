@@ -4059,6 +4059,38 @@
     "source": "cannot run the desktop window: {reason}. {help}",
     "text": "das Desktop-Fenster lässt sich nicht ausführen: {reason}. {help}"
   },
+  "sync_startup.no_program": {
+    "source": "cannot find the program: {reason}",
+    "text": "das Programm lässt sich nicht finden: {reason}"
+  },
+  "sync_startup.no_config_folder": {
+    "source": "cannot find the per-user config folder",
+    "text": "der Konfigurationsordner des Benutzers lässt sich nicht finden"
+  },
+  "sync_startup.no_state_folder": {
+    "source": "the state file has no folder",
+    "text": "die Statusdatei hat keinen Ordner"
+  },
+  "sync_startup.already_running": {
+    "source": "cannot tell whether Dutchman Sync is already running: {reason}",
+    "text": "es lässt sich nicht feststellen, ob Dutchman Sync bereits läuft: {reason}"
+  },
+  "sync_startup.second_launch": {
+    "source": "cannot listen for a second launch: {reason}",
+    "text": "auf einen zweiten Start lässt sich nicht warten: {reason}"
+  },
+  "sync_startup.window": {
+    "source": "cannot open the window: {reason}",
+    "text": "das Fenster lässt sich nicht öffnen: {reason}"
+  },
+  "sync_engine.output_folder": {
+    "source": "cannot create the output folder: {reason}",
+    "text": "der Ausgabeordner lässt sich nicht anlegen: {reason}"
+  },
+  "sync_engine.converter": {
+    "source": "cannot start the converter: {reason}",
+    "text": "der Konverter lässt sich nicht starten: {reason}"
+  },
   "addins.heading": {
     "source": "Export from inside Fusion and Inventor",
     "text": "Aus Fusion und Inventor exportieren"

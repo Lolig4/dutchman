@@ -33,6 +33,12 @@ a design or link record that cannot be found, another instance that cannot be re
 graphics that do not start, have catalog entries in both languages as well. They are still
 printed in English, and the argument and system reason inside them are not translated.
 
+Dutchman Sync's startup errors in the terminal, for a program or config folder that cannot be
+found, a running copy that cannot be checked or listened for, and a window that cannot open, and
+the two engine reasons in its cannot-watch notification, for an output folder that cannot be
+created and a converter that cannot start, have catalog entries in both languages as well. They are still shown in English, and the system
+reason inside them is not translated.
+
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English

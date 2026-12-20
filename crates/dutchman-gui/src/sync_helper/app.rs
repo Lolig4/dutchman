@@ -13,7 +13,9 @@ use super::controller::{self, Msg, Shell};
 use super::engine::{RealEngine, Supervisor};
 use super::instance;
 use super::notify::Desktop;
+use super::say;
 use super::tray::{self, TrayControl};
+use crate::i18n::Text;
 
 /// The window's argument: open the folder window and nothing else.
 pub const WINDOW_ARG: &str = "--window";
@@ -147,11 +149,12 @@ pub fn run_tray_showing_window() -> Result<(), String> {
 }
 
 fn run_tray_with(background: bool, open_window: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find the program: {e}"))?;
-    let state_file = sync_state::path().ok_or("cannot find the per-user config folder")?;
+    let exe = std::env::current_exe()
+        .map_err(|e| say(Text::SyncStartupNoProgram, &[("reason", &e.to_string())]))?;
+    let state_file = sync_state::path().ok_or_else(|| say(Text::SyncStartupNoConfigFolder, &[]))?;
     let dir = state_file
         .parent()
-        .ok_or("the state file has no folder")?
+        .ok_or_else(|| say(Text::SyncStartupNoStateFolder, &[]))?
         .to_path_buf();
     dutchman_core::activity::set_default(dir.join(dutchman_core::activity::FILE_NAME));
     let guard = match instance::launch(&dir) {
@@ -159,8 +162,9 @@ fn run_tray_with(background: bool, open_window: bool) -> Result<(), String> {
         // The running copy was asked to open its window.
         Ok(instance::Launch::Running) => return Ok(()),
         Err(e) => {
-            return Err(format!(
-                "cannot tell whether Dutchman Sync is already running: {e}"
+            return Err(say(
+                Text::SyncStartupAlreadyRunning,
+                &[("reason", &e.to_string())],
             ))
         }
     };
@@ -168,7 +172,7 @@ fn run_tray_with(background: bool, open_window: bool) -> Result<(), String> {
     let (show, shown) = channel();
     guard
         .serve(show)
-        .map_err(|e| format!("cannot listen for a second launch: {e}"))?;
+        .map_err(|e| say(Text::SyncStartupSecondLaunch, &[("reason", &e.to_string())]))?;
     let forward = messages.clone();
     std::thread::spawn(move || {
         while shown.recv().is_ok() {

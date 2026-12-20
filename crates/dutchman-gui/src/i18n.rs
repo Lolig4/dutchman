@@ -1089,6 +1089,14 @@ texts! {
     StartupGraphicsTimeout => "startup.graphics_timeout" [help],
     StartupCannotMonitorGraphics => "startup.cannot_monitor_graphics" [reason],
     StartupWindowFailed => "startup.window_failed" [reason, help],
+    SyncStartupNoProgram => "sync_startup.no_program" [reason],
+    SyncStartupNoConfigFolder => "sync_startup.no_config_folder",
+    SyncStartupNoStateFolder => "sync_startup.no_state_folder",
+    SyncStartupAlreadyRunning => "sync_startup.already_running" [reason],
+    SyncStartupSecondLaunch => "sync_startup.second_launch" [reason],
+    SyncStartupWindow => "sync_startup.window" [reason],
+    SyncEngineOutputFolder => "sync_engine.output_folder" [reason],
+    SyncEngineConverter => "sync_engine.converter" [reason],
     /// One sentence under the heading of Dutchman Sync's first screen.
     SyncWindowExplain => "sync_window.explain",
     /// The line under a finished conversion offering Dutchman Sync.
