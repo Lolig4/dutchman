@@ -17,6 +17,12 @@
 //! extrude ends is the profile. The start is the plane where the body before it has a face,
 //! or lies the blind length behind the one new end face.
 //!
+//! A cut that runs through the material shows neither its start nor, where it runs out of the
+//! side of the body, all of its profile: both lay in the air. Its walls still show everything
+//! it removed. The profile is then closed along the side it runs out of, and the extrude starts
+//! at the first wall rim from which it reaches the last one without meeting other material.
+//! That gives the recorded body, though the deleted sketch may have been larger in the air.
+//!
 //! Every profile edge is a straight line or a circular arc or circle, and the loops close.
 //! One arc alone is completed to its circle: the rest of it lay inside material.
 //!
@@ -76,9 +82,35 @@ struct Face<'a> {
     plane: Option<(V3, V3)>,
     /// Axis, when a cylinder.
     cylinder: Option<V3>,
+    /// A point of the cylinder's axis, and its radius.
+    round: Option<(V3, f64)>,
 }
 
 impl Face<'_> {
+    /// Whether both faces lie on one surface with their material on the same side: what is
+    /// left of a face that a feature split keeps its surface under a new identity.
+    fn continues(&self, other: &Face) -> bool {
+        match (self.plane, other.plane, self.cylinder, other.cylinder) {
+            (Some((n, o)), Some((m, p)), _, _) => {
+                norm(sub(n, m)) <= ANGLE && dot(sub(o, p), n).abs() <= NEAR
+            }
+            (_, _, Some(a), Some(b)) => {
+                let (Some((o, r)), Some((p, s))) = (self.round, other.round) else {
+                    return false;
+                };
+                let off = sub(o, p);
+                let reversed = |row: &Value| {
+                    row.get("sense").and_then(Value::as_str) == Some("reversed")
+                };
+                norm(cross(a, b)) <= ANGLE
+                    && (r - s).abs() <= NEAR
+                    && norm(sub(off, scale(b, dot(off, b)))) <= NEAR
+                    && reversed(self.row) == reversed(other.row)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the face runs along `axis`: a plane square to it or a cylinder around it.
     fn parallel_to(&self, axis: V3) -> bool {
         match (self.plane, self.cylinder) {
@@ -234,9 +266,12 @@ pub(super) fn map(
         )?;
         let before = Tables::new(before_body, WHY)?;
         let held = before.face_slots();
+        let before_faces = before.faces(WHY)?;
         let added: Vec<&Face> = faces
             .iter()
             .filter(|face| slot(face.row).is_none_or(|slot| !held.contains(&slot)))
+            // What a cut leaves of a face it splits is no wall of the cut.
+            .filter(|face| op != "cut" || !before_faces.iter().any(|old| face.continues(old)))
             .collect();
         // The axis: the one direction every added face runs along (a wall) or is square to
         // (a face the end of the feature leaves in a plane).
@@ -333,11 +368,31 @@ pub(super) fn map(
             [low, high] if (high - low - length).abs() <= NEAR => Some((*low, *high)),
             _ => None,
         };
-        let (start, end) = if let Some((low, high)) = spanning {
+        let through = match heights.as_slice() {
+            [low, .., high]
+                if op == "cut"
+                    && spanning.is_none()
+                    && high - low < length
+                    && !added.iter().any(|face| !face.parallel_to(axis)) =>
+            {
+                Some((*low, *high))
+            }
+            _ => None,
+        };
+        let (start, end) = if let Some((low, high)) = through {
+            // Both ends of the cut lay in the air. It has to pass every rim of its walls and
+            // must not reach other material, which the recorded body would show cut too.
+            let profile: Vec<V3> = rims.iter().flat_map(|(_, edge)| edge.extremes()).collect();
+            let clear = |from: f64, to: f64| !tables.reaches(&faces, &profile, axis, from, to);
+            if clear(low - (length - (high - low)), low) || !clear(high, low + length) {
+                (high, high - length)
+            } else {
+                (low, low + length)
+            }
+        } else if let Some((low, high)) = spanning {
             // The plane the extrude starts from has a face of the body before it that looks
             // into the extrude for a join (the new material stands on it) and away from it
             // for a cut (the extrude digs into its material); the other plane has none.
-            let before_faces = before.faces(WHY)?;
             let starts_at = |at: f64, other: f64| {
                 before_faces.iter().any(|face| {
                     face.plane.is_some_and(|(normal, origin)| {
@@ -353,6 +408,11 @@ pub(super) fn map(
             match (starts_at(low, high), starts_at(high, low)) {
                 (true, false) => (low, high),
                 (false, true) => (high, low),
+                // A cut as long as the material is thick, with no floor: it removes the same
+                // from either side.
+                (true, true) if op == "cut" && added.iter().all(|face| face.parallel_to(axis)) => {
+                    (high, low)
+                }
                 _ => {
                     return Err(format!(
                         "{WHY}: the body before the feature does not show which of the two planes the extrude starts from"
@@ -385,11 +445,28 @@ pub(super) fn map(
         };
         let travel = scale(axis, if end > start { 1.0 } else { -1.0 });
         let shift = scale(travel, -length);
-        let rim: Vec<Edge> = rims
-            .into_iter()
-            .filter(|(h, _)| (h - end).abs() <= NEAR)
-            .map(|(_, edge)| edge)
-            .collect();
+        let mut rim: Vec<Edge> = Vec::new();
+        for (h, edge) in rims {
+            if through.is_some() {
+                // Every rim of every wall, seen along the axis.
+                let edge = edge.moved(scale(axis, end - h));
+                if !rim.iter().any(|known| same_edge(known, &edge)) {
+                    rim.push(edge);
+                }
+            } else if (h - end).abs() <= NEAR {
+                rim.push(edge);
+            }
+        }
+        if op == "cut" && rim.len() > 1 && !closed(&rim) {
+            let sides: Vec<(V3, V3)> = before_faces
+                .iter()
+                .filter(|face| face.parallel_to(axis))
+                .filter_map(|face| face.plane)
+                .collect();
+            rim.extend(closing(&rim, &sides, axis).ok_or_else(|| {
+                format!("{WHY}: the cut runs out of the body where its profile cannot be closed along one flat side")
+            })?);
+        }
         let corner = rim
             .first()
             .map(|edge| edge.ends().0)
@@ -485,6 +562,57 @@ pub(super) fn map(
     ctx.extra.push(sketch);
     ctx.measured = Some(KIND);
     Ok((key, json!({"type": "all"})))
+}
+
+/// The straight edges that close a profile along the flat `sides` of the body it runs out of.
+/// Along one side material and cut alternate, so its open ends belong together two by two.
+/// `None` when an open end lies on no side, or on more than one.
+fn closing(edges: &[Edge], sides: &[(V3, V3)], axis: V3) -> Option<Vec<Edge>> {
+    let near = |p: V3, q: V3| norm(sub(p, q)) <= NEAR;
+    let ends: Vec<V3> = edges
+        .iter()
+        .filter(|edge| !matches!(edge, Edge::Circle { .. }))
+        .flat_map(|edge| [edge.ends().0, edge.ends().1])
+        .collect();
+    let open: Vec<V3> = ends
+        .iter()
+        .filter(|p| ends.iter().filter(|q| near(**p, **q)).count() == 1)
+        .copied()
+        .collect();
+    let mut planes: Vec<(V3, V3)> = Vec::new();
+    for (normal, origin) in sides {
+        let known = planes.iter().any(|(n, o)| {
+            norm(cross(*n, *normal)) <= ANGLE && dot(sub(*o, *origin), *normal).abs() <= NEAR
+        });
+        if !known {
+            planes.push((*normal, *origin));
+        }
+    }
+    let mut used = 0usize;
+    let mut out = Vec::new();
+    for (normal, origin) in planes {
+        let along = unit(cross(normal, axis))?;
+        let mut on: Vec<V3> = open
+            .iter()
+            .filter(|p| dot(sub(**p, origin), normal).abs() <= NEAR)
+            .copied()
+            .collect();
+        on.sort_by(|p, q| dot(*p, along).total_cmp(&dot(*q, along)));
+        let (pairs, rest) = on.as_chunks::<2>();
+        if !rest.is_empty() {
+            return None;
+        }
+        for [start, end] in pairs {
+            out.push(Edge::Line {
+                start: *start,
+                end: *end,
+            });
+        }
+        used = used.checked_add(on.len())?;
+    }
+    let mut all = edges.to_vec();
+    all.extend(out.iter().cloned());
+    (used == open.len() && closed(&all)).then_some(out)
 }
 
 /// Whether the edges chain into closed loops: every end meets exactly one other end.
@@ -598,17 +726,21 @@ impl<'a> Tables<'a> {
                             row,
                             plane: Some((scale(normal, sign), origin)),
                             cylinder: None,
+                            round: None,
                         })
                     }
                     Some("cylinder") => Ok(Face {
                         row,
                         plane: None,
                         cylinder: Some(v3(surface.get("axis")).and_then(unit).ok_or(why.to_owned())?),
+                        round: v3(surface.get("origin"))
+                            .zip(surface.get("radius").and_then(Value::as_f64)),
                     }),
                     _ => Ok(Face {
                         row,
                         plane: None,
                         cylinder: None,
+                        round: None,
                     }),
                 }
             })
@@ -629,6 +761,42 @@ impl<'a> Tables<'a> {
     ) -> Result<Vec<Edge>, String> {
         let edges = self.oriented(face)?;
         Ok(edges.into_iter().map(|(edge, _)| edge).collect())
+    }
+
+    /// Whether a face of the body lies in the box around `profile` swept along `axis` between
+    /// the heights `from` and `to`. A box can only report too much, never too little.
+    fn reaches(&self, faces: &[Face], profile: &[V3], axis: V3, from: f64, to: f64) -> bool {
+        if to - from <= NEAR {
+            return false;
+        }
+        let Some(u) = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .into_iter()
+            .find_map(|side| unit(cross(side, axis)).filter(|_| dot(side, axis).abs() < 0.9))
+        else {
+            return true;
+        };
+        let v = cross(axis, u);
+        let range = |points: &[V3], way: V3| {
+            points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                (low.min(dot(*p, way)), high.max(dot(*p, way)))
+            })
+        };
+        let meet = |a: (f64, f64), b: (f64, f64)| a.0 < b.1 - NEAR && b.0 < a.1 - NEAR;
+        faces.iter().any(|face| {
+            let Ok(edges) = self.boundary(face.row) else {
+                return true;
+            };
+            let points: Vec<V3> = edges.iter().flat_map(Edge::extremes).collect();
+            let (low, high) = range(&points, axis);
+            // A face square to the axis has no height of its own: it counts when inside.
+            low < to - NEAR
+                && from < high - NEAR
+                && [u, v].into_iter().all(|way| {
+                    let (a, b) = (range(profile, way), range(&points, way));
+                    // A face along the profile's side has no width of its own either.
+                    meet(a, b) || (b.1 - b.0 <= NEAR && a.0 < b.0 - NEAR && b.0 < a.1 - NEAR)
+                })
+        })
     }
 
     fn oriented(&self, face: &Value) -> Result<Vec<(Edge, bool)>, String> {
@@ -671,6 +839,48 @@ enum Edge {
 }
 
 impl Edge {
+    /// The edge moved by `by`.
+    fn moved(self, by: V3) -> Self {
+        match self {
+            Edge::Line { start, end } => Edge::Line {
+                start: add(start, by),
+                end: add(end, by),
+            },
+            Edge::Circle { center, radius, start, axis } => Edge::Circle {
+                center: add(center, by),
+                radius,
+                start: add(start, by),
+                axis,
+            },
+            Edge::Arc { center, radius, axis, from, to, sweep } => Edge::Arc {
+                center: add(center, by),
+                radius,
+                axis,
+                from: add(from, by),
+                to: add(to, by),
+                sweep,
+            },
+        }
+    }
+
+    /// Points whose box holds the edge: its ends, and for a round one a box around its circle.
+    fn extremes(&self) -> Vec<V3> {
+        match self {
+            Edge::Line { start, end } => vec![*start, *end],
+            Edge::Circle { center, radius, axis, .. } | Edge::Arc { center, radius, axis, .. } => {
+                // How far the circle goes along each world axis.
+                let reach = axis.map(|a| radius * (1.0 - a * a).max(0.0).sqrt());
+                (0..8)
+                    .map(|corner| {
+                        let side = |bit: usize, r: f64| if corner >> bit & 1 == 0 { -r } else { r };
+                        let [x, y, z] = reach;
+                        add(*center, [side(0, x), side(1, y), side(2, z)])
+                    })
+                    .collect()
+            }
+        }
+    }
+
     /// The edge's two ends; a circle has the point where it closes for both.
     fn ends(&self) -> (V3, V3) {
         match self {
@@ -1161,6 +1371,118 @@ mod tests {
             block("extrude", 10.0, 6.0, 4.0), block("extrude", 10.0, 6.0, 4.0)]});
         let mut ctx = Context::testing(&two);
         assert!(map(&feature, &blind(4.0, "new_body"), &mut ctx).is_err());
+    }
+
+    /// The recorded body of an upright prism 4 high over `outline`, counter-clockwise, each
+    /// side with the identity of its face.
+    fn prism(outline: &[([f64; 2], usize)]) -> Value {
+        let n = outline.len();
+        let at = |i: usize, top: bool| {
+            let [x, y] = outline[i % n].0;
+            [x, y, if top { 4.0 } else { 0.0 }]
+        };
+        let xyz = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let name = |i: usize, top: bool| format!("{}-{}", if top { "t" } else { "b" }, i % n);
+        let (mut points, mut vertices, mut edges, mut curves) = (vec![], vec![], vec![], vec![]);
+        let (mut surfaces, mut faces, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
+        let mut face = |id: usize, normal: V3, origin: V3, uses: Vec<(String, bool)>| {
+            let ids: Vec<String> = uses.iter().map(|(e, _)| format!("ce-{id}-{e}")).collect();
+            for ((edge, along), use_id) in uses.iter().zip(&ids) {
+                coedges.push(json!({"id": use_id, "edge": edge,
+                    "sense": if *along { "forward" } else { "reversed" }}));
+            }
+            surfaces.push(json!({"id": format!("s-{id}"), "geometry": {"value":
+                {"kind": "plane", "normal": xyz(normal), "origin": xyz(origin)}}}));
+            loops.push(json!({"id": format!("l-{id}"), "boundary": {"coedges": ids}}));
+            faces.push(json!({"id": format!("f-{id}"), "surface": format!("s-{id}"),
+                "loops": {"loops": [format!("l-{id}")]}}));
+        };
+        for (i, (_, id)) in outline.iter().enumerate() {
+            for top in [false, true] {
+                points.push(json!({"id": format!("p{}", name(i, top)), "position": xyz(at(i, top))}));
+                vertices.push(json!({"id": format!("v{}", name(i, top)),
+                    "point": format!("p{}", name(i, top))}));
+            }
+            for (edge, a, b) in [
+                (format!("e{}", name(i, false)), name(i, false), name(i + 1, false)),
+                (format!("e{}", name(i, true)), name(i, true), name(i + 1, true)),
+                (format!("up-{i}"), name(i, false), name(i, true)),
+            ] {
+                curves.push(json!({"id": format!("c{edge}"), "geometry": {"value": {"kind": "line"}}}));
+                edges.push(json!({"id": edge, "carrier": {"curve": format!("c{edge}"),
+                    "param_range": [0.0, 1.0]}, "ends": {"start": format!("v{a}"), "end": format!("v{b}")}}));
+            }
+            let along = sub(at(i + 1, false), at(i, false));
+            face(*id, unit(cross(along, [0.0, 0.0, 1.0])).unwrap(), at(i, false), vec![
+                (format!("e{}", name(i, false)), true),
+                (format!("up-{}", (i + 1) % n), true),
+                (format!("e{}", name(i, true)), false),
+                (format!("up-{i}"), false),
+            ]);
+        }
+        let cap = |top: bool| (0..n).map(|i| (format!("e{}", name(i, top)), top)).collect();
+        face(1, [0.0, 0.0, -1.0], at(0, false), cap(false));
+        face(2, [0.0, 0.0, 1.0], at(0, true), cap(true));
+        json!({"topology": {
+            "body": {"transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]},
+            "surfaces": surfaces, "faces": faces, "loops": loops, "coedges": coedges,
+            "edges": edges, "curves": curves, "vertices": vertices, "points": points}})
+    }
+
+    /// Maps a cut of `length` that turns a 10 by 6 block into `after`.
+    fn cut(after: &[([f64; 2], usize)], length: f64) -> Result<Value, String> {
+        let mut before = prism(&[
+            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 13), ([0.0, 6.0], 14),
+        ]);
+        before["consumed_by"] = json!("cut");
+        let mut after = prism(after);
+        after["produced_by"] = json!("cut");
+        assert!(volume(&before).is_some_and(|v| (v - 240.0).abs() < 1e-9));
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        map(&json!({"id": "cut"}), &blind(length, "cut"), &mut ctx)?;
+        Ok(ctx.extra.remove(0))
+    }
+
+    #[test]
+    fn a_cut_through_the_body_and_out_of_its_side_is_closed_along_that_side() {
+        // A slot 2 wide and 2 deep in the side y = 6, which it leaves in two parts.
+        let slot = [
+            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 21), ([5.0, 6.0], 22),
+            ([5.0, 4.0], 23), ([3.0, 4.0], 24), ([3.0, 6.0], 25), ([0.0, 6.0], 14),
+        ];
+        // Longer than the block is thick, and just as long.
+        for length in [20.0, 4.0] {
+            let sketch = cut(&slot, length).unwrap();
+            assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
+            let points: Vec<(f64, f64)> = sketch["sketch"]["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|point| point["id"] != "origin")
+                .map(|point| (point["pos"][0].as_f64().unwrap(), point["pos"][1].as_f64().unwrap()))
+                .collect();
+            let span = |pick: fn(&(f64, f64)) -> f64| {
+                let values = points.iter().map(pick);
+                values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min)
+            };
+            assert_eq!(points.len(), 4);
+            assert!((span(|p| p.0) - 2.0).abs() < 1e-9 && (span(|p| p.1) - 2.0).abs() < 1e-9);
+            // It starts on a face of the block, not somewhere in the air.
+            let height = sketch["plane"]["plane"]["origin"][2].as_f64().unwrap();
+            assert!(height == 0.0 || height == 4.0, "{height}");
+        }
+    }
+
+    #[test]
+    fn a_cut_out_of_two_sides_is_refused() {
+        // The corner at 10, 6 is gone: a straight edge between the open ends would keep half.
+        let corner = [
+            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 4.0], 21),
+            ([7.0, 4.0], 22), ([7.0, 6.0], 13), ([0.0, 6.0], 14),
+        ];
+        let why = cut(&corner, 20.0).unwrap_err();
+        assert!(why.contains("along one flat side"), "{why}");
     }
 
     #[test]
