@@ -23,13 +23,18 @@ pub(super) fn map(
             return Err("a move that makes several copies of a body is not supported yet".into())
         }
     };
-    let bodies = modify::body_names(
-        feature,
-        definition
-            .get("bodies")
-            .ok_or("its moved bodies are not given")?,
-        ctx,
-    )?;
+    let selection = definition
+        .get("bodies")
+        .ok_or("its moved bodies are not given")?;
+    // A native selection names no body. It is the one body the source records as changed,
+    // when the recorded body centers then show that body moving by this translation.
+    let native = selection.get("kind").and_then(Value::as_str) == Some("native");
+    let (bodies, native_slot) = if native {
+        let (slot, name) = modify::native_body(feature, ctx)?;
+        (vec![name], Some(slot))
+    } else {
+        (modify::body_names(feature, selection, ctx)?, None)
+    };
     if bodies
         .iter()
         .collect::<std::collections::BTreeSet<_>>()
@@ -82,6 +87,12 @@ pub(super) fn map(
     }
     if translation.iter().any(|v| !v.is_finite()) {
         return Err("its body transform exceeds finite coordinates".into());
+    }
+    if let Some(slot) = native_slot {
+        if rotation_fields.is_some() || copy {
+            return Err("a rotating or copying move of a native body selection is not supported yet".into());
+        }
+        modify::proves_translation(feature, slot, translation, ctx)?;
     }
     let copy_name = if copy {
         Some(copy_name(feature, &bodies, ctx)?)
