@@ -99,6 +99,7 @@ pub(crate) fn map(
         .and_then(Value::as_str)
         == Some("native")
         && !surface
+        && super::recovered_profile::has_body(feature, ctx)
     {
         super::recovered_profile::map(feature, definition, ctx)?
     } else {
