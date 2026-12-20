@@ -171,7 +171,8 @@ You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 
 
 1. Start Fusion once, so its add-ins folder exists.
 2. In Dutchman, open **Settings** and, under **Export from inside Fusion and Inventor**, choose
-   **Install Fusion add-in**. Dutchman downloads the add-in's newest release, checks it against the
+   **Install Fusion add-in**. Dutchman downloads the add-in's newest release (the highest version,
+   pre-releases included), checks it against the
    release's checksums, and writes it into Fusion's add-ins folder. Nothing needs a terminal.
 3. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
 4. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.

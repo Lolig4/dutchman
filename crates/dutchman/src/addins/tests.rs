@@ -339,3 +339,65 @@ fn the_command_reports_states_and_installs_as_json() {
         "Fusion add-in: installed (0.2.0-preview.1)\n"
     );
 }
+
+#[test]
+fn release_versions_order_like_semantic_versions() {
+    let order = [
+        "v0.1.0-preview.2",
+        "v0.1.0-preview.9",
+        "v0.1.0-preview.10",
+        "v0.1.0-rc.1",
+        "v0.1.0",
+        "v0.1.1",
+        "v0.10.0",
+    ];
+    for pair in order.windows(2) {
+        let older = version_key(pair[0]).unwrap();
+        let newer = version_key(pair[1]).unwrap();
+        assert!(
+            newer > older,
+            "{} should be newer than {}",
+            pair[1],
+            pair[0]
+        );
+    }
+    assert!(version_key("nightly").is_none());
+    assert!(version_key("v1.2").is_none());
+}
+
+#[test]
+fn latest_takes_the_highest_version_not_the_first_listed() {
+    let repo = Program::Fusion.repository();
+    let platform = "windows";
+    let release = |tag: &str| {
+        let name = format!("{repo}-{}-{platform}.zip", tag.trim_start_matches('v'));
+        json!({"tag_name": tag, "draft": false, "prerelease": true,
+               "assets": [{"name": name}, {"name": "SHA256SUMS"}]})
+    };
+    // GitHub's own order: preview.10 listed after preview.9 and preview.6.
+    let list = json!([
+        release("v0.1.0-preview.9"),
+        release("v0.1.0-preview.6"),
+        release("v0.1.0-preview.10"),
+        release("v0.1.0-preview.5"),
+    ]);
+    let newest = "v0.1.0-preview.10";
+    let name = format!("{repo}-0.1.0-preview.10-{platform}.zip");
+    let downloads = format!("https://github.com/dutchman-cad/{repo}/releases/download/{newest}/");
+    let fake = Fake {
+        bodies: BTreeMap::from([
+            (
+                format!("https://api.github.com/repos/dutchman-cad/{repo}/releases?per_page=20"),
+                list.to_string().into_bytes(),
+            ),
+            (
+                format!("{downloads}SHA256SUMS"),
+                format!("abcd  {name}\n").into_bytes(),
+            ),
+        ]),
+    };
+    let found = latest(Program::Fusion, platform, &fake).unwrap();
+    assert_eq!(found.tag, newest);
+    assert_eq!(found.url, format!("{downloads}{name}"));
+    assert_eq!(found.sha256, "abcd");
+}

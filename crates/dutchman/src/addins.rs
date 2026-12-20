@@ -429,6 +429,9 @@ pub fn latest(program: Program, platform: &str, fetch: &dyn Fetch) -> Result<Rel
         serde_json::from_slice(&body).map_err(|_| Problem::Download("unreadable list".into()))?;
     let prefix = downloads(program);
     let suffix = format!("-{platform}.zip");
+    // GitHub doesn't list releases in version order (a 0.1.0-preview.10 can come after
+    // preview.6), so take the highest version, not the first entry.
+    let mut best: Option<(VersionKey, String, String)> = None;
     for release in releases.as_array().into_iter().flatten() {
         if release.get("draft").and_then(Value::as_bool) == Some(true) {
             continue;
@@ -451,23 +454,76 @@ pub fn latest(program: Program, platform: &str, fetch: &dyn Fetch) -> Result<Rel
         if !has(&name) || !has("SHA256SUMS") {
             continue;
         }
-        let sums = fetch
-            .get(&format!("{prefix}{tag}/SHA256SUMS"), MAX_TEXT)
-            .map_err(Problem::Download)?;
-        let sha256 = String::from_utf8_lossy(&sums)
-            .lines()
-            .find_map(|line| {
-                let (digest, file) = line.split_once(char::is_whitespace)?;
-                (file.trim().trim_start_matches('*') == name).then(|| digest.to_ascii_lowercase())
-            })
-            .ok_or(Problem::Checksum)?;
-        return Ok(Release {
-            tag: tag.to_owned(),
-            url: format!("{prefix}{tag}/{name}"),
-            sha256,
-        });
+        let Some(key) = version_key(tag) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(old, _, _)| key > *old) {
+            best = Some((key, tag.to_owned(), name));
+        }
     }
-    Err(Problem::NoRelease)
+    let Some((_, tag, name)) = best else {
+        return Err(Problem::NoRelease);
+    };
+    let sums = fetch
+        .get(&format!("{prefix}{tag}/SHA256SUMS"), MAX_TEXT)
+        .map_err(Problem::Download)?;
+    let sha256 = String::from_utf8_lossy(&sums)
+        .lines()
+        .find_map(|line| {
+            let (digest, file) = line.split_once(char::is_whitespace)?;
+            (file.trim().trim_start_matches('*') == name).then(|| digest.to_ascii_lowercase())
+        })
+        .ok_or(Problem::Checksum)?;
+    Ok(Release {
+        url: format!("{prefix}{tag}/{name}"),
+        tag,
+        sha256,
+    })
+}
+
+/// A release tag's version, ordered like semantic versions: numbers compare as numbers
+/// (preview.10 is newer than preview.9), and a release is newer than its pre-releases.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct VersionKey {
+    core: [u64; 3],
+    release: bool,
+    pre: Vec<PreSegment>,
+}
+
+/// Numeric pre-release segments sort before text ones, as in semantic versioning.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PreSegment {
+    Number(u64),
+    Text(String),
+}
+
+fn version_key(tag: &str) -> Option<VersionKey> {
+    let version = tag.trim_start_matches('v');
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let mut numbers = core.split('.').map(|part| part.parse::<u64>().ok());
+    let core = [numbers.next()??, numbers.next()??, numbers.next()??];
+    if numbers.next().is_some() {
+        return None;
+    }
+    let pre_segments: Vec<PreSegment> = pre
+        .map(|pre| {
+            pre.split('.')
+                .map(|part| match part.parse::<u64>() {
+                    Ok(number) => PreSegment::Number(number),
+                    Err(_) => PreSegment::Text(part.to_owned()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let release = pre.is_none();
+    Some(VersionKey {
+        core,
+        release,
+        pre: pre_segments,
+    })
 }
 
 fn sha256(bytes: &[u8]) -> String {
