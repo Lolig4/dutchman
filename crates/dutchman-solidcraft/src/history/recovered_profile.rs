@@ -1088,7 +1088,31 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
                 if !rim.is_empty() {
                     let then = classify::Solid { faces: before_faces, edges: &before_edges };
                     let now = classify::Solid { faces, edges: &after_edges };
-                    match classify::profile(&rim, axis, (start, end), op, then, now) {
+                    let outcome = classify::profile(&rim, axis, (start, end), op, then, now);
+                    // A region that holds two kinds of material, or a rim that does not close,
+                    // may only be a gap in the changed walls where the extrude's boundary runs
+                    // along a face of the body that did not change. Every edge of both bodies
+                    // seen along the axis closes such gaps, so the slab is read again with them.
+                    // The slab must start or end on a wall that changed, as the rim says; without
+                    // that, a slab that fits could lie anywhere along the extrude.
+                    let gap = (at_start || at_end)
+                        && match &outcome {
+                            classify::Outcome::Refused(why) => {
+                                why.contains("not a straight blind prism") || why.contains("no region of this slab")
+                            }
+                            classify::Outcome::Unsupported | classify::Outcome::Profile(_) => false,
+                        };
+                    let outcome = if gap {
+                        let traced = classify::traces(before_edges.iter().chain(&after_edges).flatten(), axis, end)
+                            .map(|all| [rim.clone(), all].concat());
+                        match traced.map(|all| classify::profile(&all, axis, (start, end), op, then, now)) {
+                            Some(found @ classify::Outcome::Profile(_)) => found,
+                            _ => outcome,
+                        }
+                    } else {
+                        outcome
+                    };
+                    match outcome {
                         classify::Outcome::Profile(edges) => {
                             // The same slab run from the other end sweeps the same solid.
                             let known = solved.iter().any(|(a, b, other)| {
@@ -1383,7 +1407,17 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
             if p <= 0.0 || disc < 0.0 {
                 continue;
             }
-            for t in [(-q - disc.sqrt()) / p, (-q + disc.sqrt()) / p] {
+            // A line that touches the circle within the tolerance meets it at one point, the
+            // foot of the centre on the line; the square root of a rounding-sized
+            // discriminant would split that one point into two a visible distance apart.
+            let foot = -q / p;
+            let touches = (norm(sub(add(*a, scale(r, foot)), *center)) - radius).abs() <= NEAR;
+            let roots: Vec<f64> = if touches {
+                vec![foot]
+            } else {
+                vec![(-q - disc.sqrt()) / p, (-q + disc.sqrt()) / p]
+            };
+            for t in roots {
                 if t > 0.0 && t < 1.0 {
                     let at = add(*a, scale(r, t));
                     let covered = arcs.iter().any(|(c, rr, f, sw)| {
@@ -2860,6 +2894,21 @@ mod tests {
         assert!(closed(one));
         // The half disc holds 1.57 and no more.
         assert!(loops(&[one.clone()].concat(), axis, 1.0, Some(1.6)).is_empty());
+    }
+
+    #[test]
+    fn a_line_that_touches_a_circle_meets_it_at_one_point() {
+        let axis = [0.0, 0.0, 1.0];
+        let circle = Edge::Circle { center: [0.0; 3], radius: 5.0, start: [0.0, -5.0, 0.0], axis };
+        // The line lies a rounding error inside the circle; solving the quadratic as it stands
+        // would give two crossings a few hundredths of a millimetre apart.
+        let touching = line((-6.0, 4.9999999996), (6.0, 4.9999999996));
+        let found = arrangement(&[circle, touching], axis, true).unwrap();
+        for (i, p) in found.vertices.iter().enumerate() {
+            for q in found.vertices.iter().skip(i + 1) {
+                assert!(norm(sub(*p, *q)) > 0.01, "two vertices {:?} {:?} lie almost together", p, q);
+            }
+        }
     }
 
     /// A recorded body read into the faces and boundaries `classify` works on.

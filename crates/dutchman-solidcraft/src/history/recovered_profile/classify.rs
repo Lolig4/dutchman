@@ -318,7 +318,108 @@ fn read(
             }
         });
     }
+    let edges = merged(edges);
     Ok(closed(&edges).then_some(edges))
+}
+
+/// The edges with the pieces that continue one another joined: lines running on in one
+/// direction and arcs of one circle, where no third edge meets them.
+fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
+    let near = |p: V3, q: V3| norm(sub(p, q)) <= NEAR;
+    loop {
+        let mut made: Option<(usize, usize, Edge)> = None;
+        'search: for i in 0..edges.len() {
+            for j in i.saturating_add(1)..edges.len() {
+                let (Some(a), Some(b)) = (edges.get(i), edges.get(j)) else { continue };
+                let others = |joint: V3| {
+                    edges
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, edge)| {
+                            let (p, q) = edge.ends();
+                            *k != i && *k != j && (near(p, joint) || near(q, joint))
+                        })
+                        .count()
+                };
+                let join = match (a, b) {
+                    (Edge::Line { start: s1, end: e1 }, Edge::Line { start: s2, end: e2 }) => {
+                        [(*s1, *e1, *s2, *e2), (*e1, *s1, *s2, *e2), (*s1, *e1, *e2, *s2), (*e1, *s1, *e2, *s2)]
+                            .iter()
+                            .find_map(|(far1, joint1, joint2, far2)| {
+                                let (d1, d2) = (sub(*joint1, *far1), sub(*far2, *joint2));
+                                (near(*joint1, *joint2)
+                                    && norm(cross(d1, d2)) <= ANGLE * norm(d1) * norm(d2)
+                                    && dot(d1, d2) > 0.0
+                                    && others(*joint1) == 0)
+                                    .then_some(Edge::Line { start: *far1, end: *far2 })
+                            })
+                    }
+                    (
+                        Edge::Arc { center: c1, radius: r1, axis: a1, from: f1, to: t1, sweep: w1 },
+                        Edge::Arc { center: c2, radius: r2, axis: a2, from: f2, to: t2, sweep: w2 },
+                    ) if near(*c1, *c2) && (r1 - r2).abs() <= NEAR && norm(sub(*a1, *a2)) <= ANGLE && w1 + w2 < TAU - 1e-6 => {
+                        if near(*t1, *f2) && others(*t1) == 0 {
+                            Some(Edge::Arc { center: *c1, radius: *r1, axis: *a1, from: *f1, to: *t2, sweep: w1 + w2 })
+                        } else if near(*t2, *f1) && others(*t2) == 0 {
+                            Some(Edge::Arc { center: *c1, radius: *r1, axis: *a1, from: *f2, to: *t1, sweep: w1 + w2 })
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(edge) = join {
+                    made = Some((i, j, edge));
+                    break 'search;
+                }
+            }
+        }
+        let Some((i, j, edge)) = made else { return edges };
+        edges.remove(j);
+        if let Some(slot) = edges.get_mut(i) {
+            *slot = edge;
+        }
+    }
+}
+
+/// Every edge of the given boundaries as it lies seen along `axis`, flattened to the plane
+/// through `height`, each once: lines and arcs and circles about the axis. `None` when there
+/// are too many.
+pub(super) fn traces<'a>(boundaries: impl Iterator<Item = &'a Edge>, axis: V3, height: f64) -> Option<Vec<Edge>> {
+    /// Most edges the arrangement is asked to cut.
+    const MOST: usize = 1500;
+    let lift = |p: V3| add(p, scale(axis, height - dot(p, axis)));
+    let mut out: Vec<Edge> = Vec::new();
+    for edge in boundaries {
+        let flat = match edge {
+            Edge::Line { start, end } => {
+                let (a, b) = (lift(*start), lift(*end));
+                if norm(sub(a, b)) <= NEAR {
+                    continue;
+                }
+                Edge::Line { start: a, end: b }
+            }
+            Edge::Circle { center, radius, start, axis: a } => {
+                if norm(cross(*a, axis)) > ANGLE {
+                    continue;
+                }
+                Edge::Circle { center: lift(*center), radius: *radius, start: lift(*start), axis: *a }
+            }
+            Edge::Arc { center, radius, axis: a, from, to, sweep } => {
+                if norm(cross(*a, axis)) > ANGLE {
+                    continue;
+                }
+                Edge::Arc { center: lift(*center), radius: *radius, axis: *a, from: lift(*from), to: lift(*to), sweep: *sweep }
+            }
+        };
+        if !out.iter().any(|known| same_edge(known, &flat)) {
+            out.push(flat);
+            if out.len() > MOST {
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The class of the region around the point at `p0` on the plane through the origin square to
