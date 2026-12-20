@@ -971,6 +971,8 @@ pub(crate) struct Context<'a> {
     /// The selection's label when it was chosen by measuring every candidate.
     /// A final shape that differs suspects it first.
     measured: Option<&'static str>,
+    /// Set with `measured` by a recovered profile whose plane or side was chosen, not proven.
+    assumed: bool,
 }
 
 impl<'a> Context<'a> {
@@ -1031,6 +1033,7 @@ impl<'a> Context<'a> {
             final_body: false,
             inferred: None,
             measured: None,
+            assumed: false,
         }
     }
 
@@ -1824,7 +1827,10 @@ fn map_into(
             ));
             continue;
         }
-        if unchanged_geometry(feature) {
+        if unchanged_geometry(feature)
+            || (kind(feature) == "extrude"
+                && recovered_profile::leaves_body_unchanged(feature, operation(feature), &ctx))
+        {
             report.push(
                 Severity::Info,
                 describe(feature),
@@ -3291,6 +3297,14 @@ fn map_feature(
                     "history/profile-recovered",
                     "The source sketch of this extrude was deleted, so its profile was recovered from the boundary of the extrude's recorded result body; SolidCraft's check compares the rebuilt result with the source.",
                 );
+                if std::mem::take(&mut ctx.assumed) {
+                    report.push_coded(
+                        Severity::Degraded,
+                        describe(feature),
+                        "history/profile-plane-assumed",
+                        "The recorded bodies do not show on which plane of this two-sided extrude the deleted sketch lay or which side it ran first, so one of the placements that rebuild the same solid was chosen; the sketch's position and the extent's sides may differ from the source.",
+                    );
+                }
             }
             Ok(Mapped::Feature(mapped))
         }
