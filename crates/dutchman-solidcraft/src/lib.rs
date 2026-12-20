@@ -1554,13 +1554,17 @@ impl SolidCraftWriter {
             if helper {
                 continue;
             }
-            let unverified = || (source, CHECKPOINT_UNVERIFIED.to_owned());
+            let unverified_because = |cause: &str| {
+                (source, format!("{CHECKPOINT_UNVERIFIED}; {cause}"))
+            };
             let Some(stored) = history.stored_bodies.get(&id) else {
-                return Some(Some(unverified()));
+                return Some(Some(unverified_because(
+                    "the source states no bodies after it",
+                )));
             };
             let remaining = budget;
             if self.memory_refusal().is_some() {
-                return Some(Some(unverified()));
+                return Some(Some(unverified_because("there is no memory to replay it")));
             }
             let (outcome, bodies) = if let Some(bodies) =
                 batch.as_ref().and_then(|batch| batch.get(&id))
@@ -1611,7 +1615,13 @@ impl SolidCraftWriter {
                 return Some(Some((source, format!("{CHECKPOINT_UNVERIFIED}; {why}"))));
             }
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
-                return Some(Some(unverified()));
+                let cause = match &outcome {
+                    verify::Outcome::Unverified(why) | verify::Outcome::Differs(why) => {
+                        format!("SolidCraft's replay: {why}")
+                    }
+                    verify::Outcome::Matches => "SolidCraft measured no bodies after it".to_owned(),
+                };
+                return Some(Some(unverified_because(&cause)));
             }
             // A checkpoint passes only on a positive match: a replayed body without a center
             // or box is no proof, so it stops the walk unverified.
@@ -1622,7 +1632,9 @@ impl SolidCraftWriter {
                 )));
             }
             if !verify::bodies_match(Some(stored), bodies.as_deref()) {
-                return Some(Some(unverified()));
+                return Some(Some(unverified_because(
+                    "a rebuilt body has no center or box to compare",
+                )));
             }
         }
         Some(None)

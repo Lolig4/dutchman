@@ -298,13 +298,19 @@ fn combine_consumed_slots(feature: &Value, features: &[Value]) -> Vec<String> {
             .iter()
             .filter(|slot| !numbered.contains(&slot.as_str()))
             .collect();
-        // Counting alone ties tools to slots only when the producer made exactly as many
-        // bodies as the slots it added.
-        let made_bodies = made
+        // Counting alone ties tools to slots only when the slots the producer added are
+        // exactly the new ones among the slots its own record says it affects (a pattern
+        // also lists its seed, which an earlier feature added).
+        let affected_new: std::collections::BTreeSet<String> = made
             .pointer("/source_properties/affected_bodies")
             .and_then(Value::as_str)
-            .map(|list| list.split(',').filter(|slot| !slot.trim().is_empty()).count());
-        if unnumbered == rest.len() && made_bodies == Some(added.len()) {
+            .unwrap_or_default()
+            .split(',')
+            .map(|slot| slot.trim().to_owned())
+            .filter(|slot| !slot.is_empty() && !before.contains(slot))
+            .collect();
+        let added_set: std::collections::BTreeSet<String> = added.iter().cloned().collect();
+        if unnumbered == rest.len() && !added.is_empty() && affected_new == added_set {
             consumed.extend(added.iter().cloned());
         } else {
             consumed.extend(numbered.iter().map(|slot| (*slot).to_owned()));
@@ -5259,7 +5265,7 @@ mod consumed_slot_tests {
         rows[2]["source_properties"]["affected_bodies"] = json!("3");
         let consumed = combine_consumed_slots(&rows[3], &rows);
         assert_eq!(consumed, ["2"]);
-        rows[2]["source_properties"]["affected_bodies"] = json!("3,4");
+        rows[2]["source_properties"]["affected_bodies"] = json!("2,3,4");
         let mut consumed = combine_consumed_slots(&rows[3], &rows);
         consumed.sort();
         assert_eq!(consumed, ["2", "3", "4"]);
