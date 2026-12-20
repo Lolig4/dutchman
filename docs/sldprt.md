@@ -102,6 +102,11 @@ NIST parts in `corpus/nist-pmi/sldprt`) converts with `--import-only` to closed 
 with the same body count as its own STEP copy where the corpus has one, and the same volume and
 bounding box. The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
 
+SolidWorks Weld Folder, Weld Sub Folder, and Detail Folder rows are folders marked
+`not_needed`. Weld Bead rows remain blocked with their own reason, but do not stop later
+features: display-only weld beads change no body state. These rules use the stated feature
+kind, never the editable name; other blockers still stop body-building history.
+
 ## What still stops history
 
 History replays in order and keeps every editable feature before the first one that doesn't

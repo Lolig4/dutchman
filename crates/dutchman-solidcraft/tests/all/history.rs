@@ -23097,6 +23097,81 @@ fn design_features_map_in_timeline_order() {
 }
 
 #[test]
+fn solidworks_weld_rows_do_not_stop_design_history() {
+    let _integration_test = crate::parallel_test();
+    for folder in [
+        "sldprt:Weld Folder",
+        "sldprt:Weld Sub Folder",
+        "sldprt:Detail Folder",
+    ] {
+        for blocker in [
+            None,
+            Some("test:solid-operation"),
+            Some("sldprt:Weld Bead impostor"),
+        ] {
+            let native = |n, name, kind| {
+                design_feature(
+                    n,
+                    name,
+                    json!({"kind": "native", "value": {"kind": kind, "native_options": {}, "source_settings": {}}}),
+                )
+            };
+            let mut features = vec![
+                native(1, "Renamed folder", folder),
+                native(2, "Weld Bead1", "sldprt:Weld Bead"),
+            ];
+            if let Some(kind) = blocker {
+                // Even a weld display name must not exempt a real blocker.
+                features.push(native(5, "Weld Folder", kind));
+            }
+            features.push(design_feature(
+                3,
+                "Sketch1",
+                json!({"kind": "sketch", "value": "se:design:sketch#1"}),
+            ));
+            features.push(design_feature(
+                4,
+                "Boss-Extrude1",
+                design_extrude(
+                    1,
+                    design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+                    json!({"kind": "new_body"}),
+                ),
+            ));
+            let mut model = design_cube(features, &[(1, 3)], None);
+            let mut report = Report::default();
+            let projection =
+                dutchman_core::design_history::project(&mut model.ir, &mut report).unwrap();
+            assert_eq!(projection.features, if blocker.is_some() { 5 } else { 4 });
+            // Verification::Off still detects the installed CLI's target version.
+            // Keep this row-classification regression independent of that installation.
+            let (document, written) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default())),
+            );
+            for loss in written.losses() {
+                report.push(loss.severity, loss.subject.clone(), loss.detail.clone());
+            }
+            let extruded = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "extrude" && f["name"] == "Boss-Extrude1");
+            assert_eq!(
+                extruded,
+                blocker.is_none(),
+                "folder={folder}, blocker={blocker:?}: {report:?}"
+            );
+            // The bead row's own status and reason are pinned by the mapper's unit test
+            // (solidworks_weld_rows_keep_their_individual_status); where that reason lands
+            // in the report depends on the target, so this test checks only what continues.
+        }
+    }
+}
+
+#[test]
 fn a_design_history_stops_at_a_first_feature_that_is_not_projected() {
     let _integration_test = crate::parallel_test();
     let native = design_feature(

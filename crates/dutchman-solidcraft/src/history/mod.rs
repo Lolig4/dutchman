@@ -1791,6 +1791,28 @@ fn map_into(
             continue;
         }
         history.total += 1;
+        // Weld annotations consume no body state. Report unsupported beads independently
+        // of the body-building prefix, even when cadmpeg orders them before that prefix.
+        if operation_kind(feature) == Some("native") {
+            match operation(feature).get("kind").and_then(Value::as_str) {
+                Some("sldprt:Weld Folder" | "sldprt:Weld Sub Folder" | "sldprt:Detail Folder") => {
+                    history.mapped += 1;
+                    history.not_needed += 1;
+                    out.push(outcome(
+                        FeatureStatus::NotNeeded,
+                        Some("a folder".to_owned()),
+                    ));
+                    continue;
+                }
+                Some("sldprt:Weld Bead") => {
+                    let reason = "SolidWorks weld beads are not supported yet; later features continue because beads change no body state";
+                    refusal::report(feature, reason, report);
+                    out.push(outcome(FeatureStatus::Blocked, Some(reason.to_owned())));
+                    continue;
+                }
+                _ => {}
+            }
+        }
         let structural = matches!(
             operation_kind(feature),
             Some("datum_principal_plane" | "tree_node" | "reference_image")
@@ -4470,6 +4492,35 @@ mod tests {
             name,
             json!({"kind": "native", "value": {"kind": native_kind, "parameters": {}}}),
         )
+    }
+
+    #[test]
+    fn solidworks_weld_rows_keep_their_individual_status() {
+        let model = with(
+            cube(),
+            json!([
+                native_named(1, 0, "Renamed", "sldprt:Weld Folder"),
+                native_named(2, 1, "Bead", "sldprt:Weld Bead"),
+                opaque(3, 2, "Real blocker")
+            ]),
+            json!([]),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(mapping.features[0].status, FeatureStatus::NotNeeded);
+        assert_eq!(mapping.features[1].status, FeatureStatus::Blocked);
+        assert!(mapping.features[1]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("weld beads are not supported yet"));
+        assert_eq!(
+            mapping.features[2].reason.as_deref(),
+            Some("native is not mapped yet")
+        );
     }
 
     #[test]
