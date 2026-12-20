@@ -690,3 +690,28 @@ fn assert_unverified(outcome: &Option<Option<(usize, String)>>, at: usize) {
         other => panic!("not an unverified stop: {other:?}"),
     }
 }
+
+#[test]
+fn a_fillet_with_the_wrong_edge_set_is_refused_against_the_body_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    // The third feature is a fillet whose replay, on a wrong edge set, rounds fewer edges than
+    // the source's recorded body shows.
+    history.features[2]["type"] = json!("fillet");
+    history.measured.insert(3, history::EDIT_KIND);
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(14);
+    let check = |replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, &history, &step, None)
+    };
+    assert_eq!(check(Some((1000.0, 14))), None);
+    let (source, why) = check(Some((1000.0, 10))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("not the body the source recorded after it"), "{why}");
+    assert!(why.contains("face count"), "{why}");
+    // A fillet SolidCraft refuses is refused too, never accepted unchecked.
+    assert!(check(None).unwrap().1.contains("could not be checked"));
+}
