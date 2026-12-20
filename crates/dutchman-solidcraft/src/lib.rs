@@ -30,6 +30,7 @@ mod written_verification;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
+mod fillet_merge;
 mod historical_profiles;
 mod history;
 mod placements;
@@ -1996,6 +1997,84 @@ impl SolidCraftWriter {
         Some((mapping, notes))
     }
 
+    /// Retry fillets whose same-size edge groups SolidCraft may refuse one by one, with those
+    /// groups merged into one blend ([`fillet_merge`]). The merged reading is kept only when the
+    /// complete replay matches the source shape.
+    fn confirm_merged_fillets(
+        &self,
+        model: &Model,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        source_losses: &[dutchman_core::Loss],
+    ) -> Option<(history::Mapping, Report)> {
+        if matches!(self.verification, Verification::Off) || self.memory_refusal().is_some() {
+            return None;
+        }
+        let edits = fillet_merge::candidates(model);
+        if edits.is_empty() {
+            return None;
+        }
+        let mut candidate = model.clone();
+        for (index, definition) in edits {
+            candidate
+                .ir
+                .model
+                .features
+                .get_mut(index)?
+                .evaluation
+                .edit(|current, _| *current = definition);
+        }
+        let mut writer = self.clone();
+        writer.timeout = self.timeout.min(Duration::from_secs(120));
+        let mut notes = Report::default();
+        let mut mapping = history::map_with_source_profile_check(
+            &candidate,
+            &mut notes,
+            self.resolved_version(),
+            self.sketches,
+            &mut Measuring {
+                writer: &writer,
+                model: &candidate,
+                step,
+                progress,
+            },
+            progress,
+            source_losses,
+        );
+        {
+            let Ok(history) = &mut mapping.result else {
+                return None;
+            };
+            if history.stop.is_some() || only_stored_geometry(&mapping.features) {
+                return None;
+            }
+            history::base::restate(history, model).ok()?;
+        }
+        writer.prove_blends(&candidate, &mut mapping, step, progress).ok()?;
+        let history = mapping.result.as_ref().ok()?;
+        if history.stop.is_some() || !history.blends.is_empty() {
+            return None;
+        }
+        let written = writer
+            .history_design(model, history, step, Live::History, false)
+            .ok()?;
+        match writer
+            .check(model, history, step, &written, progress, &mut notes)
+            .ok()?
+        {
+            verify::Outcome::Matches => {
+                notes.push_coded(
+                    Severity::Degraded,
+                    &model.name,
+                    "history/fillet-groups-merged",
+                    "Fillet edge groups of one size were rebuilt as one blend: SolidCraft refused them one by one and the merged blend matches the complete source shape",
+                );
+                Some((mapping, notes))
+            }
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check(
         &self,
@@ -2942,6 +3021,15 @@ impl SolidCraftWriter {
                     {
                         checked = None;
                     }
+                }
+            }
+            if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
+                if let Some((merged, notes)) =
+                    self.confirm_merged_fillets(model, &step, progress, report.losses())
+                {
+                    mapping = merged;
+                    history_report = notes;
+                    checked = Some(verify::Outcome::Matches);
                 }
             }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
