@@ -308,10 +308,7 @@ fn stored_body_volumes(
         .collect();
     // A feature that works on several bodies pairs its recorded bodies with the stored ones
     // by slot.
-    let edit = matches!(
-        operation_kind(feature),
-        Some("delete_face" | "move_face" | "move_body")
-    );
+    let edit = edits_a_recorded_body(operation_kind(feature));
     if produced.len() > 1 || edit {
         for (entry, center) in ids
             .split(';')
@@ -477,6 +474,15 @@ impl History {
     pub(crate) fn needing(&self) -> usize {
         self.total.saturating_sub(self.not_needed)
     }
+}
+
+/// Whether an operation of this kind changes one body in place, so the source's recorded body
+/// after it is what its replay has to give.
+fn edits_a_recorded_body(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some("delete_face" | "move_face" | "move_body" | "fillet")
+    )
 }
 
 /// A feature checked against the bodies the source recorded after it.
@@ -2253,10 +2259,7 @@ fn map_into(
         // one feature at a time, as a recovered profile is.
         if measured.is_none()
             && history.features.len() > before
-            && matches!(
-                operation_kind(feature),
-                Some("delete_face" | "move_face" | "move_body")
-            )
+            && edits_a_recorded_body(operation_kind(feature))
         {
             measured = Some(EDIT_KIND);
         }
@@ -3723,6 +3726,17 @@ fn describe(feature: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fillet_is_checked_against_the_body_recorded_after_it() {
+        for kind in ["delete_face", "move_face", "move_body", "fillet"] {
+            assert!(super::edits_a_recorded_body(Some(kind)), "{kind}");
+        }
+        for kind in ["extrude", "chamfer", "shell"] {
+            assert!(!super::edits_a_recorded_body(Some(kind)), "{kind}");
+        }
+        assert!(!super::edits_a_recorded_body(None));
+    }
+
     use serde_json::json;
 
     use super::*;
