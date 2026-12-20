@@ -36,6 +36,7 @@ mod pattern;
 mod primitive;
 mod profile;
 mod profile_group;
+mod recovered_profile;
 mod reference;
 mod refusal;
 mod revolve;
@@ -3228,7 +3229,18 @@ fn map_feature(
         Some("spatial_sketch") => {
             spatial::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
-        Some("extrude") => extrude::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("extrude") => {
+            let mapped = extrude::map(feature, definition, ctx, preceding)?;
+            if ctx.measured == Some(recovered_profile::KIND) {
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/profile-recovered",
+                    "The source sketch of this extrude was deleted, so its profile was recovered from the boundary of the extrude's recorded result body; SolidCraft's check compares the rebuilt result with the source.",
+                );
+            }
+            Ok(Mapped::Feature(mapped))
+        }
         Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),
         Some("loft") => loft::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("sweep") => sweep::map(feature, definition, ctx).map(Mapped::Feature),
