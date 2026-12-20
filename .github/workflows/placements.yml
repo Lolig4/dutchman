@@ -209,7 +209,8 @@ jobs:
     needs: [changes, build, pick]
     if: ${{ !cancelled() && needs.build.result == 'success' && !inputs.smoke-only && needs.changes.outputs.voron == 'true' }}
     runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
-    timeout-minutes: 10
+    # About 6.5 min on an idle runner. Ours share their machine, and a 10 min cap cut a run off while it was loaded (#771).
+    timeout-minutes: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && 20 || 10 }}
     steps:
       # A partial checkout left in a reused clone survives actions/checkout: it clears the
       # setting only in a per-worktree file it then ignores, so most files stay missing.
