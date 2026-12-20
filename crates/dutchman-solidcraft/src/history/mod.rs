@@ -864,6 +864,8 @@ pub(crate) struct Context<'a> {
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
     pattern_features: BTreeMap<String, Vec<String>>,
+    /// The bodies each mapped pattern of a new-body feature makes, by CADIR pattern id.
+    pattern_copies: BTreeMap<String, pattern::PatternCopies>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
@@ -952,6 +954,7 @@ impl<'a> Context<'a> {
             feature_names: BTreeMap::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
+            pattern_copies: BTreeMap::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             named_bodies: Vec::new(),

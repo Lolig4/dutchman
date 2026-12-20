@@ -145,6 +145,7 @@ fn generated_names(
         .filter(|refs| !refs.is_empty())
         .ok_or("its generated body selection is malformed")?;
     let mut names: Vec<(Option<String>, String)> = Vec::new();
+    let mut resolved_patterns = std::collections::BTreeSet::new();
     for body in refs {
         let (Some(feature), Some(local)) = (
             body.get("feature").and_then(Value::as_str),
@@ -152,6 +153,25 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        // The bodies a mapped pattern made are chosen together, since only the set of them
+        // (or their placements) says which is which.
+        if ctx.pattern_copies.contains_key(feature) {
+            if !resolved_patterns.insert(feature) {
+                continue;
+            }
+            let locals: Vec<&str> = refs
+                .iter()
+                .filter(|other| other.get("feature").and_then(Value::as_str) == Some(feature))
+                .filter_map(|other| other.get("local_id").and_then(Value::as_str))
+                .collect();
+            for name in super::pattern::copy_selection(feature, &locals, ctx)? {
+                if names.iter().any(|(_, known)| known == &name) {
+                    return Err("it selects one body twice".to_owned());
+                }
+                names.push((None, name));
+            }
+            continue;
+        }
         let resolved = if let Some((_, name)) = ctx
             .generated_bodies
             .iter()
