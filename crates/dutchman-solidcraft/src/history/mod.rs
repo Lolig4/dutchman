@@ -85,6 +85,10 @@ pub(crate) struct History {
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
     pub(crate) params: Vec<Value>,
+    /// The name each source parameter of `params` was given, by the parameter's source id.
+    /// Two histories that carry the same source parameter (a sketch a component uses from
+    /// another) hold it under the same id.
+    pub(crate) param_ids: BTreeMap<String, String>,
     pub(crate) features: Vec<Value>,
     /// The looks of the bodies the history makes, by body name.
     pub(crate) looks: BTreeMap<String, Value>,
@@ -1712,6 +1716,7 @@ fn map_into(
     let wire = document.get("model").unwrap_or(&Value::Null);
     let (params, param_names) = params::map(model, report);
     references.params = params.clone();
+    let param_ids = param_names.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     ctx.source = Some(model);
@@ -2334,6 +2339,7 @@ fn map_into(
     }
     history.stop = blocked;
     history.params = params;
+    history.param_ids = param_ids;
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
     history.face_looks = faces::looks(&mut ctx, &mut appearance_report);

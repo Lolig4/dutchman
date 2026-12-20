@@ -1512,7 +1512,8 @@ fn resolve_joint_origin_operands(rows: &mut [Value], document: &Value) {
                 .as_str()
                 .or_else(|| prototype.get("definition").and_then(Value::as_str))
         });
-        if let (Some(id), Some(prototype)) = (occurrence.get("id").and_then(Value::as_str), prototype)
+        if let (Some(id), Some(prototype)) =
+            (occurrence.get("id").and_then(Value::as_str), prototype)
         {
             placing.entry(prototype).or_default().push(id);
         }
@@ -3925,6 +3926,25 @@ impl<'a> Tree<'a> {
         }
     }
 
+    /// The part of a component that owns feature history but no bodies, as when its body was
+    /// moved to another component or consumed by a combine: the history alone, so that a
+    /// writer can rebuild it as far as it maps. `None` when it owns no feature that builds
+    /// anything.
+    fn own_history(&self, definition: &str, name: &str, external: bool) -> Option<Model> {
+        if external || !owns_builders(self.slices.document, definition) {
+            return None;
+        }
+        slice(
+            self.model,
+            self.slices,
+            &[],
+            HistoryOwner::Definition(definition),
+            name.to_owned(),
+            true,
+        )
+        .ok()
+    }
+
     /// The placements of `occurrences` among `self.parts`; `shared`, the length of the path to
     /// the outermost component placed more than once that holds them, when one does.
     fn placements(
@@ -4109,6 +4129,8 @@ impl<'a> Tree<'a> {
             if bodies.is_empty() {
                 if let Some(part) = historical_component(self.model, definition, name.clone())? {
                     part
+                } else if let Some(part) = self.own_history(definition, &name, external) {
+                    part
                 } else if self.all_owned || external {
                     self.sliced(Slice::Empty, &[], name)?
                 } else if self.some_owned {
@@ -4191,7 +4213,15 @@ impl<'a> Tree<'a> {
             let inner_identities = std::mem::replace(&mut self.part_identities, outer_identities);
             self.built = outer_built;
             self.external_built = outer_external;
-            let mut holder = self.sliced(Slice::Empty, &[], name)?;
+            let own = if bodies.is_empty() && own_part.is_none() {
+                self.own_history(definition, &name, external)
+            } else {
+                None
+            };
+            let mut holder = match own {
+                Some(own) => own,
+                None => self.sliced(Slice::Empty, &[], name)?,
+            };
             holder.assembly = Some(Assembly {
                 own_part,
                 parts,
@@ -4215,6 +4245,36 @@ impl<'a> Tree<'a> {
             .insert((definition, layout), (index, self.path.clone()));
         Ok(index)
     }
+}
+
+/// Whether component `definition` owns a feature that changes bodies: not a sketch, a datum,
+/// an assembly record or a native record that maps to nothing.
+fn owns_builders(document: &Value, definition: &str) -> bool {
+    const NOT_BUILDERS: [&str; 10] = [
+        "sketch",
+        "spatial_sketch",
+        "tree_node",
+        "insert_component",
+        "component_transfer",
+        "assembly_joint",
+        "reference_image",
+        "cosmetic_thread",
+        "native",
+        "unresolved",
+    ];
+    document
+        .pointer("/model/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|feature| {
+            feature.get("product_definition").and_then(Value::as_str) == Some(definition)
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && feature
+                    .pointer("/definition/value/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| !NOT_BUILDERS.contains(&kind) && !kind.starts_with("datum"))
+        })
 }
 
 /// Whether an occurrence places a component of this design (`local`) or another design
@@ -4521,7 +4581,10 @@ fn slice(
     }
     // Each sketch's features: a profile reaches its sketch, not the feature that builds it.
     let mut binders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    if history && !bodies.is_empty() {
+    // A component that owns history but no bodies (its bodies were moved or consumed) is
+    // sliced for that history alone.
+    let own_history = history && (!bodies.is_empty() || definition.is_some());
+    if own_history {
         let features = wire.get("features").and_then(Value::as_array);
         for row in features.map_or(&[][..], Vec::as_slice) {
             let Some(id) = row.get("id").and_then(Value::as_str) else {
@@ -4597,8 +4660,7 @@ fn slice(
         for reference in refs {
             if let Some((id, entry)) = rows.get_key_value(reference) {
                 let follow = !NOT_GEOMETRY.contains(&entry.arena)
-                    || (history
-                        && !bodies.is_empty()
+                    || (own_history
                         && entry.arena == "features"
                         && !foreign(entry.row.value()?.as_ref()));
                 if follow && keep.insert(id.as_str(), ()).is_none() {
@@ -4626,7 +4688,7 @@ fn slice(
     // instance whose selected profile fits the stored part.
     let mut carried: BTreeMap<String, Placement3x4> = BTreeMap::new();
     let mut carried_features: BTreeSet<String> = BTreeSet::new();
-    if history && !bodies.is_empty() {
+    if own_history {
         let occurrences = wire
             .get("occurrences")
             .and_then(Value::as_array)
@@ -6444,6 +6506,68 @@ mod tests {
         assert!(historical_component(&model, owner, "ambiguous".into())
             .unwrap()
             .is_none());
+    }
+
+    /// `with_history` with component `Other` stripped of its body, its one feature a
+    /// `kind` operation.
+    fn without_body(kind: &str) -> Model {
+        let model = with_history(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|body| body["id"] != "synthetic:copy:body#copy");
+        wire["model"]["product_definitions"][1]["bodies"] = json!([]);
+        let sketch = wire["model"]["features"][0].clone();
+        let row = wire["model"]["features"][1].as_object_mut().unwrap();
+        row.insert(
+            "product_definition".to_owned(),
+            json!("f3d:model:component#other"),
+        );
+        row.insert("outputs".to_owned(), json!([]));
+        row.insert(
+            "definition".to_owned(),
+            if kind == "sketch" {
+                sketch["definition"].clone()
+            } else {
+                json!({"kind": "operation", "value": {"kind": kind, "value": {
+                    "bodies": {"kind": "native", "value": "synthetic:native:bodies"},
+                    "copies": 0, "translation": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
+            },
+        );
+        Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        }
+    }
+
+    #[test]
+    fn a_component_with_history_but_no_bodies_keeps_that_history() {
+        let assembly = local_assembly(&without_body("move_body")).unwrap().unwrap();
+        let other = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Other")
+            .unwrap();
+        assert!(other.ir.geometry.bodies.is_empty());
+        assert!(feature_ids(other).contains(&"synthetic:copy:feature#other".to_owned()));
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        assert!(!feature_ids(block).contains(&"synthetic:copy:feature#other".to_owned()));
+    }
+
+    #[test]
+    fn a_component_whose_only_feature_is_a_sketch_stays_an_empty_part() {
+        let assembly = local_assembly(&without_body("sketch")).unwrap().unwrap();
+        let other = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Other")
+            .unwrap();
+        assert!(feature_ids(other).is_empty());
     }
 
     #[test]
