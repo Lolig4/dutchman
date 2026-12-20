@@ -754,6 +754,12 @@ impl SolidCraftWriter {
         stand_up: bool,
         report: &mut Report,
     ) -> Result<Vec<u8>, Error> {
+        // With no original geometry to hold beside it, the history is the whole design.
+        let live = if step.is_empty() && live == Live::History {
+            Live::Whole
+        } else {
+            live
+        };
         let mut design = if live == Live::Whole {
             container::Container::empty()
         } else {
@@ -1318,6 +1324,138 @@ impl SolidCraftWriter {
             mapping.result = Err("retained history exceeded the replay repair limit".to_owned());
         }
         Ok(Check::Flattened("no replayable prefix remains".to_owned()))
+    }
+
+    /// Checks the history of a part with no geometry of its own to compare it with: a
+    /// component whose bodies were moved to another component or consumed by a combine, or
+    /// whose only body is a wire. The history is replayed in SolidCraft and every feature
+    /// that makes bodies must leave the bodies the source stored after it; the history ends
+    /// before the first that does not, or cannot be checked. The bodies it makes are removed
+    /// again, so the part adds no geometry. `history.replayed_bodies` then names them.
+    fn check_own_history(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        report: &mut Report,
+    ) -> Check {
+        const NO_STATE: &str = "the source stores no body state after it to compare the rebuilt bodies with";
+        let cli = match self.selected_evaluator(&self.verification) {
+            Ok(cli) => cli,
+            Err(why) => {
+                let why = why.to_string();
+                mapping.result = Err(format!("the history could not be replayed: {why}"));
+                return Check::Unverified(why);
+            }
+        };
+        let calls = work::Budget::calls(self.timeout, "own-history evaluator calls");
+        let work = work::Budget::new(64, "own-history verification");
+        while mapping.result.is_ok() {
+            if let Some(why) = self.memory_refusal() {
+                mapping.result = Err(why.clone());
+                return Check::Unverified(why);
+            }
+            if let Err(why) = work.charge() {
+                mapping.result = Err(why.clone());
+                return Check::Flattened(format!("no replayable prefix remains: {why}"));
+            }
+            let design = match mapping
+                .result
+                .as_ref()
+                .map_err(|why| Error::Encode(why.clone()))
+                .and_then(|history| self.history_design(model, history, "", Live::History, false))
+            {
+                Ok(design) => design,
+                Err(err) => {
+                    mapping.result = Err(err.to_string());
+                    break;
+                }
+            };
+            let counted = evaluator::Counted {
+                evaluator: cli.as_ref(),
+                work: &calls,
+            };
+            let (outcome, _, names) = verify::replay_named(&counted, self.timeout, &design);
+            if let Some(why) = calls.refusal() {
+                mapping.result = Err(why.clone());
+                return Check::Flattened(format!("no replayable prefix remains: {why}"));
+            }
+            match outcome {
+                verify::Outcome::Matches => {}
+                verify::Outcome::Unverified(why) => {
+                    mapping.result = Err(format!("the history could not be replayed: {why}"));
+                    return Check::Unverified(why);
+                }
+                verify::Outcome::Differs(why) => {
+                    if !self.stop_replay(mapping, &why, report) {
+                        mapping.result = Err(format!("cannot replay retained history: {why}"));
+                        break;
+                    }
+                    continue;
+                }
+            }
+            let makes_bodies = mapping.result.as_ref().is_ok_and(|history| {
+                history
+                    .features
+                    .iter()
+                    .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            });
+            if !makes_bodies {
+                return Check::NotApplicable(
+                    "the part keeps only sketches: no bodies to compare".to_owned(),
+                );
+            }
+            if unconfirmed_stop(mapping) {
+                continue;
+            }
+            let stop = mapping.result.as_ref().ok().and_then(|history| {
+                self.checkpoint_stop(model, history, "", &counted, self.timeout, report)
+            });
+            if let Some(why) = calls.refusal() {
+                mapping.result = Err(why.clone());
+                return Check::Flattened(format!("no replayable prefix remains: {why}"));
+            }
+            match stop {
+                None => {
+                    Self::stop_geometry_difference(mapping, NO_STATE.to_owned());
+                    continue;
+                }
+                Some(Some((source, reason))) => {
+                    let code = if reason.starts_with(CHECKPOINT_UNVERIFIED) {
+                        "history/checkpoint-unverified"
+                    } else {
+                        "history/body-mismatch"
+                    };
+                    report.push_coded(Severity::Degraded, model.name.as_str(), code, &reason);
+                    history::shorten(mapping, source, reason);
+                    continue;
+                }
+                Some(None) => {}
+            }
+            // Removing the bodies needs their names; without them the part would add geometry.
+            let Some(names) = names else {
+                mapping.result = Err("SolidCraft named no bodies for the replay".to_owned());
+                break;
+            };
+            if let Ok(history) = &mut mapping.result {
+                history.replayed_bodies = Some(names);
+                let rebuilt = format!(
+                    "{} of {} features rebuilt",
+                    history.rebuilt(),
+                    history.needing()
+                );
+                return Check::Partial(match &history.stop {
+                    Some(stop) => format!(
+                        "history stopped at {stop} ({rebuilt}); the rebuilt features replay in \
+                         SolidCraft and match the bodies the source stored"
+                    ),
+                    None => format!(
+                        "{rebuilt}; they replay in SolidCraft and match the bodies the source stored"
+                    ),
+                });
+            }
+            break;
+        }
+        Check::Flattened("no replayable prefix remains".to_owned())
     }
 
     /// Walk source checkpoints in order; never keep an edit across a missing or

@@ -7109,6 +7109,111 @@ fn assembly_of_histories() -> Model {
     }
 }
 
+/// The recorded evaluator with every body named, as SolidCraft names those of a replay.
+#[derive(Debug, Default)]
+struct NamedBodies(RecordedEvaluator);
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NamedBodies {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut value = self.0.evaluate(design, timeout, label)?;
+        for body in value["bodies"].as_array_mut().into_iter().flatten() {
+            body["name"] = json!("Body");
+        }
+        Ok(value)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.0.run(design, commands, timeout, label)
+    }
+}
+
+/// A part that makes a cube by history but owns no geometry (its body was moved to another
+/// component), with the cube's stored state after its extrude when `stored`, placed once.
+fn assembly_of_a_part_without_geometry(stored: bool) -> Model {
+    let mut part = cube_with_history(10.0, first_profile(), None);
+    part.name = "Moved away".to_owned();
+    part.source_file = Some("Moved away.ipt".to_owned());
+    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
+    for arena in wire["geometry"].as_object_mut().unwrap().values_mut() {
+        if arena.is_array() {
+            *arena = json!([]);
+        }
+    }
+    let extrude = &mut wire["model"]["features"][1];
+    extrude["outputs"] = json!([]);
+    if stored {
+        extrude["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+    }
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut model = assembly_of_histories();
+    // The assembly's own file holds nothing: no body, no feature, no parameter.
+    let mut root = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for home in ["geometry", "model"] {
+        for arena in root[home].as_object_mut().unwrap().values_mut() {
+            if arena.is_array() {
+                *arena = json!([]);
+            }
+        }
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&root.to_string()).unwrap();
+    if let Some(assembly) = &mut model.assembly {
+        assembly.parts = vec![part];
+        assembly.placements = vec![dutchman_core::Placement {
+            unproven: false,
+            hidden: false,
+            name: None,
+            part: 0,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        }];
+    }
+    model
+}
+
+#[test]
+fn a_part_without_geometry_keeps_the_history_the_stored_bodies_confirm_and_removes_its_bodies() {
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamedBodies::default()));
+    let (document, report) = convert(&assembly_of_a_part_without_geometry(true), &writer);
+    let features = document["features"].as_array().unwrap();
+    let kinds: Vec<&str> = features.iter().filter_map(|f| f["type"].as_str()).collect();
+    assert_eq!(kinds, ["sketch", "extrude", "remove"], "{report:?}");
+    // No import: the part has no geometry, and what its history made is taken away again.
+    assert_eq!(features[2]["bodies"], json!(["Body"]));
+    // Its parameters come with it.
+    let params = document["params"].as_array().unwrap();
+    assert!(!params.is_empty());
+    assert!(params.iter().all(|p| p["name"].as_str().is_some()));
+}
+
+#[test]
+fn a_part_without_geometry_whose_bodies_the_source_does_not_state_keeps_only_its_parameters() {
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamedBodies::default()));
+    let (document, report) = convert(&assembly_of_a_part_without_geometry(false), &writer);
+    let features = document["features"].as_array().unwrap();
+    assert!(
+        features
+            .iter()
+            .all(|f| f["type"] != "extrude" && f["type"] != "remove"),
+        "{report:?}"
+    );
+    assert!(!document["params"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn each_sketch_sits_under_the_part_that_owns_it_and_a_consumed_one_stays_shown() {
     let (document, _) = convert(
