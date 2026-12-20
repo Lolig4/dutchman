@@ -110,7 +110,10 @@ impl<'a> Packed<'a> {
                     let rows: Vec<&RawValue> =
                         serde_json::from_str(rows.get()).map_err(|err| err.to_string())?;
                     let mut origins = Vec::new();
-                    for row in rows.into_iter().filter(|row| row.get().contains("JointOrigin")) {
+                    for row in rows
+                        .into_iter()
+                        .filter(|row| row.get().contains("JointOrigin"))
+                    {
                         let row: Value =
                             serde_json::from_str(row.get()).map_err(|err| err.to_string())?;
                         if row.get("kind").and_then(Value::as_str) == Some("JointOrigin") {

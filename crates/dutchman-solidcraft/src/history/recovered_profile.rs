@@ -2,8 +2,13 @@
 //!
 //! Fusion keeps the result of every feature even when the sketch it was made from was deleted
 //! afterwards: the profile selection then names no sketch and the decoded profile stays native.
-//! The recorded bodies still show the profile of a one-sided, blind, straight extrude that
-//! starts on its profile plane.
+//! The recorded bodies still show the profile of a straight extrude with blind ends. Its extent
+//! is one-sided (it starts on its profile plane), symmetric (its length is the total, half
+//! each way) or two-sided (a length each way, or both ends on one side of the plane). All three
+//! sweep one slab; the plane the profile lies in is found from the slab, as far from its near
+//! end as the extent puts it. Where the extent allows two planes (a two-sided one with unequal
+//! sides) a plane in which the body before the feature has a face is taken, and otherwise the
+//! way along the canonical axis; the solid is the same.
 //!
 //! A new body is a straight prism:
 //!
@@ -23,6 +28,13 @@
 //! at the first wall rim from which it reaches the last one without meeting other material.
 //! That gives the recorded body, though the deleted sketch may have been larger in the air.
 //!
+//! A cut or join can also leave no face of its own: its walls were the body's already, or it
+//! ran into a void. What it removed or added is then bounded by faces that are gone from the
+//! body before it and by the new rims of faces it reshaped. The rims of the walls among them
+//! that lie in the slab are the profile when they close into loops (`from_changes`), tried
+//! only when the faces the feature adds do not give it, and read for each axis that every
+//! changed face fits; a profile is taken when exactly one axis and one slab close it.
+//!
 //! Every profile edge is a straight line or a circular arc or circle, and the loops close.
 //! One arc alone is completed to its circle: the rest of it lay inside material.
 //!
@@ -34,6 +46,9 @@ use serde_json::{json, Value};
 
 use super::sketch::{cross, dot, synthesized, unit, v3, V3};
 use super::Context;
+
+/// What the refusals say first.
+const WHY: &str = "its profile is native because the source sketch is gone, and the recorded result body does not prove it";
 
 /// What `Context::measured` says of a profile recovered this way.
 pub(crate) const KIND: &str = "profile recovered from the recorded result body";
@@ -121,28 +136,86 @@ impl Face<'_> {
     }
 }
 
-/// The blind length of a one-sided extrude from the profile plane.
-fn length(definition: &Value) -> Result<f64, String> {
-    let one_sided = definition.pointer("/extent/kind").and_then(Value::as_str) == Some("one_sided");
-    let blind = definition
-        .pointer("/extent/side/termination/kind")
-        .and_then(Value::as_str)
-        == Some("blind");
+/// Whether `axis` is the one of the two directions along its line that has its first
+/// significant component positive.
+fn canonical(axis: V3) -> bool {
+    axis.iter().find(|c| c.abs() > ANGLE).is_none_or(|c| *c > 0.0)
+}
+
+/// The slab an extrude sweeps, along the way its first side travels from the profile plane.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    /// How far the slab reaches, end to end.
+    total: f64,
+    /// How far the profile plane lies from the slab's near end, in the first side's travel
+    /// direction. Zero for a one-sided extrude, half the length for a symmetric one; the
+    /// plane lies outside the slab, behind its near end, when both ends of a two-sided extrude
+    /// are on one side of it.
+    before: f64,
+}
+
+impl Span {
+    /// Whether the extrude starts on its profile plane, so the body decides which way it ran.
+    fn from_plane(self) -> bool {
+        self.before.abs() <= NEAR
+    }
+
+    /// Whether the plane lies in the middle, so that running either way gives one extrude.
+    fn centered(self) -> bool {
+        (self.before - self.total / 2.0).abs() <= NEAR
+    }
+}
+
+/// The span of a straight blind extrude from its profile plane: one-sided, symmetric
+/// (its length is the total distance) or two-sided.
+fn span(definition: &Value) -> Result<Span, String> {
+    const NOT_YET: &str = "recovering a deleted sketch's profile from the result body is not supported yet for an extrude that is not blind, straight and from its profile plane";
     let plain_start = matches!(
         definition.pointer("/start/kind").and_then(Value::as_str),
         None | Some("profile_plane")
     );
-    let straight = definition
-        .pointer("/extent/side/draft")
-        .and_then(Value::as_f64)
-        .is_none_or(|draft| draft == 0.0);
-    let length = definition
-        .pointer("/extent/side/termination/length")
-        .and_then(Value::as_f64)
-        .filter(|length| length.is_finite() && *length > 0.0);
-    match length {
-        Some(length) if one_sided && blind && plain_start && straight => Ok(length),
-        _ => Err("recovering a deleted sketch's profile from the result body is not supported yet for an extrude that is not one-sided, blind, straight and from its profile plane".to_owned()),
+    // A side's blind length; a draft on it is no straight prism.
+    let side = |at: &str| -> Option<f64> {
+        let side = definition.pointer(at)?;
+        let blind = side.pointer("/termination/kind").and_then(Value::as_str) == Some("blind");
+        let straight = side
+            .get("draft")
+            .and_then(Value::as_f64)
+            .is_none_or(|draft| draft == 0.0);
+        let length = side.pointer("/termination/length").and_then(Value::as_f64);
+        length.filter(|length| blind && straight && length.is_finite())
+    };
+    let kind = definition.pointer("/extent/kind").and_then(Value::as_str);
+    let span = match kind {
+        Some("one_sided") => side("/extent/side")
+            .filter(|length| *length > 0.0)
+            .map(|total| Span { total, before: 0.0 }),
+        Some("symmetric") => side("/extent/side")
+            .filter(|length| *length > 0.0)
+            .map(|total| Span {
+                total,
+                before: total / 2.0,
+            }),
+        Some("two_sided") => match (side("/extent/first"), side("/extent/second")) {
+            (Some(first), Some(second)) if first > 0.0 && second >= 0.0 => Some(Span {
+                total: first + second,
+                before: second,
+            }),
+            // A negative second length puts both ends on the first side's side of the plane.
+            (Some(first), Some(second)) if first > 0.0 && second < 0.0 => {
+                let (near, far) = (first.min(-second), first.max(-second));
+                (far - near > NEAR).then_some(Span {
+                    total: far - near,
+                    before: -near,
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    match span {
+        Some(span) if plain_start => Ok(span),
+        _ => Err(NOT_YET.to_owned()),
     }
 }
 
@@ -156,6 +229,15 @@ pub(super) fn has_body(feature: &Value, ctx: &Context) -> bool {
         .any(|body| body.get("produced_by").and_then(Value::as_str) == Some(id))
 }
 
+/// How many profiles the recorded bodies of `feature` fit when more than one does: each is a
+/// feature with a `recovered_choice` that [`map`] reads, for the replay to measure. Zero when the
+/// profile is determined or cannot be read.
+pub(super) fn choices(feature: &Value, definition: &Value, ctx: &Context) -> usize {
+    let mut trial = ctx.clone();
+    let _ = map(feature, definition, &mut trial);
+    if trial.recovered_among > 1 { trial.recovered_among } else { 0 }
+}
+
 /// Maps the profile of `feature` from its recorded result body: the sketch written for it,
 /// left in `ctx`, its key in `ctx.sketches` and the selection of all its loops.
 pub(super) fn map(
@@ -163,7 +245,6 @@ pub(super) fn map(
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<(String, Value), String> {
-    const WHY: &str = "its profile is native because the source sketch is gone, and the recorded result body does not prove it";
     if definition.get("solid").and_then(Value::as_bool) == Some(false) {
         return Err(
             "recovering a deleted sketch's profile from the result body is not supported yet for a sheet extrude"
@@ -192,36 +273,37 @@ pub(super) fn map(
             )
         }
     };
-    let length = length(definition)?;
+    let span = span(definition)?;
+    let length = span.total;
     let id = feature
         .get("id")
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
-    let find = |consumed: bool| -> Result<Option<&Value>, String> {
-        let key = if consumed { "consumed_by" } else { "produced_by" };
-        let mut bodies = ctx
-            .arena("history_bodies")
-            .iter()
-            .filter(|body| body.get(key).and_then(Value::as_str) == Some(id));
-        let found = bodies.next();
-        if bodies.next().is_some() {
-            return Err(format!(
-                "{WHY}: the feature has several recorded bodies in the state {} it works on or makes",
+    let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
+        let found = super::recovered_pool::bodies(ctx, id, consumed);
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
+            several if op != "new_body" => {
+                super::recovered_pool::merged(several, WHY).map(|body| Some(std::borrow::Cow::Owned(body)))
+            }
+            _ => Err(format!(
+                "{WHY}: the feature has several recorded bodies in the state {} it makes a new body from",
                 if consumed { "before" } else { "after" }
-            ));
+            )),
         }
-        Ok(found)
     };
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
-    if volume(result).is_none() {
+    let tables = Tables::new(&result, WHY)?;
+    if volume(&result).is_none() {
         return Err(format!(
             "{WHY}: the body has faces whose volume cannot be read, so the result could not be checked against it"
         ));
     }
-    let tables = Tables::new(result, WHY)?;
     let faces = tables.faces(WHY)?;
     // Where the profile lies, which way the extrude travels, and the cap whose boundary it is.
+    let assumed = std::cell::Cell::new(false);
     let (boundary_cap, plane_origin, travel, shift) = if op == "new_body" {
         // The two end caps: opposite outward normals, the extrude length apart.
         let mut caps = Vec::new();
@@ -252,226 +334,65 @@ pub(super) fn map(
                 ));
             }
         }
-        let travel = scale(*na, -1.0);
+        // Either cap can be the one the extrude starts from, with the same solid; where the
+        // plane lies between them then tells the two apart only for an uncentered extrude,
+        // which starts from the cap its travel along the axis is canonical from.
+        assumed.set(!span.centered() && !span.from_plane());
+        let (a, b) = if !span.centered() && !span.from_plane() && !canonical(scale(*na, -1.0)) {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let na = a.plane.map(|(normal, _)| normal).ok_or(WHY)?;
+        let travel = scale(na, -1.0);
         let origin = a.plane.map(|(_, origin)| origin).ok_or(WHY)?;
         let (from, to) = (tables.boundary(a.row)?, tables.boundary(b.row)?);
         if !congruent(&from, &to, scale(travel, length)) {
             return Err(format!("{WHY}: the two end faces do not have the same boundary"));
         }
-        (from, origin, travel, [0.0; 3])
+        // The profile plane is `before` from the cap the extrude starts from.
+        (from, add(origin, scale(travel, span.before)), travel, [0.0; 3])
     } else {
-        // The faces the feature adds: those whose slot the body before it does not hold.
         let before_body = find(true)?.ok_or(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
-        let before = Tables::new(before_body, WHY)?;
-        let held = before.face_slots();
+        ctx.recovered_among = 0;
+        let before = Tables::new(&before_body, WHY)?;
         let before_faces = before.faces(WHY)?;
-        let added: Vec<&Face> = faces
-            .iter()
-            .filter(|face| slot(face.row).is_none_or(|slot| !held.contains(&slot)))
-            // What a cut leaves of a face it splits is no wall of the cut.
-            .filter(|face| op != "cut" || !before_faces.iter().any(|old| face.continues(old)))
-            .collect();
-        // The axis: the one direction every added face runs along (a wall) or is square to
-        // (a face the end of the feature leaves in a plane).
-        let mut axes: Vec<V3> = Vec::new();
-        for face in &added {
-            if let Some(axis) = face.cylinder {
-                axes.push(axis);
-            }
-        }
-        let planes: Vec<V3> = added
-            .iter()
-            .filter_map(|face| face.plane.map(|(normal, _)| normal))
-            .collect();
-        for (i, p) in planes.iter().enumerate() {
-            for q in planes.iter().skip(i.saturating_add(1)) {
-                if let Some(axis) = unit(cross(*p, *q)) {
-                    axes.push(axis);
-                }
-            }
-        }
-        let fits_axis = |axis: V3| {
-            added.iter().all(|face| {
-                face.parallel_to(axis)
-                    || face
-                        .plane
-                        .is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
-            })
+        let given = Given {
+            op,
+            span,
+            tables: &tables,
+            faces: &faces,
+            before: &before,
+            before_faces: &before_faces,
+            assumed: &assumed,
+            change: volume(&before_body).map(|before| (volume(&result).unwrap_or(f64::NAN) - before).abs()),
         };
-        let mut found: Vec<V3> = Vec::new();
-        for axis in axes {
-            let axis = if axis.iter().find(|c| c.abs() > ANGLE).is_some_and(|c| *c < 0.0) {
-                scale(axis, -1.0)
-            } else {
-                axis
-            };
-            if fits_axis(axis) && !found.iter().any(|known| norm(sub(*known, axis)) <= ANGLE) {
-                found.push(axis);
+        match attached(&given) {
+            Ok(found) => {
+                ctx.recovered_among = 1;
+                found
             }
-        }
-        let [axis] = found.as_slice() else {
-            return Err(format!(
-                "{WHY}: the {} faces the feature adds do not share exactly one extrude axis",
-                added.len()
-            ));
-        };
-        let axis = *axis;
-        // The rims of the walls: their edges that are not along the axis, which lie in the
-        // two planes the extrude spans.
-        let mut rims: Vec<(f64, Edge)> = Vec::new();
-        let mut walls = 0usize;
-        for face in added.iter().filter(|face| face.parallel_to(axis)) {
-            walls += 1;
-            for edge in tables.boundary(face.row)? {
-                let height = match &edge {
-                    Edge::Line { start, end } => {
-                        if norm(cross(sub(*end, *start), axis)) <= ANGLE * norm(sub(*end, *start)) {
-                            // Along the axis: a side of the prism, no longer than it.
-                            if dot(sub(*end, *start), axis).abs() > length + NEAR {
-                                return Err(format!(
-                                    "{WHY}: a wall edge along the axis is longer than the extrude"
-                                ));
-                            }
-                            continue;
-                        }
-                        let (h, k) = (dot(*start, axis), dot(*end, axis));
-                        if (h - k).abs() > NEAR {
-                            return Err(format!("{WHY}: a wall edge slants across the axis"));
-                        }
-                        h
-                    }
-                    Edge::Circle { center, axis: a, .. } | Edge::Arc { center, axis: a, .. } => {
-                        if norm(cross(*a, axis)) > ANGLE {
-                            return Err(format!("{WHY}: a wall edge is a circle about another axis"));
-                        }
-                        dot(*center, axis)
+            Err(first) => {
+                let candidates = from_changes(&given)
+                    .map_err(|second| format!("{first}; read from the faces it changed instead: {second}"))?;
+                ctx.recovered_among = candidates.len();
+                // Every candidate is one the faces fit; the replay's comparison with the
+                // source tells them apart, so a feature offered without a choice is refused.
+                let index = match (candidates.len(), feature.get("recovered_choice").and_then(Value::as_u64)) {
+                    (1, _) => 0,
+                    (_, Some(choice)) => usize::try_from(choice).unwrap_or(usize::MAX),
+                    (many, None) => {
+                        return Err(format!(
+                            "{first}; read from the faces it changed instead, {many} profiles fit them, and only the replay's comparison with the source can tell them apart"
+                        ))
                     }
                 };
-                if !rims.iter().any(|(h, known)| (h - height).abs() <= NEAR && same_edge(known, &edge)) {
-                    rims.push((height, edge));
-                }
+                let candidate = candidates.get(index).ok_or("it has no such profile candidate")?;
+                place(&given, candidate)?
             }
         }
-        if walls == 0 {
-            return Err(format!("{WHY}: the feature adds no wall along its axis"));
-        }
-        let mut heights: Vec<f64> = Vec::new();
-        for (h, _) in &rims {
-            if !heights.iter().any(|known| (known - h).abs() <= NEAR) {
-                heights.push(*h);
-            }
-        }
-        heights.sort_by(f64::total_cmp);
-        let spanning = match heights.as_slice() {
-            [low, high] if (high - low - length).abs() <= NEAR => Some((*low, *high)),
-            _ => None,
-        };
-        let through = match heights.as_slice() {
-            [low, .., high]
-                if op == "cut"
-                    && spanning.is_none()
-                    && high - low < length
-                    && !added.iter().any(|face| !face.parallel_to(axis)) =>
-            {
-                Some((*low, *high))
-            }
-            _ => None,
-        };
-        let (start, end) = if let Some((low, high)) = through {
-            // Both ends of the cut lay in the air. It has to pass every rim of its walls and
-            // must not reach other material, which the recorded body would show cut too.
-            let profile: Vec<V3> = rims.iter().flat_map(|(_, edge)| edge.extremes()).collect();
-            let clear = |from: f64, to: f64| !tables.reaches(&faces, &profile, axis, from, to);
-            if clear(low - (length - (high - low)), low) || !clear(high, low + length) {
-                (high, high - length)
-            } else {
-                (low, low + length)
-            }
-        } else if let Some((low, high)) = spanning {
-            // The plane the extrude starts from has a face of the body before it that looks
-            // into the extrude for a join (the new material stands on it) and away from it
-            // for a cut (the extrude digs into its material); the other plane has none.
-            let starts_at = |at: f64, other: f64| {
-                before_faces.iter().any(|face| {
-                    face.plane.is_some_and(|(normal, origin)| {
-                        norm(cross(normal, axis)) <= ANGLE
-                            && (dot(origin, axis) - at).abs() <= NEAR
-                            && {
-                                let toward = dot(normal, axis) * (other - at) > 0.0;
-                                toward == (op == "join")
-                            }
-                    })
-                })
-            };
-            match (starts_at(low, high), starts_at(high, low)) {
-                (true, false) => (low, high),
-                (false, true) => (high, low),
-                // A cut as long as the material is thick, with no floor: it removes the same
-                // from either side.
-                (true, true) if op == "cut" && added.iter().all(|face| face.parallel_to(axis)) => {
-                    (high, low)
-                }
-                _ => {
-                    return Err(format!(
-                        "{WHY}: the body before the feature does not show which of the two planes the extrude starts from"
-                    ))
-                }
-            }
-        } else {
-            // The extrude began inside material that was already there, so its walls do not
-            // span its length. Its one new end face still says where it ended and which way
-            // it travelled: a join's end face looks along the travel, a cut's floor back.
-            let ends: Vec<(V3, V3)> = added
-                .iter()
-                .filter_map(|face| face.plane)
-                .filter(|(normal, _)| norm(cross(*normal, axis)) <= ANGLE)
-                .collect();
-            let [(outward, point)] = ends.as_slice() else {
-                return Err(format!(
-                    "{WHY}: the walls' rims lie in {} planes, not the two the extrude spans, and the feature adds {} end faces, not one",
-                    heights.len(),
-                    ends.len()
-                ));
-            };
-            let end = dot(*point, axis);
-            if !heights.iter().any(|h| (h - end).abs() <= NEAR) {
-                return Err(format!("{WHY}: the end face is not on a rim of the walls"));
-            }
-            let along = if op == "join" { *outward } else { scale(*outward, -1.0) };
-            let start = end - length * dot(along, axis).signum();
-            (start, end)
-        };
-        let travel = scale(axis, if end > start { 1.0 } else { -1.0 });
-        let shift = scale(travel, -length);
-        let mut rim: Vec<Edge> = Vec::new();
-        for (h, edge) in rims {
-            if through.is_some() {
-                // Every rim of every wall, seen along the axis.
-                let edge = edge.moved(scale(axis, end - h));
-                if !rim.iter().any(|known| same_edge(known, &edge)) {
-                    rim.push(edge);
-                }
-            } else if (h - end).abs() <= NEAR {
-                rim.push(edge);
-            }
-        }
-        if op == "cut" && rim.len() > 1 && !closed(&rim) {
-            let sides: Vec<(V3, V3)> = before_faces
-                .iter()
-                .filter(|face| face.parallel_to(axis))
-                .filter_map(|face| face.plane)
-                .collect();
-            rim.extend(closing(&rim, &sides, axis).ok_or_else(|| {
-                format!("{WHY}: the cut runs out of the body where its profile cannot be closed along one flat side")
-            })?);
-        }
-        let corner = rim
-            .first()
-            .map(|edge| edge.ends().0)
-            .ok_or("it has no profile edge")?;
-        (rim, add(corner, shift), travel, shift)
     };
     // One circular arc alone is the visible part of a circle whose rest lay inside material
     // that was already there; the circle is the one profile that rest could be, and the
@@ -561,7 +482,713 @@ pub(super) fn map(
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
     ctx.measured = Some(KIND);
+    ctx.assumed = assumed.get();
     Ok((key, json!({"type": "all"})))
+}
+
+/// What attaching an extrude to the body before it needs from both bodies.
+#[derive(Clone, Copy)]
+struct Given<'a, 'b> {
+    op: &'a str,
+    span: Span,
+    tables: &'a Tables<'b>,
+    faces: &'a [Face<'b>],
+    before: &'a Tables<'b>,
+    before_faces: &'a [Face<'b>],
+    /// Set when the plane or side of a two-sided extrude was chosen, not proven.
+    assumed: &'a std::cell::Cell<bool>,
+    /// How much volume the feature added or took, read from the two recorded bodies.
+    change: Option<f64>,
+}
+
+/// The profile of a join or cut from the faces the feature adds to the body before it.
+fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
+    let Given { op, span, tables, faces, before, before_faces, assumed, .. } = *given;
+    let length = span.total;
+    let held = before.face_slots();
+    let added: Vec<&Face> = faces
+        .iter()
+        .filter(|face| slot(face.row).is_none_or(|slot| !held.contains(&slot)))
+        // What a cut leaves of a face it splits is no wall of the cut.
+        .filter(|face| op != "cut" || !before_faces.iter().any(|old| face.continues(old)))
+        .collect();
+    // The axis: the one direction every added face runs along (a wall) or is square to
+    // (a face the end of the feature leaves in a plane).
+    let mut axes: Vec<V3> = Vec::new();
+    for face in &added {
+        if let Some(axis) = face.cylinder {
+            axes.push(axis);
+        }
+    }
+    let planes: Vec<V3> = added
+        .iter()
+        .filter_map(|face| face.plane.map(|(normal, _)| normal))
+        .collect();
+    for (i, p) in planes.iter().enumerate() {
+        for q in planes.iter().skip(i.saturating_add(1)) {
+            if let Some(axis) = unit(cross(*p, *q)) {
+                axes.push(axis);
+            }
+        }
+    }
+    let fits_axis = |axis: V3| {
+        added.iter().all(|face| {
+            face.parallel_to(axis)
+                || face
+                    .plane
+                    .is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
+        })
+    };
+    let mut found: Vec<V3> = Vec::new();
+    for axis in axes {
+        let axis = if axis.iter().find(|c| c.abs() > ANGLE).is_some_and(|c| *c < 0.0) {
+            scale(axis, -1.0)
+        } else {
+            axis
+        };
+        if fits_axis(axis) && !found.iter().any(|known| norm(sub(*known, axis)) <= ANGLE) {
+            found.push(axis);
+        }
+    }
+    let [axis] = found.as_slice() else {
+        return Err(format!(
+            "{WHY}: the {} faces the feature adds do not share exactly one extrude axis",
+            added.len()
+        ));
+    };
+    let axis = *axis;
+    // The rims of the walls: their edges that are not along the axis, which lie in the
+    // two planes the extrude spans.
+    let mut rims: Vec<(f64, Edge)> = Vec::new();
+    let mut walls = 0usize;
+    for face in added.iter().filter(|face| face.parallel_to(axis)) {
+        walls += 1;
+        for edge in tables.boundary(face.row)? {
+            let height = match &edge {
+                Edge::Line { start, end } => {
+                    if norm(cross(sub(*end, *start), axis)) <= ANGLE * norm(sub(*end, *start)) {
+                        // Along the axis: a side of the prism, no longer than it.
+                        if dot(sub(*end, *start), axis).abs() > length + NEAR {
+                            return Err(format!(
+                                "{WHY}: a wall edge along the axis is longer than the extrude"
+                            ));
+                        }
+                        continue;
+                    }
+                    let (h, k) = (dot(*start, axis), dot(*end, axis));
+                    if (h - k).abs() > NEAR {
+                        return Err(format!("{WHY}: a wall edge slants across the axis"));
+                    }
+                    h
+                }
+                Edge::Circle { center, axis: a, .. } | Edge::Arc { center, axis: a, .. } => {
+                    if norm(cross(*a, axis)) > ANGLE {
+                        return Err(format!("{WHY}: a wall edge is a circle about another axis"));
+                    }
+                    dot(*center, axis)
+                }
+            };
+            if !rims.iter().any(|(h, known)| (h - height).abs() <= NEAR && same_edge(known, &edge)) {
+                rims.push((height, edge));
+            }
+        }
+    }
+    if walls == 0 {
+        return Err(format!("{WHY}: the feature adds no wall along its axis"));
+    }
+    let mut heights: Vec<f64> = Vec::new();
+    for (h, _) in &rims {
+        if !heights.iter().any(|known| (known - h).abs() <= NEAR) {
+            heights.push(*h);
+        }
+    }
+    heights.sort_by(f64::total_cmp);
+    let spanning = match heights.as_slice() {
+        [low, high] if (high - low - length).abs() <= NEAR => Some((*low, *high)),
+        _ => None,
+    };
+    let through = match heights.as_slice() {
+        [low, .., high]
+            if op == "cut"
+                && spanning.is_none()
+                && high - low < length
+                && !added.iter().any(|face| !face.parallel_to(axis)) =>
+        {
+            Some((*low, *high))
+        }
+        _ => None,
+    };
+    let (start, end) = if let Some((low, high)) = through {
+        // Both ends of the cut lay in the air. It has to pass every rim of its walls and
+        // must not reach other material, which the recorded body would show cut too.
+        let profile: Vec<V3> = rims.iter().flat_map(|(_, edge)| edge.extremes()).collect();
+        let clear = |from: f64, to: f64| !tables.reaches(&faces, &profile, axis, from, to);
+        if clear(low - (length - (high - low)), low) || !clear(high, low + length) {
+            (high, high - length)
+        } else {
+            (low, low + length)
+        }
+    } else if let Some((low, high)) = spanning {
+        // The plane the extrude starts from has a face of the body before it that looks
+        // into the extrude for a join (the new material stands on it) and away from it
+        // for a cut (the extrude digs into its material); the other plane has none.
+        let starts_at = |at: f64, other: f64| {
+            before_faces.iter().any(|face| {
+                face.plane.is_some_and(|(normal, origin)| {
+                    norm(cross(normal, axis)) <= ANGLE
+                        && (dot(origin, axis) - at).abs() <= NEAR
+                        && {
+                            let toward = dot(normal, axis) * (other - at) > 0.0;
+                            toward == (op == "join")
+                        }
+                })
+            })
+        };
+        match (starts_at(low, high), starts_at(high, low)) {
+            // A symmetric or two-sided extrude does not start at an end of its slab.
+            _ if !span.from_plane() => (low, high),
+            (true, false) => (low, high),
+            (false, true) => (high, low),
+            // A cut as long as the material is thick, with no floor: it removes the same
+            // from either side.
+            (true, true) if op == "cut" && added.iter().all(|face| face.parallel_to(axis)) => {
+                (high, low)
+            }
+            _ => {
+                return Err(format!(
+                    "{WHY}: the body before the feature does not show which of the two planes the extrude starts from"
+                ))
+            }
+        }
+    } else {
+        // The extrude began inside material that was already there, so its walls do not
+        // span its length. Its one new end face still says where it ended and which way
+        // it travelled: a join's end face looks along the travel, a cut's floor back.
+        let ends: Vec<(V3, V3)> = added
+            .iter()
+            .filter_map(|face| face.plane)
+            .filter(|(normal, _)| norm(cross(*normal, axis)) <= ANGLE)
+            .collect();
+        let [(outward, point)] = ends.as_slice() else {
+            return Err(format!(
+                "{WHY}: the walls' rims lie in {} planes, not the two the extrude spans, and the feature adds {} end faces, not one",
+                heights.len(),
+                ends.len()
+            ));
+        };
+        let end = dot(*point, axis);
+        if !heights.iter().any(|h| (h - end).abs() <= NEAR) {
+            return Err(format!("{WHY}: the end face is not on a rim of the walls"));
+        }
+        let along = if op == "join" { *outward } else { scale(*outward, -1.0) };
+        let start = end - length * dot(along, axis).signum();
+        (start, end)
+    };
+    // Which end the first side of a symmetric or two-sided extrude runs from.
+    let (first, last) = orient(span, before_faces, axis, start, end, assumed);
+    let sign = if last > first { 1.0 } else { -1.0 };
+    let travel = scale(axis, sign);
+    let mut rim: Vec<Edge> = Vec::new();
+    for (h, edge) in rims {
+        if through.is_some() {
+            // Every rim of every wall, seen along the axis.
+            let edge = edge.moved(scale(axis, end - h));
+            if !rim.iter().any(|known| same_edge(known, &edge)) {
+                rim.push(edge);
+            }
+        } else if (h - end).abs() <= NEAR {
+            rim.push(edge);
+        }
+    }
+    if op == "cut" && rim.len() > 1 && !closed(&rim) {
+        let sides: Vec<(V3, V3)> = before_faces
+            .iter()
+            .filter(|face| face.parallel_to(axis))
+            .filter_map(|face| face.plane)
+            .collect();
+        rim.extend(closing(&rim, &sides, axis).ok_or_else(|| {
+            format!("{WHY}: the cut runs out of the body where its profile cannot be closed along one flat side")
+        })?);
+    }
+    let corner = rim
+        .first()
+        .map(|edge| edge.ends().0)
+        .ok_or("it has no profile edge")?;
+    // The rim lies in the plane at `end`; the profile plane is `before` from the near end.
+    let plane = first + sign * span.before;
+    Ok((rim, add(corner, scale(axis, plane - end)), travel, [0.0; 3]))
+}
+
+/// The ends of a slab between `start` and `end` in the order the first side of the extrude
+/// runs from one to the other. A one-sided extrude starts at its profile plane, which the
+/// callers have found; a centered one is the same either way. Otherwise the same slab is
+/// swept from a plane nearer to either end, and a plane in which the body before the feature
+/// has a face is where a sketch was drawn. With no such evidence the way along the canonical
+/// axis is taken, which rebuilds the same body.
+fn orient(
+    span: Span,
+    before_faces: &[Face],
+    axis: V3,
+    start: f64,
+    end: f64,
+    assumed: &std::cell::Cell<bool>,
+) -> (f64, f64) {
+    if span.from_plane() || span.centered() {
+        return (start, end);
+    }
+    let (low, high) = (start.min(end), start.max(end));
+    let on_face = |plane: f64| {
+        before_faces.iter().any(|face| {
+            face.plane.is_some_and(|(normal, origin)| {
+                norm(cross(normal, axis)) <= ANGLE && (dot(origin, axis) - plane).abs() <= NEAR
+            })
+        })
+    };
+    match (on_face(high - span.before), on_face(low + span.before)) {
+        (true, false) => (high, low),
+        (false, true) => (low, high),
+        _ => {
+            assumed.set(true);
+            (low, high)
+        }
+    }
+}
+
+/// Whether `others` hold a face on the surface of `face` with the same boundary.
+fn twin(face: &Face, edges: &[Edge], others: &[Face], other_edges: &[Vec<Edge>]) -> bool {
+    others
+        .iter()
+        .zip(other_edges)
+        .any(|(other, theirs)| face.continues(other) && same_boundary(edges, theirs))
+}
+
+/// Whether the bodies cadmpeg recorded before and after `feature` hold the same faces with
+/// the same boundaries: the feature changed nothing of the body, and no profile can be read
+/// from it, nor is any needed to rebuild it. A face other than a plane or a cylinder is not
+/// compared, so a body holding one is never taken for unchanged.
+pub(super) fn leaves_body_unchanged(feature: &Value, definition: &Value, ctx: &Context) -> bool {
+    // Only for the extrudes whose profile this module would otherwise have to recover.
+    let native = definition
+        .get("profile")
+        .map(super::profile::planar)
+        .and_then(|profile| profile.get("kind"))
+        .and_then(Value::as_str)
+        == Some("native");
+    let solid = definition.get("solid").and_then(Value::as_bool) != Some(false);
+    let Some(id) = feature.get("id").and_then(Value::as_str).filter(|_| native && solid) else {
+        return false;
+    };
+    // The decoder may deliver the bodies of one slot only: a feature that affects several
+    // bodies could have changed one it did not record, so only one affected body counts.
+    let one_slot = feature
+        .pointer("/source_properties/affected_bodies")
+        .and_then(Value::as_str)
+        .is_some_and(|slots| {
+            let slots: Vec<&str> = slots.split(',').map(str::trim).collect();
+            slots.len() == 1 && slots.iter().all(|slot| slot.parse::<u64>().is_ok())
+        });
+    if !one_slot {
+        return false;
+    }
+    let bodies = ctx.arena("history_bodies");
+    let named = |key: &str| {
+        let mut found = bodies
+            .iter()
+            .filter(|body| body.get(key).and_then(Value::as_str) == Some(id));
+        let one = found.next();
+        one.filter(|_| found.next().is_none())
+    };
+    let (Some(after), Some(before)) = (named("produced_by"), named("consumed_by")) else {
+        return false;
+    };
+    /// The faces of a body and the boundary of each.
+    fn read(body: &Value) -> Option<(Vec<Face<'_>>, Vec<Vec<Edge>>)> {
+        let tables = Tables::new(body, "").ok()?;
+        let faces = tables.faces("").ok()?;
+        let edges: Vec<Vec<Edge>> = faces
+            .iter()
+            .map(|face| tables.boundary(face.row))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        Some((faces, edges))
+    }
+    let (Some((after_faces, after_edges)), Some((before_faces, before_edges))) =
+        (read(after), read(before))
+    else {
+        return false;
+    };
+    !after_faces.is_empty()
+        && after_faces.len() == before_faces.len()
+        && after_faces
+            .iter()
+            .zip(&after_edges)
+            .all(|(face, edges)| twin(face, edges, &before_faces, &before_edges))
+        && before_faces
+            .iter()
+            .zip(&before_edges)
+            .all(|(face, edges)| twin(face, edges, &after_faces, &after_edges))
+}
+
+/// Where a face a feature changed came from.
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    /// Not in the body before it, and not any face of it.
+    Added,
+    /// In the body before it with another boundary.
+    Reshaped,
+    /// In the body before it and no longer in the body after.
+    Gone,
+}
+
+/// Whether two boundaries hold the same edges.
+fn same_boundary(a: &[Edge], b: &[Edge]) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|edge| b.iter().any(|other| same_edge(edge, other)))
+        && b.iter().all(|edge| a.iter().any(|other| same_edge(edge, other)))
+}
+
+/// The height of a rim edge along `axis`: `None` for an edge along it, an error for an edge
+/// that is neither along it nor square to it.
+fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
+    match edge {
+        Edge::Line { start, end } => {
+            if norm(cross(sub(*end, *start), axis)) <= ANGLE * norm(sub(*end, *start)) {
+                return Ok(None);
+            }
+            let (h, k) = (dot(*start, axis), dot(*end, axis));
+            if (h - k).abs() > NEAR {
+                return Err("a wall edge slants across the axis".to_owned());
+            }
+            Ok(Some(h))
+        }
+        Edge::Circle { center, axis: a, .. } | Edge::Arc { center, axis: a, .. } => {
+            if norm(cross(*a, axis)) <= ANGLE {
+                Ok(Some(dot(*center, axis)))
+            } else if dot(*a, axis).abs() <= ANGLE {
+                // A circle in a plane along the axis is no rim, as a line along it is none.
+                Ok(None)
+            } else {
+                Err("a wall edge is a circle about a slanted axis".to_owned())
+            }
+        }
+    }
+}
+
+/// The profile of a cut or join from every face the feature changed, for a feature the faces
+/// it adds do not explain: a cut or join whose walls the body before it already had, or that
+/// ran into a void and left no face of its own. What it removed or added is bounded by faces
+/// that are gone from the body before it (the feature consumed them) and by the new edges of
+/// faces it reshaped.
+///
+/// The faces that changed fix the extrude axis. The rims of the walls among them, seen along
+/// it and within the slab the extrude sweeps, are the profile when they close into loops. The
+/// slab lies from the new end face the feature adds, or from a face of the body before it
+/// that the feature consumed (the extrude starts where it dug in), by the extrude length.
+fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
+    let Given { op, span, tables, faces, before, before_faces, change, .. } = *given;
+    let length = span.total;
+    let own = |why: &str| format!("{WHY}: {why}");
+    // Boundaries of every face of both bodies.
+    let after_edges: Vec<Vec<Edge>> = faces
+        .iter()
+        .map(|face| tables.boundary(face.row))
+        .collect::<Result<_, _>>()?;
+    let before_edges: Vec<Vec<Edge>> = before_faces
+        .iter()
+        .map(|face| before.boundary(face.row))
+        .collect::<Result<_, _>>()?;
+    let held = before.face_slots();
+    let kept = tables.face_slots();
+    let mut changed: Vec<(&Face, &[Edge], Change)> = Vec::new();
+    for (face, edges) in faces.iter().zip(&after_edges) {
+        if twin(face, edges, before_faces, &before_edges) {
+            continue;
+        }
+        let known = slot(face.row).is_some_and(|slot| held.contains(&slot));
+        changed.push((face, edges.as_slice(), if known { Change::Reshaped } else { Change::Added }));
+    }
+    for (face, edges) in before_faces.iter().zip(&before_edges) {
+        let known = slot(face.row).is_some_and(|slot| kept.contains(&slot));
+        if !known && !twin(face, edges, faces, &after_edges) {
+            changed.push((face, edges.as_slice(), Change::Gone));
+        }
+    }
+    if changed.is_empty() {
+        return Err(own("the feature changes no face of the body, so its recorded bodies show nothing of its profile"));
+    }
+    if changed.iter().any(|(face, ..)| face.plane.is_none() && face.cylinder.is_none()) {
+        return Err(own("a face the feature changes is neither a plane nor a cylinder"));
+    }
+    // The axes every changed face runs along or is square to.
+    let mut axes: Vec<V3> = Vec::new();
+    for (face, ..) in &changed {
+        if let Some(axis) = face.cylinder {
+            axes.push(axis);
+        }
+    }
+    let normals: Vec<V3> = changed
+        .iter()
+        .filter_map(|(face, ..)| face.plane.map(|(normal, _)| normal))
+        .collect();
+    for (i, p) in normals.iter().enumerate() {
+        for q in normals.iter().skip(i.saturating_add(1)) {
+            if let Some(axis) = unit(cross(*p, *q)) {
+                axes.push(axis);
+            }
+        }
+    }
+    let mut fitting: Vec<V3> = Vec::new();
+    for axis in axes {
+        let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
+        let fits = changed.iter().all(|(face, ..)| {
+            face.parallel_to(axis)
+                || face.plane.is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
+        });
+        if fits && !fitting.iter().any(|known| norm(sub(*known, axis)) <= ANGLE) {
+            fitting.push(axis);
+        }
+    }
+    if fitting.is_empty() {
+        return Err(own(&format!(
+            "the {} faces the feature changes share no extrude axis",
+            changed.len()
+        )));
+    }
+    let pool: Vec<&Edge> = before_edges.iter().flatten().collect();
+    let mut found: Vec<(V3, f64, f64, Vec<Edge>)> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for axis in fitting {
+        // The rims of the walls the feature made or consumed, and the new rims of those it
+        // reshaped, with their heights.
+        let (mut sure, mut reshaped): (Vec<(f64, Edge)>, Vec<(f64, Edge)>) = (vec![], vec![]);
+        let mut slanted = None;
+        for (_, edges, change) in changed.iter().filter(|(face, ..)| face.parallel_to(axis)) {
+            for edge in *edges {
+                match rim_height(edge, axis) {
+                    Ok(None) => {}
+                    Ok(Some(h)) if *change == Change::Reshaped => {
+                        if !pool.iter().any(|old| same_edge(old, edge)) {
+                            reshaped.push((h, edge.clone()));
+                        }
+                    }
+                    Ok(Some(h)) => sure.push((h, edge.clone())),
+                    Err(why) => slanted = Some(why),
+                }
+            }
+        }
+        if let Some(why) = slanted {
+            failures.push(why);
+            continue;
+        }
+        // The new end faces and the consumed ones, which give the slab.
+        let ends: Vec<(Change, V3, f64)> = changed
+            .iter()
+            .filter(|(_, _, change)| *change != Change::Reshaped)
+            .filter_map(|(face, _, change)| {
+                let (normal, origin) = face.plane?;
+                (norm(cross(normal, axis)) <= ANGLE).then_some((*change, normal, dot(origin, axis)))
+            })
+            .collect();
+        let mut slabs: Vec<(f64, f64)> = Vec::new();
+        for (change, normal, height) in &ends {
+            let way = |along: V3| if dot(along, axis) > 0.0 { 1.0 } else { -1.0 };
+            let slab = if *change == Change::Added {
+                // A face the end of the feature leaves: its normal looks along the travel
+                // for a join and back for a cut.
+                let along = if op == "join" { *normal } else { scale(*normal, -1.0) };
+                (height - length * way(along), *height)
+            } else {
+                // A face the feature consumed: the extrude started on it, looking into the
+                // extrude for a join and away from it for a cut.
+                let along = if op == "join" { *normal } else { scale(*normal, -1.0) };
+                (*height, height + length * way(along))
+            };
+            if !slabs.iter().any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR) {
+                slabs.push(slab);
+            }
+        }
+        // The faces it reshaped that are square to the axis give planes it may have started
+        // from, to either side; the bodies' regions refuse those that are not its slab.
+        {
+            let mut heights: Vec<f64> = Vec::new();
+            for (face, _, change) in &changed {
+                let Some((normal, origin)) = face.plane else { continue };
+                let h = dot(origin, axis);
+                if *change == Change::Reshaped
+                    && norm(cross(normal, axis)) <= ANGLE
+                    && !heights.iter().any(|known| (known - h).abs() <= NEAR)
+                {
+                    heights.push(h);
+                }
+            }
+            for h in heights {
+                for slab in [(h, h + length), (h, h - length)] {
+                    if !slabs.iter().any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR) {
+                        slabs.push(slab);
+                    }
+                }
+            }
+        }
+        let mut rims: Vec<(f64, Edge)> = sure.clone();
+        let spread = |rims: &[(f64, Edge)]| {
+            rims.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), (h, _)| {
+                (low.min(*h), high.max(*h))
+            })
+        };
+        let mut solved: Vec<(f64, f64, Vec<Edge>)> = Vec::new();
+        for with_reshaped in [false, true] {
+            if with_reshaped {
+                rims.extend(reshaped.iter().cloned());
+            }
+            let mut candidates = slabs.clone();
+            let (low, high) = spread(&rims);
+            if rims.is_empty() {
+                continue;
+            }
+            if (high - low - length).abs() <= NEAR {
+                // The walls reach from one end of the slab to the other: the plane the extrude
+                // starts from is the one with a face of the body before it that fits.
+                let at = |plane: f64, other: f64| {
+                    before_faces.iter().any(|face| {
+                        face.plane.is_some_and(|(normal, origin)| {
+                            norm(cross(normal, axis)) <= ANGLE
+                                && (dot(origin, axis) - plane).abs() <= NEAR
+                                && (dot(normal, axis) * (other - plane) > 0.0) == (op == "join")
+                        })
+                    })
+                };
+                match (at(low, high), at(high, low)) {
+                    (true, false) => candidates.push((low, high)),
+                    (false, true) => candidates.push((high, low)),
+                    // A cut as long as the material is thick, with no floor: it removes the
+                    // same from either side.
+                    (true, true) if op == "cut" && !ends.iter().any(|(c, ..)| *c == Change::Added) => {
+                        candidates.push((high, low));
+                    }
+                    _ => {}
+                }
+            }
+            for (start, end) in candidates {
+                let (lo, hi) = (start.min(end), start.max(end));
+                let mut rim: Vec<Edge> = Vec::new();
+                let (mut at_start, mut at_end) = (false, false);
+                for (h, edge) in &rims {
+                    if *h < lo - NEAR || *h > hi + NEAR {
+                        continue;
+                    }
+                    at_start |= (h - start).abs() <= NEAR;
+                    at_end |= (h - end).abs() <= NEAR;
+                    let edge = edge.clone().moved(scale(axis, end - h));
+                    if !rim.iter().any(|known| same_edge(known, &edge)) {
+                        rim.push(edge);
+                    }
+                }
+                // Where the bodies are readable, which regions the extrude took or added is
+                // decided from them, region by region, and says whether the slab is the extrude's.
+                if !rim.is_empty() {
+                    let then = classify::Solid { faces: before_faces, edges: &before_edges };
+                    let now = classify::Solid { faces, edges: &after_edges };
+                    match classify::profile(&rim, axis, (start, end), op, then, now) {
+                        classify::Outcome::Profile(edges) => {
+                            // The same slab run from the other end sweeps the same solid.
+                            let known = solved.iter().any(|(a, b, other)| {
+                                (a.min(*b) - start.min(end)).abs() <= NEAR
+                                    && (a.max(*b) - start.max(end)).abs() <= NEAR
+                                    && other.len() == edges.len()
+                                    && edges.iter().all(|edge| {
+                                        other.iter().any(|o| same_edge(&o.clone().moved(scale(axis, end - b)), edge))
+                                    })
+                            });
+                            if !known {
+                                solved.push((start, end, edges));
+                            }
+                            continue;
+                        }
+                        classify::Outcome::Refused(why) => {
+                            failures.push(why);
+                            continue;
+                        }
+                        classify::Outcome::Unsupported => {}
+                    }
+                }
+                // The walls have to show an end of the slab; one that began elsewhere than on its
+                // profile plane has to show both. Whether the length rebuilds the recorded body is
+                // for the replay's comparison to decide.
+                if rim.is_empty() || !(at_end || at_start) || !(span.from_plane() || (at_start && at_end)) {
+                    continue;
+                }
+                if op == "cut" && rim.len() > 1 && !closed(&rim) {
+                    let sides: Vec<(V3, V3)> = before_faces
+                        .iter()
+                        .filter(|face| face.parallel_to(axis))
+                        .filter_map(|face| face.plane)
+                        .collect();
+                    if let Some(more) = closing(&rim, &sides, axis) {
+                        rim.extend(more);
+                    }
+                }
+                // Overlapping collinear rims, as where a wall of the body before lies along a wall
+                // of the feature, are split at each other's ends and read as one loop.
+                let readings = if closed(&rim) { vec![rim] } else { loops(&rim, axis, length, change) };
+                for reading in readings {
+                    let known = solved.iter().any(|(a, b, other)| {
+                        (a - start).abs() <= NEAR
+                            && (b - end).abs() <= NEAR
+                            && other.len() == reading.len()
+                            && reading.iter().all(|edge| other.iter().any(|o| same_edge(o, edge)))
+                    });
+                    if !known {
+                        solved.push((start, end, reading));
+                    }
+                }
+            }
+            // The rims of the faces the feature added or consumed alone are the better
+            // evidence; the new rims of reshaped faces are tried only when they do not close.
+            if !solved.is_empty() {
+                break;
+            }
+        }
+        if solved.is_empty() {
+            failures.push(format!(
+                "the rims of its walls do not close into loops within any of the {} slabs the changed end faces give",
+                slabs.len()
+            ));
+        }
+        found.extend(solved.into_iter().map(|(start, end, rim)| (axis, start, end, rim)));
+    }
+    if found.is_empty() {
+        failures.dedup();
+        return Err(own(&format!(
+            "reading the faces it changed does not give its profile: {}",
+            failures.join("; ")
+        )));
+    }
+    if found.len() > CANDIDATES {
+        return Err(own(&format!(
+            "the faces it changed fit {} profiles (axis, slab and region), more than the {CANDIDATES} the replay measures",
+            found.len()
+        )));
+    }
+    Ok(found)
+}
+
+/// The most profiles read from the changed faces that are offered to the replay's comparison,
+/// as many as it measures regions for an inferred selection.
+const CANDIDATES: usize = super::infer::MAX_CANDIDATES;
+
+/// One profile read from the changed faces: its axis, the slab it sweeps (where it starts and
+/// where it ends along the axis) and its loops in the plane the slab ends in.
+type Candidate = (V3, f64, f64, Vec<Edge>);
+
+/// A candidate as the extrude it is: the profile, its plane's origin, the way it travels.
+fn place(given: &Given<'_, '_>, candidate: &Candidate) -> Result<(Vec<Edge>, V3, V3, V3), String> {
+    let Given { span, before_faces, assumed, .. } = *given;
+    let (axis, start, end, rim) = candidate;
+    let (first, last) = orient(span, before_faces, *axis, *start, *end, assumed);
+    let sign = if last > first { 1.0 } else { -1.0 };
+    let corner = rim.first().map(|edge| edge.ends().0).ok_or("it has no profile edge")?;
+    let plane = first + sign * span.before;
+    Ok((rim.clone(), add(corner, scale(*axis, plane - end)), scale(*axis, sign), [0.0; 3]))
 }
 
 /// The straight edges that close a profile along the flat `sides` of the body it runs out of.
@@ -630,6 +1257,382 @@ fn closed(edges: &[Edge]) -> bool {
     })
 }
 
+/// A piece of the arrangement: a line, or an arc counter-clockwise about the extrude axis from
+/// its first vertex to its second.
+#[derive(Clone, Copy)]
+enum Piece {
+    Line,
+    Arc { center: V3, radius: f64, sweep: f64 },
+}
+
+/// The simple loops that the rims make once they are split at each other's ends where they
+/// overlap, touch or cross, each with the pieces no loop uses left out, the one that sweeps the
+/// least first, and then all the loops together. A loop is kept only if the prism it sweeps over
+/// `length` holds at least the `change` in volume the recorded bodies differ by (it may hold
+/// more where the profile reaches out of the material, never less). Lines, arcs and circles
+/// about the axis are split; any other rim, or a search past its step budget, gives none.
+fn loops(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Vec<Vec<Edge>> {
+    arranged(edges, axis, length, change).unwrap_or_default()
+}
+
+/// The straight and round rims of a profile, cut at each other's ends and crossings.
+struct Arrangement {
+    vertices: Vec<V3>,
+    pieces: Vec<(usize, usize, Piece)>,
+    /// Whole circles with fewer than two vertices on them.
+    free_rings: Vec<(V3, f64, V3, V3)>,
+    u: V3,
+    v: V3,
+}
+
+/// The arrangement of `edges` about `axis`; with `extremes` the arcs are also cut where they
+/// turn round in the direction `u`, so that each piece is the graph of a function of it.
+fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> {
+    let helper = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = unit(cross(axis, helper))?;
+    let v = cross(axis, u);
+    let angle = |center: V3, p: V3| {
+        let d = sub(p, center);
+        dot(d, v).atan2(dot(d, u))
+    };
+    // What the rims are: lines, arcs counter-clockwise about the axis, and whole circles.
+    let mut lines: Vec<(V3, V3)> = Vec::new();
+    let mut arcs: Vec<(V3, f64, f64, f64)> = Vec::new();
+    let mut rings: Vec<(V3, f64, V3, V3)> = Vec::new();
+    for edge in edges {
+        match edge {
+            Edge::Line { start, end } => lines.push((*start, *end)),
+            Edge::Arc { center, radius, axis: a, from, to, sweep } => {
+                if norm(cross(*a, axis)) > ANGLE {
+                    return None;
+                }
+                let first = if dot(*a, axis) > 0.0 { *from } else { *to };
+                arcs.push((*center, *radius, angle(*center, first), *sweep));
+            }
+            Edge::Circle { center, radius, start, axis: a } => {
+                if norm(cross(*a, axis)) > ANGLE {
+                    return None;
+                }
+                rings.push((*center, *radius, *start, *a));
+            }
+        }
+    }
+    let tau = std::f64::consts::TAU;
+    let ahead = |from: f64, to: f64| {
+        let d = (to - from).rem_euclid(tau);
+        // Just short of a whole turn is no turn at all.
+        if d >= tau - ANGLE { 0.0 } else { d }
+    };
+    // The circles the rims lie on, each once.
+    let mut circles: Vec<(V3, f64)> = Vec::new();
+    for (center, radius, ..) in arcs.iter().map(|(c, r, a, s)| (c, r, a, s)).chain(
+        rings.iter().map(|(c, r, ..)| (c, r, &0.0, &0.0)),
+    ) {
+        if !circles.iter().any(|(c, r)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR) {
+            circles.push((*center, *radius));
+        }
+    }
+    let on_arc = |at: V3, center: V3, radius: f64, first: f64, sweep: f64| {
+        (norm(sub(at, center)) - radius).abs() <= NEAR
+            && dot(sub(at, center), axis).abs() <= NEAR
+            && ahead(first, angle(center, at)) <= sweep + NEAR / radius
+    };
+    let mut vertices: Vec<V3> = Vec::new();
+    let vertex = |at: V3, vertices: &mut Vec<V3>| -> usize {
+        match vertices.iter().position(|known| norm(sub(*known, at)) <= NEAR) {
+            Some(i) => i,
+            None => {
+                vertices.push(at);
+                vertices.len().saturating_sub(1)
+            }
+        }
+    };
+    for (a, b) in &lines {
+        vertex(*a, &mut vertices);
+        vertex(*b, &mut vertices);
+    }
+    for (center, radius, first, sweep) in &arcs {
+        for turn in [0.0, *sweep] {
+            let t = first + turn;
+            vertex(add(*center, scale(add(scale(u, t.cos()), scale(v, t.sin())), *radius)), &mut vertices);
+        }
+    }
+    for (center, radius, start, _) in &rings {
+        let _ = (center, radius);
+        vertex(*start, &mut vertices);
+    }
+    // Where a line crosses another line or a circle, and where two circles cross.
+    for (i, (a, b)) in lines.iter().enumerate() {
+        for (c, d) in lines.iter().skip(i.saturating_add(1)) {
+            let (r, t) = (sub(*b, *a), sub(*d, *c));
+            let area = dot(cross(r, t), axis);
+            if area.abs() <= ANGLE * norm(r) * norm(t) {
+                continue;
+            }
+            let s_ = dot(cross(sub(*c, *a), t), axis) / area;
+            let u_ = dot(cross(sub(*c, *a), r), axis) / area;
+            if s_ > 0.0 && s_ < 1.0 && u_ > 0.0 && u_ < 1.0 {
+                vertex(add(*a, scale(r, s_)), &mut vertices);
+            }
+        }
+        for (center, radius) in &circles {
+            let r = sub(*b, *a);
+            let (p, q) = (dot(r, r), dot(sub(*a, *center), r));
+            let k = dot(sub(*a, *center), sub(*a, *center)) - radius * radius;
+            let disc = q * q - p * k;
+            if p <= 0.0 || disc < 0.0 {
+                continue;
+            }
+            for t in [(-q - disc.sqrt()) / p, (-q + disc.sqrt()) / p] {
+                if t > 0.0 && t < 1.0 {
+                    let at = add(*a, scale(r, t));
+                    let covered = arcs.iter().any(|(c, rr, f, sw)| {
+                        norm(sub(*c, *center)) <= NEAR && (rr - radius).abs() <= NEAR && on_arc(at, *c, *rr, *f, *sw)
+                    }) || rings
+                        .iter()
+                        .any(|(c, rr, ..)| norm(sub(*c, *center)) <= NEAR && (rr - radius).abs() <= NEAR);
+                    if covered {
+                        vertex(at, &mut vertices);
+                    }
+                }
+            }
+        }
+    }
+    for (i, (c1, r1)) in circles.iter().enumerate() {
+        for (c2, r2) in circles.iter().skip(i.saturating_add(1)) {
+            let d = sub(*c2, *c1);
+            let dist = norm(d);
+            if dist <= NEAR || dist > r1 + r2 || dist < (r1 - r2).abs() {
+                continue;
+            }
+            let along = (dist * dist + r1 * r1 - r2 * r2) / (2.0 * dist);
+            let height = (r1 * r1 - along * along).max(0.0).sqrt();
+            let (e, side) = (scale(d, 1.0 / dist), cross(axis, scale(d, 1.0 / dist)));
+            for sign in [1.0, -1.0] {
+                let at = add(add(*c1, scale(e, along)), scale(side, sign * height));
+                let on = |center: V3, radius: f64| {
+                    arcs.iter().any(|(c, r, f, s)| {
+                        norm(sub(*c, center)) <= NEAR && (r - radius).abs() <= NEAR && on_arc(at, *c, *r, *f, *s)
+                    }) || rings
+                        .iter()
+                        .any(|(c, r, ..)| norm(sub(*c, center)) <= NEAR && (r - radius).abs() <= NEAR)
+                };
+                if on(*c1, *r1) && on(*c2, *r2) {
+                    vertex(at, &mut vertices);
+                }
+            }
+        }
+    }
+    // Where an arc turns round in the direction `u`, so that every piece is a function of it.
+    if extremes {
+        for (center, radius) in &circles {
+            for sign in [1.0, -1.0] {
+                let at = add(*center, scale(u, sign * radius));
+                let covered = rings
+                    .iter()
+                    .any(|(c, r, ..)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR)
+                    || arcs.iter().any(|(c, r, f, s)| {
+                        norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR && on_arc(at, *c, *r, *f, *s)
+                    });
+                if covered {
+                    vertex(at, &mut vertices);
+                }
+            }
+        }
+    }
+    // The pieces: every line cut at the vertices on it, every arc and circle at those on it.
+    let mut pieces: Vec<(usize, usize, Piece)> = Vec::new();
+    let push = |p: usize, q: usize, piece: Piece, pieces: &mut Vec<(usize, usize, Piece)>| {
+        let same = |known: &(usize, usize, Piece)| match (known.2, piece) {
+            (Piece::Line, Piece::Line) => (known.0, known.1) == (p, q) || (known.0, known.1) == (q, p),
+            (Piece::Arc { center: c, radius: r, sweep: s }, Piece::Arc { center: d, radius: t, sweep: w }) => {
+                (known.0, known.1) == (p, q)
+                    && norm(sub(c, d)) <= NEAR
+                    && (r - t).abs() <= NEAR
+                    && (s - w).abs() <= NEAR / r.max(NEAR)
+            }
+            _ => false,
+        };
+        if p != q && !pieces.iter().any(same) {
+            pieces.push((p, q, piece));
+        }
+    };
+    for (a, b) in &lines {
+        let r = sub(*b, *a);
+        let length2 = dot(r, r);
+        if length2 <= 0.0 {
+            return None;
+        }
+        let mut on: Vec<(f64, usize)> = Vec::new();
+        for (i, p) in vertices.iter().enumerate() {
+            let t = dot(sub(*p, *a), r) / length2;
+            if (-NEAR..=1.0 + NEAR).contains(&t) && norm(sub(add(*a, scale(r, t)), *p)) <= NEAR {
+                on.push((t, i));
+            }
+        }
+        on.sort_by(|x, y| x.0.total_cmp(&y.0));
+        for pair in on.windows(2) {
+            let ((_, p), (_, q)) = (pair.first()?, pair.get(1)?);
+            push(*p.min(q), *p.max(q), Piece::Line, &mut pieces);
+        }
+    }
+    let mut free_rings: Vec<(V3, f64, V3, V3)> = Vec::new();
+    for (center, radius) in &circles {
+        let mut on: Vec<(f64, usize)> = vertices
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                (norm(sub(**p, *center)) - radius).abs() <= NEAR && dot(sub(**p, *center), axis).abs() <= NEAR
+            })
+            .map(|(i, p)| (angle(*center, *p), i))
+            .collect();
+        on.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let ring = rings
+            .iter()
+            .find(|(c, r, ..)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR);
+        // A whole circle with fewer than two vertices on it is a loop of its own.
+        if on.len() < 2 {
+            if let Some(ring) = ring {
+                free_rings.push(*ring);
+            }
+            continue;
+        }
+        let whole = ring.is_some();
+        for k in 0..on.len() {
+            let (angle_p, p) = *on.get(k)?;
+            let last = k.saturating_add(1) == on.len();
+            let (angle_q, q) = *on.get(if last { 0 } else { k.saturating_add(1) })?;
+            let sweep = ahead(angle_p, angle_q);
+            let sweep = if sweep <= 0.0 { tau } else { sweep };
+            // On a bare arc the way round past its end is no piece of it.
+            let inside = whole
+                || arcs.iter().any(|(c, r, f, s)| {
+                    norm(sub(*c, *center)) <= NEAR
+                        && (r - radius).abs() <= NEAR
+                        && ahead(*f, angle_p) <= *s + NEAR / radius
+                        && ahead(*f, angle_p) + sweep <= *s + NEAR / radius
+                });
+            if inside {
+                push(p, q, Piece::Arc { center: *center, radius: *radius, sweep }, &mut pieces);
+            }
+        }
+    }
+    Some(Arrangement { vertices, pieces, free_rings, u, v })
+}
+
+fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Option<Vec<Vec<Edge>>> {
+    /// Most steps the search for loops takes before it gives up.
+    const STEPS: usize = 200_000;
+    let change = change.filter(|change| change.is_finite())?;
+    let Arrangement { vertices, pieces, free_rings, .. } = arrangement(edges, axis, false)?;
+    // Every simple loop, found from its lowest vertex.
+    let mut next: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertices.len()];
+    for (k, (p, q, _)) in pieces.iter().enumerate() {
+        next.get_mut(*p)?.push((k, *q));
+        next.get_mut(*q)?.push((k, *p));
+    }
+    let mut found: Vec<(Vec<usize>, Vec<usize>, Vec<usize>)> = Vec::new();
+    let mut steps = 0usize;
+    for first in 0..vertices.len() {
+        let mut stack: Vec<(usize, usize, Vec<usize>, Vec<usize>)> =
+            vec![(first, usize::MAX, vec![first], Vec::new())];
+        while let Some((at, via, path, used)) = stack.pop() {
+            for (piece, to) in next.get(at)? {
+                steps = steps.saturating_add(1);
+                if steps > STEPS {
+                    return None;
+                }
+                if *piece == via {
+                    continue;
+                }
+                if *to == first && !used.is_empty() {
+                    let mut key = used.clone();
+                    key.push(*piece);
+                    key.sort_unstable();
+                    if !found.iter().any(|(known, ..)| *known == key) {
+                        let mut order = used.clone();
+                        order.push(*piece);
+                        found.push((key, path.clone(), order));
+                    }
+                } else if *to > first && !path.contains(to) {
+                    let (mut path, mut used) = (path.clone(), used.clone());
+                    path.push(*to);
+                    used.push(*piece);
+                    stack.push((*to, *piece, path, used));
+                }
+            }
+        }
+    }
+    // Each loop as edges walked round it, and how much it encloses.
+    let build = |path: &[usize], order: &[usize]| -> Option<(Vec<Edge>, f64)> {
+        let mut out = Vec::new();
+        let mut twice = 0.0;
+        for (i, p) in path.iter().enumerate() {
+            let q = path.get(i.saturating_add(1)).or(path.first())?;
+            let piece = *order.get(i)?;
+            let (start, end) = (*vertices.get(*p)?, *vertices.get(*q)?);
+            match pieces.get(piece)?.2 {
+                Piece::Line => {
+                    twice += dot(cross(start, end), axis);
+                    out.push(Edge::Line { start, end });
+                }
+                Piece::Arc { center, radius, sweep } => {
+                    let forward = pieces.get(piece)?.0 == *p;
+                    let chord = dot(cross(center, sub(end, start)), axis);
+                    let turn = radius * radius * sweep;
+                    twice += chord + if forward { turn } else { -turn };
+                    out.push(Edge::Arc {
+                        center,
+                        radius,
+                        axis: if forward { axis } else { scale(axis, -1.0) },
+                        from: start,
+                        to: end,
+                        sweep,
+                    });
+                }
+            }
+        }
+        Some((out, twice.abs() / 2.0))
+    };
+    let holds = |area: f64| area * length >= change * (1.0 - 1e-9);
+    let mut candidates: Vec<(f64, Vec<Edge>)> = Vec::new();
+    for (_, path, order) in &found {
+        if let Some((loop_, area)) = build(path, order) {
+            if holds(area) {
+                candidates.push((area, loop_));
+            }
+        }
+    }
+    for (center, radius, start, a) in &free_rings {
+        let area = std::f64::consts::PI * radius * radius;
+        if holds(area) {
+            candidates.push((area, vec![Edge::Circle { center: *center, radius: *radius, start: *start, axis: *a }]));
+        }
+    }
+    candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out: Vec<Vec<Edge>> = candidates.into_iter().map(|(_, loop_)| loop_).collect();
+    // All the loops together, for a profile of several regions.
+    if out.len() > 1 {
+        let mut all: Vec<Edge> = Vec::new();
+        for (_, path, order) in &found {
+            if let Some((loop_, _)) = build(path, order) {
+                for edge in loop_ {
+                    if !all.iter().any(|known| same_edge(known, &edge)) {
+                        all.push(edge);
+                    }
+                }
+            }
+        }
+        for (center, radius, start, a) in &free_rings {
+            all.push(Edge::Circle { center: *center, radius: *radius, start: *start, axis: *a });
+        }
+        if closed(&all) {
+            out.push(all);
+        }
+    }
+    Some(out)
+}
+
 /// Whether two edges are one: the same kind of curve between the same ends.
 fn same_edge(a: &Edge, b: &Edge) -> bool {
     let near = |p: V3, q: V3| norm(sub(p, q)) <= NEAR;
@@ -668,10 +1671,11 @@ impl<'a> Tables<'a> {
     fn new(body: &'a Value, why: &str) -> Result<Self, String> {
         let topology = body.get("topology").ok_or(why.to_owned())?;
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-        let placed = topology
-            .pointer("/body/transform")
-            .and_then(Value::as_array)
-            .is_some_and(|rows| {
+        // A body with no transform lies where the model does; one with a transform has to
+        // be the identity.
+        let placed = match topology.pointer("/body/transform") {
+            None | Some(Value::Null) => true,
+            Some(transform) => transform.as_array().is_some_and(|rows| {
                 rows.iter().enumerate().all(|(i, row)| {
                     row.as_array().is_some_and(|row| {
                         row.iter().enumerate().all(|(j, v)| {
@@ -684,7 +1688,8 @@ impl<'a> Tables<'a> {
                         })
                     })
                 })
-            });
+            }),
+        };
         if !placed {
             return Err(format!("{why}: a recorded body is placed by a transform"));
         }
@@ -1097,10 +2102,14 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
         })
 }
 
+mod classify;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    mod pool_tests;
 
     /// The recorded body of a box `x` by `y` by `z` from the origin.
     fn block(feature: &str, x: f64, y: f64, z: f64) -> Value {
@@ -1431,6 +2440,11 @@ mod tests {
 
     /// Maps a cut of `length` that turns a 10 by 6 block into `after`.
     fn cut(after: &[([f64; 2], usize)], length: f64) -> Result<Value, String> {
+        cut_by(after, &blind(length, "cut"))
+    }
+
+    /// Maps the cut `definition` that turns a 10 by 6 block into `after`.
+    fn cut_by(after: &[([f64; 2], usize)], definition: &Value) -> Result<Value, String> {
         let mut before = prism(&[
             ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 13), ([0.0, 6.0], 14),
         ]);
@@ -1440,7 +2454,7 @@ mod tests {
         assert!(volume(&before).is_some_and(|v| (v - 240.0).abs() < 1e-9));
         let model = json!({"history_bodies": [before, after]});
         let mut ctx = Context::testing(&model);
-        map(&json!({"id": "cut"}), &blind(length, "cut"), &mut ctx)?;
+        map(&json!({"id": "cut"}), definition, &mut ctx)?;
         Ok(ctx.extra.remove(0))
     }
 
@@ -1483,6 +2497,441 @@ mod tests {
         ];
         let why = cut(&corner, 20.0).unwrap_err();
         assert!(why.contains("along one flat side"), "{why}");
+    }
+
+    /// A definition with `extent` and a straight, plain start.
+    fn extent(extent: Value, op: &str) -> Value {
+        json!({"op": op, "extent": extent, "start": {"kind": "profile_plane"},
+            "direction": {"kind": "profile_normal"}})
+    }
+
+    fn side(length: f64) -> Value {
+        json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    /// The height of the sketch plane and the way its normal points.
+    fn plane_of(sketch: &Value) -> (f64, f64) {
+        let plane = &sketch["plane"]["plane"];
+        let at = |key: &str, i: usize| plane[key][i].as_f64().unwrap();
+        let normal_z = at("x_dir", 0) * at("y_dir", 1) - at("x_dir", 1) * at("y_dir", 0);
+        (at("origin", 2), normal_z)
+    }
+
+    #[test]
+    fn a_symmetric_new_body_starts_in_its_middle() {
+        let model = json!({"history_bodies": [block("extrude", 10.0, 6.0, 4.0)]});
+        let mut ctx = Context::testing(&model);
+        let feature = json!({"id": "extrude"});
+        let symmetric = extent(json!({"kind": "symmetric", "side": side(4.0)}), "new_body");
+        map(&feature, &symmetric, &mut ctx).unwrap();
+        assert!(!ctx.assumed, "a centered extrude's plane is proven");
+        let (height, _) = plane_of(&ctx.extra[0]);
+        assert!((height - 2.0).abs() < 1e-9, "{height}");
+        // The total distance is the length: half of it each way.
+        let mut ctx = Context::testing(&model);
+        let long = extent(json!({"kind": "symmetric", "side": side(8.0)}), "new_body");
+        assert!(map(&feature, &long, &mut ctx).is_err());
+    }
+
+    #[test]
+    fn a_two_sided_new_body_starts_where_its_second_side_ends() {
+        let model = json!({"history_bodies": [block("extrude", 10.0, 6.0, 4.0)]});
+        let feature = json!({"id": "extrude"});
+        let sides = |first: f64, second: f64| {
+            extent(json!({"kind": "two_sided", "first": side(first), "second": side(second)}), "new_body")
+        };
+        // 3 up and 1 down from the plane: the plane is 1 above the bottom, normal up.
+        let mut ctx = Context::testing(&model);
+        map(&feature, &sides(3.0, 1.0), &mut ctx).unwrap();
+        assert!(ctx.assumed, "one of two planes was chosen and the report has to say so");
+        let (height, normal) = plane_of(&ctx.extra[0]);
+        assert!((height - 1.0).abs() < 1e-9 && normal > 0.0, "{height} {normal}");
+        // The second side may also run on the first side of the plane: 1 to 5 above it.
+        let mut ctx = Context::testing(&model);
+        let behind = extent(
+            json!({"kind": "two_sided", "first": side(1.0), "second": side(-5.0)}), "new_body");
+        map(&feature, &behind, &mut ctx).unwrap();
+        let (height, _) = plane_of(&ctx.extra[0]);
+        assert!((height + 1.0).abs() < 1e-9, "{height}");
+        // A draft on a side is no prism.
+        let mut drafted = sides(3.0, 1.0);
+        drafted["extent"]["second"]["draft"] = json!(0.1);
+        let mut ctx = Context::testing(&model);
+        assert!(map(&feature, &drafted, &mut ctx).is_err());
+        // Neither is a side that does not end after a length.
+        let mut open = sides(3.0, 1.0);
+        open["extent"]["first"]["termination"] = json!({"kind": "through_all"});
+        let mut ctx = Context::testing(&model);
+        assert!(map(&feature, &open, &mut ctx).is_err());
+    }
+
+    #[test]
+    fn a_symmetric_cut_is_centered_on_its_profile_plane() {
+        let slot = [
+            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 21), ([5.0, 6.0], 22),
+            ([5.0, 4.0], 23), ([3.0, 4.0], 24), ([3.0, 6.0], 25), ([0.0, 6.0], 14),
+        ];
+        let symmetric = extent(json!({"kind": "symmetric", "side": side(4.0)}), "cut");
+        let sketch = cut_by(&slot, &symmetric).unwrap();
+        let (height, _) = plane_of(&sketch);
+        assert!((height - 2.0).abs() < 1e-9, "{height}");
+        // A two-sided cut of the same thickness starts 1 above the bottom.
+        let two = extent(
+            json!({"kind": "two_sided", "first": side(3.0), "second": side(1.0)}), "cut");
+        let sketch = cut_by(&slot, &two).unwrap();
+        let (height, normal) = plane_of(&sketch);
+        assert!((height - 1.0).abs() < 1e-9 && normal > 0.0, "{height} {normal}");
+    }
+
+    #[test]
+    fn a_body_without_a_transform_lies_where_the_model_does() {
+        let mut body = block("extrude", 10.0, 6.0, 4.0);
+        body["topology"]["body"] = json!({});
+        let model = json!({"history_bodies": [body.clone()]});
+        let mut ctx = Context::testing(&model);
+        map(&json!({"id": "extrude"}), &blind(4.0, "new_body"), &mut ctx).unwrap();
+        // One placed elsewhere does not.
+        body["topology"]["body"]["transform"] =
+            json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let model = json!({"history_bodies": [body]});
+        let mut ctx = Context::testing(&model);
+        let why = map(&json!({"id": "extrude"}), &blind(4.0, "new_body"), &mut ctx).unwrap_err();
+        assert!(why.contains("transform"), "{why}");
+    }
+
+    /// The area vector of a ring of points: its normal, as long as twice its area.
+    fn ring_area(ring: &[V3]) -> V3 {
+        let mut n = [0.0; 3];
+        for (i, p) in ring.iter().enumerate() {
+            let q = ring[(i + 1) % ring.len()];
+            n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+            n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+            n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+        }
+        n
+    }
+
+    /// The recorded body of a solid with flat faces. Each face has its slot and its rings of
+    /// points, the first the outer boundary and the rest holes, in any winding.
+    fn polyhedron(faces: &[(usize, Vec<Vec<V3>>)]) -> Value {
+        let all: Vec<V3> = faces.iter().flat_map(|(_, rings)| rings.iter().flatten().copied()).collect();
+        let middle = scale(all.iter().fold([0.0; 3], |sum, p| add(sum, *p)), 1.0 / all.len() as f64);
+        let xyz = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let mut points: Vec<V3> = Vec::new();
+        let mut edges: Vec<(usize, usize)> = Vec::new();
+        let (mut surfaces, mut rows, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
+        for (id, rings) in faces {
+            let outer = &rings[0];
+            let centre = scale(outer.iter().fold([0.0; 3], |sum, p| add(sum, *p)), 1.0 / outer.len() as f64);
+            let mut normal = unit(ring_area(outer)).unwrap();
+            if dot(normal, sub(centre, middle)) < 0.0 {
+                normal = scale(normal, -1.0);
+            }
+            surfaces.push(json!({"id": format!("s-{id}"), "geometry": {"value":
+                {"kind": "plane", "normal": xyz(normal), "origin": xyz(outer[0])}}}));
+            let mut ring_ids = Vec::new();
+            for (r, ring) in rings.iter().enumerate() {
+                // The outer ring runs counter-clockwise about the normal, the holes against it.
+                let with = dot(ring_area(ring), normal) > 0.0;
+                let ring: Vec<V3> = if with == (r == 0) {
+                    ring.clone()
+                } else {
+                    ring.iter().rev().copied().collect()
+                };
+                let mut ids = Vec::new();
+                for (i, p) in ring.iter().enumerate() {
+                    let q = ring[(i + 1) % ring.len()];
+                    let mut index = |at: V3| {
+                        points.iter().position(|known| norm(sub(*known, at)) < 1e-9).unwrap_or_else(|| {
+                            points.push(at);
+                            points.len() - 1
+                        })
+                    };
+                    let (a, b) = (index(*p), index(q));
+                    let (edge, forward) = if let Some(k) = edges.iter().position(|e| *e == (a, b)) {
+                        (k, true)
+                    } else if let Some(k) = edges.iter().position(|e| *e == (b, a)) {
+                        (k, false)
+                    } else {
+                        edges.push((a, b));
+                        (edges.len() - 1, true)
+                    };
+                    let name = format!("ce-{id}-{r}-{i}");
+                    coedges.push(json!({"id": name, "edge": format!("e-{edge}"),
+                        "sense": if forward { "forward" } else { "reversed" }}));
+                    ids.push(name);
+                }
+                loops.push(json!({"id": format!("l-{id}-{r}"), "boundary": {"coedges": ids}}));
+                ring_ids.push(format!("l-{id}-{r}"));
+            }
+            rows.push(json!({"id": format!("f-{id}"), "sense": "forward", "surface": format!("s-{id}"),
+                "loops": {"loops": ring_ids}}));
+        }
+        let mut curves = Vec::new();
+        let mut edge_rows = Vec::new();
+        for (k, (a, b)) in edges.iter().enumerate() {
+            let (p, q) = (points[*a], points[*b]);
+            let d = unit(sub(q, p)).unwrap();
+            curves.push(json!({"id": format!("c-{k}"), "geometry": {"value": {
+                "kind": "line", "origin": xyz(p), "direction": xyz(d)}}}));
+            edge_rows.push(json!({"id": format!("e-{k}"),
+                "carrier": {"curve": format!("c-{k}"), "param_range": [0.0, norm(sub(q, p))]},
+                "ends": {"start": format!("v-{a}"), "end": format!("v-{b}")}}));
+        }
+        let vertices: Vec<Value> = (0..points.len())
+            .map(|i| json!({"id": format!("v-{i}"), "point": format!("p-{i}")}))
+            .collect();
+        let point_rows: Vec<Value> = points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| json!({"id": format!("p-{i}"), "position": xyz(*p)}))
+            .collect();
+        json!({"topology": {
+            "body": {"transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]},
+            "surfaces": surfaces, "faces": rows, "loops": loops, "coedges": coedges,
+            "edges": edge_rows, "curves": curves, "vertices": vertices, "points": point_rows}})
+    }
+
+    /// A 10 by 6 plate 2 thick, with a boss 4 by 2 and as high as the plate is thick on top when
+    /// `boss`, the faces of the plate keeping their slots.
+    fn plate(boss: bool) -> Value {
+        let at = |x: f64, y: f64, z: f64| [x, y, z];
+        let ring = |z: f64, pts: [(f64, f64); 4]| -> Vec<V3> { pts.iter().map(|(x, y)| at(*x, *y, z)).collect() };
+        let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)];
+        let foot = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        let mut top = vec![ring(2.0, outline)];
+        if boss {
+            top.push(ring(2.0, foot));
+        }
+        let wall = |a: V3, b: V3, height: f64| vec![a, b, [b[0], b[1], height], [a[0], a[1], height]];
+        let mut faces = vec![(1, vec![ring(0.0, outline)]), (2, top)];
+        for i in 0..4 {
+            let (p, q) = (outline[i], outline[(i + 1) % 4]);
+            faces.push((3 + i, vec![wall(at(p.0, p.1, 0.0), at(q.0, q.1, 0.0), 2.0)]));
+        }
+        if boss {
+            faces.push((7, vec![ring(4.0, foot)]));
+            for i in 0..4 {
+                let (p, q) = (foot[i], foot[(i + 1) % 4]);
+                faces.push((8 + i, vec![wall(at(p.0, p.1, 2.0), at(q.0, q.1, 2.0), 4.0)]));
+            }
+        }
+        polyhedron(&faces)
+    }
+
+    #[test]
+    fn a_cut_that_removes_a_boss_gives_the_boss_as_its_profile() {
+        let mut before = plate(true);
+        before["consumed_by"] = json!("cut");
+        let mut after = plate(false);
+        after["produced_by"] = json!("cut");
+        assert!(volume(&before).is_some_and(|v| (v - 136.0).abs() < 1e-9));
+        assert!(volume(&after).is_some_and(|v| (v - 120.0).abs() < 1e-9));
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        // The cut adds no face: the plate's own face is left whole where the boss stood.
+        map(&json!({"id": "cut"}), &blind(2.0, "cut"), &mut ctx).unwrap();
+        let sketch = ctx.extra.remove(0);
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
+        // It starts on the top of the boss and digs down by its height.
+        let (height, normal) = plane_of(&sketch);
+        assert!((height - 4.0).abs() < 1e-9 && normal < 0.0, "{height} {normal}");
+        let points: Vec<(f64, f64)> = sketch["sketch"]["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|point| point["id"] != "origin")
+            .map(|point| (point["pos"][0].as_f64().unwrap(), point["pos"][1].as_f64().unwrap()))
+            .collect();
+        let span = |pick: fn(&(f64, f64)) -> f64| {
+            let values = points.iter().map(pick);
+            values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min)
+        };
+        let mut sides = [span(|p| p.0), span(|p| p.1)];
+        sides.sort_by(f64::total_cmp);
+        assert!((sides[0] - 2.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
+    }
+
+    #[test]
+    fn the_same_plate_before_and_after_is_a_feature_that_changed_nothing() {
+        let mut before = plate(true);
+        before["consumed_by"] = json!("same");
+        let mut after = plate(true);
+        after["produced_by"] = json!("same");
+        let model = json!({"history_bodies": [before, after]});
+        let ctx = Context::testing(&model);
+        let native = json!({"profile": {"kind": "planar", "value": {"kind": "native"}}});
+        let one = json!({"id": "same", "source_properties": {"affected_bodies": "3"}});
+        assert!(leaves_body_unchanged(&one, &native, &ctx));
+        // Several affected bodies, of which only one was recorded, or none named: not proven.
+        let many = json!({"id": "same", "source_properties": {"affected_bodies": "3,4"}});
+        assert!(!leaves_body_unchanged(&many, &native, &ctx));
+        assert!(!leaves_body_unchanged(&json!({"id": "same"}), &native, &ctx));
+        let mut gone = plate(false);
+        gone["produced_by"] = json!("same");
+        let mut before = plate(true);
+        before["consumed_by"] = json!("same");
+        let model = json!({"history_bodies": [before, gone]});
+        let ctx = Context::testing(&model);
+        assert!(!leaves_body_unchanged(&one, &native, &ctx));
+    }
+
+    fn line(a: (f64, f64), b: (f64, f64)) -> Edge {
+        Edge::Line { start: [a.0, a.1, 0.0], end: [b.0, b.1, 0.0] }
+    }
+
+    #[test]
+    fn overlapping_straight_rims_are_split_into_one_loop() {
+        // A rectangle 6 by 2 whose bottom side is given as two overlapping lines, with a spur
+        // beyond its corner that no loop uses.
+        let rims = vec![
+            line((0.0, 0.0), (4.0, 0.0)),
+            line((2.0, 0.0), (6.0, 0.0)),
+            line((6.0, 0.0), (6.0, 2.0)),
+            line((6.0, 2.0), (0.0, 2.0)),
+            line((0.0, 2.0), (0.0, 0.0)),
+            line((6.0, 2.0), (8.0, 2.0)),
+        ];
+        let axis = [0.0, 0.0, 1.0];
+        let found = loops(&rims, axis, 3.0, Some(36.0));
+        let [one] = found.as_slice() else { panic!("{} loops", found.len()) };
+        assert!(closed(one));
+        assert_eq!(one.len(), 6, "the bottom side is cut at 2 and 4, and the loop has no spur");
+        // The prism holds the change, or it is another feature; more is allowed where the
+        // profile reaches out of the material.
+        assert_eq!(loops(&rims, axis, 3.0, Some(30.0)).len(), 1);
+        assert!(loops(&rims, axis, 3.0, Some(37.0)).is_empty());
+        assert!(loops(&rims, axis, 3.0, None).is_empty());
+    }
+
+    #[test]
+    fn rims_that_give_several_loops_give_every_loop_smallest_first() {
+        let axis = [0.0, 0.0, 1.0];
+        let square = |x: f64, side: f64| {
+            vec![
+                line((x, 0.0), (x + side, 0.0)),
+                line((x + side, 0.0), (x + side, side)),
+                line((x + side, side), (x, side)),
+                line((x, side), (x, 0.0)),
+            ]
+        };
+        // Two squares apart: each alone, then both.
+        let mut two = square(0.0, 2.0);
+        two.extend(square(5.0, 3.0));
+        let found = loops(&two, axis, 1.0, Some(0.0));
+        assert_eq!(found.len(), 3);
+        assert_eq!(found.first().map(Vec::len), Some(4));
+        assert_eq!(found.last().map(Vec::len), Some(8));
+        // A volume only the larger square holds leaves it alone.
+        assert_eq!(loops(&two, axis, 1.0, Some(5.0)).len(), 1);
+        // Two squares that overlap cut each other: their outlines, the overlap and the union.
+        let mut crossing = square(0.0, 2.0);
+        crossing.extend(square(1.0, 2.0));
+        assert!(loops(&crossing, axis, 1.0, Some(0.0)).len() >= 3);
+        // A rim that is no line, arc or circle about the axis is no arrangement.
+        let tilted = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis: [1.0, 0.0, 0.0] };
+        assert!(loops(&[tilted], axis, 1.0, Some(0.0)).is_empty());
+    }
+
+    #[test]
+    fn arcs_and_circles_are_split_where_they_cross_lines() {
+        let axis = [0.0, 0.0, 1.0];
+        let circle = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis };
+        // A circle cut by a line through it: the two half discs, the whole disc and all together.
+        let found = loops(&[circle.clone(), line((-2.0, 0.0), (2.0, 0.0))], axis, 1.0, Some(0.0));
+        assert_eq!(found.len(), 4, "{}", found.len());
+        assert!(found.iter().all(|one| closed(one)));
+        // The half discs sweep half of the whole one.
+        assert_eq!(found.first().map(Vec::len), Some(2));
+        let half = loops(&[circle], axis, 1.0, Some(3.0));
+        assert_eq!(half.len(), 1, "a circle alone is one loop, and it holds 3.14");
+        // An arc and the chord under it, the arc given about the opposite axis.
+        let arc = Edge::Arc {
+            center: [0.0; 3],
+            radius: 1.0,
+            axis: [0.0, 0.0, -1.0],
+            from: [-1.0, 0.0, 0.0],
+            to: [1.0, 0.0, 0.0],
+            sweep: std::f64::consts::PI,
+        };
+        let found = loops(&[arc, line((-1.0, 0.0), (1.0, 0.0))], axis, 1.0, Some(1.5));
+        let [one] = found.as_slice() else { panic!("{} loops", found.len()) };
+        assert_eq!(one.len(), 2);
+        assert!(closed(one));
+        // The half disc holds 1.57 and no more.
+        assert!(loops(&[one.clone()].concat(), axis, 1.0, Some(1.6)).is_empty());
+    }
+
+    /// A recorded body read into the faces and boundaries `classify` works on.
+    fn solid_of(body: &Value) -> (Vec<Face<'_>>, Vec<Vec<Edge>>) {
+        let tables = Tables::new(body, "").unwrap();
+        let faces = tables.faces("").unwrap();
+        let edges = faces.iter().map(|face| tables.boundary(face.row).unwrap()).collect();
+        (faces, edges)
+    }
+
+    fn boss_rim(height: f64) -> Vec<Edge> {
+        let corner = |x: f64, y: f64| [x, y, height];
+        let ring = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        (0..4)
+            .map(|i| Edge::Line {
+                start: corner(ring[i].0, ring[i].1),
+                end: corner(ring[(i + 1) % 4].0, ring[(i + 1) % 4].1),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn material_along_the_axis_is_counted_on_the_faces() {
+        let body = plate(true);
+        let (faces, edges) = solid_of(&body);
+        let solid = classify::Solid { faces: &faces, edges: &edges };
+        let axis = [0.0, 0.0, 1.0];
+        let at = |x: f64, y: f64, slab: (f64, f64)| {
+            let intervals = classify::material_for_test(solid, [x, y, 0.0], axis, slab).unwrap();
+            intervals
+        };
+        // Over the boss the material runs to 4, over the plate to 2, off the plate there is none.
+        assert_eq!(at(5.0, 3.0, (0.0, 6.0)), vec![(0.0, 4.0)]);
+        assert_eq!(at(1.0, 1.0, (0.0, 6.0)), vec![(0.0, 2.0)]);
+        assert!(at(-1.0, -1.0, (0.0, 6.0)).is_empty());
+        // Within a slab the stretches are cut at it.
+        assert_eq!(at(5.0, 3.0, (1.0, 3.0)), vec![(1.0, 3.0)]);
+        assert_eq!(at(5.0, 3.0, (3.0, 6.0)), vec![(3.0, 4.0)]);
+    }
+
+    #[test]
+    fn the_regions_a_cut_took_are_read_from_the_bodies_on_both_sides_of_it() {
+        let before = plate(true);
+        let after = plate(false);
+        let (then_faces, then_edges) = solid_of(&before);
+        let (now_faces, now_edges) = solid_of(&after);
+        let then = classify::Solid { faces: &then_faces, edges: &then_edges };
+        let now = classify::Solid { faces: &now_faces, edges: &now_edges };
+        let axis = [0.0, 0.0, 1.0];
+        // From the top of the boss down to the plate: the boss is the profile.
+        match classify::profile(&boss_rim(2.0), axis, (4.0, 2.0), "cut", then, now) {
+            classify::Outcome::Profile(edges) => assert_eq!(edges.len(), 4),
+            classify::Outcome::Refused(why) => panic!("{why}"),
+            classify::Outcome::Unsupported => panic!("unsupported"),
+        }
+        // A slab that reaches into the plate holds material after the cut over the boss
+        // footprint: the extrude would have taken it, so this is not the extrude's slab.
+        assert!(matches!(
+            classify::profile(&boss_rim(1.0), axis, (4.0, 1.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // A slab above everything differs nowhere.
+        assert!(matches!(
+            classify::profile(&boss_rim(5.0), axis, (6.0, 5.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // As a join the other way round: the boss is added to the plate.
+        match classify::profile(&boss_rim(2.0), axis, (2.0, 4.0), "join", now, then) {
+            classify::Outcome::Profile(edges) => assert_eq!(edges.len(), 4),
+            classify::Outcome::Refused(why) => panic!("{why}"),
+            classify::Outcome::Unsupported => panic!("unsupported"),
+        }
     }
 
     #[test]
