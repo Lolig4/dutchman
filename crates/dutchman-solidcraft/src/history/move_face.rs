@@ -1,4 +1,4 @@
-//! Planar faces moved along their normal, as SolidCraft's offset-face feature.
+//! Planar faces and whole cylinders moved along their normal, as SolidCraft's offset-face feature.
 //!
 //! CADIR gives the faces as faces of the feature's own input topology, known by the geometry of
 //! the edges around them ([`super::face_profile`]). SolidCraft picks a face by a point on it, on
@@ -54,11 +54,20 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             let value = selection.get("value").unwrap_or(&Value::Null);
             face_profile::transform_points(feature, value, ctx)?
         }
-        Some("historical") => face_profile::planar_points(
-            feature,
-            selection.get("value").unwrap_or(&Value::Null),
-            ctx,
-        )?,
+        Some("historical") => {
+            let value = selection.get("value").unwrap_or(&Value::Null);
+            // A whole cylinder (a hole wall or a boss) moves along its normals as a change of
+            // its radius; any other curved face, or part of a cylinder, stays refused.
+            match face_profile::planar_points(feature, value, ctx) {
+                Ok(points) => points,
+                Err(refused)
+                    if crate::VersionGate::TransformFace.supported(ctx.target_version) =>
+                {
+                    face_profile::transform_points(feature, value, ctx).map_err(|_| refused)?
+                }
+                Err(refused) => return Err(refused),
+            }
+        }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("face", found))
         }
@@ -171,7 +180,11 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
 /// The written body that owns every selected face, when the input state holds several bodies.
 /// `None` for a state of one body or none. The state's `face_owners` bind each face to one body;
 /// faces of two bodies, an unowned face, or a body that is not one named earlier refuse.
-fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Option<String>, String> {
+pub(super) fn owner_body(
+    feature: &Value,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<Option<String>, String> {
     let Some(state) = selection
         .pointer("/value/state")
         .and_then(Value::as_str)
