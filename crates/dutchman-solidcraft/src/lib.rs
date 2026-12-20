@@ -911,6 +911,70 @@ impl SolidCraftWriter {
         }
     }
 
+    /// Ends the history before the first profile recovered from recorded bodies that does not
+    /// rebuild them: SolidCraft's replay up to the feature has to give the body the source
+    /// recorded there, by place, face count and volume. True when it ended the history.
+    fn confirm_recovered(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> bool {
+        let Ok(history) = &mapping.result else {
+            return false;
+        };
+        let Some((source, why)) = self.unrebuilt_recovery(model, history, step, progress) else {
+            return false;
+        };
+        report.push_coded(
+            Severity::Degraded,
+            model.name.as_str(),
+            "history/recovered-profile-refused",
+            &why,
+        );
+        history::shorten(mapping, source, why);
+        true
+    }
+
+    /// The source row of the first recovered profile that is not shown to rebuild the body the
+    /// source recorded after it, and why.
+    fn unrebuilt_recovery(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Option<(usize, String)> {
+        use history::infer::Fit;
+        const WHY: &str = "its source sketch is gone, and the profile recovered from the recorded result body";
+        for (id, source, stored) in history.recovered() {
+            let prefix = through_last(history, &[id]);
+            let prefix = prefix.as_ref().unwrap_or(history);
+            let fit = match &stored {
+                Some(stored) => self.bounded_profile_check(
+                    model,
+                    prefix,
+                    step,
+                    Some(stored),
+                    false,
+                    self.timeout,
+                    progress,
+                ),
+                None => Fit::Unknown,
+            };
+            let why = match fit {
+                Fit::Matches(_) => continue,
+                Fit::Differs(why) => format!("{WHY} does not rebuild it: {why}"),
+                Fit::Exhausted(why) => format!("{WHY} could not be checked: {why}"),
+                Fit::Unknown => format!("{WHY} could not be checked in SolidCraft"),
+            };
+            return Some((source, why));
+        }
+        None
+    }
+
     /// Count evaluator calls across original, replay and surface measurements.
     #[allow(clippy::too_many_arguments)]
     fn bounded_profile_check(
@@ -2654,6 +2718,7 @@ impl SolidCraftWriter {
                 }
             }
             self.prove_blends(model, &mut mapping, &step, progress)?;
+            self.confirm_recovered(model, &mut mapping, &step, &mut history_report, progress);
             let mut checked = None;
             if let Ok(history) = &mapping.result {
                 if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
@@ -2669,6 +2734,10 @@ impl SolidCraftWriter {
                     mapping = confirmed;
                     history_report = notes;
                     checked = Some(verify::Outcome::Matches);
+                    if self.confirm_recovered(model, &mut mapping, &step, &mut history_report, progress)
+                    {
+                        checked = None;
+                    }
                 }
             }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {

@@ -608,3 +608,50 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
         }
     }
 }
+
+/// A replay whose one body has the box of the stored cube and these measures.
+#[derive(Debug)]
+struct Rebuilt(Option<(f64, u64)>);
+
+impl SolidCraftEvaluator for Rebuilt {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let (volume, faces) = self.0.ok_or("Synthetic missing SolidCraft")?;
+        Ok(json!({"bodies":[{"name":"Synthetic cube","volume_mm3":volume,"faces":faces,
+            "bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("Synthetic commands were not requested".into())
+    }
+}
+
+#[test]
+fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    // Nothing was recovered, so there is nothing to confirm.
+    assert_eq!(check(&history, None), None);
+    history
+        .measured
+        .insert(3, history::recovered_profile::KIND);
+    // The source recorded no volume to compare with: not taken on trust.
+    let (source, why) = check(&history, Some((1000.0, 6))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("could not be checked"), "{why}");
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // The same box around another shape is refused, by volume or by face count.
+    for (replay, part) in [((990.0, 6), "volume"), ((1000.0, 7), "face count")] {
+        let (source, why) = check(&history, Some(replay)).unwrap();
+        assert_eq!(source, 1);
+        assert!(why.contains("does not rebuild it") && why.contains(part), "{why}");
+    }
+    // Without an answer from SolidCraft it is refused too.
+    assert!(check(&history, None).is_some());
+}

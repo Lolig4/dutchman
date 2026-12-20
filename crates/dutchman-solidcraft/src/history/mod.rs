@@ -36,7 +36,7 @@ mod pattern;
 mod primitive;
 mod profile;
 mod profile_group;
-mod recovered_profile;
+pub(crate) mod recovered_profile;
 mod reference;
 mod refusal;
 mod revolve;
@@ -279,6 +279,39 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
     (!centers.is_empty()).then_some(centers)
 }
 
+/// The volumes of the bodies the source recorded right after `feature`, for a profile that was
+/// recovered from them and has to rebuild them.
+fn stored_body_volumes(
+    feature: &Value,
+    ctx: &Context,
+    centers: &mut [crate::verify::StoredBody],
+) {
+    let property = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str);
+    let (Some(id), Some(ids)) = (feature.get("id").and_then(Value::as_str), property) else {
+        return;
+    };
+    let produced: Vec<&Value> = ctx
+        .arena("history_bodies")
+        .iter()
+        .filter(|body| body.get("produced_by").and_then(Value::as_str) == Some(id))
+        .collect();
+    // A recovered profile comes from the feature's one recorded body; with one stored body
+    // beside it, the two are the same.
+    if let ([body], 1, [center]) = (
+        produced.as_slice(),
+        ids.split(';').filter(|entry| !entry.is_empty()).count(),
+        centers,
+    ) {
+        center.volume = recovered_profile::volume(body);
+        center.faces = body
+            .pointer("/topology/faces")
+            .and_then(Value::as_array)
+            .and_then(|faces| u64::try_from(faces.len()).ok());
+    }
+}
+
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
 fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
     let Some(source) = ctx.source else { return };
@@ -333,6 +366,23 @@ impl History {
             return None;
         }
         Some(!after.contains(&Growth::Rounds))
+    }
+
+    /// The features whose profile was recovered from the recorded bodies, in order: each id
+    /// with its source row and what the source stores after it.
+    pub(crate) fn recovered(&self) -> Vec<(u64, usize, Option<Vec<crate::verify::StoredBody>>)> {
+        self.features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .filter(|id| self.measured.get(id) == Some(&recovered_profile::KIND))
+            .filter_map(|id| {
+                let stored = self.stored_bodies.get(&id).filter(|stored| {
+                    stored.iter().any(|body| body.volume.is_some() && body.faces.is_some())
+                });
+                Some((id, *self.sources.get(&id)?, stored.cloned()))
+            })
+            .collect()
     }
 
     /// Where the source stores the bodies at the point this history ends, when its last
@@ -2129,6 +2179,9 @@ fn map_into(
                         .and_then(|outcome| compared_state(outcome, feature))
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
+                        if measured == Some(recovered_profile::KIND) {
+                            stored_body_volumes(feature, &ctx, &mut centers);
+                        }
                         history.stored_bodies.insert(id, centers);
                     }
                 }

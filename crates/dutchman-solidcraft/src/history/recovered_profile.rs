@@ -2,20 +2,27 @@
 //!
 //! Fusion keeps the result of every feature even when the sketch it was made from was deleted
 //! afterwards: the profile selection then names no sketch and the decoded profile stays native.
-//! For a one-sided blind new-body extrude from its profile plane the recorded result body is a
-//! straight prism, so its profile is the boundary of either end cap:
+//! The recorded bodies still show the profile of a one-sided, blind, straight extrude that
+//! starts on its profile plane.
 //!
-//! - The body is the one history body the feature produced, in a single state.
+//! A new body is a straight prism:
+//!
 //! - Exactly two planar faces face away from each other, the blind length apart; every other
 //!   face is a plane parallel to the extrude axis or a cylinder around that axis.
-//! - The two caps have the same boundary, one translated by the length along the axis.
-//! - Every boundary edge is a straight line or a circular arc or circle, and the loops close.
+//! - The two caps have the same boundary, one translated by the length along the axis, and
+//!   that boundary is the profile. Both caps give the same solid.
 //!
-//! The boundary of the cap the extrude starts from becomes a sketch on that plane, running
-//! into the body. Which cap the source started from is not recorded, and both give the same
-//! solid; the replay of the history compares the result with the recorded body, so a profile
-//! that does not rebuild it is refused there. The sketch is reported as recovered from the
-//! result geometry.
+//! A join or a cut is read from the faces the body after it has and the body before it does
+//! not. They share one extrude axis, and the rim of their walls in the plane where the
+//! extrude ends is the profile. The start is the plane where the body before it has a face,
+//! or lies the blind length behind the one new end face.
+//!
+//! Every profile edge is a straight line or a circular arc or circle, and the loops close.
+//! One arc alone is completed to its circle: the rest of it lay inside material.
+//!
+//! None of this is taken on trust. [`volume`] measures the recorded body, and the writer keeps
+//! the feature only when SolidCraft's replay up to it gives that body
+//! (`SolidCraftWriter::confirm_recovered`). A body whose volume cannot be read is refused here.
 
 use serde_json::{json, Value};
 
@@ -23,7 +30,7 @@ use super::sketch::{cross, dot, synthesized, unit, v3, V3};
 use super::Context;
 
 /// What `Context::measured` says of a profile recovered this way.
-pub(super) const KIND: &str = "profile recovered from the recorded result body";
+pub(crate) const KIND: &str = "profile recovered from the recorded result body";
 
 const NEAR: f64 = crate::tolerances::FACE_POSITION_MM;
 const ANGLE: f64 = crate::tolerances::FACE_DIRECTION;
@@ -175,6 +182,11 @@ pub(super) fn map(
     };
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
+    if volume(result).is_none() {
+        return Err(format!(
+            "{WHY}: the body has faces whose volume cannot be read, so the result could not be checked against it"
+        ));
+    }
     let tables = Tables::new(result, WHY)?;
     let faces = tables.faces(WHY)?;
     // Where the profile lies, which way the extrude travels, and the cap whose boundary it is.
@@ -210,7 +222,7 @@ pub(super) fn map(
         }
         let travel = scale(*na, -1.0);
         let origin = a.plane.map(|(_, origin)| origin).ok_or(WHY)?;
-        let (from, to) = (tables.boundary(a.row, None)?, tables.boundary(b.row, None)?);
+        let (from, to) = (tables.boundary(a.row)?, tables.boundary(b.row)?);
         if !congruent(&from, &to, scale(travel, length)) {
             return Err(format!("{WHY}: the two end faces do not have the same boundary"));
         }
@@ -277,14 +289,14 @@ pub(super) fn map(
         let mut walls = 0usize;
         for face in added.iter().filter(|face| face.parallel_to(axis)) {
             walls += 1;
-            for edge in tables.boundary(face.row, None)? {
+            for edge in tables.boundary(face.row)? {
                 let height = match &edge {
                     Edge::Line { start, end } => {
                         if norm(cross(sub(*end, *start), axis)) <= ANGLE * norm(sub(*end, *start)) {
-                            // Along the axis: a side of the prism, which must be as long.
+                            // Along the axis: a side of the prism, no longer than it.
                             if dot(sub(*end, *start), axis).abs() > length + NEAR {
                                 return Err(format!(
-                                    "{WHY}: a wall edge along the axis is not the extrude length"
+                                    "{WHY}: a wall edge along the axis is longer than the extrude"
                                 ));
                             }
                             continue;
@@ -611,24 +623,17 @@ impl<'a> Tables<'a> {
             .unwrap_or_default()
     }
 
-    fn vertex_positions(&self) -> Vec<V3> {
-        self.vertices
-            .values()
-            .filter_map(|vertex| {
-                let point = self.points.get(vertex.get("point")?.as_str()?)?;
-                v3(point.get("position"))
-            })
-            .collect()
-    }
-
     fn boundary(
         &self,
         face: &Value,
-        only: Option<&std::collections::HashSet<&str>>,
     ) -> Result<Vec<Edge>, String> {
+        let edges = self.oriented(face)?;
+        Ok(edges.into_iter().map(|(edge, _)| edge).collect())
+    }
+
+    fn oriented(&self, face: &Value) -> Result<Vec<(Edge, bool)>, String> {
         boundary(
             face,
-            only,
             (
                 &self.loops,
                 &self.coedges,
@@ -666,7 +671,7 @@ enum Edge {
 }
 
 impl Edge {
-    /// The edge's two ends; a circle has its center for both.
+    /// The edge's two ends; a circle has the point where it closes for both.
     fn ends(&self) -> (V3, V3) {
         match self {
             Edge::Line { start, end } => (*start, *end),
@@ -678,10 +683,9 @@ impl Edge {
 
 type Rows<'a> = std::collections::HashMap<&'a str, &'a Value>;
 
-/// The edges of every loop of `face`.
+/// The edges of every loop of `face`, each with whether the loop runs against it.
 fn boundary(
     face: &Value,
-    only: Option<&std::collections::HashSet<&str>>,
     (loops, coedges, edges, curves, vertices, points): (
         &Rows,
         &Rows,
@@ -690,7 +694,7 @@ fn boundary(
         &Rows,
         &Rows,
     ),
-) -> Result<Vec<Edge>, String> {
+) -> Result<Vec<(Edge, bool)>, String> {
     const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines and circular arcs";
     let mut out = Vec::new();
     let ids = face
@@ -706,10 +710,12 @@ fn boundary(
             .ok_or(BAD)?
         {
             let coedge = coedges.get(coedge.as_str().ok_or(BAD)?).ok_or(BAD)?;
+            let reversed = match coedge.get("sense").and_then(Value::as_str) {
+                None | Some("forward") => false,
+                Some("reversed") => true,
+                Some(_) => return Err(BAD.to_owned()),
+            };
             let edge_id = coedge.get("edge").and_then(Value::as_str).ok_or(BAD)?;
-            if only.is_some_and(|only| !only.contains(edge_id)) {
-                continue;
-            }
             let edge = edges.get(edge_id).ok_or(BAD)?;
             let curve = curves
                 .get(
@@ -734,14 +740,15 @@ fn boundary(
                 .and_then(Value::as_array)
                 .and_then(|range| Some((range.first()?.as_f64()?, range.get(1)?.as_f64()?)))
                 .ok_or(BAD)?;
-            out.push(match curve.get("kind").and_then(Value::as_str) {
+            let edge = match curve.get("kind").and_then(Value::as_str) {
                 Some("line") => Edge::Line { start, end },
                 Some("circle") => {
                     let center = v3(curve.get("center")).ok_or(BAD)?;
                     let axis = v3(curve.get("axis")).and_then(unit).ok_or(BAD)?;
                     let radius = curve.get("radius").and_then(Value::as_f64).ok_or(BAD)?;
                     let sweep = range.1 - range.0;
-                    if (sweep.abs() - TAU).abs() <= 1e-9 || norm(sub(start, end)) <= NEAR && sweep.abs() > 1.0 {
+                    if (sweep.abs() - TAU).abs() <= 1e-9 {
+                        let axis = scale(axis, sweep.signum());
                         Edge::Circle { center, radius, start, axis }
                     } else if sweep > 0.0 && sweep < TAU {
                         Edge::Arc {
@@ -757,13 +764,105 @@ fn boundary(
                     }
                 }
                 _ => return Err(BAD.to_owned()),
-            });
+            };
+            out.push((edge, reversed));
         }
     }
     if out.len() > 4096 {
         return Err(BAD.to_owned());
     }
     Ok(out)
+}
+
+/// The volume of a recorded body, from the boundary of its faces alone; `None` when it has a
+/// face other than a plane or a cylinder bounded by lines along its axis and circles around it,
+/// or when its faces do not close: the area vectors of a closed body add up to nothing.
+pub(super) fn volume(body: &Value) -> Option<f64> {
+    let tables = Tables::new(body, "").ok()?;
+    let (mut flux, mut open, mut area) = (0.0, [0.0; 3], 0.0);
+    // Near the body, so that its distance from the origin costs no precision.
+    let base = v3(tables.points.values().next()?.get("position"))?;
+    for face in body.pointer("/topology/faces")?.as_array()? {
+        let surface = tables
+            .surfaces
+            .get(face.get("surface")?.as_str()?)?
+            .pointer("/geometry/value")?;
+        let cylinder = match surface.get("kind")?.as_str()? {
+            "plane" => None,
+            "cylinder" => Some((
+                sub(v3(surface.get("origin"))?, base),
+                v3(surface.get("axis")).and_then(unit)?,
+                surface.get("radius")?.as_f64()?,
+            )),
+            _ => return None,
+        };
+        let mut vector = [0.0; 3];
+        let mut part = 0.0;
+        for (edge, reversed) in tables.oriented(face).ok()? {
+            let way = if reversed { -1.0 } else { 1.0 };
+            match (cylinder, edge) {
+                (None, Edge::Line { start, end }) => {
+                    let moment = cross(sub(start, base), sub(end, base));
+                    vector = add(vector, scale(moment, 0.5 * way));
+                }
+                (None, Edge::Arc { center, radius, axis, from, to, sweep }) => {
+                    let moment = cross(sub(center, base), sub(to, from));
+                    let turn = scale(axis, radius * radius * sweep);
+                    vector = add(vector, scale(add(moment, turn), 0.5 * way));
+                }
+                (None, Edge::Circle { radius, axis, .. }) => {
+                    vector = add(vector, scale(axis, std::f64::consts::PI * radius * radius * way));
+                }
+                (Some((_, axis, _)), Edge::Line { start, end }) => {
+                    let along = sub(end, start);
+                    if norm(cross(along, axis)) > ANGLE * norm(along) {
+                        return None;
+                    }
+                }
+                (Some((origin, axis, radius)), round) => {
+                    // Stokes over angle and height: the patch is minus the sum, over its
+                    // circles, of the height times the integral over the angle.
+                    let (center, about, r, turn) = match round {
+                        Edge::Arc { center, radius, axis, from, to, sweep } => {
+                            (center, axis, radius, Some((from, to, sweep)))
+                        }
+                        Edge::Circle { center, radius, axis, .. } => (center, axis, radius, None),
+                        Edge::Line { .. } => return None,
+                    };
+                    let center = sub(center, base);
+                    let off = sub(center, origin);
+                    if norm(cross(about, axis)) > ANGLE
+                        || (r - radius).abs() > NEAR
+                        || norm(sub(off, scale(axis, dot(off, axis)))) > NEAR
+                    {
+                        return None;
+                    }
+                    let same = dot(about, axis).signum();
+                    let height = dot(off, axis);
+                    // The integral of the outward radial direction over the angle about `axis`.
+                    let (angle, radial) = match turn {
+                        None => (TAU * same, [0.0; 3]),
+                        Some((from, to, sweep)) => {
+                            (sweep * same, scale(cross(sub(to, from), axis), 1.0 / radius))
+                        }
+                    };
+                    let foot = sub(origin, scale(axis, dot(origin, axis)));
+                    let weight = -height * radius * way;
+                    vector = add(vector, scale(radial, weight));
+                    part += weight * (dot(foot, radial) + radius * angle);
+                }
+            }
+        }
+        if cylinder.is_none() {
+            let origin = sub(v3(surface.get("origin"))?, base);
+            part = dot(origin, vector);
+        }
+        flux += part;
+        open = add(open, vector);
+        area += norm(vector);
+    }
+    let volume = flux / 3.0;
+    (volume.is_finite() && volume > 0.0 && norm(open) <= 1e-6 * area).then_some(volume)
 }
 
 /// Whether every edge of `b` is an edge of `a` moved by `by`, and the counts agree.
@@ -854,8 +953,18 @@ mod tests {
             rows.push(json!({"id": format!("f-{}", k + 1), "sense": "forward",
                 "surface": format!("s-{k}"), "loops": {"kind": "unspecified", "loops": [format!("l-{k}")]}}));
             let ids: Vec<String> = bounds.iter().map(|e| format!("ce-{k}-{e}")).collect();
+            // The loop runs counter-clockwise about the face's outward normal.
+            let middle = scale(
+                bounds.iter().fold([0.0; 3], |sum, e| {
+                    add(sum, add(corner(pairs[*e].0), corner(pairs[*e].1)))
+                }),
+                0.125,
+            );
             for e in bounds {
-                coedges.push(json!({"id": format!("ce-{k}-{e}"), "edge": format!("e-{e}")}));
+                let (p, q) = (corner(pairs[*e].0), corner(pairs[*e].1));
+                let with = dot(cross(sub(p, middle), sub(q, middle)), *n) > 0.0;
+                coedges.push(json!({"id": format!("ce-{k}-{e}"), "edge": format!("e-{e}"),
+                    "sense": if with { "forward" } else { "reversed" }}));
             }
             loops.push(json!({"id": format!("l-{k}"), "boundary": {"coedges": ids}}));
         }
@@ -883,6 +992,148 @@ mod tests {
         assert_eq!(ctx.extra.len(), 1);
         assert_eq!(ctx.extra[0]["sketch"]["curves"].as_array().unwrap().len(), 4);
         assert_eq!(ctx.measured, Some(KIND));
+    }
+
+    #[test]
+    fn the_volume_of_a_recorded_body_is_read_from_its_faces() {
+        let body = block("extrude", 10.0, 6.0, 4.0);
+        assert!((volume(&body).unwrap() - 240.0).abs() < 1e-9);
+        // A face that is missing leaves the body open.
+        let mut open = body.clone();
+        open["topology"]["faces"].as_array_mut().unwrap().pop();
+        assert_eq!(volume(&open), None);
+        // So does a loop that runs the wrong way around.
+        let mut turned = body;
+        turned["topology"]["coedges"][0]["sense"] = json!("unknown");
+        assert_eq!(volume(&turned), None);
+    }
+
+    /// A quarter, a half or a full cylinder of radius 2 and height 5 away from the origin,
+    /// closed by flat faces, standing on a circle about `up`.
+    fn round(turn: f64, up: f64) -> Value {
+        let (r, h, c) = (2.0, 5.0, [7.0, -3.0, 1.0]);
+        let whole = (turn - TAU).abs() < 1e-12;
+        let rim = |angle: f64, z: f64| add(c, [r * angle.cos(), r * angle.sin(), z]);
+        // A circle about -z runs the other way: its arc starts where the other one ends.
+        let (first, last) = if up > 0.0 { (0.0, turn) } else { (turn, 0.0) };
+        let vertices = [
+            rim(first, 0.0),
+            rim(last, 0.0),
+            rim(first, h),
+            rim(last, h),
+            c,
+            add(c, [0.0, 0.0, h]),
+        ];
+        let line = |a: usize, b: usize| (json!({"kind": "line"}), a, b, 1.0);
+        let circle = |z: f64, a: usize, b: usize| {
+            (
+                json!({"kind": "circle", "radius": r,
+                    "center": {"x": c[0], "y": c[1], "z": c[2] + z},
+                    "axis": {"x": 0.0, "y": 0.0, "z": up}}),
+                a,
+                b,
+                turn,
+            )
+        };
+        let edges = [
+            circle(0.0, 0, if whole { 0 } else { 1 }),
+            circle(h, 2, if whole { 2 } else { 3 }),
+            line(0, 2),
+            line(1, 3),
+            line(4, 5),
+            line(4, 0),
+            line(4, 1),
+            line(5, 2),
+            line(5, 3),
+        ];
+        let plane = |at: usize| {
+            let p = vertices[at];
+            json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "origin": {"x": p[0], "y": p[1], "z": p[2]}})
+        };
+        let side = json!({"kind": "cylinder", "radius": r, "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "origin": {"x": c[0], "y": c[1], "z": c[2] - 11.0}});
+        // Each face: its surface and its loops, an edge with whether the loop runs along it
+        // for a circle about +z.
+        let faces: Vec<(Value, Vec<Vec<(usize, bool)>>)> = if whole {
+            vec![
+                (plane(4), vec![vec![(0, false)]]),
+                (plane(5), vec![vec![(1, true)]]),
+                (side, vec![vec![(0, true)], vec![(1, false)]]),
+            ]
+        } else {
+            vec![
+                (plane(4), vec![vec![(0, false), (5, false), (6, true)]]),
+                (plane(5), vec![vec![(1, true), (7, true), (8, false)]]),
+                (side, vec![vec![(0, true), (3, true), (1, false), (2, false)]]),
+                (plane(4), vec![vec![(5, true), (2, true), (7, false), (4, false)]]),
+                (plane(4), vec![vec![(6, false), (4, true), (8, true), (3, false)]]),
+            ]
+        };
+        let (mut surfaces, mut rows, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
+        for (k, (surface, rings)) in faces.iter().enumerate() {
+            surfaces.push(json!({"id": format!("s-{k}"), "geometry": {"value": surface}}));
+            let mut ids = Vec::new();
+            for (j, ring) in rings.iter().enumerate() {
+                let mut uses = Vec::new();
+                for (e, along) in ring {
+                    // Turning the axis over swaps the two ends of every arc, so the vertical
+                    // and radial edges at them swap their places in the loops too.
+                    let (e, along) = if up > 0.0 {
+                        (*e, *along)
+                    } else {
+                        match e {
+                            0 | 1 => (*e, !along),
+                            2 => (3, *along),
+                            3 => (2, *along),
+                            5 => (6, *along),
+                            6 => (5, *along),
+                            7 => (8, *along),
+                            8 => (7, *along),
+                            _ => (*e, *along),
+                        }
+                    };
+                    let id = format!("ce-{k}-{j}-{e}");
+                    coedges.push(json!({"id": id, "edge": format!("e-{e}"),
+                        "sense": if along { "forward" } else { "reversed" }}));
+                    uses.push(id);
+                }
+                loops.push(json!({"id": format!("l-{k}-{j}"), "boundary": {"coedges": uses}}));
+                ids.push(format!("l-{k}-{j}"));
+            }
+            rows.push(json!({"id": format!("f-{k}"), "surface": format!("s-{k}"),
+                "loops": {"loops": ids}}));
+        }
+        let table = |row: &dyn Fn(usize) -> Value, count: usize| (0..count).map(row).collect::<Vec<_>>();
+        json!({"topology": {
+            "body": {"transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]},
+            "surfaces": surfaces, "faces": rows, "loops": loops, "coedges": coedges,
+            "edges": table(&|e| json!({"id": format!("e-{e}"),
+                "carrier": {"curve": format!("c-{e}"), "param_range": [0.0, edges[e].3]},
+                "ends": {"start": format!("v-{}", edges[e].1), "end": format!("v-{}", edges[e].2)}}), 9),
+            "curves": table(&|e| json!({"id": format!("c-{e}"), "geometry": {"value": edges[e].0}}), 9),
+            "vertices": table(&|v| json!({"id": format!("v-{v}"), "point": format!("p-{v}")}), 6),
+            "points": table(&|v| json!({"id": format!("p-{v}"), "position":
+                {"x": vertices[v][0], "y": vertices[v][1], "z": vertices[v][2]}}), 6)}})
+    }
+
+    #[test]
+    fn the_volume_of_round_bodies_is_exact() {
+        for up in [1.0, -1.0] {
+            for turn in [TAU / 4.0, TAU / 2.0, 2.5, TAU] {
+                let found = volume(&round(turn, up));
+                // Half the angle times the squared radius times the height.
+                let want = turn / 2.0 * 4.0 * 5.0;
+                assert!(
+                    found.is_some_and(|v| (v - want).abs() < 1e-9 * want),
+                    "{turn} about {up}: {found:?}, not {want}"
+                );
+            }
+        }
+        // A face of another kind is not measured.
+        let mut cone = round(TAU, 1.0);
+        cone["topology"]["surfaces"][2]["geometry"]["value"]["kind"] = json!("cone");
+        assert_eq!(volume(&cone), None);
     }
 
     #[test]
