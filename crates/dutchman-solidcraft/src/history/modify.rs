@@ -255,8 +255,74 @@ pub(super) fn native_body(source: &Value, ctx: &Context) -> Result<(u64, String)
         ));
     };
     changed_by(source, *slot, ctx)
+        .or_else(|| {
+            let mut imported = ctx.imported_slots.iter().filter(|(held, _)| held == slot);
+            match (imported.next(), imported.next()) {
+                (Some((_, name)), None) => Some(name.clone()),
+                _ => None,
+            }
+        })
         .map(|name| (*slot, name))
         .ok_or_else(|| refused("its affected body slot is not one body an earlier feature named"))
+}
+
+/// The one body a native selection names when it is a body of another component's history that
+/// no feature here made: imported from the source's recorded body, as `import_recorded_slot`
+/// does. None when the selection is anything else.
+pub(super) fn import_native_body(
+    source: &Value,
+    ctx: &mut Context,
+) -> Result<Option<(u64, String)>, String> {
+    let slots = affected_slots(source).unwrap_or_default();
+    let [slot] = slots.as_slice() else {
+        return Ok(None);
+    };
+    if slot_claimed(source, *slot, ctx) {
+        return Ok(None);
+    }
+    Ok(super::base::import_recorded_slot(source, *slot, ctx)?.map(|name| (*slot, name)))
+}
+
+/// Brings in the bodies of another component's history that a historical selection of the
+/// feature's input state picks, when no feature here made them: each is imported once from the
+/// body the source records as consumed by this feature, before the feature.
+pub(super) fn bring_in_other_history_bodies(
+    source: &Value,
+    selection: &Value,
+    ctx: &mut Context,
+) -> Result<(), String> {
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") {
+        return Ok(());
+    }
+    let Some(held) = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+        .and_then(|state| state.get("bodies"))
+        .and_then(Value::as_array)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    for body in selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let one = json!({"value": {"bodies": [body]}});
+        let Some(slot) = body.as_str().and_then(|id| id.rsplit(':').next()?.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if held.contains(body)
+            && slot_bodies(source, &held, &one, ctx).is_none()
+            && !slot_claimed(source, slot, ctx)
+        {
+            super::base::import_recorded_slot(source, slot, ctx)?;
+        }
+    }
+    Ok(())
 }
 
 /// The recorded body centers of a feature, by slot: the centers the source stores after it,
@@ -729,6 +795,9 @@ pub(super) fn combine(
     let operands = definition
         .get("operands")
         .ok_or("its boolean operands are missing")?;
+    for operand in ["target", "tools"] {
+        bring_in_other_history_bodies(source, operands.get(operand).unwrap_or(&Value::Null), ctx)?;
+    }
     let target = body_names(source, operands.get("target").unwrap_or(&Value::Null), ctx)?;
     let target = match target.as_slice() {
         [target] => target.clone(),

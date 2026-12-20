@@ -612,10 +612,35 @@ pub(super) fn import_recorded_slot(
     let (Some(nest), None) = (nests.next(), nests.next()) else {
         return Ok(None);
     };
+    let placed = serde_json::to_value(&nest.topology.body)
+        .ok()
+        .and_then(|body| body.get("transform").cloned())
+        .filter(|transform| !transform.is_null());
+    if let Some(transform) = placed {
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let same = transform.as_array().is_some_and(|rows| {
+            rows.len() == 3
+                && rows.iter().zip(identity).all(|(row, want)| {
+                    row.as_array().is_some_and(|row| {
+                        row.len() == 4
+                            && row
+                                .iter()
+                                .zip(want)
+                                .all(|(v, w)| v.as_f64().is_some_and(|v| (v - w).abs() <= 1e-9))
+                    })
+                })
+        });
+        if !same {
+            return Err(format!(
+                "its recorded body of slot {slot} is placed by a transform of its own, so it cannot be imported where this history holds it"
+            ));
+        }
+    }
     let feature_id = ctx.id();
     let label = format!(
-        "{} import of body {slot}",
-        name(feature).unwrap_or("Edit")
+        "{} import of body {slot}{}",
+        name(feature).unwrap_or("Edit"),
+        other_history_origin(feature, slot, ctx)
     );
     let text = nest_step("recorded body", &label, nest, ctx)?;
     let base = nest
@@ -647,6 +672,45 @@ pub(super) fn import_recorded_slot(
     }));
     ctx.imported_slots.push((slot, body.clone()));
     Ok(Some(body))
+}
+
+/// Where the body of `slot` came from, for the name of its import: the first feature of
+/// another component's history that makes it, and that component. The import starts as the shape
+/// the source recorded for the body before `feature`; its earlier history stays in that
+/// component. Empty when no such feature is found.
+fn other_history_origin(feature: &Value, slot: u64, ctx: &Context) -> String {
+    let own = feature.get("product_definition").and_then(Value::as_str);
+    let tail = format!("-{slot}");
+    let maker = ctx
+        .arena("features")
+        .iter()
+        .filter(|row| row.get("product_definition").and_then(Value::as_str) != own)
+        .filter(|row| {
+            row.get("outputs")
+                .and_then(Value::as_array)
+                .is_some_and(|outputs| {
+                    outputs
+                        .iter()
+                        .any(|out| out.as_str().is_some_and(|out| out.ends_with(&tail)))
+                })
+        })
+        .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
+    let Some(maker) = maker else {
+        return " (recorded shape)".to_owned();
+    };
+    let component = maker
+        .get("product_definition")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("product_definitions", id))
+        .and_then(|row| row.get("name").and_then(Value::as_str))
+        .filter(|name| !name.trim().is_empty());
+    match (name(maker), component) {
+        (Some(by), Some(component)) => {
+            format!(" (recorded shape, made by {by} in the history of {component})")
+        }
+        (Some(by), None) => format!(" (recorded shape, made by {by} in another component)"),
+        _ => " (recorded shape)".to_owned(),
+    }
 }
 
 /// Whether a later feature re-applies to a body that already holds its result without

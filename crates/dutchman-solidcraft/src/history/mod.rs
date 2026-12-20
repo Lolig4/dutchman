@@ -1992,6 +1992,7 @@ fn map_into(
         );
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
+        let imported_slots = ctx.imported_slots.len();
         let unnamed_bodies = ctx.unnamed_bodies;
         let before = history.features.len();
         let blends = ctx.blends.len();
@@ -2036,6 +2037,7 @@ fn map_into(
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
             ctx.extra.clear();
+            ctx.imported_slots.truncate(imported_slots);
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
@@ -2224,6 +2226,7 @@ fn map_into(
                 ctx.inferred = None;
                 ctx.measured = None;
                 ctx.extra.clear();
+                ctx.imported_slots.truncate(imported_slots);
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
@@ -2245,6 +2248,7 @@ fn map_into(
                     );
                 }
                 ctx.extra.clear();
+                ctx.imported_slots.truncate(imported_slots);
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
