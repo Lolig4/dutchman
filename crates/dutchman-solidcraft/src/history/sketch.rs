@@ -989,10 +989,23 @@ impl Builder {
             "line" => {
                 let start = p2(geometry.get("start")).ok_or_else(bad)?;
                 let end = p2(geometry.get("end")).ok_or_else(bad)?;
-                let a = self.point(start, refs.first().copied());
-                let b = self.point(end, refs.get(1).copied());
+                let mut a = self.point(start, refs.first().copied());
+                let mut b = self.point(end, refs.get(1).copied());
                 if a == b {
-                    return Err(bad());
+                    if distance(start, end) <= COINCIDENT {
+                        return Err(bad());
+                    }
+                    // A line shorter than the sharing gap still has two ends: the shared
+                    // point stays with the nearer one, the other gets its own.
+                    let nearer_end = self
+                        .positions
+                        .get(a)
+                        .is_some_and(|at| distance(*at, end) < distance(*at, start));
+                    if nearer_end {
+                        a = self.own_point(start);
+                    } else {
+                        b = self.own_point(end);
+                    }
                 }
                 self.curve(
                     source,
@@ -2229,6 +2242,31 @@ mod tests {
             let end = arc["a"].as_u64().unwrap() as usize;
             assert_eq!(builder.positions[end], [10.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn a_line_shorter_than_the_sharing_gap_keeps_both_ends() {
+        // The neighbor is drawn first, so the short line's far end is already a point.
+        for neighbor_first in [false, true] {
+            let short = line([0.0, 0.0], [7.6e-5, 0.0]);
+            let neighbor = line([7.6e-5, 0.0], [5.0, 0.0]);
+            let mut rows = [short, neighbor];
+            if neighbor_first {
+                rows.reverse();
+            }
+            let mut builder = Builder::default();
+            for row in &rows {
+                builder.entity(row, &mut Report::default()).unwrap();
+            }
+            let (short, neighbor) = if neighbor_first { (1, 0) } else { (0, 1) };
+            let (short, neighbor) = (&builder.curves[short], &builder.curves[neighbor]);
+            assert_ne!(short["a"], short["b"]);
+            assert_eq!(short["b"], neighbor["a"]);
+        }
+        let point = line([1.0, 1.0], [1.0, 1.0]);
+        assert!(Builder::default()
+            .entity(&point, &mut Report::default())
+            .is_err());
     }
 
     #[test]
