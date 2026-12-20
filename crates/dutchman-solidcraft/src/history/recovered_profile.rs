@@ -1007,10 +1007,9 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
                 slabs.push(slab);
             }
         }
-        // With no face the feature made or consumed to say where the slab lies, the faces it
-        // reshaped that are square to the axis give the planes it may have started from, to
-        // either side; the replay's comparison with the source picks among them.
-        if slabs.is_empty() {
+        // The faces it reshaped that are square to the axis give planes it may have started
+        // from, to either side; the bodies' regions refuse those that are not its slab.
+        {
             let mut heights: Vec<f64> = Vec::new();
             for (face, _, change) in &changed {
                 let Some((normal, origin)) = face.plane else { continue };
@@ -1023,8 +1022,11 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
                 }
             }
             for h in heights {
-                slabs.push((h, h + length));
-                slabs.push((h, h - length));
+                for slab in [(h, h + length), (h, h - length)] {
+                    if !slabs.iter().any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR) {
+                        slabs.push(slab);
+                    }
+                }
             }
         }
         let mut rims: Vec<(f64, Edge)> = sure.clone();
@@ -1079,6 +1081,34 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
                     let edge = edge.clone().moved(scale(axis, end - h));
                     if !rim.iter().any(|known| same_edge(known, &edge)) {
                         rim.push(edge);
+                    }
+                }
+                // Where the bodies are readable, which regions the extrude took or added is
+                // decided from them, region by region, and says whether the slab is the extrude's.
+                if !rim.is_empty() {
+                    let then = classify::Solid { faces: before_faces, edges: &before_edges };
+                    let now = classify::Solid { faces, edges: &after_edges };
+                    match classify::profile(&rim, axis, (start, end), op, then, now) {
+                        classify::Outcome::Profile(edges) => {
+                            // The same slab run from the other end sweeps the same solid.
+                            let known = solved.iter().any(|(a, b, other)| {
+                                (a.min(*b) - start.min(end)).abs() <= NEAR
+                                    && (a.max(*b) - start.max(end)).abs() <= NEAR
+                                    && other.len() == edges.len()
+                                    && edges.iter().all(|edge| {
+                                        other.iter().any(|o| same_edge(&o.clone().moved(scale(axis, end - b)), edge))
+                                    })
+                            });
+                            if !known {
+                                solved.push((start, end, edges));
+                            }
+                            continue;
+                        }
+                        classify::Outcome::Refused(why) => {
+                            failures.push(why);
+                            continue;
+                        }
+                        classify::Outcome::Unsupported => {}
                     }
                 }
                 // The walls have to show an end of the slab; one that began elsewhere than on its
@@ -1245,10 +1275,19 @@ fn loops(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Vec<Vec<
     arranged(edges, axis, length, change).unwrap_or_default()
 }
 
-fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Option<Vec<Vec<Edge>>> {
-    /// Most steps the search for loops takes before it gives up.
-    const STEPS: usize = 200_000;
-    let change = change.filter(|change| change.is_finite())?;
+/// The straight and round rims of a profile, cut at each other's ends and crossings.
+struct Arrangement {
+    vertices: Vec<V3>,
+    pieces: Vec<(usize, usize, Piece)>,
+    /// Whole circles with fewer than two vertices on them.
+    free_rings: Vec<(V3, f64, V3, V3)>,
+    u: V3,
+    v: V3,
+}
+
+/// The arrangement of `edges` about `axis`; with `extremes` the arcs are also cut where they
+/// turn round in the direction `u`, so that each piece is the graph of a function of it.
+fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> {
     let helper = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let u = unit(cross(axis, helper))?;
     let v = cross(axis, u);
@@ -1384,6 +1423,23 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
             }
         }
     }
+    // Where an arc turns round in the direction `u`, so that every piece is a function of it.
+    if extremes {
+        for (center, radius) in &circles {
+            for sign in [1.0, -1.0] {
+                let at = add(*center, scale(u, sign * radius));
+                let covered = rings
+                    .iter()
+                    .any(|(c, r, ..)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR)
+                    || arcs.iter().any(|(c, r, f, s)| {
+                        norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR && on_arc(at, *c, *r, *f, *s)
+                    });
+                if covered {
+                    vertex(at, &mut vertices);
+                }
+            }
+        }
+    }
     // The pieces: every line cut at the vertices on it, every arc and circle at those on it.
     let mut pieces: Vec<(usize, usize, Piece)> = Vec::new();
     let push = |p: usize, q: usize, piece: Piece, pieces: &mut Vec<(usize, usize, Piece)>| {
@@ -1461,6 +1517,14 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
             }
         }
     }
+    Some(Arrangement { vertices, pieces, free_rings, u, v })
+}
+
+fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Option<Vec<Vec<Edge>>> {
+    /// Most steps the search for loops takes before it gives up.
+    const STEPS: usize = 200_000;
+    let change = change.filter(|change| change.is_finite())?;
+    let Arrangement { vertices, pieces, free_rings, .. } = arrangement(edges, axis, false)?;
     // Every simple loop, found from its lowest vertex.
     let mut next: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertices.len()];
     for (k, (p, q, _)) in pieces.iter().enumerate() {
@@ -2037,6 +2101,8 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
                 == 1
         })
 }
+
+mod classify;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -2794,6 +2860,78 @@ mod tests {
         assert!(closed(one));
         // The half disc holds 1.57 and no more.
         assert!(loops(&[one.clone()].concat(), axis, 1.0, Some(1.6)).is_empty());
+    }
+
+    /// A recorded body read into the faces and boundaries `classify` works on.
+    fn solid_of(body: &Value) -> (Vec<Face<'_>>, Vec<Vec<Edge>>) {
+        let tables = Tables::new(body, "").unwrap();
+        let faces = tables.faces("").unwrap();
+        let edges = faces.iter().map(|face| tables.boundary(face.row).unwrap()).collect();
+        (faces, edges)
+    }
+
+    fn boss_rim(height: f64) -> Vec<Edge> {
+        let corner = |x: f64, y: f64| [x, y, height];
+        let ring = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        (0..4)
+            .map(|i| Edge::Line {
+                start: corner(ring[i].0, ring[i].1),
+                end: corner(ring[(i + 1) % 4].0, ring[(i + 1) % 4].1),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn material_along_the_axis_is_counted_on_the_faces() {
+        let body = plate(true);
+        let (faces, edges) = solid_of(&body);
+        let solid = classify::Solid { faces: &faces, edges: &edges };
+        let axis = [0.0, 0.0, 1.0];
+        let at = |x: f64, y: f64, slab: (f64, f64)| {
+            let intervals = classify::material_for_test(solid, [x, y, 0.0], axis, slab).unwrap();
+            intervals
+        };
+        // Over the boss the material runs to 4, over the plate to 2, off the plate there is none.
+        assert_eq!(at(5.0, 3.0, (0.0, 6.0)), vec![(0.0, 4.0)]);
+        assert_eq!(at(1.0, 1.0, (0.0, 6.0)), vec![(0.0, 2.0)]);
+        assert!(at(-1.0, -1.0, (0.0, 6.0)).is_empty());
+        // Within a slab the stretches are cut at it.
+        assert_eq!(at(5.0, 3.0, (1.0, 3.0)), vec![(1.0, 3.0)]);
+        assert_eq!(at(5.0, 3.0, (3.0, 6.0)), vec![(3.0, 4.0)]);
+    }
+
+    #[test]
+    fn the_regions_a_cut_took_are_read_from_the_bodies_on_both_sides_of_it() {
+        let before = plate(true);
+        let after = plate(false);
+        let (then_faces, then_edges) = solid_of(&before);
+        let (now_faces, now_edges) = solid_of(&after);
+        let then = classify::Solid { faces: &then_faces, edges: &then_edges };
+        let now = classify::Solid { faces: &now_faces, edges: &now_edges };
+        let axis = [0.0, 0.0, 1.0];
+        // From the top of the boss down to the plate: the boss is the profile.
+        match classify::profile(&boss_rim(2.0), axis, (4.0, 2.0), "cut", then, now) {
+            classify::Outcome::Profile(edges) => assert_eq!(edges.len(), 4),
+            classify::Outcome::Refused(why) => panic!("{why}"),
+            classify::Outcome::Unsupported => panic!("unsupported"),
+        }
+        // A slab that reaches into the plate holds material after the cut over the boss
+        // footprint: the extrude would have taken it, so this is not the extrude's slab.
+        assert!(matches!(
+            classify::profile(&boss_rim(1.0), axis, (4.0, 1.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // A slab above everything differs nowhere.
+        assert!(matches!(
+            classify::profile(&boss_rim(5.0), axis, (6.0, 5.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // As a join the other way round: the boss is added to the plate.
+        match classify::profile(&boss_rim(2.0), axis, (2.0, 4.0), "join", now, then) {
+            classify::Outcome::Profile(edges) => assert_eq!(edges.len(), 4),
+            classify::Outcome::Refused(why) => panic!("{why}"),
+            classify::Outcome::Unsupported => panic!("unsupported"),
+        }
     }
 
     #[test]
