@@ -467,6 +467,7 @@ pub(super) fn slot_bodies(
     ctx: &Context,
 ) -> Option<Vec<(Option<String>, String)>> {
     let own_ordinal = source.get("ordinal").and_then(Value::as_u64)?;
+    let numbered = final_numbering_proven(ctx);
     let slot_of = |id: &str| id.rsplit(':').next()?.parse::<u64>().ok();
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     let mut found: Vec<(Option<String>, String)> = Vec::new();
@@ -494,7 +495,8 @@ pub(super) fn slot_bodies(
                 .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
             let affected = creator.and_then(affected_slots);
             if affected == Some(vec![slot])
-                || (final_body_slot(id) == Some(slot)
+                || (numbered
+                    && final_body_slot(id) == Some(slot)
                     && affected.is_some_and(|slots| slots.contains(&slot)))
             {
                 matches.push((Some(id.clone()), name.clone()));
@@ -519,6 +521,34 @@ fn final_body_slot(id: &str) -> Option<u64> {
     (head.starts_with("f3d:brep/") && head.ends_with('/'))
         .then(|| number.parse().ok())
         .flatten()
+}
+
+/// Whether this file numbers its final-model bodies by history slot: at least one feature
+/// affects exactly one slot and has exactly one final-model body as output, and every such
+/// feature's output is numbered with that slot. One disagreeing feature disproves it.
+fn final_numbering_proven(ctx: &Context) -> bool {
+    let mut seen = false;
+    for row in ctx.arena("features") {
+        let slot = match affected_slots(row).as_deref() {
+            Some([slot]) => *slot,
+            _ => continue,
+        };
+        let finals: Vec<u64> = row
+            .get("outputs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(final_body_slot)
+            .collect();
+        if let [number] = finals.as_slice() {
+            if *number != slot {
+                return false;
+            }
+            seen = true;
+        }
+    }
+    seen
 }
 
 /// A removal of selected bodies from the model.
@@ -1482,6 +1512,24 @@ mod tests {
         assert_eq!(got, vec![(Some(id(3)), "Body 3".to_owned())]);
         let got = slot_bodies(&source, &held, &pick("s:2"), &ctx).unwrap();
         assert_eq!(got[0].1, "Body 2");
+        // One feature that affects a single slot but outputs another number disproves the
+        // numbering for the whole file, and so does having no such feature at all.
+        let disagreeing = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [id(2), id(3)],
+             "source_properties": {"affected_bodies": "2,3"}},
+            {"id": "f:use", "ordinal": 5, "outputs": [id(2)],
+             "source_properties": {"affected_bodies": "2"}},
+            {"id": "f:odd", "ordinal": 6, "outputs": [id(7)],
+             "source_properties": {"affected_bodies": "3"}}]});
+        let mut ctx = Context::testing(&disagreeing);
+        ctx.named_bodies
+            .extend([(id(2), "Body 2".into()), (id(3), "Body 3".into())]);
+        assert!(!final_numbering_proven(&ctx));
+        assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+        let unproven = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [id(2), id(3)],
+             "source_properties": {"affected_bodies": "2,3"}}]});
+        assert!(!final_numbering_proven(&Context::testing(&unproven)));
         // A body whose id is not a final-model one is not told apart this way.
         let mut ctx = Context::testing(&model);
         ctx.named_bodies.extend([
