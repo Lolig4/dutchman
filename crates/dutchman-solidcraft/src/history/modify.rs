@@ -193,6 +193,8 @@ fn generated_names(
                 .into_iter()
                 .next()
                 .ok_or("it selects no generated bodies")?
+        } else if let Some(name) = imported_generated(source, feature, local, ctx) {
+            (None, name)
         } else if let Some(name) = changed_body(feature, local, ctx) {
             (None, name)
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
@@ -283,6 +285,31 @@ pub(super) fn import_native_body(
     Ok(super::base::import_recorded_slot(source, *slot, ctx)?.map(|name| (*slot, name)))
 }
 
+/// Whether `producer` is a feature of another component's history than `source`'s: one whose
+/// bodies this history does not make.
+fn is_other_history(source: &Value, producer: &str, ctx: &Context) -> bool {
+    let own = source.get("product_definition").and_then(Value::as_str);
+    own.is_some()
+        && ctx
+            .row("features", producer)
+            .is_none_or(|row| row.get("product_definition").and_then(Value::as_str) != own)
+        && !ctx.feature_names.contains_key(producer)
+}
+
+/// The import standing for the generated body `local` of `producer`, a feature of another
+/// component's history, once it was brought in.
+fn imported_generated(source: &Value, producer: &str, local: &str, ctx: &Context) -> Option<String> {
+    let slot: u64 = local.trim().parse().ok()?;
+    if !is_other_history(source, producer, ctx) {
+        return None;
+    }
+    let mut found = ctx.imported_slots.iter().filter(|(held, _)| *held == slot);
+    match (found.next(), found.next()) {
+        (Some((_, name)), None) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 /// Brings in the bodies of another component's history that a historical selection of the
 /// feature's input state picks, when no feature here made them: each is imported once from the
 /// body the source records as consumed by this feature, before the feature.
@@ -291,6 +318,27 @@ pub(super) fn bring_in_other_history_bodies(
     selection: &Value,
     ctx: &mut Context,
 ) -> Result<(), String> {
+    if selection.get("kind").and_then(Value::as_str) == Some("generated") {
+        for body in selection
+            .pointer("/value/bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(producer), Some(slot)) = (
+                body.get("feature").and_then(Value::as_str),
+                body.get("local_id")
+                    .and_then(Value::as_str)
+                    .and_then(|local| local.trim().parse::<u64>().ok()),
+            ) else {
+                continue;
+            };
+            if is_other_history(source, producer, ctx) && !slot_claimed(source, slot, ctx) {
+                super::base::import_recorded_slot(source, slot, ctx)?;
+            }
+        }
+        return Ok(());
+    }
     if selection.get("kind").and_then(Value::as_str) != Some("historical") {
         return Ok(());
     }
