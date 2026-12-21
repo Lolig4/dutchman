@@ -937,6 +937,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
             }
         }
     }
+    // A feature may also run along the normal of one of the walls it changed, or along a
+    // coordinate axis of the body, when no pair of its walls fixes the axis.
+    axes.extend(normals.iter().copied());
+    axes.extend([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     let mut fitting: Vec<V3> = Vec::new();
     for axis in axes {
         let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
@@ -1315,6 +1319,8 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
     let mut lines: Vec<(V3, V3)> = Vec::new();
     let mut arcs: Vec<(V3, f64, f64, f64)> = Vec::new();
     let mut rings: Vec<(V3, f64, V3, V3)> = Vec::new();
+    // The recorded ends of each arc.
+    let mut arc_ends: Vec<(V3, V3)> = Vec::new();
     for edge in edges {
         match edge {
             Edge::Line { start, end } => lines.push((*start, *end)),
@@ -1322,8 +1328,9 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 if norm(cross(*a, axis)) > ANGLE {
                     return None;
                 }
-                let first = if dot(*a, axis) > 0.0 { *from } else { *to };
+                let (first, last) = if dot(*a, axis) > 0.0 { (*from, *to) } else { (*to, *from) };
                 arcs.push((*center, *radius, angle(*center, first), *sweep));
+                arc_ends.push((first, last));
             }
             Edge::Circle { center, radius, start, axis: a } => {
                 if norm(cross(*a, axis)) > ANGLE {
@@ -1333,6 +1340,20 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
             }
         }
     }
+    // How far the recorded ends of an arc lie from its circle: recorded vertices and recorded
+    // curves of one body agree only to this, and it is read from the body itself. A gap beyond
+    // `MOST_GAP` is no rounding of the recording.
+    const MOST_GAP: f64 = 5e-3;
+    let gap = arcs
+        .iter()
+        .zip(&arc_ends)
+        .flat_map(|((center, radius, ..), (a, b))| [a, b].map(|p| (norm(sub(*p, *center)) - radius).abs()))
+        .chain(rings.iter().map(|(center, radius, start, _)| (norm(sub(*start, *center)) - radius).abs()))
+        .fold(0.0, f64::max);
+    if gap > MOST_GAP {
+        return None;
+    }
+    let round = NEAR.max(gap);
     let tau = std::f64::consts::TAU;
     let ahead = |from: f64, to: f64| {
         let d = (to - from).rem_euclid(tau);
@@ -1349,13 +1370,13 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
         }
     }
     let on_arc = |at: V3, center: V3, radius: f64, first: f64, sweep: f64| {
-        (norm(sub(at, center)) - radius).abs() <= NEAR
+        (norm(sub(at, center)) - radius).abs() <= round
             && dot(sub(at, center), axis).abs() <= NEAR
-            && ahead(first, angle(center, at)) <= sweep + NEAR / radius
+            && ahead(first, angle(center, at)) <= sweep + round / radius
     };
     let mut vertices: Vec<V3> = Vec::new();
     let vertex = |at: V3, vertices: &mut Vec<V3>| -> usize {
-        match vertices.iter().position(|known| norm(sub(*known, at)) <= NEAR) {
+        match vertices.iter().position(|known| norm(sub(*known, at)) <= round) {
             Some(i) => i,
             None => {
                 vertices.push(at);
@@ -1367,11 +1388,9 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
         vertex(*a, &mut vertices);
         vertex(*b, &mut vertices);
     }
-    for (center, radius, first, sweep) in &arcs {
-        for turn in [0.0, *sweep] {
-            let t = first + turn;
-            vertex(add(*center, scale(add(scale(u, t.cos()), scale(v, t.sin())), *radius)), &mut vertices);
-        }
+    for (_, (start, end)) in arcs.iter().zip(&arc_ends) {
+        vertex(*start, &mut vertices);
+        vertex(*end, &mut vertices);
     }
     for (center, radius, start, _) in &rings {
         let _ = (center, radius);
@@ -1508,7 +1527,7 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
             .iter()
             .enumerate()
             .filter(|(_, p)| {
-                (norm(sub(**p, *center)) - radius).abs() <= NEAR && dot(sub(**p, *center), axis).abs() <= NEAR
+                (norm(sub(**p, *center)) - radius).abs() <= round && dot(sub(**p, *center), axis).abs() <= NEAR
             })
             .map(|(i, p)| (angle(*center, *p), i))
             .collect();
@@ -1535,8 +1554,8 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 || arcs.iter().any(|(c, r, f, s)| {
                     norm(sub(*c, *center)) <= NEAR
                         && (r - radius).abs() <= NEAR
-                        && ahead(*f, angle_p) <= *s + NEAR / radius
-                        && ahead(*f, angle_p) + sweep <= *s + NEAR / radius
+                        && ahead(*f, angle_p) <= *s + round / radius
+                        && ahead(*f, angle_p) + sweep <= *s + round / radius
                 });
             if inside {
                 push(p, q, Piece::Arc { center: *center, radius: *radius, sweep }, &mut pieces);
@@ -2908,6 +2927,35 @@ mod tests {
             line((2.0, 0.0), (5.0, 0.0)),
         ]);
         assert_eq!(kept.len(), 3);
+    }
+
+    #[test]
+    fn an_arc_whose_ends_lie_off_its_circle_by_the_recorded_gap_still_meets_its_line() {
+        let axis = [0.0, 0.0, 1.0];
+        // A quarter arc about the origin whose recorded end lies 0.0015 outside its circle,
+        // where a line leaves it: the line ends exactly there, so the two share one vertex.
+        let arc = Edge::Arc {
+            center: [0.0; 3],
+            radius: 10.0,
+            axis,
+            from: [10.0, 0.0, 0.0],
+            to: [0.0, 10.0015, 0.0],
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        let edges = [arc, line((0.0, 10.0015), (-5.0, 10.0015)), line((-5.0, 10.0015), (-5.0, 0.0)), line((-5.0, 0.0), (10.0, 0.0))];
+        let found = arrangement(&edges, axis, true).unwrap();
+        // Four corners, and the vertex on the circle is not doubled.
+        assert_eq!(found.vertices.len(), 4, "{:?}", found.vertices);
+        // A gap beyond the rounding of a recording is refused.
+        let far = Edge::Arc {
+            center: [0.0; 3],
+            radius: 10.0,
+            axis,
+            from: [10.0, 0.0, 0.0],
+            to: [0.0, 10.1, 0.0],
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        assert!(arrangement(&[far], axis, true).is_none());
     }
 
     #[test]
