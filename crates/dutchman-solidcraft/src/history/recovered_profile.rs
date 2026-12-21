@@ -1088,7 +1088,23 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
                 if !rim.is_empty() {
                     let then = classify::Solid { faces: before_faces, edges: &before_edges };
                     let now = classify::Solid { faces, edges: &after_edges };
-                    match classify::profile(&rim, axis, (start, end), op, then, now) {
+                    let outcome = classify::profile(&rim, axis, (start, end), op, then, now);
+                    // A region that holds two kinds of material, or a rim that does not close,
+                    // may only be a gap in the changed walls where the extrude's boundary runs
+                    // along a face of the body that did not change. Every edge of both bodies
+                    // seen along the axis closes such gaps, so the slab is read again with them.
+                    let gap = !matches!(outcome, classify::Outcome::Profile(_));
+                    let outcome = if gap {
+                        let traced = classify::traces(before_edges.iter().chain(&after_edges).flatten(), axis, end)
+                            .map(|all| [rim.clone(), all].concat());
+                        match traced.map(|all| classify::profile(&all, axis, (start, end), op, then, now)) {
+                            Some(found @ classify::Outcome::Profile(_)) => found,
+                            _ => outcome,
+                        }
+                    } else {
+                        outcome
+                    };
+                    match outcome {
                         classify::Outcome::Profile(edges) => {
                             // The same slab run from the other end sweeps the same solid.
                             let known = solved.iter().any(|(a, b, other)| {
@@ -1383,7 +1399,17 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
             if p <= 0.0 || disc < 0.0 {
                 continue;
             }
-            for t in [(-q - disc.sqrt()) / p, (-q + disc.sqrt()) / p] {
+            // A line that touches the circle within the tolerance meets it at one point, the
+            // foot of the centre on the line; the square root of a rounding-sized
+            // discriminant would split that one point into two a visible distance apart.
+            let foot = -q / p;
+            let touches = (norm(sub(add(*a, scale(r, foot)), *center)) - radius).abs() <= NEAR;
+            let roots: Vec<f64> = if touches {
+                vec![foot]
+            } else {
+                vec![(-q - disc.sqrt()) / p, (-q + disc.sqrt()) / p]
+            };
+            for t in roots {
                 if t > 0.0 && t < 1.0 {
                     let at = add(*a, scale(r, t));
                     let covered = arcs.iter().any(|(c, rr, f, sw)| {
@@ -2800,7 +2826,7 @@ mod tests {
         let at = |x: f64, y: f64, z: f64| [x, y, z];
         let ring = |z: f64, pts: [(f64, f64); 4]| -> Vec<V3> { pts.iter().map(|(x, y)| at(*x, *y, z)).collect() };
         let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)];
-        let foot = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        let foot = [(3.0, 2.0), (7.0, 2.0), (7.0, 5.0), (3.0, 5.0)];
         let mut top = vec![ring(2.0, outline)];
         if boss {
             top.push(ring(2.0, foot));
@@ -2827,7 +2853,7 @@ mod tests {
         before["consumed_by"] = json!("cut");
         let mut after = plate(false);
         after["produced_by"] = json!("cut");
-        assert!(volume(&before).is_some_and(|v| (v - 136.0).abs() < 1e-9));
+        assert!(volume(&before).is_some_and(|v| (v - 144.0).abs() < 1e-9));
         assert!(volume(&after).is_some_and(|v| (v - 120.0).abs() < 1e-9));
         let model = json!({"history_bodies": [before, after]});
         let mut ctx = Context::testing(&model);
@@ -2851,7 +2877,7 @@ mod tests {
         };
         let mut sides = [span(|p| p.0), span(|p| p.1)];
         sides.sort_by(f64::total_cmp);
-        assert!((sides[0] - 2.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
+        assert!((sides[0] - 3.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
     }
 
     #[test]
@@ -2964,6 +2990,43 @@ mod tests {
         assert!(loops(&[one.clone()].concat(), axis, 1.0, Some(1.6)).is_empty());
     }
 
+    #[test]
+    fn two_arcs_that_close_a_circle_are_written_as_one_circle() {
+        let axis = [0.0, 0.0, 1.0];
+        let half = |from: V3, to: V3| Edge::Arc {
+            center: [0.0; 3],
+            radius: 2.0,
+            axis,
+            from,
+            to,
+            sweep: std::f64::consts::PI,
+        };
+        let joined = classify::merged(vec![half([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]), half([-2.0, 0.0, 0.0], [2.0, 0.0, 0.0])]);
+        assert!(matches!(joined.as_slice(), [Edge::Circle { radius, .. }] if (*radius - 2.0).abs() < 1e-12), "{}", joined.len());
+        // Arcs that meet a third edge are left apart.
+        let kept = classify::merged(vec![
+            half([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]),
+            half([-2.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            line((2.0, 0.0), (5.0, 0.0)),
+        ]);
+        assert_eq!(kept.len(), 3);
+    }
+
+    #[test]
+    fn a_line_that_touches_a_circle_meets_it_at_one_point() {
+        let axis = [0.0, 0.0, 1.0];
+        let circle = Edge::Circle { center: [0.0; 3], radius: 5.0, start: [0.0, -5.0, 0.0], axis };
+        // The line lies a rounding error inside the circle; solving the quadratic as it stands
+        // would give two crossings a few hundredths of a millimetre apart.
+        let touching = line((-6.0, 4.9999999996), (6.0, 4.9999999996));
+        let found = arrangement(&[circle, touching], axis, true).unwrap();
+        for (i, p) in found.vertices.iter().enumerate() {
+            for q in found.vertices.iter().skip(i + 1) {
+                assert!(norm(sub(*p, *q)) > 0.01, "two vertices {:?} {:?} lie almost together", p, q);
+            }
+        }
+    }
+
     /// A recorded body read into the faces and boundaries `classify` works on.
     fn solid_of(body: &Value) -> (Vec<Face<'_>>, Vec<Vec<Edge>>) {
         let tables = Tables::new(body, "").unwrap();
@@ -2974,7 +3037,7 @@ mod tests {
 
     fn boss_rim(height: f64) -> Vec<Edge> {
         let corner = |x: f64, y: f64| [x, y, height];
-        let ring = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        let ring = [(3.0, 2.0), (7.0, 2.0), (7.0, 5.0), (3.0, 5.0)];
         (0..4)
             .map(|i| Edge::Line {
                 start: corner(ring[i].0, ring[i].1),
@@ -3021,6 +3084,12 @@ mod tests {
         // footprint: the extrude would have taken it, so this is not the extrude's slab.
         assert!(matches!(
             classify::profile(&boss_rim(1.0), axis, (4.0, 1.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // A slab that takes only the top of the boss: the bodies still differ below it, so it
+        // is part of the extrude and not all of it.
+        assert!(matches!(
+            classify::profile(&boss_rim(3.0), axis, (4.0, 3.0), "cut", then, now),
             classify::Outcome::Refused(_)
         ));
         // A slab above everything differs nowhere.
