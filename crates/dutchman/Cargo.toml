@@ -74,6 +74,7 @@ keyring = { version = "3.6", default-features = false, features = ["async-secret
 sysinfo.workspace = true
 
 [dev-dependencies]
+dutchman-core = { workspace = true, features = ["write-failure-tests"] }
 cadmpeg-ir = { workspace = true }
 cadmpeg-registry.workspace = true
 log = "0.4"

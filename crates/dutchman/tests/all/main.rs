@@ -36,3 +36,5 @@ mod onshape_live;
 mod skills;
 
 mod text_report;
+
+mod windows_paths;

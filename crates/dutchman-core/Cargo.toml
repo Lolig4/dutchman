@@ -28,6 +28,8 @@ tempfile.workspace = true
 zip.workspace = true
 
 [features]
+# Scoped disk-full injection for cross-crate regression tests only.
+write-failure-tests = []
 # Internal cross-crate reader proofs only; never enabled by normal builds.
 design-port-tests = []
 # Every input format but FreeCAD. A build may name only the formats it reads (as a

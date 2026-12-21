@@ -229,6 +229,10 @@ and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
+Project ZIPs normalize backslashes to folder separators, then refuse parent paths (`..`),
+absolute paths, and drive letters before extracting any entries. Names that differ only
+in case are preserved when the filesystem supports them. If an entry's output file already
+exists, extraction stops without overwriting it. Refusal messages name the entry.
 
 When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
 we send it directly to that module in the desktop app and CLI. We keep the project
@@ -236,6 +240,9 @@ archive route for every other ZIP, including when the module is missing, does no
 support ZIP detection yet, or cannot answer within its query limit.
 
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
+When `convert` receives a folder, it identifies it as a folder and suggests
+`convert-all` with the same input and options. Use `--out-dir` in place of
+`-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
 with parts resolved inside the project, then converts parts no assembly uses. Same-name adjacent STEP exports are fallbacks
@@ -297,6 +304,9 @@ curl -fLO "$fixtures/synthetic_cube.ipt"
 dutchman convert solidworks_cube.sldprt cube.sc
 ```
 
+`convert` needs file paths: `-` for stdin or stdout is not supported yet.
+Save the input with its original extension and choose an output file such as `cube.sc`.
+
 ```text
 SolidWorks .sldprt: reads geometry
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
@@ -319,7 +329,9 @@ or `editable history, unverified`). After progress updates, the lines on stderr 
 [below](#reading-the-loss-report). Long notes are cut to their first sentence, marked `…`;
 `--verbose` prints them whole. An existing file at the output is never
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
-beside it carry the same number. `--replace` replaces it. Nothing is written when the
+beside it carry the same number. `--replace` replaces it. If writing fails because the output is read-only, the error names the file
+and suggests making it writable or choosing another output. On Linux and macOS,
+`--replace` can still replace a read-only file when the folder permits it. Nothing is written when the
 conversion fails.
 
 Use `--quiet` or `-q` before or after any subcommand to hide progress lines.
@@ -498,6 +510,13 @@ losses: 182 in 14 components
 `--verbose` prints every line, and `--log FILE` writes them all to a file. In the desktop app,
 each part's losses fold away under its own heading, and **Save the full log…** writes them
 out.
+
+CLI text logs are separate reports for each run; they are never appended. If a log already
+exists, Dutchman keeps it and writes to the next free numbered name: for example,
+`--log convert.log` writes `convert (2).log`, then `convert (3).log`. The batch log
+(`dutchman.log` in the output folder by default) follows the same rule, including when
+`--log` chooses a different path. With `--replace`, the new log replaces the file at
+the requested path instead. Copy or rename a log first if you want to keep it there.
 
 Each loss line reads `LEVEL: SUBJECT: MESSAGE`:
 
@@ -827,7 +846,17 @@ available, with one unit for a design without a feature count.
 
 [Progress during conversion](command-line.md#progress-during-conversion)
 
+Conversion refuses an output path that is the input file, including symlink and case aliases
+on case-insensitive disks, even with `--replace` or `--force`.
+Choose a different output path. For `convert-all`, choose a different output folder
+when the output extension matches the input extension; the run stops before writing
+any designs, diagnostics, or journal entries.
+
 ### Convert a whole folder: convert-all
+
+Read-only output folders or volumes are refused by `convert` and `convert-all` before
+conversion starts (exit code `1`). Choose a writable output folder or enable write access
+to the folder or volume named in the message.
 
 Batch output names are compared without case on every platform. If two inputs would
 write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
@@ -914,6 +943,24 @@ run the same command again with the same journal path to resume. Without a journ
 repeating the command converts finished files again.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
+
+`convert` and `convert-all` follow symbolic links passed as file or folder inputs.
+Reports keep the supplied path and the link name determines the output name. A dangling
+link names its missing target; restore it or choose another input. Link loops fail
+without continuing the search. Folder searches skip nested symbolic links to avoid
+cycles and duplicate conversions.
+
+Batch workers remove their temporary folders after success, failure, or a forced stop.
+
+### Long Windows paths
+
+`convert` and `convert-all` accept input and output paths longer than 260
+characters on Windows, including deep folders and long file names. Use ordinary
+absolute or relative paths; you do not need to add a `\\?\` prefix. Quote paths
+that contain spaces. Each folder or file name must still fit the filesystem's
+component limit (usually 255 characters). If Windows rejects a name or path as
+too long, shorten the file name or move the input and output folders closer to
+the drive root, for example `C:\CAD` and `C:\out`.
 
 ### Watch a folder
 
@@ -1922,6 +1969,17 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+When the disk fills while `convert` or `convert-all` writes a design, report, or
+log, the error names the output path and asks you to free space on that disk.
+A design write failure returns exit code 1. A log write failure prints a warning
+on stderr and keeps the conversion's exit code: a successful conversion still
+returns 0. A failed write leaves no partial file under the final name and preserves
+any existing file there. Free space and run the command again.
+
+If `convert` or `convert-all` cannot write a design because the output folder is full
+or not writable, the error names that folder. Free up space, check the folder's
+permissions, or choose another output folder and retry. A failed write removes its temporary output file and preserves an existing design.
 
 For MCP clients, optionally set `DUTCHMAN_MCP_ROOT` in the server environment to
 an existing folder. Supplied input, output, and auxiliary paths must resolve inside

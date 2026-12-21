@@ -865,6 +865,17 @@ pub fn write_file(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<P
     dutchman_core::safe_output::write_new(path, bytes, replace)
 }
 
+/// Refuse a destination that names the source, including aliases through symlinks.
+pub fn check_output_is_not_input(input: &Path, output: &Path) -> Result<(), String> {
+    if dutchman_core::safe_output::same_file(input, output) {
+        return Err(format!(
+            "output {} is the input file; the input will not be overwritten; choose another output path",
+            output.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Convert with the shared memory policy, prepared writer, and estimate/choice report fields.
 pub fn convert_options_with_progress(
     input: &Path,
@@ -879,6 +890,20 @@ pub fn convert_options_with_progress(
     })
 }
 
+/// Describe a dangling input link without replacing the user's spelling of its path.
+pub(crate) fn missing_link(input: &Path) -> Option<String> {
+    let target = std::fs::read_link(input).ok()?;
+    let error = std::fs::metadata(input).err()?;
+    if error.kind() != std::io::ErrorKind::NotFound {
+        return None;
+    }
+    Some(format!(
+        "symbolic link {} points to missing target {}; restore the target or choose another input",
+        input.display(),
+        target.display()
+    ))
+}
+
 pub(crate) fn convert_options_with_observer(
     input: &Path,
     output: &Path,
@@ -888,6 +913,12 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if let Err(message) = check_output_is_not_input(input, output) {
+        return json::failure(json::CONVERT, json::input(input), &message);
+    }
+    if let Some(message) = missing_link(input) {
+        return json::failure(json::CONVERT, json::input(input), &message);
+    }
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
@@ -948,7 +979,24 @@ fn convert_prepared(
         .and_then(|report| report.refused_command().cloned());
     let mut report = match converted {
         Ok(report) => convert_success(input, output, &report),
-        Err(err) => json::error(json::CONVERT, json::input(input), &err),
+        Err(err) => {
+            let missing_folder = output.parent().filter(|parent| {
+                !parent.as_os_str().is_empty()
+                    && matches!(parent.try_exists(), Ok(false))
+                    && matches!(&err, dutchman_core::Error::Io { path, source }
+                        if path == output && source.kind() == std::io::ErrorKind::NotFound)
+            });
+            let mut report = json::error(json::CONVERT, json::input(input), &err);
+            if let Some(folder) = missing_folder {
+                if let Some(message) = report.pointer_mut("/error/message") {
+                    *message = Value::String(format!(
+                        "output folder {} does not exist; Dutchman does not create it. Create the folder and try again.",
+                        folder.display()
+                    ));
+                }
+            }
+            report
+        }
     };
     if options.write_replay && report.get("ok").and_then(Value::as_bool) == Some(true) {
         write_replay_script(output, replace, refused, &mut report);

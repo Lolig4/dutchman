@@ -839,6 +839,24 @@ fn convert_once(
     // This process writes the link record, naming the file the job was asked to convert and not
     // a private copy with a stuck design left out.
     options.no_link_record = true;
+    // The supervisor owns scratch: a killed worker cannot run TempDir destructors.
+    // Keep this guard until after the child and its output readers have finished.
+    let scratch = match tempfile::Builder::new()
+        .prefix("dutchman-worker-")
+        .tempdir()
+    {
+        Ok(scratch) => scratch,
+        Err(err) => {
+            return (
+                json::failure(
+                    CONVERT,
+                    json::input(&job.input),
+                    &format!("cannot create a temporary conversion folder: {err}. Check free disk space and temporary folder permissions."),
+                ),
+                None,
+            );
+        }
+    };
     // CREATE_NEW_PROCESS_GROUP lets cancellation reach the worker's children.
     let mut command = dutchman_core::background_command_with_flags(
         program,
@@ -856,6 +874,9 @@ fn convert_once(
         if let Ok(text) = serde_json::to_string(checked) {
             command.env("DUTCHMAN_CHECKED_OUTPUT", text);
         }
+    }
+    for variable in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(variable, scratch.path());
     }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
@@ -2016,6 +2037,28 @@ mod output_kept_tests {
             ..ConvertOptions::default()
         };
         convert_isolated(program, job, &options, limits)
+    }
+
+    #[test]
+    fn temporary_folders_are_removed_after_a_worker_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("scratch-path");
+        let output = dir.path().join("out.sc");
+        let program = fake_child(
+            dir.path(),
+            &format!(
+                "printf '%s' \"$TMPDIR\" > \"$2\"\nmkdir \"$TMPDIR/unzip\"\n\
+                 printf private > \"$TMPDIR/unzip/member\"\n{WRITE_STAGE}\nsleep 30"
+            ),
+        );
+        let report = run_until_write_stage(&program, &job(&input, &output));
+        assert_eq!(report["ok"], false);
+        let scratch = std::fs::read_to_string(input).unwrap();
+        assert!(!scratch.is_empty());
+        assert!(
+            !Path::new(&scratch).exists(),
+            "worker scratch left: {scratch}"
+        );
     }
 
     /// The progress line a fake child prints when it reaches the write stage.

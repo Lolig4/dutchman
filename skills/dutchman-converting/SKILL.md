@@ -129,6 +129,8 @@ and JSON reports described here retain their existing schemas.
 The full CLI also accepts `dutchman part.f3d` (or `dutchman convert part.f3d`) and derives
 the output beside the input from `--to`. An existing file is never replaced: the design is
 written to the next free name (`part (2).sc`), and `--replace` (or `--force`) replaces it.
+An output pointing to the input itself is refused, including through symlinks or different
+case on a case-insensitive disk; choose another path with `-o PATH`.
 `--force` conflicts with `--no-clobber`, which does nothing now. MCP output paths remain required.
 
 For public Fusion (`a360.co` or `*.autodesk360.com`) and Google Drive file shares, use

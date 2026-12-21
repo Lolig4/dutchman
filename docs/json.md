@@ -337,6 +337,13 @@ report schemas and field names are unchanged.
 | 3 | Partial conversion with unplaced parts or missing geometry; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
+Disk-full failures while saving a design return code 1. A log write failure
+prints a warning on stderr and keeps the conversion's exit code, including
+code 0 for a successful conversion. The message names the output path and asks
+you to free disk space. A failed write
+never publishes a partial file or replaces an existing file. A design already
+saved before a log failure remains available. No report fields change.
+
 ## MCP conversion pre-read
 
 `convert` with `dry_run: true` returns `ok: true`, `estimate`, `choices` (as below),

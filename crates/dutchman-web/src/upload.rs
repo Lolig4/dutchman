@@ -140,6 +140,109 @@ mod tests {
     }
 
     #[test]
+    fn project_zip_refuses_unsafe_names_before_writing_any_entries() {
+        for refused in [
+            "../escape.ipt",
+            "project/../../escape.ipt",
+            "/escape.ipt",
+            "..\\escape.ipt",
+            "\\escape.ipt",
+            "C:\\escape.ipt",
+            "C:/escape.ipt",
+            "C:escape.ipt",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("work");
+            fs::create_dir(&dest).unwrap();
+            let archive = dir.path().join("project.zip");
+            zip_of(
+                &archive,
+                &[("project/part.ipt", b"original"), (refused, b"x")],
+            );
+            let message = unzip(&archive, &dest, &mut { LIMITS }).unwrap_err();
+            assert!(message.contains(refused), "{message}");
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 0, "{refused}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "{refused}");
+            assert!(archive.is_file());
+        }
+    }
+
+    #[test]
+    fn project_zip_accepts_windows_folder_separators() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("project.zip");
+        zip_of(&archive, &[("project\\parts\\part.ipt", b"original")]);
+        unzip(&archive, dir.path(), &mut { LIMITS }).unwrap();
+        assert_eq!(
+            fs::read(dir.path().join("project/parts/part.ipt")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn project_zip_preserves_case_distinct_files_when_supported() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("project.zip");
+        zip_of(
+            &archive,
+            &[
+                ("project/part.ipt", b"first"),
+                ("project/PART.ipt", b"second"),
+            ],
+        );
+        // Probe the actual filesystem rather than assuming the platform's defaults.
+        fs::write(dir.path().join("probe"), b"").unwrap();
+        let case_sensitive = !dir.path().join("PROBE").exists();
+        let result = unzip(&archive, dir.path(), &mut { LIMITS });
+        assert_eq!(
+            fs::read(dir.path().join("project/part.ipt")).unwrap(),
+            b"first"
+        );
+        if case_sensitive {
+            result.unwrap();
+            assert_eq!(
+                fs::read(dir.path().join("project/PART.ipt")).unwrap(),
+                b"second"
+            );
+        } else {
+            assert!(result.unwrap_err().contains("project/PART.ipt"));
+        }
+    }
+
+    #[test]
+    fn project_zip_duplicate_entry_never_overwrites_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("project.zip");
+        zip_of(
+            &archive,
+            &[
+                ("project/first.ipt", b"first"),
+                ("project/other.ipt", b"second"),
+            ],
+        );
+        // ZipWriter refuses duplicates; rename the second entry in both headers
+        // of this synthetic archive without changing any lengths or payloads.
+        let mut bytes = fs::read(&archive).unwrap();
+        let offsets: Vec<_> = bytes
+            .windows(b"project/other.ipt".len())
+            .enumerate()
+            .filter_map(|(i, window)| (window == b"project/other.ipt").then_some(i))
+            .collect();
+        assert_eq!(offsets.len(), 2);
+        for offset in offsets {
+            bytes[offset..offset + b"project/first.ipt".len()]
+                .copy_from_slice(b"project/first.ipt");
+        }
+        fs::write(&archive, bytes).unwrap();
+        let message = unzip(&archive, dir.path(), &mut { LIMITS }).unwrap_err();
+        assert!(message.contains("duplicate entry"), "{message}");
+        assert!(message.contains("already exists"), "{message}");
+        // Refuse the archive before extracting the reader's deduplicated view.
+        assert!(!dir.path().join("project").exists());
+        assert!(archive.is_file());
+    }
+
+    #[test]
     fn too_many_entries_or_bytes_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("many.zip");

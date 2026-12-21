@@ -74,6 +74,9 @@ the ZIP directory is allocated; entry budgets count every declared entry.
 
 `dutchman convert project.zip` and `dutchman convert project-folder` convert a whole
 project. The short forms `dutchman project.zip` and `dutchman project-folder` also work.
+When `convert` receives a folder, it identifies it as a folder and suggests
+`convert-all` with the same input and options. Use `--out-dir` in place of
+`-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new folder beside the input, named `project (SolidCraft)`;
 use `-o DIR` to choose another. `convert-all` also accepts ZIP inputs and its `--out-dir`
 is optional, defaulting beside the first input. ZIP extraction uses a private temporary
@@ -101,6 +104,9 @@ See [Onshape](onshape.md#before-you-fetch).
 Omit the output to write beside the input, using its stem and the extension chosen by
 `--to`: `.sc` (default), `.FCMacro`, or `.FCStd` for model output.
 Targets before SolidCraft 0.25.1 get `.solidcraft` by default.
+For `convert`, the output folder must already exist: Dutchman does not create it.
+If it is missing, conversion fails with exit 1 and a message naming the folder.
+Create the folder and try again.
 `--to dxf` writes one `part-PageName.dxf` per TechDraw page; see
 [TechDraw drawing output](freecad.md#techdraw-to-dxf). If a model default exists, Dutchman
 writes the next free name (`part (2).sc`) and leaves it as it is. A default
@@ -111,7 +117,9 @@ new design is numbered, with a line saying why. `--replace` (`--force` means the
 existing file without asking, sending it to the trash (or keeping it beside the new one as
 `name.replaced-<time>.sc`); `DUTCHMAN_NO_TRASH=1` always keeps it beside. The old `--no-clobber` is
 accepted and does nothing, and `--force` conflicts with it. The report names the file actually
-written. Built-in commands win
+written. When a file is kept, the note on stderr names it, says it was left untouched, and points to
+`--force` to replace it or `-o PATH` to write elsewhere; the exit code is still `0`, because the design
+was written. If a run is refused because the output exists, the exit code is `1`. Built-in commands win
 over files with the same name; use `dutchman convert pilot` for a file named `pilot`.
 Installed tools take precedence over bare files; otherwise an existing file or a recognized
 CAD extension selects conversion.
@@ -373,6 +381,11 @@ A PDM or a script runs one file at a time:
 ```
 dutchman convert in.ipt out.sc --json --quiet
 ```
+
+The `convert` and `convert-all` commands check the output folder before converting. A
+read-only folder or volume fails with exit code `1`; the message names the folder and asks
+you to choose a writable folder or enable write access. For a new folder, the check uses
+its nearest existing parent. Write access can still change after this check.
 
 - **Exit code:** `0` when the design was written; `3` when it was written but some parts
   couldn't be placed (the JSON report says which); `1` when it was not written (missing or

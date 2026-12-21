@@ -301,6 +301,15 @@ currently use English text in both locales. The target selector exposes its full
 label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
 release case; the 0.50 window capture checks the warning about losing feature history.
 
+### Testing interrupted conversions
+
+The debug-only `DUTCHMAN_TEST_SLOW_OUTPUT` environment variable pauses an atomic
+write to that exact output path for 30 seconds with synthetic partial bytes in its
+temporary file. The CLI test `interrupted_convert_removes_temporary_design` uses
+this hook with the generated cube fixture to check Ctrl-C and SIGTERM cleanup,
+including preservation of an existing design with `--replace`. Release builds
+ignore the hook. Without the variable, writes proceed normally.
+
 ### Desktop control text
 
 Keep English and German button labels and column headers within **43 Unicode characters**

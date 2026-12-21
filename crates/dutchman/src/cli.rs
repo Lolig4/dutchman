@@ -803,7 +803,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
-                println!("Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv.");
+                println!(
+                    "Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv."
+                );
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -1290,6 +1292,16 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             } else {
                 input.clone()
             };
+            if let Some(output) = explicit.as_ref() {
+                if let Err(message) = dutchman::check_output_is_not_input(&input, output) {
+                    if json {
+                        print_json(&json::failure(json::CONVERT, json::input(&input), &message));
+                    } else {
+                        eprintln!("dutchman: {message}");
+                    }
+                    return ExitCode::from(2);
+                }
+            }
             options.replace |= force;
             options.part = part.map(|number| dutchman_core::PartSelection {
                 number,
@@ -1314,11 +1326,20 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
+            if input.is_dir() {
+                eprintln!(
+                    "dutchman: {} is a folder. Converting it as a project. You can also use dutchman convert-all with the same input and options; use --out-dir instead of -o, --output, or a positional output folder.",
+                    input.display()
+                );
+            }
             if input.is_dir()
                 || (batch::extension_of(&input) == "zip"
                     && !dutchman_core::module::zip_is_board(&input))
             {
                 let out_dir = explicit.unwrap_or_else(|| batch::default_output(&default_input));
+                if let Err(code) = check_output_folder(&out_dir, batch::SCHEMA, &input, json) {
+                    return code;
+                }
                 let settings = match batch::Settings::isolated() {
                     Ok(settings) => settings,
                     Err(err) => {
@@ -1371,7 +1392,6 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 }
                 return exit(&report);
             }
-            let derived = explicit.is_none();
             if options.to == dutchman::OutputFormat::Dxf {
                 let output = explicit.unwrap_or_else(|| {
                     default_input
@@ -1380,6 +1400,16 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         .unwrap_or(Path::new("."))
                         .to_path_buf()
                 });
+                // DXF accepts either a folder or a file; probe the containing
+                // folder for file outputs, including an existing selected page.
+                let folder = if output.is_dir() {
+                    output.as_path()
+                } else {
+                    output.parent().unwrap_or(Path::new("."))
+                };
+                if let Err(code) = check_output_folder(folder, json::CONVERT, &input, json) {
+                    return code;
+                }
                 let report = dutchman::dxf::convert_with_diagnostics(
                     &input,
                     &output,
@@ -1434,22 +1464,26 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         options.output_extension()
                     })
             });
+            let folder = output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if let Err(code) = check_output_folder(folder, json::CONVERT, &input, json) {
+                return code;
+            }
             let requested = output.clone();
-            if derived
-                && (input == output
-                    || std::fs::canonicalize(&input)
-                        .ok()
-                        .zip(std::fs::canonicalize(&output).ok())
-                        .is_some_and(|(input, output)| input == output))
-            {
-                eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
+            if let Err(message) = dutchman::check_output_is_not_input(&input, &output) {
+                eprintln!("dutchman: {message}");
                 return ExitCode::from(2);
             }
             let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
             if !json && output != requested {
                 eprintln!(
-                    "dutchman: {}",
-                    dutchman::mark::numbered_note(&requested, &output)
+                    "dutchman: {}. {} was left untouched; to replace it, run again with --force, or write elsewhere with -o PATH",
+                    dutchman::mark::numbered_note(&requested, &output),
+                    requested
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                 );
             }
             if !json {
@@ -1499,6 +1533,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     .map(|input| batch::default_output(input))
                     .unwrap_or_else(|| PathBuf::from("SolidCraft"))
             });
+            if let Err(code) = check_output_folder(
+                &out_dir,
+                batch::SCHEMA,
+                inputs.first().map_or(Path::new("."), PathBuf::as_path),
+                json,
+            ) {
+                return code;
+            }
             warn_missing_inputs(&inputs);
             let preview = batch::plan(&inputs, &out_dir);
             if !json && !quiet {
@@ -1591,7 +1633,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             match written {
                 Ok(log) if !json => eprintln!("dutchman: every loss, in full: {}", log.display()),
                 Ok(_) => {}
-                Err(err) => eprintln!("dutchman: cannot write {}: {err}", log.display()),
+                Err(err) => log_failure(&log, &err),
             }
             if let Some(request) = anon {
                 let written =
@@ -2043,6 +2085,58 @@ fn share_failure(message: &str, as_json: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn log_failure(path: &Path, error: &std::io::Error) {
+    eprintln!("dutchman: cannot write {}: {error}", path.display());
+}
+
+// Probe the nearest existing ancestor without creating the requested folder. Checking
+// permissions as well also respects a read-only folder when running with elevated rights.
+fn check_output_folder(
+    folder: &Path,
+    schema: &str,
+    input: &Path,
+    as_json: bool,
+) -> Result<(), ExitCode> {
+    let result = (|| -> std::io::Result<()> {
+        let mut existing = folder;
+        loop {
+            if existing.as_os_str().is_empty() {
+                existing = Path::new(".");
+            }
+            match std::fs::metadata(existing) {
+                Ok(_metadata) => {
+                    #[cfg(unix)]
+                    if _metadata.permissions().readonly() {
+                        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                    let probe = tempfile::Builder::new()
+                        .prefix(".dutchman-write-check-")
+                        .tempfile_in(existing)?;
+                    probe.close()?;
+                    return Ok(());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    existing = existing.parent().unwrap_or(Path::new("."));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })();
+    if let Err(error) = result {
+        let message = format!(
+            "cannot write to output folder {}: {error}; choose a writable output folder or enable write access to this folder or volume",
+            folder.display()
+        );
+        if as_json {
+            print_json(&json::failure(schema, json::input(input), &message));
+        } else {
+            eprintln!("dutchman: {message}");
+        }
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
 fn convert(
     input: &Path,
     output: &Path,
@@ -2074,7 +2168,7 @@ fn convert(
             share_scratch::exit(2);
         });
     }
-    let report = dutchman::convert_options_with_progress(
+    let mut report = dutchman::convert_options_with_progress(
         input,
         output,
         options,
@@ -2083,10 +2177,22 @@ fn convert(
         &|event| progress.report(input, event),
     );
     progress.finish();
+    // Clarify the existing filename errors without introducing stream conversion.
+    let kind = report.pointer("/error/kind").and_then(Value::as_str);
+    let message = if output == Path::new("-") && kind == Some("wrong_output_extension") {
+        Some("Writing a design to stdout with '-' is not supported yet. Choose an output file such as design.sc instead.")
+    } else if input == Path::new("-") && kind == Some("unknown_format") {
+        Some("Reading a design from stdin with '-' is not supported yet. Save it to a file with its original extension and pass that path instead.")
+    } else {
+        None
+    };
+    if let (Some(message), Some(field)) = (message, report.pointer_mut("/error/message")) {
+        *field = Value::String(message.to_owned());
+    }
     if let Some(log) = log {
         let text = json::full_log(&report, &batch::line(&report));
         if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
-            eprintln!("dutchman: cannot write {}: {err}", log.display());
+            log_failure(log, &err);
         }
     }
     if let Some(request) = anon {
@@ -2143,7 +2249,7 @@ fn convert(
             eprintln!("Developer details ({developer_count})");
         }
     }
-    if !as_json && !quiet {
+    if !as_json && !quiet && message.is_none() {
         if let Some(pitch) = json::fixtures_pitch([&report]) {
             println!("{pitch}");
         }
@@ -2431,7 +2537,9 @@ fn onshape_login(host: Option<&str>) -> ExitCode {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
             if store.environment_overrides() {
-                println!("ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are set and take precedence over saved keys.");
+                println!(
+                    "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are set and take precedence over saved keys."
+                );
             }
             ExitCode::SUCCESS
         }
@@ -2448,7 +2556,9 @@ fn onshape_logout() -> ExitCode {
         Ok(()) => {
             println!("Saved Onshape keys removed.");
             if store.environment_overrides() {
-                println!("ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully.");
+                println!(
+                    "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully."
+                );
             }
             ExitCode::SUCCESS
         }
@@ -2499,6 +2609,149 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn disk_full_during_convert_and_convert_all_design_writes() {
+        use dutchman_core::safe_output::with_write_failure;
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let writer = dutchman_solidcraft::SolidCraftWriter::default();
+        for batch in [false, true] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let output = dir.path().join("design.sc");
+                if existing {
+                    std::fs::write(&output, b"previous design").unwrap();
+                }
+                let report = with_write_failure(&output, 17, || {
+                    if batch {
+                        dutchman::batch::convert_job(
+                            &dutchman::batch::Job {
+                                checked_output: None,
+                                project_files: None,
+                                fallback: None,
+                                input: input.clone(),
+                                output: output.clone(),
+                                planned_output: None,
+                                replace: existing,
+                                requested: None,
+                                search: dutchman::PartSearch::default(),
+                            },
+                            &writer,
+                        )
+                    } else {
+                        dutchman::convert(
+                            &input,
+                            &output,
+                            &writer,
+                            existing,
+                            &dutchman::PartSearch::default(),
+                        )
+                    }
+                });
+                let message = report
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap();
+                assert!(message.contains("is full; free up space"), "{report}");
+                assert!(message.contains(&*output.to_string_lossy()), "{report}");
+                assert_eq!(exit(&report), ExitCode::FAILURE);
+                if batch {
+                    assert_eq!(
+                        exit(&serde_json::json!({"ok": false, "results": [report]})),
+                        ExitCode::FAILURE
+                    );
+                }
+                if existing {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"previous design");
+                } else {
+                    assert!(!output.exists());
+                }
+                assert_eq!(
+                    std::fs::read_dir(dir.path()).unwrap().count(),
+                    usize::from(existing)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disk_full_during_convert_and_convert_all_report_writes() {
+        for name in ["convert.log", dutchman::batch::LOG_NAME] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let output = dir.path().join(name);
+                if existing {
+                    std::fs::write(&output, b"previous report").unwrap();
+                }
+                let error = dutchman_core::safe_output::with_write_failure(&output, 7, || {
+                    dutchman::write_file(&output, b"a complete conversion report", existing)
+                })
+                .unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+                assert!(error.to_string().contains("disk is full"));
+                assert!(error.to_string().contains(&*output.to_string_lossy()));
+                log_failure(&output, &error);
+                if existing {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"previous report");
+                } else {
+                    assert!(!output.exists());
+                }
+                assert_eq!(
+                    std::fs::read_dir(dir.path()).unwrap().count(),
+                    usize::from(existing)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disk_full_during_convert_log_preserves_conversion_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let output = dir.path().join("design.sc");
+        let log = dir.path().join("convert.log");
+        let options = ConvertOptions {
+            no_memory_check: true,
+            no_verify: true,
+            no_link_record: true,
+            ..ConvertOptions::default()
+        };
+        let baseline = convert(
+            &input,
+            &dir.path().join("baseline.sc"),
+            &options,
+            false,
+            None,
+            None,
+            Output {
+                json: false,
+                verbose: false,
+                quiet: true,
+            },
+        );
+        let code = dutchman_core::safe_output::with_write_failure(&log, 7, || {
+            convert(
+                &input,
+                &output,
+                &options,
+                false,
+                Some(&log),
+                None,
+                Output {
+                    json: false,
+                    verbose: false,
+                    quiet: true,
+                },
+            )
+        });
+        assert_eq!(baseline, ExitCode::SUCCESS);
+        assert_eq!(code, baseline);
+        assert!(output.exists());
+        assert!(!log.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn memory_limit_rejects_unrepresentable_gigabytes() {

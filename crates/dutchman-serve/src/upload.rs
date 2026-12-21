@@ -179,26 +179,34 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         ArchiveError::Entries => format!("{label} holds more than {} entries; zip a smaller folder", limits.entries),
         ArchiveError::Directory => format!("{label} could not be opened as a zip file within the directory limit of 16 MB; zip the project folder itself"),
     })?;
+    // The ZIP reader collapses identical central-directory names. Never extract that
+    // reduced view: it hides conflicts and can select a later entry's contents.
+    if zip.len() != entries {
+        return Err(format!(
+            "{label} holds a duplicate entry whose path already exists; rename the entries and zip the project folder again"
+        ));
+    }
     limits.entries -= entries;
     let mut names = Vec::with_capacity(zip.len());
     for index in 0..zip.len() {
         let entry = zip
             .by_index(index)
             .map_err(|_| format!("{label} could not be read"))?;
-        if entry
-            .name()
-            .is_ok_and(|name| name.contains('\\') || name.contains(':'))
-        {
+        let raw = entry.name().map_err(|_| {
+            format!("{label} holds an unreadable entry name; zip the project folder itself")
+        })?;
+        let normalized = raw.replace('\\', "/");
+        if normalized.contains(':') {
             return Err(format!(
-                "{label} holds a path that is not portable; zip the project folder itself"
+                "{label} holds a path that is not portable ({raw}); zip the project folder itself"
             ));
         }
-        let Some(name) = entry.enclosed_name() else {
+        let name = PathBuf::from(&normalized);
+        if normalized.starts_with('/') || normalized.split('/').any(|p| p == "..") {
             return Err(format!(
-                "{label} holds a path outside its own folder ({}); zip the project folder itself",
-                entry.name().unwrap_or_default()
+                "{label} holds a path outside its own folder ({raw}); zip the project folder itself"
             ));
-        };
+        }
         names.push((index, name, entry.is_dir(), entry.is_symlink()));
     }
 
@@ -237,7 +245,14 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         let entry = zip
             .by_index(index)
             .map_err(|_| format!("{label} could not be read"))?;
-        let mut out = File::create(&target).map_err(|err| format!("{label}: {err}"))?;
+        let mut out = File::create_new(&target).map_err(|err| {
+            let name = entry.name().unwrap_or_default();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                format!("{label} cannot unpack entry ({name}) because its output already exists; rename the entries and zip the project folder again")
+            } else {
+                format!("{label} could not unpack entry ({name}): {err}")
+            }
+        })?;
         let copied = io::copy(&mut entry.take(left.saturating_add(1)), &mut out)
             .map_err(|_| format!("{label} could not be unpacked"))?;
         left = left.checked_sub(copied).ok_or_else(|| {
