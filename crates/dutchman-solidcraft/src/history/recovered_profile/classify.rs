@@ -324,7 +324,7 @@ fn read(
 
 /// The edges with the pieces that continue one another joined: lines running on in one
 /// direction and arcs of one circle, where no third edge meets them.
-fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
+pub(super) fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
     let near = |p: V3, q: V3| norm(sub(p, q)) <= NEAR;
     loop {
         let mut made: Option<(usize, usize, Edge)> = None;
@@ -353,6 +353,14 @@ fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
                                     && others(*joint1) == 0)
                                     .then_some(Edge::Line { start: *far1, end: *far2 })
                             })
+                    }
+                    (
+                        Edge::Arc { center: c1, radius: r1, axis: a1, from: f1, to: t1, sweep: w1 },
+                        Edge::Arc { center: c2, radius: r2, axis: a2, from: f2, to: t2, sweep: w2 },
+                    ) if near(*c1, *c2) && (r1 - r2).abs() <= NEAR && norm(sub(*a1, *a2)) <= ANGLE && w1 + w2 >= TAU - 1e-6 => {
+                        // Two arcs that close one circle are that circle.
+                        (near(*t1, *f2) && near(*t2, *f1) && others(*t1) == 0 && others(*t2) == 0)
+                            .then_some(Edge::Circle { center: *c1, radius: *r1, start: *f1, axis: *a1 })
                     }
                     (
                         Edge::Arc { center: c1, radius: r1, axis: a1, from: f1, to: t1, sweep: w1 },

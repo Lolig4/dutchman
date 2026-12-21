@@ -2889,6 +2889,28 @@ mod tests {
     }
 
     #[test]
+    fn two_arcs_that_close_a_circle_are_written_as_one_circle() {
+        let axis = [0.0, 0.0, 1.0];
+        let half = |from: V3, to: V3| Edge::Arc {
+            center: [0.0; 3],
+            radius: 2.0,
+            axis,
+            from,
+            to,
+            sweep: std::f64::consts::PI,
+        };
+        let joined = classify::merged(vec![half([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]), half([-2.0, 0.0, 0.0], [2.0, 0.0, 0.0])]);
+        assert!(matches!(joined.as_slice(), [Edge::Circle { radius, .. }] if (*radius - 2.0).abs() < 1e-12), "{}", joined.len());
+        // Arcs that meet a third edge are left apart.
+        let kept = classify::merged(vec![
+            half([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]),
+            half([-2.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            line((2.0, 0.0), (5.0, 0.0)),
+        ]);
+        assert_eq!(kept.len(), 3);
+    }
+
+    #[test]
     fn a_line_that_touches_a_circle_meets_it_at_one_point() {
         let axis = [0.0, 0.0, 1.0];
         let circle = Edge::Circle { center: [0.0; 3], radius: 5.0, start: [0.0, -5.0, 0.0], axis };
