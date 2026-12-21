@@ -416,6 +416,195 @@ impl Curve {
     }
 }
 
+/// A circle or an ellipse as `center + a cos t U + b sin t V`, drawn from `from` to `to`.
+struct Conic {
+    center: V3,
+    u: V3,
+    v: V3,
+    a: f64,
+    b: f64,
+    from: f64,
+    to: f64,
+}
+
+impl Conic {
+    /// The edge of `curve` between the vertices `start` and `end` over `range`; `None` for any
+    /// other curve, or when its parameter does not run between the vertices.
+    fn read(curve: &Value, range: (f64, f64), start: V3, end: V3) -> Option<Self> {
+        let center = v3(curve.get("center"))?;
+        let axis = super::unit(v3(curve.get("axis"))?)?;
+        let (u, a, b, from, to, way) = match curve.get("kind")?.as_str()? {
+            // An ellipse is drawn from its major direction towards `axis x major`.
+            "ellipse" => (
+                super::unit(v3(curve.get("major_direction"))?)?,
+                curve.get("major_radius")?.as_f64()?,
+                curve.get("minor_radius")?.as_f64()?,
+                range.0,
+                range.1,
+                1.0,
+            ),
+            // A circle starts at its first vertex and turns about `axis` as the sweep does.
+            "circle" => {
+                let radius = curve.get("radius")?.as_f64()?;
+                let sweep = range.1 - range.0;
+                let side = if sweep >= 0.0 { 1.0 } else { -1.0 };
+                (
+                    super::unit(sub(start, center))?,
+                    radius,
+                    radius,
+                    0.0,
+                    sweep.abs(),
+                    side,
+                )
+            }
+            _ => return None,
+        };
+        if a <= 0.0 || b <= 0.0 || dot(u, axis).abs() > super::ANGLE {
+            return None;
+        }
+        let conic = Self {
+            center,
+            u,
+            v: scale(cross(axis, u), way),
+            a,
+            b,
+            from,
+            to,
+        };
+        let (p, _) = conic.at(from);
+        let (q, _) = conic.at(to);
+        (norm(sub(p, start)) <= super::NEAR && norm(sub(q, end)) <= super::NEAR).then_some(conic)
+    }
+
+    fn at(&self, t: f64) -> (V3, V3) {
+        let (sin, cos) = t.sin_cos();
+        let point = add(
+            self.center,
+            add(scale(self.u, self.a * cos), scale(self.v, self.b * sin)),
+        );
+        let tangent = add(scale(self.u, -self.a * sin), scale(self.v, self.b * cos));
+        (point, tangent)
+    }
+
+    /// The integral over the edge of `f(point, tangent)` with respect to the parameter, at the
+    /// coarse and the fine quadrature; `None` when they differ by more than `AGREE` of `size`.
+    fn integrate<const N: usize>(
+        &self,
+        size: f64,
+        f: &dyn Fn(V3, V3) -> [f64; N],
+    ) -> Option<[f64; N]> {
+        let pieces = ((self.to - self.from).abs() / (std::f64::consts::PI / 4.0))
+            .ceil()
+            .max(1.0);
+        let run = |points: usize| {
+            let nodes = gauss(points);
+            let mut sum = [0.0; N];
+            let step = (self.to - self.from) / pieces;
+            for k in 0..pieces as usize {
+                let a = self.from + step * k as f64;
+                for (x, w) in &nodes {
+                    let (point, tangent) = self.at(a + 0.5 * step * (x + 1.0));
+                    for (total, term) in sum.iter_mut().zip(f(point, tangent)) {
+                        *total += term * w * 0.5 * step;
+                    }
+                }
+            }
+            sum
+        };
+        let (coarse, fine) = (run(COARSE), run(FINE));
+        let differ = coarse
+            .iter()
+            .zip(&fine)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        (differ <= AGREE * size && fine.iter().all(|v| v.is_finite())).then_some(fine)
+    }
+}
+
+/// What a face on a cylinder adds, from its boundary, when that has ellipses: the face is
+/// `r (cos p, sin p)` about the axis and `z` along it, and by Green's theorem in `(p, z)` the
+/// integral of `g(p)` over it is minus the integral of `z g(p) dp` around its loops. Lines
+/// have to run along the axis, where `p` does not change; circles and ellipses are integrated,
+/// each with the two-level agreement check, and must lie on the cylinder.
+pub(super) fn cylinder_face(body: &Value, face: &Value, surface: &Value, base: V3) -> Option<Term> {
+    let origin = v3(surface.get("origin"))?;
+    let axis = super::unit(v3(surface.get("axis"))?)?;
+    let radius = surface.get("radius")?.as_f64()?;
+    let q = sub(origin, base);
+    let topology = body.get("topology")?;
+    let loops = rows(topology, "loops").ok()?;
+    let coedges = rows(topology, "coedges").ok()?;
+    let edges = rows(topology, "edges").ok()?;
+    let curves = rows(topology, "curves").ok()?;
+    let vertices = rows(topology, "vertices").ok()?;
+    let points = rows(topology, "points").ok()?;
+    let end_point = |edge: &Value, end: &str| -> Option<V3> {
+        let vertex = vertices.get(edge.pointer(&format!("/ends/{end}"))?.as_str()?)?;
+        v3(points.get(vertex.get("point")?.as_str()?)?.get("position"))
+    };
+    let (mut flux, mut vector) = (0.0, [0.0; 3]);
+    let size = radius * radius * (1.0 + norm(q) + radius);
+    for id in face.pointer("/loops/loops")?.as_array()? {
+        for coedge in loops
+            .get(id.as_str()?)?
+            .pointer("/boundary/coedges")?
+            .as_array()?
+        {
+            let coedge = coedges.get(coedge.as_str()?)?;
+            let way = match coedge.get("sense").and_then(Value::as_str) {
+                None | Some("forward") => 1.0,
+                Some("reversed") => -1.0,
+                Some(_) => return None,
+            };
+            let edge = edges.get(coedge.get("edge")?.as_str()?)?;
+            let curve = curves
+                .get(edge.pointer("/carrier/curve")?.as_str()?)?
+                .pointer("/geometry/value")?;
+            let (start, end) = (end_point(edge, "start")?, end_point(edge, "end")?);
+            if curve.get("kind")?.as_str()? == "line" {
+                let along = sub(end, start);
+                if norm(cross(along, axis)) > super::ANGLE * norm(along) {
+                    return None;
+                }
+                continue;
+            }
+            let range = floats(edge.pointer("/carrier/param_range"))?;
+            let [t0, t1] = range.as_slice() else {
+                return None;
+            };
+            let conic = Conic::read(curve, (*t0, *t1), start, end)?;
+            // Every sample has to lie on the cylinder, or the edge is not on this face.
+            for k in 0..=8 {
+                let (point, _) = conic.at(conic.from + (conic.to - conic.from) * k as f64 / 8.0);
+                let d = sub(point, origin);
+                let across = sub(d, scale(axis, dot(d, axis)));
+                if (norm(across) - radius).abs() > super::NEAR {
+                    return None;
+                }
+            }
+            let term = conic.integrate(size, &|point, tangent| {
+                let d = sub(point, origin);
+                let height = dot(d, axis);
+                let across = sub(d, scale(axis, height));
+                let square = dot(across, across);
+                let turn = dot(cross(across, tangent), axis) / square;
+                let radial = scale(across, 1.0 / square.sqrt());
+                let g = radius + dot(q, radial);
+                let weight = -height * turn;
+                [
+                    weight * g,
+                    weight * radial[0],
+                    weight * radial[1],
+                    weight * radial[2],
+                ]
+            })?;
+            flux += way * radius * term[0];
+            vector = add(vector, scale([term[1], term[2], term[3]], way * radius));
+        }
+    }
+    Some(Term { flux, vector })
+}
+
 /// The area vector of a planar face, `1/2` the integral of `(r - base) x dr` around its loops,
 /// for a boundary that runs along lines, circles and NURBS curves; `None` for any other, or
 /// when a NURBS edge does not run between its vertices, or its two quadratures disagree.
@@ -472,6 +661,13 @@ pub(super) fn boundary_vector(body: &Value, face: &Value, base: V3) -> Option<V3
                     } else {
                         return None;
                     }
+                }
+                "ellipse" => {
+                    let conic = Conic::read(curve, (*t0, *t1), start, end)?;
+                    let size = (norm(sub(conic.center, base)) + conic.a + conic.b).powi(2);
+                    conic.integrate(size, &|point, tangent| {
+                        scale(cross(sub(point, base), tangent), 0.5)
+                    })?
                 }
                 "nurbs" => {
                     let curve = Curve::read(curve)?;
