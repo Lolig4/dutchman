@@ -275,7 +275,7 @@ pub(super) fn project(
                 Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
-            json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
+            json!({"kind":"delete_face","value":{"faces":super::unresolved_topology(historical(value.get("faces"), feature, plan), value.get("faces"), "faces")?,"heal":heal}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(
@@ -649,7 +649,8 @@ fn named_with_resolved_native(
 /// A producer target with a resolved topology identity. The caller still proves
 /// that identity belongs to the selected state.
 pub(super) fn topology_target(target: &Value, expected: &str) -> bool {
-    kind(target) == Some("feature_result")
+    kind(target) == Some(expected)
+        || kind(target) == Some("feature_result")
         || (kind(target) == Some("entity")
             && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
             && target.pointer("/value/value/kind").and_then(Value::as_str) == Some(expected))
