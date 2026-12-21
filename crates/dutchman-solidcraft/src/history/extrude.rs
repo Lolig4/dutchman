@@ -93,14 +93,38 @@ pub(crate) fn map(
                 "an extrude of a face in a direction of its own is not mapped yet".to_owned(),
             );
         }
-        super::face_profile::map(
-            feature,
-            reference
-                .and_then(|profile| profile.get("value"))
-                .unwrap_or(&Value::Null),
-            ctx,
-            None,
-        )?
+        let faces = reference
+            .and_then(|profile| profile.get("value"))
+            .unwrap_or(&Value::Null);
+        match super::face_profile::map(feature, faces, ctx, None) {
+            Ok(mapped) => mapped,
+            // The wall of a cylinder has no plane: its profile is the flat region the wall
+            // closes round its axis.
+            Err(why) if why.starts_with("its face boundary is not planar") => {
+                let length = number(definition.pointer("/extent/side/termination/length"));
+                let blind = definition
+                    .pointer("/extent/side/termination/kind")
+                    .and_then(Value::as_str)
+                    == Some("blind")
+                    && definition.pointer("/extent/kind").and_then(Value::as_str)
+                        == Some("one_sided");
+                match length.filter(|_| blind) {
+                    Some(length) => super::face_profile::map_wall(
+                        feature,
+                        faces,
+                        ctx,
+                        definition
+                            .pointer("/direction/kind")
+                            .and_then(Value::as_str)
+                            == Some("reversed_profile_normal"),
+                        length,
+                    )
+                    .map_err(|wall| format!("{why}; {wall}"))?,
+                    None => return Err(why),
+                }
+            }
+            Err(why) => return Err(why),
+        }
     } else if reference
         .and_then(|profile| profile.get("kind"))
         .and_then(Value::as_str)
