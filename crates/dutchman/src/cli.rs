@@ -1492,6 +1492,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             log,
             json,
         } => {
+            let _resume = share_scratch::BatchResume::new(journal.as_deref());
             let out_dir = out_dir.unwrap_or_else(|| {
                 inputs
                     .first()

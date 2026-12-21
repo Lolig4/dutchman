@@ -563,6 +563,7 @@ fn reconvert(
         .with_extension(design.output.extension().unwrap_or_default());
     let mut job = batch::Job {
         requested: None,
+        planned_output: None,
         checked_output: None,
         project_files: None,
         fallback: None,

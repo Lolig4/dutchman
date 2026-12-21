@@ -1068,6 +1068,14 @@ by its error number. A report that `read_report` reads successfully is returned 
 So a client checks `isError`, and finds the reason in `structuredContent.error.message` (or the
 same report as text in `content`) whichever way the call failed.
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
+Explicit file inputs with colliding output names receive distinct names such as
+`part.sc` and `part-2.sc`, including when `overwrite` is enabled. Each result
+records its source in `input.path` and its saved design in `output.path`.
+
 Convert a folder. When any file fails, the whole call is a tool error, but the other files are
 still converted and each has its own report (shortened here):
 
@@ -1122,6 +1130,9 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   brings in at most 1,000 part files and 100,000 placements, nested at most 32 deep. Each
   SolidCraft check stops after `verify_timeout` seconds. A message over 1 MiB is answered
   with an error and skipped.
+
+  Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+  separate folders of at most 10,000 files and run each folder separately.
 - **Hostile files.** A damaged or unexpected file comes back as an error report, never as a
   crash of the server.
 

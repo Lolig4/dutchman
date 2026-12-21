@@ -48,9 +48,10 @@ pub struct Job {
     pub output: PathBuf,
     /// Whether an existing design at `output` is replaced.
     pub replace: bool,
-    /// The name the design was planned under, when a design already there that Dutchman did not
-    /// make from this file kept it, and `output` is the numbered name used instead.
+    /// The original output path when Windows safety rules or an existing file changed it.
     pub requested: Option<PathBuf>,
+    /// Original output name claimed by another input in this batch.
+    pub planned_output: Option<PathBuf>,
     /// Where an assembly's part files are looked for: in the folder given that holds the
     /// file as its project, unless the options name one.
     pub search: PartSearch,
@@ -191,11 +192,10 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
                 extension
             });
         if let Some(requested) = &mut job.requested {
-            let _ = requested.set_extension(if crate::tool_library::is_library(&job.input) {
-                dutchman_core::camtools::EXTENSION
-            } else {
-                extension
-            });
+            let _ = requested.set_extension(job.output.extension().unwrap_or_default());
+        }
+        if let Some(planned) = &mut job.planned_output {
+            let _ = planned.set_extension(job.output.extension().unwrap_or_default());
         }
         job.replace = options.replace && Format::part_revision(&job.input).is_none();
         if options.project.is_some() {
@@ -239,7 +239,7 @@ fn assign_free_names(jobs: &mut [Job], skip: &[usize]) {
         // normal re-convert; anything else keeps its name and this one is numbered.
         job.replace = crate::mark::slot(&free, &input) == crate::mark::Slot::Ours;
         if free != planned {
-            job.requested = Some(planned);
+            job.requested.get_or_insert(planned);
         }
         job.output = free;
     }
@@ -288,7 +288,7 @@ pub fn prepare_choices(jobs: &mut [Job], options: &ConvertOptions, choices: &[Co
             if !choice.replace {
                 let original = job.output.clone();
                 job.output = dutchman_core::safe_output::free_slot(&original);
-                job.requested = Some(original);
+                job.requested.get_or_insert(original);
             }
         }
     }
@@ -416,9 +416,16 @@ fn convert_all_prepared(
     let fresh: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; pending.len()]);
     let journal_error: Mutex<Option<String>> = Mutex::new(None);
     let journal_lock = Mutex::new(journal.take());
-    let progress = BatchProgress::new(work.len());
+    // Discovery has already resolved skipped inputs and planning failures. Include
+    // them as completed work so progress and the final report count the same files.
+    let resolved = skipped.saturating_add(problems.len());
+    let progress = BatchProgress::new(work.len().saturating_add(resolved));
     if let Ok(mut states) = progress.states.lock() {
-        for &index in &skip {
+        for index in skip
+            .iter()
+            .copied()
+            .chain(work.len()..work.len().saturating_add(resolved))
+        {
             if let Some(state) = states.get_mut(index) {
                 state.0 = 1_000_000;
                 state.1 = true;
@@ -587,6 +594,15 @@ pub fn text(report: &Value, verbose: bool) -> String {
         }
     }
     let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
+    if report
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        out.push_str(
+            "No designs were found. Run `dutchman formats` to see the supported file extensions.\n",
+        );
+    }
     let revisions = report.get("skipped_revisions").and_then(Value::as_array);
     let older = revisions.map_or(0, Vec::len) as u64;
     out.push_str(&revision_skip_text(report));
@@ -957,7 +973,7 @@ fn plan_with_zip_detection(
                 problems.push(report::failure(
                     report::CONVERT,
                     report::input(&path),
-                    &format!("over Dutchman's limit of {max_files} files in one run"),
+                    &format!("over Dutchman's limit of {max_files} files in one run; split the inputs into separate folders of at most {max_files} files and run each folder separately"),
                 ));
                 continue;
             }
@@ -980,8 +996,9 @@ fn plan_with_zip_detection(
                 } else {
                     crate::OutputFormat::Solidcraft.extension()
                 });
+            let changed = portable_name(&requested) != requested;
             let output = unique(requested.clone(), &mut outputs);
-            let requested = (output != requested).then_some(requested);
+            let planned_output = (output != portable_name(&requested)).then(|| requested.clone());
             let replace = false;
             jobs.push(Job {
                 checked_output: None,
@@ -992,7 +1009,8 @@ fn plan_with_zip_detection(
                 input: path,
                 output,
                 replace,
-                requested,
+                requested: changed.then_some(requested),
+                planned_output,
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
@@ -1395,14 +1413,26 @@ const RESERVED: [&str; 22] = [
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// `path` with a file name every system can make: no trailing dots or spaces in the stem
-/// (Windows drops them, so `a.sc` and `a .sc` would be one file) and no device name (`con.sc`
-/// becomes `con_.sc`).
+/// Remove trailing dots or spaces from the stem and escape device names
+/// (`con.sc` becomes `con_.sc`). Forbidden characters and control characters become
+/// underscores on Windows.
 fn portable_name(path: &Path) -> PathBuf {
     let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
         return path.to_path_buf();
     };
-    let mut clean = stem.trim_end_matches(['.', ' ']).to_owned();
+    let replaced: String = stem
+        .chars()
+        .map(|c| {
+            if cfg!(windows)
+                && (c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut clean = replaced.trim_end_matches(['.', ' ']).to_owned();
     if clean.is_empty() {
         clean = "_".to_owned();
     }
@@ -1774,15 +1804,17 @@ fn identity(job: &Job) -> Option<String> {
 
 /// One file converted, its output folder made first, as its convert report.
 pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
-    match make_folder(job) {
+    let mut report = match make_folder(job) {
         Some(failure) => failure,
         None => crate::convert(&job.input, &job.output, writer, job.replace, &job.search),
-    }
+    };
+    note_numbered(job, &mut report);
+    report
 }
 
-/// Reports a name change caused by another planned output or an existing file.
+/// Explain a Windows-safe or numbered output name in the conversion report.
 fn note_numbered(job: &Job, report: &mut Value) {
-    let Some(requested) = &job.requested else {
+    let Some(requested) = job.requested.as_ref().or(job.planned_output.as_ref()) else {
         return;
     };
     if let Some(output) = report.get_mut("output").and_then(Value::as_object_mut) {
@@ -1792,11 +1824,16 @@ fn note_numbered(job: &Job, report: &mut Value) {
         );
         output.insert(
             "note".into(),
-            json!(format!(
-                "{} was reserved or already existed; saved as {}",
-                requested.display(),
-                job.output.display()
-            )),
+            json!(if portable_name(requested) != *requested {
+                format!(
+                    "Changed the output name to be safe on Windows; saved as {}",
+                    job.output.display()
+                )
+            } else if job.requested.is_none() {
+                format!("Another input in this batch claimed {} (names are compared without case), so saved as {}", requested.display(), job.output.display())
+            } else {
+                crate::mark::numbered_note(requested, &job.output)
+            }),
         );
     }
 }
@@ -2008,6 +2045,39 @@ fn make_folder(job: &Job) -> Option<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn folder_batch_reports_files_beyond_the_documented_cap() {
+        // Empty synthetic STEP placeholders exercise planning without decoding CAD data.
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = dir.path().join("inputs");
+        std::fs::create_dir(&inputs).unwrap();
+        for index in 0..MAX_FILES {
+            std::fs::write(inputs.join(format!("part-{index:05}.step")), []).unwrap();
+        }
+        let out = dir.path().join("out");
+        let planned = plan(std::slice::from_ref(&inputs), &out);
+        assert_eq!(planned.jobs.len(), MAX_FILES);
+        assert!(planned.problems.is_empty());
+        assert_eq!(planned.skipped, 0);
+        let accepted = input_names(&planned.jobs);
+
+        for index in MAX_FILES..MAX_FILES + 2 {
+            std::fs::write(inputs.join(format!("part-{index:05}.step")), []).unwrap();
+        }
+        let planned = plan(&[inputs], &out);
+        assert_eq!(planned.jobs.len(), MAX_FILES);
+        assert_eq!(input_names(&planned.jobs), accepted);
+        assert_eq!(planned.skipped, 0);
+        assert_eq!(planned.problems.len(), 2);
+        for problem in &planned.problems {
+            assert_eq!(problem["ok"], false);
+            assert_eq!(
+                problem["error"]["message"],
+                "over Dutchman's limit of 10000 files in one run; split the inputs into separate folders of at most 10000 files and run each folder separately"
+            );
+        }
+    }
+
     fn named_job(name: &str) -> Job {
         Job {
             checked_output: None,
@@ -2017,6 +2087,7 @@ mod tests {
             output: PathBuf::from(format!("{name}.sc")),
             replace: true,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         }
     }
@@ -2198,6 +2269,7 @@ mod tests {
                 output: dir.path().join(format!("synthetic-{index}.sc")),
                 replace: true,
                 requested: None,
+                planned_output: None,
                 search: PartSearch::default(),
             })
             .collect();
@@ -2278,6 +2350,7 @@ mod tests {
             output: dir.path().join("synthetic.sc"),
             replace: true,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let limits = Limits {
@@ -2444,6 +2517,116 @@ mod tests {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    // Empty synthetic files suffice: these tests only plan paths, never decode CAD.
+    fn guide_selection_folder() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["sub", ".cache"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        for name in [
+            "plate.step",
+            "bracket.STEP",
+            "spare.step",
+            "notes.txt",
+            ".hidden.step",
+            "sub/nested.step",
+            ".cache/cached.step",
+        ] {
+            std::fs::write(dir.path().join(name), b"").unwrap();
+        }
+        dir
+    }
+
+    fn guide_selected(dir: &Path, inputs: Vec<PathBuf>) -> Vec<PathBuf> {
+        let planned = plan(&inputs, &dir.join("out"));
+        assert!(planned.problems.is_empty());
+        let mut selected: Vec<_> = planned
+            .jobs
+            .iter()
+            .map(|job| job.input.strip_prefix(dir).unwrap().to_path_buf())
+            .collect();
+        selected.sort();
+        selected
+    }
+
+    #[cfg(unix)]
+    fn guide_shell_selection(pattern: &str) -> Vec<PathBuf> {
+        let dir = guide_selection_folder();
+        let output = dutchman_launcher::background_command("bash")
+            .args(["--noprofile", "--norc", "-c", pattern])
+            .env_remove("BASH_ENV")
+            .env_remove("BASHOPTS")
+            .env_remove("SHELLOPTS")
+            .env_remove("GLOBIGNORE")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let inputs = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|name| dir.path().join(name))
+            .collect();
+        guide_selected(dir.path(), inputs)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn guide_convert_all_extension_selection() {
+        assert_eq!(
+            guide_shell_selection("printf '%s\n' *.step"),
+            vec![PathBuf::from("plate.step"), PathBuf::from("spare.step")]
+        );
+        assert_eq!(
+            guide_shell_selection("printf '%s\n' *.step *.STEP"),
+            vec![
+                PathBuf::from("bracket.STEP"),
+                PathBuf::from("plate.step"),
+                PathBuf::from("spare.step"),
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn guide_convert_all_glob_selection() {
+        assert_eq!(
+            guide_shell_selection("printf '%s\n' plate*.step"),
+            vec![PathBuf::from("plate.step")]
+        );
+        let dir = guide_selection_folder();
+        assert_eq!(
+            guide_selected(
+                dir.path(),
+                vec![
+                    dir.path().join("plate.step"),
+                    dir.path().join("bracket.STEP")
+                ]
+            ),
+            vec![PathBuf::from("bracket.STEP"), PathBuf::from("plate.step")]
+        );
+    }
+
+    #[test]
+    fn guide_convert_all_hidden_selection() {
+        let dir = guide_selection_folder();
+        assert_eq!(
+            guide_selected(dir.path(), vec![dir.path().to_path_buf()]),
+            vec![
+                PathBuf::from(".cache/cached.step"),
+                PathBuf::from(".hidden.step"),
+                PathBuf::from("bracket.STEP"),
+                PathBuf::from("plate.step"),
+                PathBuf::from("spare.step"),
+                PathBuf::from("sub/nested.step"),
+            ]
+        );
+        assert_eq!(
+            guide_selected(dir.path(), vec![dir.path().join(".hidden.step")]),
+            vec![PathBuf::from(".hidden.step")]
+        );
     }
 
     #[test]
@@ -3008,6 +3191,7 @@ mod tests {
             fallback: Some(step),
             replace: false,
             requested: None,
+            planned_output: None,
             checked_output: None,
             project_files: None,
             search: PartSearch::default(),
@@ -3187,6 +3371,52 @@ mod tests {
         assert_eq!(name("out/Part..sc", &mut taken), "Part-3.sc");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn unsafe_output_names_are_stable_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        for (input, expected) in [
+            // A colon after one letter would make a drive-relative path when joined.
+            ("ab:c*d?e\"f<g>h|i.step", "ab_c_d_e_f_g_h_i.sc"),
+            ("part. .step", "part.sc"),
+            ("CON.step", "CON_.sc"),
+            ("NUL.step", "NUL_.sc"),
+            ("com1.step", "com1_.sc"),
+            ("Bracket v2.step", "Bracket v2.sc"),
+        ] {
+            // Planning only: these synthetic paths need not exist on Windows.
+            let requested = dir.path().join(input).with_extension("sc");
+            let output = unique(requested.clone(), &mut BTreeSet::new());
+            assert_eq!(output, dir.path().join(expected));
+            assert_eq!(portable_name(&output), output);
+            let job = Job {
+                input: dir.path().join(input),
+                output: output.clone(),
+                requested: (requested != output).then_some(requested.clone()),
+                planned_output: None,
+                checked_output: None,
+                project_files: None,
+                fallback: None,
+                replace: false,
+                search: PartSearch::default(),
+            };
+            let mut report = json!({"output": {"path": output}});
+            note_numbered(&job, &mut report);
+            if requested != output {
+                assert_eq!(
+                    report["output"]["requested_path"],
+                    requested.display().to_string()
+                );
+                assert!(report["output"]["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("safe on Windows"));
+            } else {
+                assert!(report["output"].get("note").is_none());
+            }
+        }
+    }
+
     #[test]
     fn keeping_both_does_not_take_another_jobs_planned_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -3235,6 +3465,7 @@ mod tests {
                     project_files: None,
                     fallback: None,
                     requested: None,
+                    planned_output: None,
                     replace,
                     search: PartSearch::default(),
                 })
@@ -3271,6 +3502,7 @@ mod tests {
             output: dir.path().join(name).with_extension("sc"),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let mut jobs = vec![job("a.f3d"), job("b.f3d"), job("c.f3d"), job("a (2).f3d")];
@@ -3496,3 +3728,7 @@ mod hierarchy_progress_tests {
         assert_eq!(last.work_done, last.work_total);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "batch_interrupt_tests.rs"]
+mod interrupt_tests;

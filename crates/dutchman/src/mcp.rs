@@ -1158,6 +1158,7 @@ fn convert(arguments: &Arguments, _cancelled: &AtomicBool) -> Result<Value, Stri
             output,
             replace: options.replace || replaces,
             requested: None,
+            planned_output: None,
             search: options.part_search(),
         };
         let limits = crate::worker::Limits {
@@ -2177,6 +2178,7 @@ mod cancellation_tests {
             output: output_path.clone(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let (mut client, server) = UnixStream::pair().unwrap();

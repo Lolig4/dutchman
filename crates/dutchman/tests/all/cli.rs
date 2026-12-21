@@ -1212,6 +1212,201 @@ fn folder_outputs_mirror_nested_duplicate_names_and_rerun_in_place() {
     }
 }
 
+/// Pin the ordinary batch exit codes documented in docs/guide.md.
+#[test]
+fn convert_all_exit_code_matrix() {
+    let _integration_test = crate::parallel_test();
+    for (case, good, bad, skipped, code) in [
+        ("all-converted", 2, 0, 0, 0),
+        ("some-failed", 1, 1, 0, 1),
+        ("all-failed", 0, 2, 0, 1),
+        ("empty", 0, 0, 0, 0),
+        ("only-skipped", 0, 0, 1, 0),
+    ] {
+        for json in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let input = root.path().join("input");
+            let output = root.path().join("output");
+            std::fs::create_dir(&input).unwrap();
+            for index in 0..good {
+                // Public synthetic cube; provenance is in the core fixtures README.
+                std::fs::copy(
+                    fixture("generated_unit_cube.f3d"),
+                    input.join(format!("cube-{index}.f3d")),
+                )
+                .unwrap();
+            }
+            for index in 0..bad {
+                std::fs::write(input.join(format!("unreadable-{index}.f3d")), [0xff; 256]).unwrap();
+            }
+            if skipped > 0 {
+                std::fs::write(input.join("notes.txt"), b"Synthetic folder notes").unwrap();
+            }
+            let mut args = vec![
+                "convert-all",
+                "--no-verify",
+                "--jobs",
+                "1",
+                "--out-dir",
+                output.to_str().unwrap(),
+                input.to_str().unwrap(),
+            ];
+            if json {
+                args.push("--json");
+            }
+            let out = dutchman(&args);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(code),
+                "{case}, json={json}: stdout={stdout} stderr={stderr}"
+            );
+            if json {
+                let report = json_of(&out);
+                assert_eq!(report["ok"], bad == 0, "{case}: {report}");
+                assert_eq!(report["converted"], good, "{case}: {report}");
+                assert_eq!(report["failed"], bad, "{case}: {report}");
+                assert_eq!(report["skipped"], skipped, "{case}: {report}");
+                assert_eq!(report["results"].as_array().unwrap().len(), good + bad);
+            }
+            for index in 0..good {
+                assert!(output.join(format!("cube-{index}.sc")).is_file(), "{case}");
+            }
+            for index in 0..bad {
+                assert!(!output.join(format!("unreadable-{index}.sc")).exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn convert_all_keeps_flattened_duplicate_names_and_reports_each_output() {
+    let _integration_test = crate::parallel_test();
+    // Both inputs copy the documented synthetic cadmpeg cube fixture.
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first/part.f3d");
+    let second = dir.path().join("second/part.f3d");
+    for input in [&first, &second] {
+        std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+        std::fs::copy(fixture("generated_unit_cube.f3d"), input).unwrap();
+    }
+    // Explicit file arguments flatten into one folder. Test replacement too: it
+    // must never allow one input in the batch to take the other input's slot.
+    for replace in [false, true] {
+        let out_dir = dir.path().join(if replace { "replace" } else { "keep" });
+        let mut args = vec!["convert-all", "--json", "--no-verify", "--jobs", "2"];
+        if replace {
+            args.push("--replace");
+        }
+        args.extend([
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            first.to_str().unwrap(),
+            second.to_str().unwrap(),
+        ]);
+        let out = dutchman(&args);
+        let report = json_of(&out);
+        assert_eq!(out.status.code(), Some(0), "{report}");
+        assert_eq!(report["converted"], 2, "{report}");
+        assert_eq!(report["failed"], 0, "{report}");
+        let results = report["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        for (input, name) in [(&first, "part.sc"), (&second, "part-2.sc")] {
+            let output = out_dir.join(name);
+            let result = results
+                .iter()
+                .find(|result| result["input"]["path"] == input.to_str().unwrap())
+                .unwrap();
+            assert_eq!(result["ok"], true, "{result}");
+            assert_eq!(result["output"]["path"], output.to_str().unwrap());
+            assert!(output.is_file(), "{name} was not written");
+            // Each saved design must belong to its reported source, even though
+            // both sources have the same geometry and conversion ran concurrently.
+            assert!(dutchman::mark::made_from(&output, input));
+        }
+    }
+}
+
+#[test]
+fn convert_all_reports_no_designs_in_empty_or_unsupported_folders() {
+    let _integration_test = crate::parallel_test();
+    for unsupported in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input");
+        std::fs::create_dir(&input).unwrap();
+        if unsupported {
+            let nested = input.join("nested");
+            std::fs::create_dir(&nested).unwrap();
+            std::fs::write(nested.join("notes.txt"), "Synthetic notes, not a design").unwrap();
+        }
+        let output = root.path().join("output");
+        let out = dutchman(&[
+            "convert-all",
+            "--out-dir",
+            output.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("No designs were found"), "{text}");
+        assert!(text.contains("dutchman formats"), "{text}");
+        assert!(text.contains("supported file extensions"), "{text}");
+        assert!(text.contains("0 converted, 0 failed"), "{text}");
+        if unsupported {
+            assert!(text.contains("1 skipped"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn convert_all_reports_case_insensitive_output_collisions_on_every_platform() {
+    let _integration_test = crate::parallel_test();
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    // Separate folders allow both inputs to exist on case-insensitive filesystems.
+    let upper = first.join("A.scad");
+    let lower = second.join("a.scad");
+    std::fs::write(&upper, "cube([2, 3, 4]);").unwrap();
+    std::fs::write(&lower, "cube([5, 6, 7]);").unwrap();
+    let out_dir = root.path().join("out");
+    let out = dutchman(&[
+        "convert-all",
+        "--json",
+        "--no-verify",
+        "--out-dir",
+        out_dir.to_str().unwrap(),
+        upper.to_str().unwrap(),
+        lower.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json_of(&out);
+    assert_eq!(report["converted"], 2);
+    assert!(out_dir.join("A.sc").is_file());
+    assert!(out_dir.join("a-2.sc").is_file());
+    let results = report["results"].as_array().unwrap();
+    assert!(results[0]["output"].get("note").is_none());
+    assert_eq!(
+        results[1]["output"]["requested_path"],
+        out_dir.join("a.sc").display().to_string()
+    );
+    let note = results[1]["output"]["note"].as_str().unwrap();
+    assert!(
+        note.contains("Another input in this batch claimed"),
+        "{note}"
+    );
+    assert!(note.contains("a-2.sc"), "{note}");
+    let log = std::fs::read_to_string(out_dir.join("dutchman.log")).unwrap();
+    assert!(log.contains(note), "{log}");
+}
+
 #[test]
 fn convert_all_converts_a_folder_and_reports_each_file() {
     let _integration_test = crate::parallel_test();
@@ -1341,6 +1536,96 @@ fn convert_all_converts_a_folder_and_reports_each_file() {
             .ends_with("2 converted, 1 failed, 1 skipped (not in a format Dutchman knows)\n"),
         "{stdout}"
     );
+}
+
+#[test]
+fn convert_all_preserves_report_paths_as_supplied() {
+    let _integration_test = crate::parallel_test();
+    for absolute_input in [false, true] {
+        for absolute_output in [false, true] {
+            for json in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let input_folder = PathBuf::from("batch café");
+                let relative_input = input_folder.join("pièces détachées").join("unit cube.f3d");
+                let relative_output_folder = PathBuf::from("sortie été");
+                let relative_output = relative_output_folder
+                    .join("pièces détachées")
+                    .join("unit cube.sc");
+                std::fs::create_dir_all(root.path().join(relative_input.parent().unwrap()))
+                    .unwrap();
+                std::fs::copy(
+                    fixture("generated_unit_cube.f3d"),
+                    root.path().join(&relative_input),
+                )
+                .unwrap();
+                let supplied_input = if absolute_input {
+                    root.path().join(&input_folder)
+                } else {
+                    input_folder
+                };
+                let supplied_output = if absolute_output {
+                    root.path().join(&relative_output_folder)
+                } else {
+                    relative_output_folder
+                };
+                let expected_input = if absolute_input {
+                    root.path().join(&relative_input)
+                } else {
+                    relative_input
+                };
+                let expected_output = if absolute_output {
+                    root.path().join(&relative_output)
+                } else {
+                    relative_output.clone()
+                };
+                let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+                command
+                    .current_dir(root.path())
+                    .env("DUTCHMAN_NO_TRASH", "1")
+                    .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                    .args(["convert-all", "--quiet", "--no-verify", "--out-dir"])
+                    .arg(&supplied_output)
+                    .arg(&supplied_input);
+                if json {
+                    command.arg("--json");
+                }
+                let out = command.test_output().unwrap();
+                assert!(out.status.success(), "{out:?}");
+                assert!(root.path().join(&relative_output).is_file());
+                let expected_line = format!(
+                    "converted  {} -> {} (",
+                    expected_input.display(),
+                    expected_output.display()
+                );
+                if json {
+                    let report = json_of(&out);
+                    assert_eq!(report["converted"], 1);
+                    assert_eq!(
+                        report["results"][0]["input"]["path"],
+                        expected_input.to_str().unwrap()
+                    );
+                    assert_eq!(
+                        report["results"][0]["output"]["path"],
+                        expected_output.to_str().unwrap()
+                    );
+                } else {
+                    let stdout = String::from_utf8(out.stdout).unwrap();
+                    assert!(
+                        stdout.lines().any(|line| line.starts_with(&expected_line)),
+                        "{stdout}"
+                    );
+                }
+                let log = std::fs::read_to_string(
+                    root.path().join(&supplied_output).join("dutchman.log"),
+                )
+                .unwrap();
+                assert!(
+                    log.lines().any(|line| line.starts_with(&expected_line)),
+                    "{log}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1719,6 +2004,136 @@ fn a_journal_lets_a_stopped_run_carry_on_without_converting_files_again() {
     assert!(out_dir.join("Housing_Rev7_Secret.sc").is_file());
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_complete_worker_report_survives_a_nonzero_exit() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_TEST_EXIT_AFTER_REPORT", "1")
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args(["convert-all", "--json", "--no-verify", "--out-dir"])
+        .arg(dir.path())
+        .arg(fixture("generated_unit_cube.f3d"))
+        .test_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report = json_of(&out);
+    assert_eq!(report["converted"], 1, "{report}");
+    assert_eq!(report["failed"], 0, "{report}");
+    assert_eq!(report["results"][0]["ok"], true, "{report}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_aborted_worker_fails_one_file_and_the_batch_carries_on() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.f3d");
+    let next = dir.path().join("next.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &first).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &next).unwrap();
+    let output = dir.path().join("out");
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_TEST_ABORT_WORKER", &first)
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args([
+            "convert-all",
+            "--json",
+            "--no-verify",
+            "--jobs",
+            "1",
+            "--out-dir",
+        ])
+        .arg(&output)
+        .arg(&first)
+        .arg(&next)
+        .test_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report = json_of(&out);
+    assert_eq!(report["failed"], 1, "{report}");
+    assert_eq!(report["converted"], 1, "{report}");
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["ok"], false);
+    assert_eq!(results[0]["error"]["kind"], "worker_exit");
+    assert!(results[0]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("the converter stopped unexpectedly; try --max-memory or report it"));
+    assert_eq!(results[1]["ok"], true, "{report}");
+    assert!(output.join("next.sc").is_file());
+}
+
+#[test]
+fn a_journal_converts_an_input_again_when_its_size_or_modified_time_changed() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read(fixture("synthetic_cube.ipt")).unwrap();
+    let inputs = dir.path().join("in");
+    std::fs::create_dir_all(&inputs).unwrap();
+    for name in ["same", "touched", "grown"] {
+        std::fs::write(inputs.join(format!("{name}.ipt")), &source).unwrap();
+    }
+    let out_dir = dir.path().join("out");
+    let journal = dir.path().join("journal.jsonl");
+    let run = || {
+        json_of(&dutchman(&[
+            "convert-all",
+            "--json",
+            "--no-verify",
+            "--no-memory-check",
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            inputs.to_str().unwrap(),
+        ]))
+    };
+    let first = run();
+    assert_eq!(first["resumed"], 0, "{first}");
+    assert_eq!(first["converted"], 3, "{first}");
+    let lines = |path: &std::path::Path| std::fs::read_to_string(path).unwrap().lines().count();
+    assert_eq!(lines(&journal), 3);
+
+    // Nothing changed: every file comes from the journal.
+    let second = run();
+    assert_eq!(second["resumed"], 3, "{second}");
+    assert_eq!(lines(&journal), 3, "resumed files are not recorded again");
+
+    // Same size, later modification time: converted again.
+    let touched = std::fs::OpenOptions::new()
+        .write(true)
+        .open(inputs.join("touched.ipt"))
+        .unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    touched.set_modified(later).unwrap();
+    drop(touched);
+    let third = run();
+    assert_eq!(
+        third["resumed"], 2,
+        "a changed time must reconvert: {third}"
+    );
+    assert_eq!(lines(&journal), 4);
+
+    // Different size: converted again, whatever its time.
+    let mut grown = source.clone();
+    grown.extend_from_slice(&[0; 16]);
+    std::fs::write(inputs.join("grown.ipt"), grown).unwrap();
+    let fourth = run();
+    assert_eq!(
+        fourth["resumed"], 2,
+        "a changed size must reconvert: {fourth}"
+    );
+    assert_eq!(lines(&journal), 5);
+
+    // Unchanged again: all three are skipped.
+    let fifth = run();
+    assert_eq!(fifth["resumed"], 3, "{fifth}");
+    assert_eq!(lines(&journal), 5);
+}
+
 #[test]
 fn a_file_over_its_time_or_memory_is_stopped_and_the_batch_carries_on() {
     let _integration_test = crate::parallel_test();
@@ -1953,6 +2368,7 @@ mod external_tools {
     #[test]
     fn memory_limits_skip_saved_design_checks_and_forcing_really_checks() {
         let _integration_test = crate::parallel_test();
+        let _integration_test = crate::parallel_test();
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("solidcraft-cli");
         let marker = dir.path().join("replay-called");
@@ -2020,6 +2436,7 @@ exit 1
     #[test]
     fn dispatch_preserves_stdin_arguments_and_exit_code() {
         let _integration_test = crate::parallel_test();
+        let _integration_test = crate::parallel_test();
         let dir = tempfile::tempdir().unwrap();
         script(
             dir.path(),
@@ -2046,6 +2463,7 @@ exit 1
 
     #[test]
     fn printer_commands_dispatch_to_the_print_companion() {
+        let _integration_test = crate::parallel_test();
         let _integration_test = crate::parallel_test();
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("dutchman");
@@ -2081,6 +2499,7 @@ exit 1
     #[test]
     fn installed_pilot_accepts_its_own_flags_before_clap() {
         let _integration_test = crate::parallel_test();
+        let _integration_test = crate::parallel_test();
         let dir = tempfile::tempdir().unwrap();
         script(
             dir.path(),
@@ -2108,6 +2527,7 @@ exit 1
 
     #[test]
     fn adjacent_tool_is_preferred_and_help_lists_it() {
+        let _integration_test = crate::parallel_test();
         let _integration_test = crate::parallel_test();
         let adjacent = tempfile::tempdir().unwrap();
         let path = tempfile::tempdir().unwrap();
@@ -2143,6 +2563,7 @@ exit 1
     #[test]
     fn non_utf8_arguments_pass_through() {
         let _integration_test = crate::parallel_test();
+        let _integration_test = crate::parallel_test();
         use std::os::unix::ffi::OsStringExt;
         let dir = tempfile::tempdir().unwrap();
         script(dir.path(), "foo", "printf '%s' \"$1\"");
@@ -2157,6 +2578,7 @@ exit 1
 
     #[test]
     fn resolution_prefers_builtins_then_installed_tools_then_files() {
+        let _integration_test = crate::parallel_test();
         let _integration_test = crate::parallel_test();
         let dir = tempfile::tempdir().unwrap();
         script(dir.path(), "formats", "echo external-formats");
@@ -2189,6 +2611,7 @@ exit 1
 
     #[test]
     fn installed_tool_with_builtin_typo_name_runs() {
+        let _integration_test = crate::parallel_test();
         let _integration_test = crate::parallel_test();
         let dir = tempfile::tempdir().unwrap();
         script(dir.path(), "conver", "echo installed");
@@ -5190,6 +5613,82 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "import"));
+}
+
+#[cfg(feature = "freecad")]
+#[test]
+fn convert_all_progress_counts_match_the_five_file_summary() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    // All CAD inputs are existing, documented synthetic fixtures. The partial
+    // source has a failed Fillet while retaining geometry that can be converted.
+    for (source, name) in [
+        ("generated_unit_cube.f3d", "first.f3d"),
+        ("synthetic_cube.ipt", "second.ipt"),
+        ("freecad_preexisting_error.FCStd", "partial.FCStd"),
+        ("empty_export.step", "empty.step"),
+    ] {
+        std::fs::copy(fixture(source), inputs.join(name)).unwrap();
+    }
+    std::fs::write(
+        inputs.join("unsupported.txt"),
+        b"synthetic unsupported input",
+    )
+    .unwrap();
+    // Exercise both serial and concurrent progress aggregation.
+    for jobs in ["1", "2"] {
+        let out_dir = dir.path().join(format!("out-{jobs}"));
+        let out = dutchman(&[
+            "convert-all",
+            "--json",
+            "--no-verify",
+            "--jobs",
+            jobs,
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            inputs.to_str().unwrap(),
+        ]);
+        let report = json_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        assert_eq!(report["converted"], 3, "{report}");
+        assert_eq!(report["failed"], 1, "{report}");
+        assert_eq!(report["skipped"], 1, "{report}");
+        let results = report["results"].as_array().unwrap();
+        assert!(results.iter().any(|r| r["source_errors"]["count"] == 1));
+        let total = ["converted", "failed", "skipped"]
+            .iter()
+            .map(|key| report[key].as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(total, 5);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let events: Vec<serde_json::Value> = stderr
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let counts: Vec<_> = events
+            .iter()
+            .filter_map(|e| {
+                e["job"]["done"]
+                    .as_u64()
+                    .map(|done| (done, e["job"]["total"].as_u64().unwrap()))
+            })
+            .collect();
+        assert!(!counts.is_empty(), "{stderr}");
+        assert!(counts
+            .iter()
+            .all(|&(done, planned)| done <= planned && planned == total));
+        assert!(counts.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(counts.last(), Some(&(total, total)));
+        let summary = dutchman::batch::text(&report, false);
+        assert!(
+            summary.contains("3 converted, 1 failed, 1 skipped"),
+            "{summary}"
+        );
+        let log = std::fs::read_to_string(out_dir.join("dutchman.log")).unwrap();
+        assert!(log.ends_with("3 converted, 1 failed, 1 skipped\n"), "{log}");
+    }
 }
 
 /// All bytes are authored headers or prefixes of existing synthetic fixtures.

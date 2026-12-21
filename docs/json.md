@@ -252,6 +252,10 @@ Older workers can omit both fields; readers treat them as unknown.
 
 Batch path plans have no decoded feature estimates, so each planned root design
 contributes one unit (reported in millionths for fractional assembly work).
+For `convert-all`, the batch total also includes skipped files and planning failures,
+which count as completed when discovery finishes. The final `job.done` and `job.total`
+therefore equal the sum of the report's `converted`, `failed`, and `skipped` counts.
+Partial conversions count once, under the same outcome as in the final report.
 
 `running` is an additive, nullable object. Older workers may omit it; consumers should
 fall back to `stage`. It describes the longest-running current step across part workers.
@@ -1304,6 +1308,9 @@ followed), several at a time (`--jobs N`, default: the machine's cores, at most 
 design goes to `DIR`, keeping the folder layout below each folder named. A file that fails
 does not stop the others.
 
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
+
 ```json
 {"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "failed": 1, "skipped": 1,
  "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
@@ -1318,13 +1325,32 @@ fields also appear in the per-file text summary. Planned names are reserved usin
 case-insensitive comparisons; later collisions get `-2`, `-3`, and so on, even
 with `--replace`.
 
+Report paths are preserved as supplied, rather than rebased to the batch input folder or
+output folder. For ordinary local files and folders, `results[].input.path` includes the
+input folder argument and its subfolders; `results[].output.path` includes `--out-dir`
+and the mirrored subfolders. Absolute arguments produce absolute paths; relative
+arguments produce paths relative to the process's working directory. Input and output
+arguments can independently be absolute or relative. The text report on stdout and
+`DIR/dutchman.log` use the same paths. Spaces and non-ASCII characters are preserved.
+For example, from the working directory, input folder `batch café` and output folder
+`sortie été` report `batch café/pièces détachées/unit cube.f3d` and
+`sortie été/pièces détachées/unit cube.sc` (using the platform's path separators).
+
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
 folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
 counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
 converted and not reported one by one, and `skipped_by_extension` counts them by extension
 (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
-when every file converted; the exit code is then 0, else 1.
+when no conversions failed, including when there was nothing to convert. The exit
+code is then 0, else 1; skipped files do not count as failures.
+
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
 
 For numbered `.prt.N` saves found in a directory, only the highest numeric revision per
 part in that folder is converted. `skipped_revisions` lists each older save as
@@ -1333,6 +1359,16 @@ These skips count in `skipped`, separately from `skipped_by_extension`. Explicit
 arguments are converted as named. A numbered save strips exactly one revision suffix
 before deriving its base output name (`bracket.sc`); existing outputs are kept.
 These report additions retain `dutchman.convert-all/1`; existing fields keep their types.
+
+
+On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
+and control characters with `_`. Remove trailing dots and spaces from the stem
+and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
+names such as `NUL`, `COM1`, and `LPT1`). An empty stem becomes `_`. Safe names keep their
+spelling. Trailing dots, spaces, and reserved device names are escaped on every platform.
+Collisions use the existing numbered-name policy. Each affected batch
+conversion report records the original path in `output.requested_path` and explains
+the change in `output.note`, alongside the actual `output.path`.
 
 Each file converts in a process of its own. One that runs past `--timeout` or holds more than
 `--max-memory` is stopped and fails alone, its `error.stage` the stage it had reached; so does
@@ -2584,7 +2620,11 @@ The Markdown and CSV files are named `dutchman-batch-report.md` and
 `dutchman-batch-report.csv`. Columns are Input path, Output path, Outcome, and
 First reason. Directly below the Markdown heading, a totals line counts all
 files and each of the four outcomes, including zero categories, using “1 file”
-for a single file. CSV contains only its header and one row per file.
+for a single file. Both files begin with a build identity line. After that line,
+CSV contains its column header and one row per file. CSV is UTF-8 without a byte
+order mark (BOM), with comma delimiters and CRLF row endings; quoted cells may
+contain embedded line breaks. For Excel on Windows, import as UTF-8 and skip the
+identity line as described in the [user guide](guide.md#batch-report).
 Inputs are relative to their common parent; outputs beneath the
 output folder are relative to that folder. Output paths elsewhere remain as
 recorded. A failed file without an output path has an empty cell. Rows sort by

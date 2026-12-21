@@ -820,12 +820,29 @@ and the current part's feature timeline. The job label separates input files fro
 planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count for a
 single input. Under the Part bar, the step reads "Building history: 0 s" without
 repeating the part name. Single-part cards retain their existing step wording.
+CLI `convert-all` progress includes skipped files and planning failures as completed
+inputs, so its final file count matches the converted, failed, and skipped summary.
 The job bar weights source features when
 available, with one unit for a design without a feature count.
 
 [Progress during conversion](command-line.md#progress-during-conversion)
 
 ### Convert a whole folder: convert-all
+
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
+On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
+and control characters with `_`. Remove trailing dots and spaces from the stem
+and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
+names such as `NUL`, `COM1`, and `LPT1`). An empty stem becomes `_`. Safe names keep their
+spelling. Trailing dots, spaces, and reserved device names are escaped on every platform.
+Collisions use the existing numbered-name policy. Each affected batch
+conversion report records the original path in `output.requested_path` and explains
+the change in `output.note`, alongside the actual `output.path`.
 
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
@@ -840,6 +857,61 @@ beside their design. Repeating a run into an explicit output folder reuses those
 paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
+
+For ordinary folder runs, both text and `--json` output use the same exit codes:
+
+| Outcome | Exit code |
+| --- | --- |
+| All designs converted | `0` |
+| Some designs failed | `1` |
+| All designs failed | `1` |
+| Nothing to convert (empty folder or only skipped files) | `0` |
+
+Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
+If no designs are found (the folder is empty or contains only unsupported files),
+Dutchman says so and points to `dutchman formats` for supported extensions. The exit
+code is 0 when no attempted conversions failed.
+
+#### Select files by extension, glob, or hidden name
+
+`convert-all` has no include/exclude extension, glob, or hidden-file flags.
+Pass selected files explicitly, or let your shell expand a glob before Dutchman
+runs. Dutchman does not expand quoted glob patterns itself.
+
+For example, suppose `designs/` contains `plate.step`, `bracket.STEP`,
+`spare.step`, `notes.txt`, `.hidden.step`, `sub/nested.step`, and
+`.cache/cached.step`:
+
+- **Extensions:** in Bash with its default glob settings,
+  `dutchman convert-all designs/*.step --out-dir converted` selects exactly
+  `plate.step` and `spare.step`. The shell pattern is case-sensitive and
+  does not recurse; add `designs/*.STEP` to also select `bracket.STEP`.
+- **Include/exclude names:** `dutchman convert-all designs/plate*.step --out-dir converted`
+  selects exactly `plate.step`. To exclude `spare.step` from the visible
+  top-level STEP files, name the remaining files:
+  `dutchman convert-all designs/plate.step designs/bracket.STEP --out-dir converted`.
+  This selects exactly those two files.
+- **Hidden files:** `dutchman convert-all designs --out-dir converted` selects
+  all six STEP files above, including `.hidden.step` and
+  `.cache/cached.step`; `notes.txt` is skipped. Dot-prefixed files and folders
+  are searched by default. To select just the hidden top-level file, use
+  `dutchman convert-all designs/.hidden.step --out-dir converted`.
+  To omit hidden paths, pass the visible files you want instead of the folder.
+
+These examples describe Bash's default dotfile and glob settings; other shells
+or changed settings may select different files. Use patterns that match at least
+one file. A quoted pattern such as `'designs/*.step'` is treated as a literal
+input path.
+
+Ctrl+C keeps finished outputs and removes pending output writes. With `--journal FILE`,
+run the same command again with the same journal path to resume. Without a journal,
+repeating the command converts finished files again.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
@@ -1128,7 +1200,11 @@ geometry. Review them locally; they are excluded from anonymous tool results.
 
 Memory supervision includes kernel subprocesses on Linux, macOS, and Windows; a stopped
 worker stops its process group/tree too. These are sampled resident-memory limits,
-not an operating-system reservation. The folder planner runs before worker supervision.
+not an operating-system reservation. If a worker crashes or the operating system kills it
+before writing a complete report, the batch records that file as failed, continues with the next file, and exits with code 1.
+For an unexplained crash or kill, the message suggests `--max-memory` or reporting the failure; setting a per-file memory
+limit can help stop a worker before the operating system runs out of memory.
+The folder planner runs before worker supervision.
 Resume fingerprints include resolved external assembly references (up to 10,000 files);
 an incomplete dependency inventory is checked afresh.
 
@@ -1512,6 +1588,15 @@ with no summary rows. Each file has its relative input path, output path,
 outcome (Full history, Partial N of M, Geometry only, or Failed), and first reason. Partial counts use
 rebuilt features and features needing rebuilding, with older mapped/total counts
 as a fallback. These local summaries include names and paths.
+
+The CSV is UTF-8 without a byte order mark (BOM), uses comma delimiters and
+CRLF line endings, and begins with a build identity line before the column header.
+In Excel on Windows, use **Data > From Text/CSV** instead of double-clicking the
+file. Select **65001: Unicode (UTF-8)** as the file origin and **Comma** as the
+delimiter so names such as `café` and `支架` display correctly. Choose
+**Transform Data**, remove the first row (the build identity), and use the next
+row as headers before loading the table. If Excel automatically promoted the
+identity line to a header, first use **Use Headers as First Row** to restore it.
 
 The [public fixture score workflow](fixture-score.md) checks public fixture
 history on GitHub runners each week or on demand. It records conversion and

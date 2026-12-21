@@ -14,11 +14,43 @@ pub(super) fn install_handler() -> Result<(), String> {
                     return;
                 }
                 dutchman_core::safe_output::cancel_pending();
+                if let Ok(message) = BATCH_RESUME.lock() {
+                    if let Some(message) = message.as_ref() {
+                        eprintln!("dutchman: {message}");
+                    }
+                }
                 exit(i32::from(crate::exit_codes::CANCELLED));
             })
             .map_err(|error| format!("Cannot listen for cancellation: {error}. Retry the command."))
         })
         .clone()
+}
+
+static BATCH_RESUME: Mutex<Option<String>> = Mutex::new(None);
+
+/// Keep interruption guidance active only while the CLI batch command runs.
+pub(super) struct BatchResume;
+
+impl BatchResume {
+    pub(super) fn new(journal: Option<&Path>) -> Self {
+        let message = if journal.is_some() {
+            "Conversion interrupted. Finished outputs and journal entries are kept. Run the same convert-all command again with the same --journal path to resume."
+        } else {
+            "Conversion interrupted. Finished outputs are kept. Run the same convert-all command again to retry; without --journal, finished files are converted again. Use --journal FILE to resume future batches."
+        };
+        if let Ok(mut active) = BATCH_RESUME.lock() {
+            *active = Some(message.into());
+        }
+        Self
+    }
+}
+
+impl Drop for BatchResume {
+    fn drop(&mut self) {
+        if let Ok(mut active) = BATCH_RESUME.lock() {
+            *active = None;
+        }
+    }
 }
 
 static ACTIVE: Mutex<Option<PathBuf>> = Mutex::new(None);

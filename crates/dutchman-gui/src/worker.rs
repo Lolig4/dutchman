@@ -350,6 +350,7 @@ impl Run {
                     .iter()
                     .map(|entry| Job {
                         requested: None,
+                        planned_output: None,
                         checked_output: None,
                         project_files: None,
                         fallback: None,

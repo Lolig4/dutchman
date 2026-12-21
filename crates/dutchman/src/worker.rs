@@ -264,6 +264,13 @@ pub fn run_if_worker() -> Option<ExitCode> {
         }
     };
     stop_when_parent_ends();
+    // Integration tests select one synthetic input; release builds have no abort hook.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_ABORT_WORKER")
+        .is_some_and(|input| parsed.input.as_os_str() == input)
+    {
+        std::process::abort();
+    }
     // Integration tests can stall one synthetic input without slowing other conversions or
     // depending on the decoder's speed. Release builds never consult this hook.
     #[cfg(debug_assertions)]
@@ -294,6 +301,10 @@ pub fn run_if_worker() -> Option<ExitCode> {
         )
     });
     println!("{report}");
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_EXIT_AFTER_REPORT").is_some() {
+        return Some(ExitCode::from(3));
+    }
     Some(ExitCode::SUCCESS)
 }
 
@@ -1056,10 +1067,15 @@ fn describe_exit(
         } else {
             format!(" {name}")
         };
+        let advice = if signal == 15 {
+            ""
+        } else {
+            "the converter stopped unexpectedly; try --max-memory or report it. "
+        };
         return (
             format!("signal_{signal}"),
             format!(
-                "the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
+                "{advice}the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
             ),
         );
     }
@@ -1081,10 +1097,15 @@ fn describe_exit(
                 .last()
                 .map(|line| format!(": {}", line.trim()))
                 .unwrap_or_default();
+            let advice = if printed.is_empty() {
+                "the converter stopped unexpectedly; try --max-memory or report it. "
+            } else {
+                ""
+            };
             (
                 format!("exit_{code}"),
                 format!(
-                    "the converter stopped unexpectedly (exit code {code}, no report{said}) while \
+                    "{advice}the converter stopped unexpectedly (exit code {code}, no report{said}) while \
                      at the {stage} stage"
                 ),
             )
@@ -1976,6 +1997,7 @@ mod output_kept_tests {
             output: output.to_path_buf(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         }
     }
@@ -2133,6 +2155,7 @@ mod model_folder_tests {
             output: "board.solidcraft".into(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: Default::default(),
         }];
         crate::batch::prepare_options(&mut jobs, &options);
