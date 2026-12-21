@@ -109,17 +109,24 @@ pub(crate) fn map(
                     && definition.pointer("/extent/kind").and_then(Value::as_str)
                         == Some("one_sided");
                 match length.filter(|_| blind) {
-                    Some(length) => super::face_profile::map_wall(
-                        feature,
-                        faces,
-                        ctx,
-                        definition
-                            .pointer("/direction/kind")
-                            .and_then(Value::as_str)
-                            == Some("reversed_profile_normal"),
-                        length,
-                    )
-                    .map_err(|wall| format!("{why}; {wall}"))?,
+                    Some(length) => {
+                        let mapped = super::face_profile::map_wall(
+                            feature,
+                            faces,
+                            ctx,
+                            definition
+                                .pointer("/direction/kind")
+                                .and_then(Value::as_str)
+                                == Some("reversed_profile_normal"),
+                            length,
+                        )
+                        .map_err(|wall| format!("{why}; {wall}"))?;
+                        // Nothing in the body is this region: the body the source recorded
+                        // after the extrude is the only proof, and without it the extrude is
+                        // refused.
+                        ctx.measured = Some(super::WALL_KIND);
+                        mapped
+                    }
                     None => return Err(why),
                 }
             }
@@ -1321,6 +1328,50 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    /// A quarter of a cylinder wall of radius 4 about (10, 20), between z = 1 and z = 4, as the
+    /// input topology of an extrude of that face.
+    fn wall_model() -> Value {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = |name: &str, z: f64| {
+            json!({"edge": name, "faces": ["wall"],
+                "start": {"x": 14.0, "y": 20.0, "z": z}, "end": {"x": 10.0, "y": 24.0, "z": z},
+                "interior": {"x": 10.0 + 4.0 * h, "y": 20.0 + 4.0 * h, "z": z},
+                "tangent": {"x": -h, "y": h, "z": 0.0}})
+        };
+        let seam = |name: &str, x: f64, y: f64| {
+            json!({"edge": name, "faces": ["wall"],
+                "start": {"x": x, "y": y, "z": 1.0}, "end": {"x": x, "y": y, "z": 4.0},
+                "interior": {"x": x, "y": y, "z": 2.5},
+                "tangent": {"x": 0.0, "y": 0.0, "z": 1.0}})
+        };
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
+            "faces": ["wall"], "edge_geometry": [
+                arc("low", 1.0), arc("high", 4.0), seam("a", 14.0, 20.0), seam("b", 10.0, 24.0)]}]})
+    }
+
+    fn wall_extrude(length: f64) -> Value {
+        json!({"profile": {"kind": "planar", "value": {"kind": "historical_faces",
+                "value": {"state": "state", "faces": ["wall"], "native": ["group"]}}},
+            "direction": {"kind": "reversed_profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind",
+                "length": length}}},
+            "op": "cut", "solid": true})
+    }
+
+    #[test]
+    fn an_extrude_of_a_cylinder_wall_is_marked_for_the_body_recorded_after_it() {
+        let model = wall_model();
+        let feature = json!({"id": "extrude"});
+        let mut ctx = Context::testing(&model);
+        map(&feature, &wall_extrude(3.0), &mut ctx, &[]).unwrap();
+        // Its region is no face of the body: only the recorded body after it can confirm it.
+        assert_eq!(ctx.measured, Some(crate::history::WALL_KIND));
+        let mut ctx = Context::testing(&model);
+        let reason = map(&feature, &wall_extrude(2.0), &mut ctx, &[]).unwrap_err();
+        assert!(reason.contains("which end of the wall"), "{reason}");
+        assert_eq!(ctx.measured, None);
     }
 
     #[test]

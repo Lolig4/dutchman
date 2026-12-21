@@ -715,3 +715,36 @@ fn assert_unverified(outcome: &Option<Option<(usize, String)>>, at: usize) {
         other => panic!("not an unverified stop: {other:?}"),
     }
 }
+
+#[test]
+fn a_cylinder_wall_extrude_stays_only_when_it_rebuilds_the_body_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    history.measured.insert(3, history::WALL_KIND);
+    // The region is no face of the body: with no recorded body after it, nothing confirms it,
+    // and unlike an edit it is refused rather than left unchecked.
+    let (source, why) = check(&history, Some((990.0, 7))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("cylinder wall") && why.contains("could not be checked"), "{why}");
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // A wall extrude that rebuilds another body is refused, whatever else it does right.
+    for (replay, part) in [((990.0, 6), "volume"), ((1000.0, 7), "face count")] {
+        let (_, why) = check(&history, Some(replay)).unwrap();
+        assert!(
+            why.contains("cylinder wall")
+                && why.contains("not the body the source recorded after it")
+                && why.contains(part),
+            "{why}"
+        );
+    }
+    // A replay SolidCraft cannot give is no match either.
+    assert!(check(&history, None).unwrap().1.contains("could not be checked"));
+}
