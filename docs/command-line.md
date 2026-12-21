@@ -208,7 +208,9 @@ passed that check, and sends nothing. `--json` prints
 
 `dutchman convert big.f3z --part 17 --stop-at-feature 41` converts part 17 with its history cut
 after feature 41 (0: no history), counting the features not suppressed, in timeline order. Its
-stored shape stays whole.
+stored shape stays whole, so SolidCraft output writes the kept features as a partial history
+that stops at feature 41, and the last of them is never compared with the finished design's
+shape.
 
 ## Look before you convert: inspect
 

@@ -30180,3 +30180,91 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+/// What `--stop-at-feature` leaves: the cut, and the loss code core gives it.
+fn cut_report() -> Report {
+    let mut report = Report::default();
+    report.push_coded(
+        Severity::Info,
+        "part",
+        dutchman_core::HISTORY_CUT,
+        "its history stops at feature 3 of 6",
+    );
+    report
+}
+
+fn feature_reason(report: &Report, name: &str) -> Option<String> {
+    report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some(name))
+        .and_then(|feature| feature.reason.clone())
+}
+
+#[test]
+fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
+    // The cut keeps the finished design's stored shape, so the last kept feature is never the
+    // source's last: the history stops there instead of being compared with that shape.
+    let cube = cube_with_history(10.0, first_profile(), None);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let mut whole = Report::default();
+    writer
+        .write(&cube, &mut std::io::sink(), &mut whole)
+        .unwrap();
+    assert!(
+        !history_line(&whole).contains("--stop-at-feature"),
+        "{}",
+        history_line(&whole)
+    );
+    let mut cut = cut_report();
+    writer.write(&cube, &mut std::io::sink(), &mut cut).unwrap();
+    assert!(
+        history_line(&cut)
+            .contains("history stopped at the feature where its history was cut on request"),
+        "{}",
+        history_line(&cut)
+    );
+
+    // design_history.FCStd's part 1 is Pad, Pocket and Fillet. Cut after Pad, the padded box
+    // used to be compared with the pocketed, filleted part (3840 against 3668 mm³). Pad now gets
+    // the same verdict as it does in the whole history.
+    let _integration_test = crate::parallel_test();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/design_history.FCStd");
+    let model = dutchman_core::read(
+        dutchman_core::Format::FreeCadDocument,
+        &input,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let part = dutchman_core::parts::select(&model, 1, false).unwrap();
+    let stopped = dutchman_core::parts::stop_at_feature(&part, 3).unwrap();
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli));
+    let mut whole = Report::default();
+    writer
+        .write(&part, &mut std::io::sink(), &mut whole)
+        .unwrap();
+    let mut cut = cut_report();
+    writer
+        .write(&stopped, &mut std::io::sink(), &mut cut)
+        .unwrap();
+    // Pad's own profile check blocks it in both; the cut adds no false replay difference.
+    assert_eq!(
+        cut.outcome().unwrap().mode,
+        whole.outcome().unwrap().mode,
+        "{cut:?}"
+    );
+    let pad = feature_reason(&cut, "Pad");
+    // Pad is kept and judged on its own: it is not missing from the outcome.
+    assert!(pad.is_some(), "{cut:?}");
+    assert!(
+        !pad.as_deref()
+            .unwrap_or_default()
+            .contains("replay differs"),
+        "{pad:?}"
+    );
+    assert_eq!(pad, feature_reason(&whole, "Pad"));
+}

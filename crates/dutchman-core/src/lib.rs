@@ -207,6 +207,7 @@ pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
     Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
     Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
+    HISTORY_CUT,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
@@ -983,11 +984,12 @@ fn convert_impl(
             let features = parts::history_length(&model);
             model = parts::stop_at_feature(&model, number)
                 .map_err(|why| Error::Assembly(why.to_string()))?;
-            report.push(
-                Severity::Info,
-                "part",
-                format!("its history stops at feature {number} of {features}"),
-            );
+            let detail = format!("its history stops at feature {number} of {features}");
+            if number < features {
+                report.push_coded(Severity::Info, "part", report::HISTORY_CUT, detail);
+            } else {
+                report.push(Severity::Info, "part", detail);
+            }
         }
         report.push(
             Severity::Info,

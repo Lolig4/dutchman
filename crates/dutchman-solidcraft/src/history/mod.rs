@@ -60,6 +60,9 @@ const IR_VERSIONS: [&str; 6] = ["6", "7", "8", "9", "10", "11"];
 pub(crate) const AFTER_BLOCKER: &str =
     "after the first blocking feature; kept in the imported final shape";
 
+/// Where a history cut short on request stops, read as "history stopped at ...".
+const CUT_STOP: &str = "the feature where its history was cut on request";
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -1685,6 +1688,12 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    // A history cut short on request (`--stop-at-feature`) still carries the finished design's
+    // stored shape. No feature it keeps is the source's last, so none is checked against it:
+    // the kept prefix stops there, and the rest is that stored shape.
+    let cut = source_losses
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(dutchman_core::HISTORY_CUT));
     let last_builder = features.iter().rposition(|feature| {
         let kind = kind(feature);
         feature.get("suppressed").and_then(Value::as_bool) != Some(true)
@@ -1695,6 +1704,7 @@ fn map_into(
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
     });
+    let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
     // added after the timeline, below.
@@ -2265,7 +2275,7 @@ fn map_into(
             }
         }));
     }
-    history.stop = blocked;
+    history.stop = blocked.or_else(|| cut.then(|| CUT_STOP.to_owned()));
     history.params = params;
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();

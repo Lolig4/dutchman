@@ -5277,7 +5277,13 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
         String::from_utf8_lossy(&out.stderr)
     );
     let report = json_of(&out);
-    assert_eq!(report["verification"]["status"], "unverified");
+    // The cut makes the kept history a partial one, whose check the memory limit skipped.
+    assert_eq!(report["verification"]["status"], "partial");
+    let reason = report["verification"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("cut on request") && reason.contains("History check skipped"),
+        "{reason}"
+    );
     assert!(report["history_check_skipped"].is_object());
     assert!(report["history"]["mapped"].as_u64().unwrap() > 0);
     let ample = dir.path().join("ample.sc");

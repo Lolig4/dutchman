@@ -489,6 +489,14 @@ prefix bodies; use `document.inspect` body `visible` flags for final-shape compa
 
 When confirming an inferred profile against stored bodies, Dutchman also compares available per-body volumes using the final verification's relative volume tolerance, and face counts when both sides provide them. A mismatch refuses the inferred region and names the differing measure in its reason. Missing measures keep the existing center check.
 
+A part converted with `--stop-at-feature N`, where N is short of the end, has an `Info` loss
+with code `history/cut-on-request`, subject `part`, and the message "its history stops at
+feature N of M". Its stored shape stays the finished design's, so SolidCraft output writes the
+kept history as a partial history that stops there ("history stopped at the feature where its
+history was cut on request"), and no kept feature is compared with the finished shape. The
+partial history's feature counts are those of the kept history. A cut that leaves out only
+sketches or other features that build nothing is still written as partial.
+
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
 so: fewer bodies, or a body the source has with no replayed body whose box center is near

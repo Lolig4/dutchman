@@ -578,6 +578,11 @@ pub enum Mode {
 /// `NotApplicable`: [`Report::set_outcome`] makes it `Flattened` with this loss's detail.
 pub const HISTORY_LEFT_OUT: &str = "history/left-out-for-checks";
 
+/// Loss code of a part whose history `--stop-at-feature` cut short: the features after the
+/// named one are left out, and the finished design's stored shape stays as it is, so no kept
+/// feature is the design's last.
+pub const HISTORY_CUT: &str = "history/cut-on-request";
+
 /// What became of the history's check, with the reason where there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
