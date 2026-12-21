@@ -888,3 +888,7 @@ No command we write changed.
 SolidCraft 0.68.0 still opens our format 23 designs.
 We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
 No command we write changed.
+
+SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
+format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
+writer gate. No command we write changed.

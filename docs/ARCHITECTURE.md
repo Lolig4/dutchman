@@ -217,11 +217,11 @@ The adapter pins format `solidcraft/23`, the first in which an Import may name a
 source. SolidCraft upgrades older formats on open and refuses newer ones, so a pinned older
 format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0.28
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
-filters, and print faces) are not used by Dutchman. SolidCraft 0.68 still opens format 23; Dutchman keeps
+filters, and print faces) are not used by Dutchman. SolidCraft 0.69 still opens format 23; Dutchman keeps
 its existing representation and header. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
-`DEFAULT_SOLIDCRAFT` (currently 0.60, `NEWEST_SOLIDCRAFT` is 0.68 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
-`WINDOW_OLDEST` (currently 0.56.0) marks the oldest release in the rolling 14-day window;
+`DEFAULT_SOLIDCRAFT` (currently 0.60, `NEWEST_SOLIDCRAFT` is 0.69 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
+`WINDOW_OLDEST` (currently 0.58.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
 Sketch-profile helical sweeps require a target of 0.25 patch 1 or newer; older targets block them
