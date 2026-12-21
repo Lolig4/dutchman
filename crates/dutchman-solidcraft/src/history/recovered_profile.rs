@@ -357,6 +357,24 @@ pub(super) fn map(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
         ctx.recovered_among = 0;
+        // A join read from the bodies may have merged others of the state it started from
+        // into the one it leaves: all of them were material before it.
+        let joined = if feature.get("recovered_union").and_then(Value::as_bool) == Some(true) {
+            let others = siblings(ctx, &before_body);
+            if others.is_empty() {
+                None
+            } else {
+                let mut all: Vec<&Value> = vec![&*before_body];
+                all.extend(others);
+                Some(super::recovered_pool::merged(&all, WHY)?)
+            }
+        } else {
+            None
+        };
+        let before_body = match joined {
+            Some(body) => std::borrow::Cow::Owned(body),
+            None => before_body,
+        };
         let before = Tables::new(&before_body, WHY)?;
         let before_faces = before.faces(WHY)?;
         let given = Given {
@@ -499,6 +517,35 @@ struct Given<'a, 'b> {
     assumed: &'a std::cell::Cell<bool>,
     /// How much volume the feature added or took, read from the two recorded bodies.
     change: Option<f64>,
+}
+
+/// The other bodies recorded in the state `body` was taken from, each once: a join can merge
+/// several of them into the one body it leaves.
+fn siblings<'a>(ctx: &'a Context, body: &Value) -> Vec<&'a Value> {
+    let state = body.pointer("/state/identifier");
+    let key = |body: &Value| {
+        body.pointer("/topology/body/id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.rsplit('-').next())
+            .map(str::to_owned)
+    };
+    let mut seen: Vec<Option<String>> = vec![key(body)];
+    let mut found = Vec::new();
+    if state.is_none() {
+        return found;
+    }
+    for other in ctx.arena("history_bodies") {
+        if other.pointer("/state/identifier") != state {
+            continue;
+        }
+        let id = key(other);
+        if id.is_none() || seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        found.push(other);
+    }
+    found
 }
 
 /// The profile of a join or cut from the faces the feature adds to the body before it.

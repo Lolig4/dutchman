@@ -686,6 +686,8 @@ fn recorded(
     let native = selection.pointer("/value/selections/0")?.clone();
     let mut candidate = feature.clone();
     *candidate.pointer_mut(path)? = json!({"kind": "native", "value": native});
+    // A join that merged several bodies leaves them all as material before it.
+    candidate.as_object_mut()?.insert("recovered_union".to_owned(), json!(true));
     let trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
     if trial.ctx.measured != Some(super::recovered_profile::KIND) {
         return None;
