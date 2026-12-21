@@ -20377,6 +20377,112 @@ fn deleted_faces_name_the_one_body_that_owns_them_in_a_several_body_input() {
     }
 }
 
+/// The several body input of `two_body_face_delete`, where the faces' owner is the body of slot 2,
+/// which no feature of the history made. With `recorded`, the source keeps that body as the
+/// one the delete consumed.
+fn delete_in_a_body_of_another_history(recorded: bool, made_here: bool) -> Model {
+    let model = two_body_face_delete(&[("target", "2"), ("side0", "1")], &["target"]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    if made_here {
+        wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1,2"});
+    }
+    if recorded {
+        let delete = wire["model"]["features"][2]["id"].clone();
+        let original = wire["geometry"]["bodies"][0]["id"].as_str().unwrap().to_owned();
+        let renamed = |value: &Value| -> Value {
+            serde_json::from_str(
+                &value.to_string().replace(&original, "test:nest:body#state-2"),
+            )
+            .unwrap()
+        };
+        let mut topology = serde_json::Map::new();
+        for arena in [
+            "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
+            "curves", "pcurves", "points",
+        ] {
+            topology.insert(arena.to_owned(), renamed(&wire["geometry"][arena]));
+        }
+        topology.insert("body".to_owned(), renamed(&wire["geometry"]["bodies"][0]));
+        wire["model"]["history_bodies"] = json!([{
+            "id": "test:history-body:nest#h0",
+            "consumed_by": delete,
+            "state": {"ordinal": 3, "identifier": 7},
+            "topology": topology,
+        }]);
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_delete_in_a_body_another_history_made_works_on_its_recorded_import() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let features = |model: &Model| {
+        let (doc, report) = convert(model, &writer);
+        (doc["features"].as_array().cloned().unwrap_or_default(), history_line(&report))
+    };
+    // No recorded body, or a slot an earlier feature of this history claims: refused as before.
+    for (recorded, made_here) in [(false, false), (true, true)] {
+        let (features, line) = features(&delete_in_a_body_of_another_history(recorded, made_here));
+        assert!(features.iter().all(|f| f["type"] != "delete_face"), "{line}");
+    }
+    let (features, line) = features(&delete_in_a_body_of_another_history(true, false));
+    let at = |kind: &str| features.iter().position(|f| f["type"] == kind);
+    let (import, delete) = (at("import").expect(&line), at("delete_face").expect(&line));
+    assert!(import < delete, "{features:?}");
+    assert_eq!(features[delete]["body"], features[import]["body_names"][0]);
+}
+
+#[test]
+fn a_recorded_body_placed_by_its_own_transform_is_not_imported_and_a_body_is_imported_once() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = delete_in_a_body_of_another_history(true, false);
+    let imports = |model: &Model| {
+        let (doc, report) = convert(model, &writer);
+        let features = doc["features"].as_array().cloned().unwrap_or_default();
+        let count = |kind: &str| features.iter().filter(|f| f["type"] == kind).count();
+        (count("import"), count("delete_face"), history_line(&report))
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Another place than the model's own: no way to say where this history holds the body.
+    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] =
+        json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    let moved = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model.clone()
+    };
+    let (_, deletes, line) = imports(&moved);
+    assert_eq!(deletes, 0, "{line}");
+    assert!(line.contains("placed by a transform of its own"), "{line}");
+    // The identity places it where the model is.
+    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] =
+        json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    let placed = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model.clone()
+    };
+    let (before, _, _) = imports(&delete_in_a_body_of_another_history(false, false));
+    let (imported, deletes, line) = imports(&placed);
+    assert_eq!((imported, deletes), (before + 1, 1), "{line}");
+    // A second feature on the same slot edits the one import: no body is imported twice.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut again = wire["model"]["features"][2].clone();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    again["id"] = json!("f3d:model:feature#99");
+    again["name"] = json!("Delete again");
+    again["ordinal"] = json!(features.len() + 10);
+    again["dependencies"] = json!([features[2]["id"].clone()]);
+    features.push(again);
+    let twice = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (imported, _, line) = imports(&twice);
+    assert_eq!(imported, before + 1, "{line}");
+}
+
 #[test]
 fn deleted_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
     for (owners, faces, reason) in [
