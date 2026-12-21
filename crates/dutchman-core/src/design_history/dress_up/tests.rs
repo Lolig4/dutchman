@@ -169,3 +169,17 @@ fn symmetric_shell_keeps_the_whole_thickness_on_both_sides() {
     assert_eq!(row["value"]["thickness"], 2.0);
     assert!(row["value"].get("outward").is_none());
 }
+
+#[test]
+fn offset_missing_input_topology_keeps_distance_and_operand() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let (row, _) = project("offset", &operands("offset"), "f", &[], &binder).unwrap();
+    assert_eq!(row["kind"], "move_face");
+    assert_eq!(
+        row["value"]["motion"],
+        json!({"kind":"offset","distance":2.0})
+    );
+    assert_eq!(row["value"]["faces"]["kind"], "unresolved");
+    assert_eq!(row["value"]["faces"]["value"]["source"], pick());
+}

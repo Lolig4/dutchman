@@ -1068,3 +1068,15 @@ No existing threshold moved. The found version is capped at the default, so an i
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. One
 feature differs between those targets: fillets with a different size on each face stay
 editable from 0.68.
+
+Inventor feature-scoped sketch-generated blend picks use the same producer,
+sketch-entity, and role proof as the released generated-edge representation.
+Projection retains that representation for replay; a native name alone without
+that resolved form does not establish an edge.
+
+Native picks from any design reader first pass through the shared input-state
+resolver. A single resolved edge, face, or body must belong to the consuming
+feature's own input state. Witnesses must match unique input geometry; a body
+witness also needs a unique recorded owner. Unresolved resolutions, qualified
+picks, missing members, and ambiguous matches retain their refusal. Missing input
+topology retains operation types and dimensions for the history mapper to report.

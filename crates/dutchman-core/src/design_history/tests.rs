@@ -2838,6 +2838,16 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         let mut report = Report::default();
         let (rows, written) = super::project(&ir, &mut report).unwrap();
         assert_eq!(written.features, 1);
+        if reason == "its resolved historical input topology is missing" {
+            assert_eq!(written.unprojected, 0);
+            let operation = &rows["features"][0]["definition"]["value"];
+            assert_eq!(operation["kind"], "fillet");
+            let edges = &operation["value"]["groups"][0]["edges"];
+            assert_eq!(edges["kind"], "unresolved");
+            assert_eq!(edges["value"]["reason"], reason);
+            assert_eq!(edges["value"]["operand"], "edges");
+            continue;
+        }
         assert_eq!(written.unprojected, 1);
         let operation = &rows["features"][0]["definition"]["value"];
         // A refused feature is a native row, the only kind whose reason the mappers repeat.
@@ -2906,7 +2916,7 @@ fn blends_without_evaluations_keep_their_witness_carriers() {
             );
         } else {
             assert_eq!(
-                operation(row)["value"]["projection_reason"],
+                operation(row)["value"]["groups"][0]["edges"]["value"]["reason"],
                 "its resolved historical input topology is missing"
             );
         }
@@ -3007,8 +3017,18 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                 let mut report = Report::default();
                 let (rows, written) = super::project_design(&ir, &design, &mut report).unwrap();
                 assert_eq!(written.features, 1);
-                let reason =
-                    &rows["features"][0]["definition"]["value"]["value"]["projection_reason"];
+                let operation = &rows["features"][0]["definition"]["value"];
+                let reason = if expected == "its resolved historical input topology is missing" {
+                    assert_eq!(operation["kind"], family);
+                    assert_eq!(written.unprojected, 0);
+                    assert_eq!(
+                        operation["value"]["groups"][0]["edges"]["kind"],
+                        "unresolved"
+                    );
+                    &operation["value"]["groups"][0]["edges"]["value"]["reason"]
+                } else {
+                    &operation["value"]["projection_reason"]
+                };
                 assert_eq!(reason, expected, "{family} at {location}");
                 assert!(!report
                     .losses()

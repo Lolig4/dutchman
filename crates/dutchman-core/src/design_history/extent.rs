@@ -135,7 +135,11 @@ pub(super) fn faces(
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
-        return input_faces(value, feature, &plan.input_topologies);
+        return super::unresolved_topology(
+            input_faces(value, feature, &plan.input_topologies),
+            Some(value),
+            "extent faces",
+        );
     }
     let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
@@ -892,5 +896,21 @@ mod native_reason_tests {
                 )
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod missing_input_tests {
+    use super::*;
+
+    #[test]
+    fn extrude_input_topology_keeps_unresolved_face_source() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = super::super::Plan::new(&design).unwrap();
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
+        let projected = faces(Some(&selection), "f", &plan).unwrap();
+        assert_eq!(projected["kind"], "unresolved");
+        assert_eq!(projected["value"]["operand"], "extent faces");
+        assert_eq!(projected["value"]["source"], selection);
     }
 }

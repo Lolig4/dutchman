@@ -341,3 +341,9 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, a Boolean on only some of them stays refused.
+
+Feature-scoped Inventor sketch-generated edge names retain the released blend
+mapping for extrusion and base-flange edges. The generating sketch entity and
+edge role must resolve, and exactly one edge must pass the existing proof on the
+replayed input body. Opaque names, unsupported roles, and qualified picks remain
+unsupported; geometry verification still applies.
