@@ -1093,15 +1093,7 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
                     // may only be a gap in the changed walls where the extrude's boundary runs
                     // along a face of the body that did not change. Every edge of both bodies
                     // seen along the axis closes such gaps, so the slab is read again with them.
-                    // The slab must start or end on a wall that changed, as the rim says; without
-                    // that, a slab that fits could lie anywhere along the extrude.
-                    let gap = (at_start || at_end)
-                        && match &outcome {
-                            classify::Outcome::Refused(why) => {
-                                why.contains("not a straight blind prism") || why.contains("no region of this slab")
-                            }
-                            classify::Outcome::Unsupported | classify::Outcome::Profile(_) => false,
-                        };
+                    let gap = !matches!(outcome, classify::Outcome::Profile(_));
                     let outcome = if gap {
                         let traced = classify::traces(before_edges.iter().chain(&after_edges).flatten(), axis, end)
                             .map(|all| [rim.clone(), all].concat());
@@ -2732,7 +2724,7 @@ mod tests {
         let at = |x: f64, y: f64, z: f64| [x, y, z];
         let ring = |z: f64, pts: [(f64, f64); 4]| -> Vec<V3> { pts.iter().map(|(x, y)| at(*x, *y, z)).collect() };
         let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)];
-        let foot = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        let foot = [(3.0, 2.0), (7.0, 2.0), (7.0, 5.0), (3.0, 5.0)];
         let mut top = vec![ring(2.0, outline)];
         if boss {
             top.push(ring(2.0, foot));
@@ -2759,7 +2751,7 @@ mod tests {
         before["consumed_by"] = json!("cut");
         let mut after = plate(false);
         after["produced_by"] = json!("cut");
-        assert!(volume(&before).is_some_and(|v| (v - 136.0).abs() < 1e-9));
+        assert!(volume(&before).is_some_and(|v| (v - 144.0).abs() < 1e-9));
         assert!(volume(&after).is_some_and(|v| (v - 120.0).abs() < 1e-9));
         let model = json!({"history_bodies": [before, after]});
         let mut ctx = Context::testing(&model);
@@ -2783,7 +2775,7 @@ mod tests {
         };
         let mut sides = [span(|p| p.0), span(|p| p.1)];
         sides.sort_by(f64::total_cmp);
-        assert!((sides[0] - 2.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
+        assert!((sides[0] - 3.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
     }
 
     #[test]
@@ -2921,7 +2913,7 @@ mod tests {
 
     fn boss_rim(height: f64) -> Vec<Edge> {
         let corner = |x: f64, y: f64| [x, y, height];
-        let ring = [(3.0, 2.0), (7.0, 2.0), (7.0, 4.0), (3.0, 4.0)];
+        let ring = [(3.0, 2.0), (7.0, 2.0), (7.0, 5.0), (3.0, 5.0)];
         (0..4)
             .map(|i| Edge::Line {
                 start: corner(ring[i].0, ring[i].1),
@@ -2968,6 +2960,12 @@ mod tests {
         // footprint: the extrude would have taken it, so this is not the extrude's slab.
         assert!(matches!(
             classify::profile(&boss_rim(1.0), axis, (4.0, 1.0), "cut", then, now),
+            classify::Outcome::Refused(_)
+        ));
+        // A slab that takes only the top of the boss: the bodies still differ below it, so it
+        // is part of the extrude and not all of it.
+        assert!(matches!(
+            classify::profile(&boss_rim(3.0), axis, (4.0, 3.0), "cut", then, now),
             classify::Outcome::Refused(_)
         ));
         // A slab above everything differs nowhere.

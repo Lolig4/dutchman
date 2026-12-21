@@ -444,6 +444,29 @@ fn classify(
     let full = |parts: &[(f64, f64)]| {
         matches!(parts, [(a, b)] if (a - slab.0.min(slab.1)).abs() <= NEAR && (b - slab.0.max(slab.1)).abs() <= NEAR)
     };
+    // Outside the slab the two bodies agree, or the slab is only part of what the extrude did.
+    let wide = (-1.0e7, 1.0e7);
+    if let (Some(then_all), Some(now_all)) = (material(before, p0, axis, wide), material(after, p0, axis, wide)) {
+        let (lo, hi) = (slab.0.min(slab.1), slab.0.max(slab.1));
+        let beyond = |parts: &[(f64, f64)]| -> Vec<(f64, f64)> {
+            let mut out = Vec::new();
+            for (a, b) in parts {
+                if *a < lo - NEAR {
+                    out.push((*a, b.min(lo)));
+                }
+                if *b > hi + NEAR {
+                    out.push((a.max(hi), *b));
+                }
+            }
+            out
+        };
+        let (then_out, now_out) = (beyond(&then_all), beyond(&now_all));
+        let alike = then_out.len() == now_out.len()
+            && then_out.iter().zip(&now_out).all(|(a, b)| (a.0 - b.0).abs() <= NEAR && (a.1 - b.1).abs() <= NEAR);
+        if !alike {
+            return Err("the bodies before and after the extrude differ beyond this slab along part of the profile, so the slab is only part of the extrude".to_owned());
+        }
+    }
     let takes = if op == "join" { full(&now) && !full(&then) } else { now.is_empty() && !then.is_empty() };
     if takes {
         Ok(Some(Class::In))
