@@ -1468,7 +1468,10 @@ impl SolidCraftWriter {
                     "the part keeps only sketches: no bodies to compare".to_owned(),
                 );
             }
-            if unconfirmed_stop(mapping) {
+            // No complete geometry of the part exists to confirm an inferred selection with;
+            // the checkpoints below compare every kept feature's bodies with the source's, and
+            // a profile recovered from recorded bodies is replayed against them first.
+            if self.confirm_recovered(model, mapping, "", report, None) {
                 continue;
             }
             let stop = mapping.result.as_ref().ok().and_then(|history| {
