@@ -103,7 +103,8 @@ See [the port audit](cadir-v11.md) for the pinned reader contract.
 
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
-one Part Studio, including sketch-only bundles without STEP. Supported history includes
+a root Part Studio plus its captured Derived studios, including sketch-only bundles
+without STEP. Onshape assemblies are not supported yet. Supported history includes
 built-in-plane sketches, tangent chains, construction-line revolve axes,
 counterbore/countersink holes, midpoint relations, assigned variables, and symmetric
 blind extrudes. Variables become SolidCraft parameters that keep sketch dimensions,
@@ -252,7 +253,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.6.0. See the [v0.6.0 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0) and the
+The current release is v0.6.2. See the [v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -270,9 +271,9 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.6.0 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.0/dutchman-bin-0.6.0-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.0-x86_64.pkg.tar.zst`.
-- **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
+- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the [v0.6.2 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-bin-0.6.2-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.2-x86_64.pkg.tar.zst`.
+- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin-0.6.2.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2.zip) (also named `dutchman-plugin.zip`) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use [dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
@@ -747,9 +748,11 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
 - [The command line](command-line.md): options, `inspect`, `contents`, whole folders, watching a folder.
 - [Choosing what to keep](presets.md): Fast, Standard, Full, and the memory and time estimate.
-- [Formats](formats.md): what converts from each program. The included electronics module reads
-  Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (file version
-  20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
+- [Formats](formats.md): what converts from each program. Convert v0.6.2 bundles Electronics v0.3.0, which reads
+  Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 files; open older boards in KiCad 9
+  and save. For KiCad 6–10, install the separate [Electronics v0.4.0 update](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0)
+  in **Settings > Updates** or standalone. It also reads Eagle/Fusion Electronics XML `.brd`, IPC-2581 revision C `.xml`,
+  millimeter ODB++ jobs, and Gerber/ODB++ tar or gzip archives.
 - [Feature history](history.md): what maps onto SolidCraft, and what stops a history.
 - [Troubleshooting](troubleshooting.md): common problems and diagnostic logs.
 
@@ -1932,7 +1935,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.69. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.69 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.69. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.67**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
