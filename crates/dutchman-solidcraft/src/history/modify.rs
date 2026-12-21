@@ -193,6 +193,8 @@ fn generated_names(
                 .into_iter()
                 .next()
                 .ok_or("it selects no generated bodies")?
+        } else if let Some(name) = imported_generated(source, feature, local, ctx) {
+            (None, name)
         } else if let Some(name) = changed_body(feature, local, ctx) {
             (None, name)
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
@@ -255,8 +257,120 @@ pub(super) fn native_body(source: &Value, ctx: &Context) -> Result<(u64, String)
         ));
     };
     changed_by(source, *slot, ctx)
+        .or_else(|| {
+            let mut imported = ctx.imported_slots.iter().filter(|(held, _)| held == slot);
+            match (imported.next(), imported.next()) {
+                (Some((_, name)), None) => Some(name.clone()),
+                _ => None,
+            }
+        })
         .map(|name| (*slot, name))
         .ok_or_else(|| refused("its affected body slot is not one body an earlier feature named"))
+}
+
+/// The one body a native selection names when it is a body of another component's history that
+/// no feature here made: imported from the source's recorded body, as `import_recorded_slot`
+/// does. None when the selection is anything else.
+pub(super) fn import_native_body(
+    source: &Value,
+    ctx: &mut Context,
+) -> Result<Option<(u64, String)>, String> {
+    let slots = affected_slots(source).unwrap_or_default();
+    let [slot] = slots.as_slice() else {
+        return Ok(None);
+    };
+    if slot_claimed(source, *slot, ctx) {
+        return Ok(None);
+    }
+    Ok(super::base::import_recorded_slot(source, *slot, ctx)?.map(|name| (*slot, name)))
+}
+
+/// Whether `producer` is a feature of another component's history than `source`'s: one whose
+/// bodies this history does not make.
+fn is_other_history(source: &Value, producer: &str, ctx: &Context) -> bool {
+    let own = source.get("product_definition").and_then(Value::as_str);
+    own.is_some()
+        && ctx
+            .row("features", producer)
+            .is_none_or(|row| row.get("product_definition").and_then(Value::as_str) != own)
+        && !ctx.feature_names.contains_key(producer)
+}
+
+/// The import standing for the generated body `local` of `producer`, a feature of another
+/// component's history, once it was brought in.
+fn imported_generated(source: &Value, producer: &str, local: &str, ctx: &Context) -> Option<String> {
+    let slot: u64 = local.trim().parse().ok()?;
+    if !is_other_history(source, producer, ctx) {
+        return None;
+    }
+    let mut found = ctx.imported_slots.iter().filter(|(held, _)| *held == slot);
+    match (found.next(), found.next()) {
+        (Some((_, name)), None) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// Brings in the bodies of another component's history that a historical selection of the
+/// feature's input state picks, when no feature here made them: each is imported once from the
+/// body the source records as consumed by this feature, before the feature.
+pub(super) fn bring_in_other_history_bodies(
+    source: &Value,
+    selection: &Value,
+    ctx: &mut Context,
+) -> Result<(), String> {
+    if selection.get("kind").and_then(Value::as_str) == Some("generated") {
+        for body in selection
+            .pointer("/value/bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(producer), Some(slot)) = (
+                body.get("feature").and_then(Value::as_str),
+                body.get("local_id")
+                    .and_then(Value::as_str)
+                    .and_then(|local| local.trim().parse::<u64>().ok()),
+            ) else {
+                continue;
+            };
+            if is_other_history(source, producer, ctx) && !slot_claimed(source, slot, ctx) {
+                super::base::import_recorded_slot(source, slot, ctx)?;
+            }
+        }
+        return Ok(());
+    }
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") {
+        return Ok(());
+    }
+    let Some(held) = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+        .and_then(|state| state.get("bodies"))
+        .and_then(Value::as_array)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    for body in selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let one = json!({"value": {"bodies": [body]}});
+        let Some(slot) = body.as_str().and_then(|id| id.rsplit(':').next()?.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if held.contains(body)
+            && slot_bodies(source, &held, &one, ctx).is_none()
+            && !slot_claimed(source, slot, ctx)
+        {
+            super::base::import_recorded_slot(source, slot, ctx)?;
+        }
+    }
+    Ok(())
 }
 
 /// The recorded body centers of a feature, by slot: the centers the source stores after it,
@@ -467,6 +581,7 @@ pub(super) fn slot_bodies(
     ctx: &Context,
 ) -> Option<Vec<(Option<String>, String)>> {
     let own_ordinal = source.get("ordinal").and_then(Value::as_u64)?;
+    let numbered = final_numbering_proven(ctx);
     let slot_of = |id: &str| id.rsplit(':').next()?.parse::<u64>().ok();
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     let mut found: Vec<(Option<String>, String)> = Vec::new();
@@ -494,12 +609,19 @@ pub(super) fn slot_bodies(
                 .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
             let affected = creator.and_then(affected_slots);
             if affected == Some(vec![slot])
-                || (final_body_slot(id) == Some(slot)
+                || (numbered
+                    && final_body_slot(id) == Some(slot)
                     && affected.is_some_and(|slots| slots.contains(&slot)))
             {
                 matches.push((Some(id.clone()), name.clone()));
             }
         }
+        matches.extend(
+            ctx.imported_slots
+                .iter()
+                .filter(|(held, _)| *held == slot)
+                .map(|(_, name)| (None, name.clone())),
+        );
         matches.dedup_by(|a, b| a.1 == b.1);
         let [one] = matches.as_slice() else {
             return None;
@@ -512,6 +634,34 @@ pub(super) fn slot_bodies(
     (!found.is_empty()).then_some(found)
 }
 
+/// Whether any body this history names, or generates, was made by a feature before `source` that
+/// affects `slot`: then the slot is this history's own, and a recorded body is not imported for it.
+pub(super) fn slot_claimed(source: &Value, slot: u64, ctx: &Context) -> bool {
+    let Some(own_ordinal) = source.get("ordinal").and_then(Value::as_u64) else {
+        return true;
+    };
+    let affects = |row: &Value| {
+        row.get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|ordinal| ordinal < own_ordinal)
+            && affected_slots(row).is_none_or(|slots| slots.contains(&slot))
+    };
+    ctx.imported_slots.iter().any(|(held, _)| *held == slot)
+        || ctx.named_bodies.iter().any(|(id, _)| {
+            ctx.arena("features").iter().any(|row| {
+                affects(row)
+                    && row
+                        .get("outputs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+            })
+        })
+        || ctx
+            .generated_bodies
+            .iter()
+            .any(|((creator, _), _)| ctx.row("features", creator).is_some_and(affects))
+}
+
 /// The history slot a final-model body id carries: its entity number in the body's own file.
 /// An id of another form says nothing about a slot.
 fn final_body_slot(id: &str) -> Option<u64> {
@@ -519,6 +669,34 @@ fn final_body_slot(id: &str) -> Option<u64> {
     (head.starts_with("f3d:brep/") && head.ends_with('/'))
         .then(|| number.parse().ok())
         .flatten()
+}
+
+/// Whether this file numbers its final-model bodies by history slot: at least one feature
+/// affects exactly one slot and has exactly one final-model body as output, and every such
+/// feature's output is numbered with that slot. One disagreeing feature disproves it.
+fn final_numbering_proven(ctx: &Context) -> bool {
+    let mut seen = false;
+    for row in ctx.arena("features") {
+        let slot = match affected_slots(row).as_deref() {
+            Some([slot]) => *slot,
+            _ => continue,
+        };
+        let finals: Vec<u64> = row
+            .get("outputs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(final_body_slot)
+            .collect();
+        if let [number] = finals.as_slice() {
+            if *number != slot {
+                return false;
+            }
+            seen = true;
+        }
+    }
+    seen
 }
 
 /// A removal of selected bodies from the model.
@@ -665,6 +843,9 @@ pub(super) fn combine(
     let operands = definition
         .get("operands")
         .ok_or("its boolean operands are missing")?;
+    for operand in ["target", "tools"] {
+        bring_in_other_history_bodies(source, operands.get(operand).unwrap_or(&Value::Null), ctx)?;
+    }
     let target = body_names(source, operands.get("target").unwrap_or(&Value::Null), ctx)?;
     let target = match target.as_slice() {
         [target] => target.clone(),
@@ -1482,6 +1663,24 @@ mod tests {
         assert_eq!(got, vec![(Some(id(3)), "Body 3".to_owned())]);
         let got = slot_bodies(&source, &held, &pick("s:2"), &ctx).unwrap();
         assert_eq!(got[0].1, "Body 2");
+        // One feature that affects a single slot but outputs another number disproves the
+        // numbering for the whole file, and so does having no such feature at all.
+        let disagreeing = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [id(2), id(3)],
+             "source_properties": {"affected_bodies": "2,3"}},
+            {"id": "f:use", "ordinal": 5, "outputs": [id(2)],
+             "source_properties": {"affected_bodies": "2"}},
+            {"id": "f:odd", "ordinal": 6, "outputs": [id(7)],
+             "source_properties": {"affected_bodies": "3"}}]});
+        let mut ctx = Context::testing(&disagreeing);
+        ctx.named_bodies
+            .extend([(id(2), "Body 2".into()), (id(3), "Body 3".into())]);
+        assert!(!final_numbering_proven(&ctx));
+        assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+        let unproven = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [id(2), id(3)],
+             "source_properties": {"affected_bodies": "2,3"}}]});
+        assert!(!final_numbering_proven(&Context::testing(&unproven)));
         // A body whose id is not a final-model one is not told apart this way.
         let mut ctx = Context::testing(&model);
         ctx.named_bodies.extend([

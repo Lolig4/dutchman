@@ -30,9 +30,13 @@ pub(super) fn map(
     // when the recorded body centers then show that body moving by this translation.
     let native = selection.get("kind").and_then(Value::as_str) == Some("native");
     let (bodies, native_slot) = if native {
-        let (slot, name) = modify::native_body(feature, ctx)?;
+        let (slot, name) = match modify::native_body(feature, ctx) {
+            Ok(found) => found,
+            Err(why) => modify::import_native_body(feature, ctx)?.ok_or(why)?,
+        };
         (vec![name], Some(slot))
     } else {
+        modify::bring_in_other_history_bodies(feature, selection, ctx)?;
         (modify::body_names(feature, selection, ctx)?, None)
     };
     if bodies
