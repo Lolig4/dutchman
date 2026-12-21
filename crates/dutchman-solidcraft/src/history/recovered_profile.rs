@@ -2011,6 +2011,17 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
                 area += norm(term.vector);
                 continue;
             }
+            "sphere" | "torus" => {
+                let term = if surface.get("kind")?.as_str()? == "sphere" {
+                    volume::sphere_face(body, face, surface, base)?
+                } else {
+                    volume::torus_face(body, face, surface, base)?
+                };
+                flux += term.flux;
+                open = add(open, term.vector);
+                area += norm(term.vector);
+                continue;
+            }
             "cylinder" => Some((
                 sub(v3(surface.get("origin"))?, base),
                 v3(surface.get("axis")).and_then(unit)?,
@@ -2399,6 +2410,119 @@ mod tests {
         body["topology"]["surfaces"][1]["geometry"]["value"]["normal"] =
             json!({"x": -k / long, "y": 0.0, "z": 1.0 / long});
         body
+    }
+
+    /// A closed body from its faces (a surface and its loops of `(edge, along)`), its edges
+    /// (curve, parameter end, start vertex, end vertex) and its vertices.
+    fn assemble(
+        faces: Vec<(Value, Vec<Vec<(usize, bool)>>)>,
+        edges: Vec<(Value, f64, usize, usize)>,
+        vertices: Vec<V3>,
+    ) -> Value {
+        let (mut surfaces, mut rows, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
+        for (k, (surface, rings)) in faces.iter().enumerate() {
+            surfaces.push(json!({"id": format!("s-{k}"), "geometry": {"value": surface}}));
+            let mut ids = Vec::new();
+            for (j, ring) in rings.iter().enumerate() {
+                let mut uses = Vec::new();
+                for (e, along) in ring {
+                    let id = format!("ce-{k}-{j}-{e}");
+                    coedges.push(json!({"id": id, "edge": format!("e-{e}"),
+                        "sense": if *along { "forward" } else { "reversed" }}));
+                    uses.push(id);
+                }
+                loops.push(json!({"id": format!("l-{k}-{j}"), "boundary": {"coedges": uses}}));
+                ids.push(format!("l-{k}-{j}"));
+            }
+            rows.push(json!({"id": format!("f-{k}"), "surface": format!("s-{k}"),
+                "loops": {"loops": ids}}));
+        }
+        let table = |row: &dyn Fn(usize) -> Value, count: usize| (0..count).map(row).collect::<Vec<_>>();
+        json!({"topology": {
+            "body": {"transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]},
+            "surfaces": surfaces, "faces": rows, "loops": loops, "coedges": coedges,
+            "edges": table(&|e| json!({"id": format!("e-{e}"),
+                "carrier": {"curve": format!("c-{e}"), "param_range": [0.0, edges[e].1]},
+                "ends": {"start": format!("v-{}", edges[e].2), "end": format!("v-{}", edges[e].3)}}), edges.len()),
+            "curves": table(&|e| json!({"id": format!("c-{e}"), "geometry": {"value": edges[e].0}}), edges.len()),
+            "vertices": table(&|v| json!({"id": format!("v-{v}"), "point": format!("p-{v}")}), vertices.len()),
+            "points": table(&|v| json!({"id": format!("p-{v}"), "position":
+                {"x": vertices[v][0], "y": vertices[v][1], "z": vertices[v][2]}}), vertices.len())}})
+    }
+
+    fn xyz(p: V3) -> Value {
+        json!({"x": p[0], "y": p[1], "z": p[2]})
+    }
+
+    /// The cap of a sphere of radius 5 above a plane 3 over its centre, closed by a disc.
+    fn cap(axis: V3) -> Value {
+        let (c, r, d) = ([3.0, -2.0, 1.0], 5.0, 3.0);
+        let rim = (r * r - d * d as f64).sqrt();
+        let on = add(c, [0.0, 0.0, d]);
+        let circle = json!({"kind": "circle", "radius": rim, "center": xyz(on),
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let sphere = json!({"kind": "sphere", "radius": r, "center": xyz(c), "axis": xyz(axis),
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let disc = json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
+        assemble(
+            vec![(sphere, vec![vec![(0, true)]]), (disc, vec![vec![(0, false)]])],
+            vec![(circle, TAU, 0, 0)],
+            vec![add(on, [rim, 0.0, 0.0])],
+        )
+    }
+
+    #[test]
+    fn the_volume_of_a_spherical_cap_is_integrated() {
+        let (r, h) = (5.0, 2.0);
+        let want = std::f64::consts::PI * h * h * (3.0 * r - h) / 3.0;
+        // The axis along the cut needs another frame, one across it can be used as it is.
+        for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.6, 0.8]] {
+            let found = volume(&cap(axis));
+            assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{axis:?}: {found:?}");
+        }
+        // Without its disc the cap is open.
+        let mut open = cap([0.0, 0.0, 1.0]);
+        open["topology"]["faces"].as_array_mut().unwrap().pop();
+        assert_eq!(volume(&open), None);
+        // A rim that is not on the sphere is refused.
+        let mut loose = cap([0.0, 0.0, 1.0]);
+        loose["topology"]["surfaces"][0]["geometry"]["value"]["radius"] = json!(5.1);
+        assert_eq!(volume(&loose), None);
+    }
+
+    /// The top of a ring of tube radius 2 about a circle of radius 6, cut by a plane through
+    /// the tube 0.4 radians above its middle, closed by a flat annulus.
+    fn ring_top() -> Value {
+        let (c, big, small, p) = ([1.0, 2.0, -1.0], 6.0, 2.0, 0.4_f64);
+        let (outer, inner) = (big + small * p.cos(), big - small * p.cos());
+        let on = add(c, [0.0, 0.0, small * p.sin()]);
+        let circle = |radius: f64| json!({"kind": "circle", "radius": radius, "center": xyz(on),
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let torus = json!({"kind": "torus", "center": xyz(c), "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "major_radius": big, "minor_radius": small,
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let plane = json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
+        assemble(
+            vec![
+                (torus, vec![vec![(0, true)], vec![(1, false)]]),
+                (plane, vec![vec![(0, false)], vec![(1, true)]]),
+            ],
+            vec![(circle(outer), TAU, 0, 0), (circle(inner), TAU, 1, 1)],
+            vec![add(on, [outer, 0.0, 0.0]), add(on, [inner, 0.0, 0.0])],
+        )
+    }
+
+    #[test]
+    fn the_volume_of_a_torus_segment_is_integrated() {
+        // Pappus: the segment of the tube's disc turns about the axis at its own centre line.
+        let alpha = std::f64::consts::PI - 0.8;
+        let want = TAU * 6.0 * 4.0 * (alpha - alpha.sin()) / 2.0;
+        let found = volume(&ring_top());
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{found:?}, not {want}");
+        // A tube that would cross itself is not measured.
+        let mut spindle = ring_top();
+        spindle["topology"]["surfaces"][0]["geometry"]["value"]["major_radius"] = json!(1.5);
+        assert_eq!(volume(&spindle), None);
     }
 
     #[test]
