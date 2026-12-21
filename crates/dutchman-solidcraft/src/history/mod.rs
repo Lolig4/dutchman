@@ -68,6 +68,10 @@ pub(crate) const AFTER_BLOCKER: &str =
 /// around: its replay has to give the body recorded after it.
 pub(crate) const EDIT_KIND: &str = "edit of a recorded body";
 
+/// What `History::measured` holds for an extrude of a cylinder wall: its flat region is no face
+/// of the body, so only the body recorded after it can confirm it.
+pub(crate) const WALL_KIND: &str = "flat region of a cylinder wall";
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -543,9 +547,10 @@ impl History {
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
             .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
             .filter_map(|id| {
-                let edit = match self.measured.get(&id) {
-                    Some(&recovered_profile::KIND) => false,
-                    Some(&EDIT_KIND) => true,
+                let (edit, wall) = match self.measured.get(&id) {
+                    Some(&recovered_profile::KIND) => (false, false),
+                    Some(&EDIT_KIND) => (true, false),
+                    Some(&WALL_KIND) => (false, true),
                     _ => return None,
                 };
                 let stored = self.stored_bodies.get(&id).filter(|stored| {
@@ -561,6 +566,7 @@ impl History {
                     source: *self.sources.get(&id)?,
                     stored: stored.cloned(),
                     edit,
+                    wall,
                 })
             })
             .collect()
@@ -631,6 +637,8 @@ pub(crate) struct Recovered {
     pub(crate) stored: Option<Vec<crate::verify::StoredBody>>,
     /// A face or body edit, not a profile recovered from them.
     pub(crate) edit: bool,
+    /// An extrude of a cylinder wall: refused when nothing recorded can confirm it.
+    pub(crate) wall: bool,
 }
 
 /// Looks and explicit names for bodies carried by an Import, independent of feature history.
@@ -1125,6 +1133,9 @@ pub(crate) struct Context<'a> {
     /// captured history body registered beside the final body it becomes. An alias shares
     /// its body's name without making that name ambiguous.
     body_aliases: std::collections::BTreeSet<String>,
+    /// Bodies another component's history made and the source records only as bodies of the
+    /// history slots here: (history slot, name of the import that brought the body in).
+    imported_slots: Vec<(u64, String)>,
     /// Whether an earlier feature made a body the history could not name. Then the one
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
@@ -1214,6 +1225,7 @@ impl<'a> Context<'a> {
             topological_replay_required: false,
             named_bodies: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
+            imported_slots: Vec::new(),
             unnamed_bodies: false,
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
@@ -2145,6 +2157,7 @@ fn map_into(
         );
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
+        let imported_slots = ctx.imported_slots.len();
         let unnamed_bodies = ctx.unnamed_bodies;
         let before = history.features.len();
         let blends = ctx.blends.len();
@@ -2189,6 +2202,7 @@ fn map_into(
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
             ctx.extra.clear();
+            ctx.imported_slots.truncate(imported_slots);
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
@@ -2377,6 +2391,7 @@ fn map_into(
                 ctx.inferred = None;
                 ctx.measured = None;
                 ctx.extra.clear();
+                ctx.imported_slots.truncate(imported_slots);
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
@@ -2398,6 +2413,7 @@ fn map_into(
                     );
                 }
                 ctx.extra.clear();
+                ctx.imported_slots.truncate(imported_slots);
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
@@ -2446,7 +2462,7 @@ fn map_into(
                         .and_then(|outcome| compared_state(outcome, feature))
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
-                        if matches!(measured, Some(recovered_profile::KIND | EDIT_KIND)) {
+                        if matches!(measured, Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)) {
                             stored_body_volumes(feature, &ctx, &mut centers);
                         }
                         history.stored_bodies.insert(id, centers);
@@ -3888,6 +3904,67 @@ fn describe(feature: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_fillet_stops_the_history_there_and_keeps_everything_before_it() {
+        let outcome = |name: &str, kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            output: Default::default(),
+            name: Some(name.to_owned()),
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        let mut history = History::default();
+        for (id, kind) in [(1u64, "sketch"), (2, "extrude"), (3, "fillet"), (4, "extrude")] {
+            history.features.push(json!({"id": id, "type": kind}));
+        }
+        // Source rows: the sketch and the extrude are rows 0 and 1, the fillet row 2.
+        history.sources = [(1, 0), (2, 1), (3, 2), (4, 3)].into_iter().collect();
+        let mut mapping = Mapping {
+            result: Ok(history),
+            features: vec![
+                outcome("Sketch", "sketch"),
+                outcome("Extrude", "extrude"),
+                outcome("Round", "fillet"),
+                outcome("Later", "extrude"),
+            ],
+            references: History::default(),
+            keep_sketches: true,
+        };
+        shorten(&mut mapping, 2, "the fillet is not the recorded body".to_owned());
+        let kept: Vec<u64> = mapping
+            .result
+            .as_ref()
+            .unwrap()
+            .features
+            .iter()
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .collect();
+        // The sketch and the extrude before the fillet stay; the fillet and what follows go.
+        assert_eq!(kept, [1, 2]);
+        let status: Vec<_> = mapping.features.iter().map(|f| f.status).collect();
+        assert_eq!(
+            status,
+            [
+                FeatureStatus::Mapped,
+                FeatureStatus::Mapped,
+                FeatureStatus::Blocked,
+                FeatureStatus::Blocked
+            ]
+        );
+        assert_eq!(
+            mapping.features[2].reason.as_deref(),
+            Some("the fillet is not the recorded body")
+        );
+    }
+
     #[test]
     fn a_fillet_is_checked_against_the_body_recorded_after_it() {
         for kind in ["delete_face", "move_face", "move_body", "fillet"] {

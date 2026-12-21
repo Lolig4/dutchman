@@ -2104,7 +2104,14 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
                 area += norm(vector);
                 continue;
             }
-            Err(_) => return None,
+            // A cylinder face along ellipses: integrated over its angle and height.
+            Err(_) => {
+                let term = volume::cylinder_face(body, face, surface, base)?;
+                flux += term.flux;
+                open = add(open, term.vector);
+                area += norm(term.vector);
+                continue;
+            }
         };
         for (edge, reversed) in boundary {
             let way = if reversed { -1.0 } else { 1.0 };
@@ -2447,6 +2454,46 @@ mod tests {
         let mut cone = round(TAU, 1.0);
         cone["topology"]["surfaces"][2]["geometry"]["value"]["kind"] = json!("cone");
         assert_eq!(volume(&cone), None);
+    }
+
+    /// The full cylinder of `round`, cut at the top by a plane that is tilted by `tilt` about
+    /// the y axis through the middle of the top circle, so that the rim is an ellipse.
+    fn oblique(tilt: f64) -> Value {
+        let mut body = round(TAU, 1.0);
+        let (r, h, c) = (2.0, 5.0, [7.0, -3.0, 1.0]);
+        let k = tilt.tan();
+        let long = (1.0 + k * k).sqrt();
+        body["topology"]["curves"][1]["geometry"]["value"] = json!({"kind": "ellipse",
+            "center": {"x": c[0], "y": c[1], "z": c[2] + h},
+            "axis": {"x": -k / long, "y": 0.0, "z": 1.0 / long},
+            "major_direction": {"x": 1.0 / long, "y": 0.0, "z": k / long},
+            "major_radius": r * long, "minor_radius": r});
+        body["topology"]["points"][2]["position"]["z"] = json!(c[2] + h + k * r);
+        body["topology"]["surfaces"][1]["geometry"]["value"]["normal"] =
+            json!({"x": -k / long, "y": 0.0, "z": 1.0 / long});
+        body
+    }
+
+    #[test]
+    fn the_volume_of_a_cylinder_cut_by_an_oblique_plane_is_integrated() {
+        // The mean height is the height at the middle of the cut.
+        let want = std::f64::consts::PI * 4.0 * 5.0;
+        for tilt in [0.0_f64, 0.3, -0.6, 1.0] {
+            let found = volume(&oblique(tilt));
+            assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{tilt}: {found:?}");
+        }
+        // An ellipse that is not the cut of the plane leaves the body open.
+        let mut wrong = oblique(0.3);
+        wrong["topology"]["curves"][1]["geometry"]["value"]["major_radius"] = json!(2.3);
+        assert_eq!(volume(&wrong), None);
+        // So does a cut that does not touch the vertex it is said to run between.
+        let mut off = oblique(0.3);
+        off["topology"]["points"][2]["position"]["z"] = json!(7.0);
+        assert_eq!(volume(&off), None);
+        // Nor is a rim that is not on the cylinder measured.
+        let mut loose = oblique(0.3);
+        loose["topology"]["curves"][1]["geometry"]["value"]["minor_radius"] = json!(2.2);
+        assert_eq!(volume(&loose), None);
     }
 
     /// The quarter cylinder of `round`, with its side a rational NURBS patch and its two arcs
