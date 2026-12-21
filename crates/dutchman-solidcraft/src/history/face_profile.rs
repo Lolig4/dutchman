@@ -121,6 +121,9 @@ pub(crate) struct Proof {
     pub(crate) transform_refusal: Option<&'static str>,
     /// Through-next needs a bijection with every face of the replayed input.
     input_faces: Vec<Proof>,
+    /// The profile is no face of the body (the end cap of a curved wall, see [`map_wall`]), so
+    /// there is no face to find in the replay.
+    unproven: bool,
 }
 
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
@@ -185,12 +188,150 @@ pub(super) fn map(
         cylindrical_terminal: false,
         transform_refusal: None,
         input_faces: Vec::new(),
+        unproven: false,
     };
     let (sketch, mapped) = proof.sketch(false)?;
     let key = format!(
         "historical-face:{}{}",
         feature.get("id").and_then(Value::as_str).unwrap_or("?"),
         section.map_or(String::new(), |section| format!(":{section}"))
+    );
+    ctx.sketches.insert(key.clone(), mapped);
+    ctx.extra.push(sketch);
+    ctx.blends.push(super::blend::Pending {
+        feature: 0,
+        outcome: 0,
+        subject: String::new(),
+        edges: Vec::new(),
+        angle_chamfer: false,
+        curvature: false,
+        square_faces: false,
+        unequal: None,
+        face: Some(proof),
+        extra: None,
+        trimmed: false,
+        path: false,
+    });
+    Ok((key, json!({"type": "all"})))
+}
+
+/// The profile of an extrude of the wall of a cylinder, a face that has no plane to sketch.
+///
+/// Fusion extrudes such a face as the flat region the wall closes round its axis: the wall's
+/// angular sector, from the axis out to the wall, through the wall's height. That reading was
+/// measured on a recorded body (cut and result agree in volume, face count and center), so it
+/// stands where the extent runs the wall's whole height, the one case in which the cap at either
+/// end gives the same solid; any other extent says nothing about which end the cap is on and is
+/// refused. The sketch is that cap, on the end the extrude travels from, its normal along the
+/// wall's axis; the body check at the end of the history is the judge.
+pub(super) fn map_wall(
+    feature: &Value,
+    value: &Value,
+    ctx: &mut Context,
+    reversed: bool,
+    length: f64,
+) -> Result<(String, Value), String> {
+    let faces = boundaries(feature, value, ctx)?;
+    let [face] = faces.as_slice() else {
+        return Err("an extrude of several curved faces is not mapped yet".to_owned());
+    };
+    let cylinder = cylinder_of(face).map_err(|_| {
+        "an extrude of a curved face that is not the wall of a cylinder is not mapped yet"
+            .to_owned()
+    })?;
+    let arcs: Vec<&Edge> = face
+        .edges
+        .iter()
+        .filter(|edge| matches!(edge, Edge::Arc { .. }))
+        .collect();
+    let straight = face
+        .edges
+        .iter()
+        .filter(|edge| matches!(edge, Edge::Line { .. }))
+        .count();
+    if arcs.len() != 2 || straight != 2 || face.edges.len() != 4 {
+        return Err(
+            "an extrude of a cylinder wall is mapped only for a wall of one stretch of arc, \
+             two arcs and two lines along the axis"
+                .to_owned(),
+        );
+    }
+    let height = cylinder.high - cylinder.low;
+    if (length - height).abs() > NEAR * height.max(1.0) {
+        return Err(format!(
+            "an extrude of a cylinder wall runs {length:.4} mm but the wall is {height:.4} mm              high: which end of the wall its flat region is on is not known"
+        ));
+    }
+    let along = |edge: &&Edge| match edge {
+        Edge::Arc { center, .. } => dot(sub(*center, cylinder.origin), cylinder.axis),
+        _ => 0.0,
+    };
+    let cap = if reversed {
+        arcs.iter().max_by(|a, b| along(a).total_cmp(&along(b)))
+    } else {
+        arcs.iter().min_by(|a, b| along(a).total_cmp(&along(b)))
+    };
+    let Some(Edge::Arc {
+        start,
+        mid,
+        end,
+        center,
+        radius,
+        axis,
+    }) = cap.copied().cloned()
+    else {
+        return Err("its wall has no arc at its end".to_owned());
+    };
+    let sector = Boundary {
+        source_id: face.source_id.clone(),
+        edges: vec![
+            Edge::Arc {
+                start,
+                mid,
+                end,
+                center,
+                radius,
+                axis,
+            },
+            Edge::Line {
+                start: end,
+                end: center,
+            },
+            Edge::Line {
+                start: center,
+                end: start,
+            },
+        ],
+        area: 0.0,
+    };
+    let normal = cylinder.axis;
+    let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        .into_iter()
+        .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
+        .ok_or("its face has no plane")?;
+    let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
+    let y = unit(cross(normal, x)).ok_or("its face has no plane")?;
+    let mut sector = sector;
+    sector.area = area(&sector, center, x, y)?;
+    let id = ctx.id();
+    let proof = Proof {
+        sketch: id,
+        name: format!("Face Sketch{id}"),
+        origin: center,
+        x,
+        y,
+        faces: vec![sector],
+        entry: None,
+        placements: Vec::new(),
+        cylindrical_terminal: false,
+        transform_refusal: None,
+        input_faces: Vec::new(),
+        unproven: true,
+    };
+    let (sketch, mapped) = proof.sketch(false)?;
+    let key = format!(
+        "historical-face:{}",
+        feature.get("id").and_then(Value::as_str).unwrap_or("?")
     );
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
@@ -409,6 +550,7 @@ pub(super) fn transform_proof(
                 cylindrical_terminal: cylindrical,
                 transform_refusal: Some(refusal),
                 input_faces: Vec::new(),
+                unproven: false,
             },
         }
         .existing(),
@@ -910,6 +1052,7 @@ fn entry_face(
             cylindrical_terminal: false,
             transform_refusal: None,
             input_faces: Vec::new(),
+            unproven: false,
         },
     }))
 }
@@ -1345,6 +1488,7 @@ pub(super) fn cylinder_end(
         cylindrical_terminal: true,
         transform_refusal: None,
         input_faces: Vec::new(),
+        unproven: false,
     });
     Ok(point)
 }
@@ -1763,6 +1907,9 @@ fn prove_covered(
     replay: &Replay,
     selected: &mut Vec<String>,
 ) -> Result<bool, String> {
+    if proof.unproven {
+        return Ok(false);
+    }
     if !proof.input_faces.is_empty() {
         const INCOMPLETE: &str = "through-next needs complete input face coverage: the stored faces do not uniquely account for every face rebuilt before it";
         let count = replay
@@ -2391,6 +2538,7 @@ mod tests {
                     cylindrical_terminal: false,
                     transform_refusal: None,
                     input_faces: Vec::new(),
+                    unproven: false,
                 },
             }
         };
@@ -2715,6 +2863,62 @@ mod tests {
             .contains("0.51.2"));
     }
 
+    /// A quarter of a cylinder wall of radius 4 about (10, 20), between z = 1 and z = 4.
+    fn quarter_wall() -> Value {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = |name: &str, z: f64| {
+            json!({"edge": name, "faces": ["wall"],
+                "start": {"x": 14.0, "y": 20.0, "z": z},
+                "end": {"x": 10.0, "y": 24.0, "z": z},
+                "interior": {"x": 10.0 + 4.0 * h, "y": 20.0 + 4.0 * h, "z": z},
+                "tangent": {"x": -h, "y": h, "z": 0.0}})
+        };
+        let seam = |name: &str, x: f64, y: f64| {
+            json!({"edge": name, "faces": ["wall"],
+                "start": {"x": x, "y": y, "z": 1.0}, "end": {"x": x, "y": y, "z": 4.0},
+                "interior": {"x": x, "y": y, "z": 2.5},
+                "tangent": {"x": 0.0, "y": 0.0, "z": 1.0}})
+        };
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
+            "faces": ["wall"], "edge_geometry": [
+                arc("low", 1.0), arc("high", 4.0),
+                seam("a", 14.0, 20.0), seam("b", 10.0, 24.0)]}]})
+    }
+
+    #[test]
+    fn an_extrude_of_a_wall_the_height_of_the_wall_is_the_sector_at_the_end_it_travels_from() {
+        let model = quarter_wall();
+        let feature = json!({"id": "extrude"});
+        let value = json!({"state": "state", "faces": ["wall"]});
+        for (reversed, z) in [(true, 4.0), (false, 1.0)] {
+            let mut ctx = Context::testing(&model);
+            let (key, profiles) = map_wall(&feature, &value, &mut ctx, reversed, 3.0).unwrap();
+            assert_eq!(profiles, json!({"type": "all"}));
+            assert!(ctx.sketches.contains_key(&key));
+            let proof = ctx.blends.pop().and_then(|pending| pending.face).unwrap();
+            // Nothing in the body is this region, so the replay has no face to find.
+            assert!(proof.unproven);
+            assert!((proof.origin[2] - z).abs() < 1e-9, "{:?}", proof.origin);
+            assert!((proof.origin[0] - 10.0).abs() < 1e-9 && (proof.origin[1] - 20.0).abs() < 1e-9);
+            let sector = std::f64::consts::PI / 4.0 * 16.0;
+            assert!((proof.faces[0].area - sector).abs() < 1e-9, "{}", proof.faces[0].area);
+            // The travel goes into the wall from the cap, whichever way the cap's side faces.
+            let normal = unit(cross(proof.x, proof.y)).unwrap();
+            assert!((normal[2] - 1.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn an_extrude_of_a_wall_not_its_height_says_which_end_is_not_known() {
+        let model = quarter_wall();
+        let feature = json!({"id": "extrude"});
+        let value = json!({"state": "state", "faces": ["wall"]});
+        let mut ctx = Context::testing(&model);
+        let reason = map_wall(&feature, &value, &mut ctx, true, 2.0).unwrap_err();
+        assert!(reason.contains("which end of the wall"), "{reason}");
+        assert!(ctx.blends.is_empty() && ctx.sketches.is_empty());
+    }
+
     #[test]
     fn cylindrical_terminal_requires_unique_carrier_and_complete_boundary() {
         let mut edges: Vec<Edge> = [0.0, 8.0]
@@ -2742,6 +2946,7 @@ mod tests {
             cylindrical_terminal: true,
             transform_refusal: None,
             input_faces: Vec::new(),
+            unproven: false,
         };
         let rebuilt = edges
             .iter()
@@ -3013,6 +3218,7 @@ mod tests {
             cylindrical_terminal: false,
             transform_refusal: None,
             input_faces: Vec::new(),
+            unproven: false,
         }
     }
 
@@ -3167,6 +3373,7 @@ mod tests {
             cylindrical_terminal: false,
             transform_refusal: None,
             input_faces: Vec::new(),
+            unproven: false,
         };
         let mut row = dutchman_core::FeatureOutcome {
             source_id: Some("feature-a".to_owned()),

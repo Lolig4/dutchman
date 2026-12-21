@@ -183,7 +183,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
 pub(super) fn owner_body(
     feature: &Value,
     selection: &Value,
-    ctx: &Context,
+    ctx: &mut Context,
 ) -> Result<Option<String>, String> {
     let Some(state) = selection
         .pointer("/value/state")
@@ -226,12 +226,28 @@ pub(super) fn owner_body(
     }
     let owner = owner.ok_or("its face selection is empty")?;
     let chosen = json!({"value": {"bodies": [owner]}});
-    let names = super::modify::slot_bodies(feature, held, &chosen, ctx).ok_or(
-        "its faces' owner body is not one body an earlier feature named; this is not supported yet",
-    )?;
+    const NOT_NAMED: &str =
+        "its faces' owner body is not one body an earlier feature named; this is not supported yet";
+    let names = match super::modify::slot_bodies(feature, held, &chosen, ctx) {
+        Some(names) => names,
+        None => {
+            // A body of another component's history, which no feature here made: the source
+            // records it as the body this feature works on, and it comes in as an import.
+            let slot = owner
+                .as_str()
+                .and_then(|id| id.rsplit(':').next())
+                .and_then(|slot| slot.parse::<u64>().ok())
+                .filter(|slot| !super::modify::slot_claimed(feature, *slot, ctx));
+            let imported = match slot {
+                Some(slot) => super::base::import_recorded_slot(feature, slot, ctx)?,
+                None => None,
+            };
+            return imported.map(Some).ok_or_else(|| NOT_NAMED.to_owned());
+        }
+    };
     match names.as_slice() {
         [(_, name)] => Ok(Some(name.clone())),
-        _ => Err("its faces' owner body is not one body an earlier feature named; this is not supported yet".to_owned()),
+        _ => Err(NOT_NAMED.to_owned()),
     }
 }
 
