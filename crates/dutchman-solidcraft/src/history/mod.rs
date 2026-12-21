@@ -218,6 +218,38 @@ fn growth_of(feature: &Value) -> Growth {
     }
 }
 
+/// `feature` with the body slots in `gone` taken out of its stored body state; `None` when
+/// that leaves it as it was or the state cannot be read.
+fn without_slots(feature: &Value, gone: &BTreeSet<String>) -> Option<Value> {
+    let property = |name: &str| {
+        feature
+            .pointer(&format!("/source_properties/{name}"))
+            .and_then(Value::as_str)
+    };
+    let keep = |entries: &str, separator: char, slot_of: &dyn Fn(&str) -> String| {
+        entries
+            .split(separator)
+            .filter(|entry| !entry.trim().is_empty() && !gone.contains(&slot_of(entry)))
+            .collect::<Vec<_>>()
+            .join(&separator.to_string())
+    };
+    let centers = property("body_centers")?;
+    let kept = keep(centers, ';', &|entry| {
+        entry.rsplit_once(':').map_or("", |(slot, _)| slot).trim().to_owned()
+    });
+    if kept == centers {
+        return None;
+    }
+    let mut view = feature.clone();
+    let properties = view.get_mut("source_properties")?.as_object_mut()?;
+    properties.insert("body_centers".to_owned(), Value::String(kept));
+    if let Some(exact) = property("body_centers_exact") {
+        let kept = keep(exact, ',', &|entry| entry.trim().to_owned());
+        properties.insert("body_centers_exact".to_owned(), Value::String(kept));
+    }
+    Some(view)
+}
+
 /// The body slots listed in the state `feature` stores, in the order of its `body_centers`.
 fn stored_body_slots(feature: &Value) -> Vec<String> {
     feature
@@ -2397,6 +2429,17 @@ fn map_into(
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
+                    // The state the source stores still lists the slots a combine without
+                    // kept tools consumed; the feature is read without them.
+                    let scope = feature
+                        .get("product_definition")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let trimmed = consumed_slots
+                        .get(scope)
+                        .filter(|gone| !gone.is_empty())
+                        .and_then(|gone| without_slots(feature, gone));
+                    let feature = trimmed.as_ref().unwrap_or(feature);
                     if let Some(mut centers) = out
                         .last()
                         .and_then(|outcome| compared_state(outcome, feature))
@@ -2404,22 +2447,6 @@ fn map_into(
                         stored_body_faces(feature, &ctx, &mut centers);
                         if matches!(measured, Some(recovered_profile::KIND | EDIT_KIND)) {
                             stored_body_volumes(feature, &ctx, &mut centers);
-                        }
-                        let scope = feature
-                            .get("product_definition")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        if let Some(gone) = consumed_slots.get(scope).filter(|g| !g.is_empty()) {
-                            let slots = stored_body_slots(feature);
-                            if slots.len() == centers.len() {
-                                let mut index = 0;
-                                centers.retain(|_| {
-                                    let keep =
-                                        slots.get(index).is_none_or(|slot| !gone.contains(slot));
-                                    index += 1;
-                                    keep
-                                });
-                            }
                         }
                         history.stored_bodies.insert(id, centers);
                     }
@@ -5271,7 +5298,7 @@ mod tests {
 
 #[cfg(test)]
 mod consumed_slot_tests {
-    use super::{combine_consumed_slots, stored_body_slots};
+    use super::{combine_consumed_slots, stored_body_slots, without_slots};
     use serde_json::{json, Value};
 
     fn row(id: &str, ordinal: u64, centers: &str, definition: Value) -> Value {
@@ -5325,6 +5352,16 @@ mod consumed_slot_tests {
         let mut consumed = combine_consumed_slots(&rows[3], &rows);
         consumed.sort();
         assert_eq!(consumed, ["2", "3", "4"]);
+    }
+
+    #[test]
+    fn a_state_is_read_without_the_slots_a_combine_consumed() {
+        let rows = rows(false);
+        let gone: std::collections::BTreeSet<String> =
+            combine_consumed_slots(&rows[3], &rows).into_iter().collect();
+        let view = without_slots(&rows[3], &gone).unwrap();
+        assert_eq!(stored_body_slots(&view), ["1"]);
+        assert!(without_slots(&rows[0], &gone).is_none());
     }
 
     #[test]
