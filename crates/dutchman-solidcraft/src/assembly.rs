@@ -649,6 +649,19 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
     result
 }
 
+/// Whether `part` has features but no faces: no geometry to write, yet a history to keep.
+fn faceless_history(part: &Model) -> bool {
+    part.ir.geometry.faces.is_empty()
+        && part.ir.model.features.iter().any(|feature| {
+            !matches!(
+                feature.evaluation.definition(),
+                cadmpeg_ir::features::FeatureDefinition::Operation(
+                    cadmpeg_ir::features::FeatureOperation::TreeNode { .. }
+                )
+            )
+        })
+}
+
 fn plan_parts(
     writer: &SolidCraftWriter,
     parts: &[&Model],
@@ -664,7 +677,10 @@ fn plan_parts(
             return;
         }
         // Leaves whose geometry cannot be written contribute no written history.
-        if writer.import_only || step::restatable(part).is_err() {
+        // A faceless part with features still keeps its history, as conversion writes it.
+        let keeps = faceless_history(part)
+            && crate::VersionGate::RemoveBody.supported(writer.resolved_version());
+        if writer.import_only || (step::restatable(part).is_err() && !keeps) {
             continue;
         }
         let file = part.source_file.as_deref().unwrap_or(&part.name);
@@ -1001,36 +1017,9 @@ fn prepare_history(
 /// `part` builds: a sketch carried in from another component brings its dimensions along,
 /// but that component writes them.
 fn foreign_parameters(part: &Model, written: &BTreeMap<String, String>) -> BTreeSet<String> {
-    let own: BTreeSet<&str> = part
-        .ir
-        .model
-        .features
+    dutchman_core::contents::foreign_parameters(part)
         .iter()
-        .filter(|feature| {
-            !matches!(
-                feature.evaluation.definition(),
-                cadmpeg_ir::features::FeatureDefinition::Operation(
-                    cadmpeg_ir::features::FeatureOperation::Sketch { .. }
-                )
-            )
-        })
-        .filter_map(|feature| feature.product_definition.as_ref())
-        .map(|id| id.as_str())
-        .collect();
-    if own.is_empty() {
-        return BTreeSet::new();
-    }
-    part.ir
-        .model
-        .parameters
-        .iter()
-        .filter(|parameter| {
-            parameter
-                .product_definition
-                .as_ref()
-                .is_some_and(|id| !own.contains(id.as_str()))
-        })
-        .filter_map(|parameter| written.get(parameter.id.as_str()).cloned())
+        .filter_map(|id| written.get(id).cloned())
         .collect()
 }
 
@@ -2060,9 +2049,7 @@ impl Builder<'_> {
     /// Whether `part` has feature history to write although it has no geometry to restate:
     /// its bodies were moved to another component or consumed, or are wires without faces.
     fn keeps_own_history(&self, part: &Model) -> bool {
-        !self.writer.import_only
-            && part.ir.geometry.faces.is_empty()
-            && !part.ir.model.features.is_empty()
+        !self.writer.import_only && faceless_history(part)
     }
 
     /// Writes the history of `part`, which has no geometry of its own to compare it with, as

@@ -163,6 +163,11 @@ pub(super) struct Index<'a> {
     /// `body_centers` lists that features of more than one definition carry. Such a list
     /// can't be the state of each owning component, so a component's slice leaves it out.
     pub shared_centers: BTreeSet<&'a str>,
+    /// For each definition, the body slots its feature states list that another definition
+    /// owns. Definitions whose states list the same slot at the same place share one body
+    /// namespace; a slot there belongs to the definition whose feature first affects it. A
+    /// namespace with a slot no feature claims is left alone.
+    pub foreign_slots: BTreeMap<String, BTreeSet<String>>,
     /// History bodies by the feature that produces or consumes them. A slice keeping
     /// either feature carries the complete nested body with it.
     pub nests: BTreeMap<String, Vec<String>>,
@@ -222,6 +227,7 @@ impl<'a> Index<'a> {
             children: BTreeMap::new(),
             bindings,
             shared_centers,
+            foreign_slots: foreign_slots(document),
             nests: BTreeMap::new(),
         }
     }
@@ -353,5 +359,169 @@ impl<'a> Index<'a> {
             }
         }
         Ok(index)
+    }
+}
+
+/// The body slots each definition lists in its feature states but another one owns; see
+/// [`Index::foreign_slots`].
+fn foreign_slots(document: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    struct Row<'a> {
+        ordinal: u64,
+        definition: &'a str,
+        affected: Vec<&'a str>,
+        listed: Vec<(&'a str, &'a str)>,
+    }
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    for feature in document
+        .pointer("/model/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(definition), Some(ordinal)) = (
+            feature.get("product_definition").and_then(Value::as_str),
+            feature.get("ordinal").and_then(Value::as_u64),
+        ) else {
+            continue;
+        };
+        let property = |name: &str| {
+            feature
+                .pointer(&format!("/source_properties/{name}"))
+                .and_then(Value::as_str)
+        };
+        rows.push(Row {
+            ordinal,
+            definition,
+            affected: property("affected_bodies")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|slot| !slot.is_empty())
+                .collect(),
+            listed: property("body_centers")
+                .unwrap_or_default()
+                .split(';')
+                .filter_map(|entry| entry.rsplit_once(':'))
+                .map(|(slot, point)| (slot.trim(), point.trim()))
+                .collect(),
+        });
+    }
+    // Definitions join one namespace when a slot sits at the same place in both.
+    let mut group: BTreeMap<&str, &str> =
+        rows.iter().map(|r| (r.definition, r.definition)).collect();
+    fn root<'a>(group: &BTreeMap<&'a str, &'a str>, mut id: &'a str) -> &'a str {
+        while let Some(&parent) = group.get(id) {
+            if parent == id {
+                break;
+            }
+            id = parent;
+        }
+        id
+    }
+    let mut seen: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for row in &rows {
+        for &(slot, point) in &row.listed {
+            match seen.get(&(slot, point)) {
+                Some(&other) => {
+                    let (a, b) = (root(&group, other), root(&group, row.definition));
+                    if a != b {
+                        group.insert(b, a);
+                    }
+                }
+                None => {
+                    seen.insert((slot, point), row.definition);
+                }
+            }
+        }
+    }
+    let mut namespaces: BTreeMap<&str, Vec<&Row<'_>>> = BTreeMap::new();
+    for row in &rows {
+        namespaces
+            .entry(root(&group, row.definition))
+            .or_default()
+            .push(row);
+    }
+    let mut foreign: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for members in namespaces.values_mut() {
+        let definitions: BTreeSet<&str> = members.iter().map(|r| r.definition).collect();
+        if definitions.len() < 2 {
+            continue;
+        }
+        members.sort_by_key(|row| row.ordinal);
+        let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
+        for row in members.iter() {
+            for &slot in &row.affected {
+                owner.entry(slot).or_insert(row.definition);
+            }
+        }
+        let listed: BTreeSet<&str> = members
+            .iter()
+            .flat_map(|row| row.listed.iter().map(|(slot, _)| *slot))
+            .collect();
+        if listed.iter().any(|slot| !owner.contains_key(slot)) {
+            continue;
+        }
+        for definition in definitions {
+            let others: BTreeSet<String> = listed
+                .iter()
+                .filter(|slot| owner.get(*slot) != Some(&definition))
+                .map(|slot| (*slot).to_owned())
+                .collect();
+            if !others.is_empty() {
+                foreign.insert(definition.to_owned(), others);
+            }
+        }
+    }
+    foreign
+}
+
+#[cfg(test)]
+mod foreign_slot_tests {
+    use super::foreign_slots;
+    use serde_json::json;
+
+    fn feature(definition: &str, ordinal: u64, affected: &str, centers: &str) -> serde_json::Value {
+        json!({"product_definition": definition, "ordinal": ordinal,
+               "source_properties": {"affected_bodies": affected, "body_centers": centers}})
+    }
+
+    #[test]
+    fn a_slot_belongs_to_the_definition_whose_feature_first_affects_it() {
+        let document = json!({"model": {"features": [
+            feature("a", 0, "1", "1:0,0,0"),
+            feature("b", 1, "2", "1:0,0,0;2:5,5,5"),
+            feature("a", 2, "2", "1:0,0,0;2:6,6,6"),
+        ]}});
+        let foreign = foreign_slots(&document);
+        assert_eq!(
+            foreign
+                .get("a")
+                .map(|s| s.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["2".to_owned()])
+        );
+        assert_eq!(
+            foreign
+                .get("b")
+                .map(|s| s.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["1".to_owned()])
+        );
+    }
+
+    #[test]
+    fn definitions_that_share_no_slot_place_keep_their_own_numbering() {
+        let document = json!({"model": {"features": [
+            feature("a", 0, "1", "1:0,0,0"),
+            feature("b", 1, "1", "1:9,9,9"),
+        ]}});
+        assert!(foreign_slots(&document).is_empty());
+    }
+
+    #[test]
+    fn a_namespace_with_an_unclaimed_slot_is_left_alone() {
+        let document = json!({"model": {"features": [
+            feature("a", 0, "1", "1:0,0,0"),
+            feature("b", 1, "", "1:0,0,0;2:5,5,5"),
+        ]}});
+        assert!(foreign_slots(&document).is_empty());
     }
 }

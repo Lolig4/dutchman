@@ -2004,6 +2004,13 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
             .pointer("/geometry/value")?;
         let cylinder = match surface.get("kind")?.as_str()? {
             "plane" => None,
+            "nurbs" => {
+                let term = volume::nurbs_face(body, face, base)?;
+                flux += term.flux;
+                open = add(open, term.vector);
+                area += norm(term.vector);
+                continue;
+            }
             "cylinder" => Some((
                 sub(v3(surface.get("origin"))?, base),
                 v3(surface.get("axis")).and_then(unit)?,
@@ -2013,7 +2020,20 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
         };
         let mut vector = [0.0; 3];
         let mut part = 0.0;
-        for (edge, reversed) in tables.oriented(face).ok()? {
+        let boundary = match tables.oriented(face) {
+            Ok(boundary) => boundary,
+            // A planar face along NURBS curves: its area vector is integrated numerically.
+            Err(_) if cylinder.is_none() => {
+                let vector = volume::boundary_vector(body, face, base)?;
+                let origin = sub(v3(surface.get("origin"))?, base);
+                flux += dot(origin, vector);
+                open = add(open, vector);
+                area += norm(vector);
+                continue;
+            }
+            Err(_) => return None,
+        };
+        for (edge, reversed) in boundary {
             let way = if reversed { -1.0 } else { 1.0 };
             match (cylinder, edge) {
                 (None, Edge::Line { start, end }) => {
@@ -2103,6 +2123,7 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 }
 
 mod classify;
+mod volume;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -2353,6 +2374,87 @@ mod tests {
         let mut cone = round(TAU, 1.0);
         cone["topology"]["surfaces"][2]["geometry"]["value"]["kind"] = json!("cone");
         assert_eq!(volume(&cone), None);
+    }
+
+    /// The quarter cylinder of `round`, with its side a rational NURBS patch and its two arcs
+    /// NURBS curves, so that the planar ends have to be integrated.
+    fn nurbs_quarter(reversed_surface: bool) -> Value {
+        let mut body = round(TAU / 4.0, 1.0);
+        let (r, h, c) = (2.0, 5.0, [7.0, -3.0, 1.0]);
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let at = |x: f64, y: f64, z: f64| json!({"x": c[0] + x, "y": c[1] + y, "z": c[2] + z});
+        let arc = |z: f64| {
+            json!({"kind": "nurbs", "degree": 2, "periodic": false,
+                "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                "poles": {"kind": "rational", "points": [
+                    {"point": at(r, 0.0, z), "weight": 1.0},
+                    {"point": at(r, r, z), "weight": w},
+                    {"point": at(0.0, r, z), "weight": 1.0}]}})
+        };
+        let curves = body["topology"]["curves"].as_array_mut().unwrap();
+        curves[0]["geometry"]["value"] = arc(0.0);
+        curves[1]["geometry"]["value"] = arc(h);
+        let edges = body["topology"]["edges"].as_array_mut().unwrap();
+        for e in [0, 1] {
+            edges[e]["carrier"]["param_range"] = json!([0.0, 1.0]);
+        }
+        let column = |x: f64, y: f64, weight: f64| {
+            vec![
+                json!({"point": at(x, y, 0.0), "weight": weight}),
+                json!({"point": at(x, y, h), "weight": weight}),
+            ]
+        };
+        body["topology"]["surfaces"][2]["geometry"]["value"] = json!({
+            "kind": "nurbs", "normal_reversed": reversed_surface,
+            "u_degree": 2, "v_degree": 1, "u_periodic": false, "v_periodic": false,
+            "u_knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "v_knots": [0.0, 0.0, 1.0, 1.0],
+            "poles": {"kind": "rational", "rows": [
+                column(r, 0.0, 1.0), column(r, r, w), column(0.0, r, 1.0)]}});
+        if reversed_surface {
+            body["topology"]["faces"][2]["sense"] = json!("reversed");
+        }
+        // The four parameter-space sides of the wall, in the order of its loop.
+        let sides = [
+            ("ce-2-0-0", [(0.0, 0.0), (1.0, 0.0)]),
+            ("ce-2-0-3", [(1.0, 0.0), (1.0, 1.0)]),
+            ("ce-2-0-1", [(0.0, 1.0), (1.0, 1.0)]),
+            ("ce-2-0-2", [(0.0, 0.0), (0.0, 1.0)]),
+        ];
+        let mut pcurves = Vec::new();
+        for (coedge, [from, to]) in sides {
+            let id = format!("pc-{coedge}");
+            let uv = |(u, v): (f64, f64)| json!({"u": u, "v": v});
+            pcurves.push(json!({"id": id, "geometry": {"degree": 1,
+                "poles": {"points": [uv(from), uv(to)]}}}));
+            let row = body["topology"]["coedges"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == coedge)
+                .unwrap();
+            row["pcurves"] = json!([{"pcurve": id}]);
+        }
+        body["topology"]["pcurves"] = json!(pcurves);
+        body
+    }
+
+    #[test]
+    fn the_volume_of_a_body_with_nurbs_faces_is_integrated_and_checked() {
+        let want = TAU / 8.0 * 4.0 * 5.0;
+        let found = volume(&nurbs_quarter(false));
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}, not {want}");
+        // A surface turned inside out, with a face that turns it back, is the same body.
+        let found = volume(&nurbs_quarter(true));
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}, not {want}");
+        // A face turned inside out alone leaves the faces open: refused.
+        let mut wrong = nurbs_quarter(false);
+        wrong["topology"]["faces"][2]["sense"] = json!("reversed");
+        assert_eq!(volume(&wrong), None);
+        // A wall trimmed other than to a rectangle of its parameters is not measured.
+        let mut trimmed = nurbs_quarter(false);
+        trimmed["topology"]["pcurves"][0]["geometry"]["poles"]["points"][1] =
+            json!({"u": 0.5, "v": 0.2});
+        assert_eq!(volume(&trimmed), None);
     }
 
     #[test]

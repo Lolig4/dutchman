@@ -4855,6 +4855,44 @@ fn typed_part(
     Ok(ir)
 }
 
+/// Takes the slots of other components out of a feature's stored body state.
+fn drop_foreign_slots(
+    properties: &mut std::collections::BTreeMap<cadmpeg_core::text::NonBlankString, String>,
+    foreign: &BTreeSet<String>,
+) {
+    let filtered = |text: &str, separator: char, slot_of: &dyn Fn(&str) -> String| {
+        text.split(separator)
+            .filter(|entry| !entry.trim().is_empty() && !foreign.contains(&slot_of(entry)))
+            .collect::<Vec<_>>()
+            .join(&separator.to_string())
+    };
+    if let Some(centers) = properties.get("body_centers").cloned() {
+        let kept = filtered(&centers, ';', &|entry| {
+            entry
+                .rsplit_once(':')
+                .map_or("", |(slot, _)| slot)
+                .trim()
+                .to_owned()
+        });
+        if kept.is_empty() {
+            properties.remove("body_centers");
+        } else if let Some(slot) = properties.get_mut("body_centers") {
+            *slot = kept;
+        }
+    }
+    for (name, separator) in [
+        ("body_centers_exact", ','),
+        ("body_centers_incomplete", ';'),
+    ] {
+        if let Some(text) = properties.get(name).cloned() {
+            let kept = filtered(&text, separator, &|entry| entry.trim().to_owned());
+            if let Some(slot) = properties.get_mut(name) {
+                *slot = kept;
+            }
+        }
+    }
+}
+
 /// What a component's slice changes in a feature it keeps.
 fn edit_feature(
     feature: &mut cadmpeg_ir::features::Feature,
@@ -4877,6 +4915,14 @@ fn edit_feature(
     }
     // A predecessor outside this slice is not part of its timeline.
     feature.dependencies.retain(|id| kept(id.as_str()));
+    // Slots that belong to another component's bodies are not this one's to compare.
+    if let Some(foreign) = feature
+        .product_definition
+        .as_ref()
+        .and_then(|id| slices.foreign_slots.get(id.as_str()))
+    {
+        drop_foreign_slots(&mut feature.source_properties, foreign);
+    }
     if feature
         .source_properties
         .get("body_centers")
