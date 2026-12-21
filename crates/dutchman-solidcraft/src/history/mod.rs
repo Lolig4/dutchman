@@ -267,40 +267,6 @@ fn stored_body_slots(feature: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The body slots the state `feature` stores lists that belong to another component's history:
-/// some feature of another product definition affects the slot and none of this feature's own
-/// product definition does. Those bodies are not rebuilt by this history, so its replay is not
-/// compared with them.
-fn foreign_slots(feature: &Value, features: &[Value]) -> Vec<String> {
-    let scope = feature.get("product_definition");
-    let affects = |row: &Value| -> Vec<String> {
-        row.pointer("/source_properties/affected_bodies")
-            .and_then(Value::as_str)
-            .map(|slots| {
-                slots
-                    .split(',')
-                    .map(|slot| slot.trim().to_owned())
-                    .filter(|slot| !slot.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let mut own = BTreeSet::new();
-    let mut other = BTreeSet::new();
-    for row in features {
-        let slots = affects(row);
-        if row.get("product_definition") == scope {
-            own.extend(slots);
-        } else {
-            other.extend(slots);
-        }
-    }
-    stored_body_slots(feature)
-        .into_iter()
-        .filter(|slot| other.contains(slot) && !own.contains(slot))
-        .collect()
-}
-
 /// The body slots a combine that keeps no tools consumes. The source lists its tool bodies;
 /// each is a slot named by its producer, or one of the slots its producer added to the state
 /// when the producer made several and the counts agree. A tool that cannot be tied to a slot
@@ -2050,10 +2016,6 @@ fn map_into(
             .entry(scope)
             .or_default()
             .extend(combine_consumed_slots(feature, ctx.arena("features")));
-        consumed_slots
-            .entry(feature.get("product_definition").and_then(Value::as_str).unwrap_or_default().to_owned())
-            .or_default()
-            .extend(foreign_slots(feature, ctx.arena("features")));
         if let Some(timeline) = &timeline {
             timeline.at(position as u64 + 1, name(feature));
         }
@@ -5413,7 +5375,7 @@ mod tests {
 
 #[cfg(test)]
 mod consumed_slot_tests {
-    use super::{combine_consumed_slots, foreign_slots, stored_body_slots, without_slots};
+    use super::{combine_consumed_slots, stored_body_slots, without_slots};
     use serde_json::{json, Value};
 
     fn row(id: &str, ordinal: u64, centers: &str, definition: Value) -> Value {
@@ -5449,22 +5411,6 @@ mod consumed_slot_tests {
         consumed.sort();
         assert_eq!(consumed, ["2", "3", "4"]);
         assert_eq!(stored_body_slots(&rows[3]), ["1", "2", "3", "4"]);
-    }
-
-    #[test]
-    fn slots_only_another_components_history_affects_are_not_this_ones() {
-        let mut rows = rows(true);
-        rows[0]["product_definition"] = json!("a");
-        rows[1]["product_definition"] = json!("a");
-        rows[2]["product_definition"] = json!("b");
-        rows[3]["product_definition"] = json!("a");
-        rows[2]["source_properties"]["affected_bodies"] = json!("3,4");
-        let mut foreign = foreign_slots(&rows[3], &rows);
-        foreign.sort();
-        assert_eq!(foreign, ["3", "4"]);
-        // A slot this scope also affects stays its own.
-        rows[1]["source_properties"]["affected_bodies"] = json!("2,3");
-        assert_eq!(foreign_slots(&rows[3], &rows), ["4"]);
     }
 
     #[test]
