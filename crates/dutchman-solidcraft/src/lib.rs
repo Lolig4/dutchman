@@ -1207,9 +1207,21 @@ impl SolidCraftWriter {
                 // Localize a complete replay mismatch before removing any history.
                 // Removing the first body here loses the checkpoints that can prove
                 // an earlier prefix and identify a later failing extent.
+                let located = self
+                    .selected_evaluator(&self.verification)
+                    .ok()
+                    .and_then(|cli| {
+                        let history = mapping.result.as_ref().ok()?;
+                        let counted = evaluator::Counted {
+                            evaluator: cli.as_ref(),
+                            work: &calls,
+                        };
+                        self.divergence(model, history, step, &counted, report)
+                    });
                 let stop = self
                     .selected_evaluator(&self.verification)
                     .ok()
+                    .filter(|_| located.is_none())
                     .and_then(|cli| {
                         mapping.result.as_ref().ok().and_then(|history| {
                             let counted = evaluator::Counted {
@@ -1232,7 +1244,9 @@ impl SolidCraftWriter {
                         "no replayable prefix remains: {why}"
                     )));
                 }
-                if let Some(Some((source, reason))) = stop {
+                if let Some((source, reason)) = located {
+                    history::shorten(mapping, source, reason);
+                } else if let Some(Some((source, reason))) = stop {
                     history::shorten(mapping, source, reason);
                     checkpoint_verified = true;
                 } else {
@@ -1293,6 +1307,12 @@ impl SolidCraftWriter {
             }
             match outcome {
                 verify::Outcome::Matches => {
+                    // The bodies at the end don't show what a profile recovered earlier
+                    // built: each is compared where the source recorded its body.
+                    if self.confirm_recovered(model, mapping, step, report, progress) {
+                        continue;
+                    }
+                    let Ok(history) = &mapping.result else { break };
                     let stored = history.stored_bodies_at_end();
                     let differs = verify::bodies_differ(stored, bodies.as_deref());
                     // A whole-sketch profile of several stays only when the source's bodies
@@ -1313,8 +1333,51 @@ impl SolidCraftWriter {
                             "no replayable prefix remains: {why}"
                         )));
                     }
-                    if !confirmed && unconfirmed_stop(mapping) {
-                        continue;
+                    // A difference at a later feature says nothing about the earlier ones.
+                    // Where a checkpoint locates it, the history stops there first: cutting
+                    // at the first unconfirmed feature would take all that the shorter
+                    // prefix can still confirm.
+                    if !confirmed {
+                        // Where the history ends the source states no bodies, so nothing
+                        // there can confirm it: it goes back to the last point that can.
+                        let tail = match &mapping.result {
+                            Ok(history) if history.first_unconfirmed().is_some() => {
+                                history.uncompared_tail()
+                            }
+                            _ => None,
+                        };
+                        if let Some(source) = tail {
+                            let reason = "the source states no bodies after it, so nothing \
+                                          confirms the features inferred before it"
+                                .to_owned();
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
+                        let located = match &mapping.result {
+                            Ok(history) if differs.is_some() || conflict.is_some() => {
+                                self.divergence(model, history, step, &counted, report)
+                            }
+                            _ => None,
+                        };
+                        if let Some(why) = calls.refusal() {
+                            mapping.result = Err(why.clone());
+                            return Ok(Check::Flattened(format!(
+                                "no replayable prefix remains: {why}"
+                            )));
+                        }
+                        if let Some((source, reason)) = located {
+                            report.push_coded(
+                                Severity::Degraded,
+                                model.name.as_str(),
+                                "history/body-mismatch",
+                                &reason,
+                            );
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
+                        if unconfirmed_stop(mapping) {
+                            continue;
+                        }
                     }
                     let Ok(history) = &mapping.result else { break };
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
@@ -1533,6 +1596,23 @@ impl SolidCraftWriter {
         Check::Flattened("no replayable prefix remains".to_owned())
     }
 
+    /// The first checkpoint at which a history with an unconfirmed feature differs from the
+    /// source. Checkpoints that cannot be checked are passed over: they show no difference,
+    /// and the shortened prefix still has to be confirmed.
+    fn divergence(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        report: &mut Report,
+    ) -> Option<(usize, String)> {
+        history.first_unconfirmed()?;
+        self.checkpoint_walk(model, history, step, cli, self.timeout, report, true)
+            .flatten()
+            .filter(|(_, why)| !why.starts_with(CHECKPOINT_UNVERIFIED))
+    }
+
     /// Walk source checkpoints in order; never keep an edit across a missing or
     /// unverified checkpoint. It uses the endpoint comparison's tolerances, but passes a
     /// checkpoint only when every rebuilt body was measured. Named measurement errors
@@ -1547,6 +1627,20 @@ impl SolidCraftWriter {
         cli: &(impl SolidCraftEvaluator + ?Sized),
         budget: Duration,
         report: &mut Report,
+    ) -> Option<Option<(usize, String)>> {
+        self.checkpoint_walk(model, history, step, cli, budget, report, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn checkpoint_walk(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        budget: Duration,
+        report: &mut Report,
+        past_unchecked: bool,
     ) -> Option<Option<(usize, String)>> {
         if history.stored_bodies.is_empty() {
             return None;
@@ -1581,6 +1675,9 @@ impl SolidCraftWriter {
                 (source, format!("{CHECKPOINT_UNVERIFIED}; {cause}"))
             };
             let Some(stored) = history.stored_bodies.get(&id) else {
+                if past_unchecked {
+                    continue;
+                }
                 return Some(Some(unverified_because(
                     "the source states no bodies after it",
                 )));
@@ -1644,6 +1741,16 @@ impl SolidCraftWriter {
                     }
                     verify::Outcome::Matches => "SolidCraft measured no bodies after it".to_owned(),
                 };
+                if past_unchecked {
+                    // A replay that fails or differs here is the divergence searched for.
+                    if let verify::Outcome::Differs(why) = &outcome {
+                        return Some(Some((
+                            source,
+                            format!("SolidCraft's replay fails after this feature: {why}"),
+                        )));
+                    }
+                    continue;
+                }
                 return Some(Some(unverified_because(&cause)));
             }
             // A checkpoint passes only on a positive match: a replayed body without a center
@@ -1655,6 +1762,9 @@ impl SolidCraftWriter {
                 )));
             }
             if !verify::bodies_match(Some(stored), bodies.as_deref()) {
+                if past_unchecked {
+                    continue;
+                }
                 return Some(Some(unverified_because(
                     "a rebuilt body has no center or box to compare",
                 )));

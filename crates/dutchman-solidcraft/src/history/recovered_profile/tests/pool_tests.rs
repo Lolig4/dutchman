@@ -149,3 +149,83 @@ fn a_body_without_a_placement_lies_where_its_geometry_says() {
     let mut ctx = Context::testing(&moved);
     assert!(map(&json!({"id": "cut"}), &blind(4.0, "cut"), &mut ctx).is_err());
 }
+
+/// Two blocks of one state, a join that bridges them, and the one block it leaves: the
+/// bridge between 4 and 6 is what the join took. The first block is the one the join
+/// consumed; the second is recorded as another body of the same state.
+fn bridged_model() -> Value {
+    let left = prism(&[([0.0, 0.0], 11), ([4.0, 0.0], 21), ([4.0, 6.0], 13), ([0.0, 6.0], 14)]);
+    let right = prism(&[([6.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 13), ([6.0, 6.0], 22)]);
+    let state = |mut body: Value| {
+        body["state"] = json!({"identifier": 7});
+        body
+    };
+    json!({"history_bodies": [
+        state(owned(tagged(&left, "left", 2), "consumed_by", "join")),
+        state(owned(tagged(&right, "right", 3), "produced_by", "earlier")),
+        owned(tagged(&block_before(), "after", 2), "produced_by", "join"),
+    ]})
+}
+
+#[test]
+fn a_join_that_merged_two_bodies_is_read_against_both_of_them() {
+    let model = bridged_model();
+    let mut ctx = Context::testing(&model);
+    let feature = json!({"id": "join", "source_properties": {"consumed_bodies": "3"}});
+    let (key, selection) = map(&feature, &blind(4.0, "join"), &mut ctx).unwrap();
+    assert_eq!(selection, json!({"type": "all"}));
+    assert!(ctx.sketches.contains_key(&key));
+    // The bridge is 2 wide and 6 long.
+    let points: Vec<(f64, f64)> = ctx.extra[0]["sketch"]["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|point| point["id"] != "origin")
+        .map(|point| (point["pos"][0].as_f64().unwrap(), point["pos"][1].as_f64().unwrap()))
+        .collect();
+    let span = |pick: fn(&(f64, f64)) -> f64| {
+        let values = points.iter().map(pick);
+        values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min)
+    };
+    let mut spans = [span(|p| p.0), span(|p| p.1)];
+    spans.sort_by(f64::total_cmp);
+    assert!((spans[0] - 2.0).abs() < 1e-9 && (spans[1] - 6.0).abs() < 1e-9, "{spans:?}");
+    assert_eq!(ctx.measured, Some(KIND));
+}
+
+#[test]
+fn bodies_that_disagree_with_the_extrude_are_refused() {
+    // The bodies are 4 high; an extrude of 2 cannot have made them.
+    let model = bridged_model();
+    let mut ctx = Context::testing(&model);
+    let feature = json!({"id": "join", "source_properties": {"consumed_bodies": "3"}});
+    assert!(map(&feature, &blind(2.0, "join"), &mut ctx).is_err());
+    assert!(ctx.extra.is_empty());
+}
+
+#[test]
+fn a_join_takes_part_with_its_output_and_the_bodies_it_consumed() {
+    let body = |slot: u32, maker: &str| {
+        json!({"id": "row", "produced_by": maker,
+            "topology": {"body": {"id": format!("{maker}-body-{slot}")}}})
+    };
+    let model = json!({"history_bodies": [body(8, "maker"), body(9, "maker"), body(8, "other")]});
+    let mut ctx = Context::testing(&model);
+    ctx.target_version = crate::SolidCraftVersion::V0_44_0;
+    ctx.named_bodies = vec![
+        ("out".into(), "Kept".into()),
+        ("maker-body-8".into(), "Eaten".into()),
+        ("maker-body-9".into(), "Apart".into()),
+    ];
+    let mut feature = json!({"id": "join", "outputs": ["out"], "dependencies": ["maker"],
+        "source_properties": {"consumed_bodies": "8"},
+        "definition": {"kind": "operation",
+            "value": {"kind": "extrude", "value": {"op": "join"}}}});
+    assert_eq!(
+        crate::history::infer::stated_targets(&feature, &ctx),
+        Some(vec!["Kept".to_owned(), "Eaten".to_owned()])
+    );
+    // A consumed body nothing names leaves the scope unstated.
+    feature["source_properties"]["consumed_bodies"] = json!("7");
+    assert_eq!(crate::history::infer::stated_targets(&feature, &ctx), None);
+}

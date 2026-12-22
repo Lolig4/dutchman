@@ -49,7 +49,14 @@ impl Graph {
         match self {
             Graph::Line { x0, y0, x1, y1 } => y0 + (y1 - y0) * (x - x0) / (x1 - x0),
             Graph::Round { cx, cy, radius, upper } => {
-                let half = (radius * radius - (x - cx) * (x - cx)).max(0.0).sqrt();
+                // At an extreme of the circle the square root magnifies rounding of the
+                // center to far more than the tolerance; the arc is a point there.
+                let across = (x - cx).abs();
+                let half = if radius - across <= NEAR {
+                    0.0
+                } else {
+                    (radius * radius - across * across).max(0.0).sqrt()
+                };
                 if *upper { cy + half } else { cy - half }
             }
         }
@@ -712,4 +719,24 @@ fn in_round_face(q: V3, axis: V3, origin: V3, edges: &[Edge]) -> Option<bool> {
 #[cfg(test)]
 pub(super) fn material_for_test(solid: Solid<'_, '_>, p0: V3, axis: V3, slab: (f64, f64)) -> Option<Vec<(f64, f64)>> {
     material(solid, p0, axis, slab)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Graph;
+
+    /// A center that does not add back exactly leaves the arc's end a rounding error inside
+    /// the circle, where the square root would put the graph far from the point it is.
+    #[test]
+    fn an_arc_is_a_point_at_its_leftmost_and_rightmost_positions() {
+        let (cx, cy, radius) = (1000.0 / 3.0, 2.0, 7.0);
+        for upper in [true, false] {
+            let graph = Graph::Round { cx, cy, radius, upper };
+            for x in [cx - radius + 1e-12, cx + radius - 1e-12] {
+                assert!((graph.at(x) - cy).abs() < 1e-12, "{upper} {x}");
+            }
+            let top = if upper { cy + radius } else { cy - radius };
+            assert!((graph.at(cx) - top).abs() < 1e-12, "{upper}");
+        }
+    }
 }
