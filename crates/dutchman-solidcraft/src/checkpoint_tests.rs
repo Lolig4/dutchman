@@ -139,6 +139,7 @@ fn fixture() -> (Model, String, history::History) {
                     center: [5.0; 3],
                     exact: true,
                     volume: None,
+                    volume_bound: 0.0,
                     faces: None,
                 }],
             );
@@ -387,6 +388,7 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
             center: [25.0; 3],
             exact: true,
             volume: None,
+            volume_bound: 0.0,
             faces: None,
         });
     let host = Host {
@@ -449,6 +451,7 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
                 center: [25.0; 3],
                 exact: true,
                 volume: None,
+                volume_bound: 0.0,
                 faces: None,
             });
         }
@@ -648,6 +651,35 @@ fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
     }
     // Without an answer from SolidCraft it is refused too.
     assert!(check(&history, None).is_some());
+}
+
+#[test]
+fn an_extrude_whose_selection_lost_curves_stays_only_when_every_body_it_made_is_rebuilt() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    history.stale.insert(3, 1);
+    // No volume recorded: the body's place alone is no proof.
+    let (_, why) = check(&history, Some((1000.0, 6))).unwrap();
+    assert!(why.contains("could not be checked"), "{why}");
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // One body at the right place with another volume is refused.
+    let (source, why) = check(&history, Some((990.0, 6))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("no longer has") && why.contains("volume"), "{why}");
+    // Of two bodies it made, one measured is not enough; none recorded is never enough.
+    for made in [2, 0] {
+        history.stale.insert(3, made);
+        let (_, why) = check(&history, Some((1000.0, 6))).unwrap();
+        assert!(why.contains("could not be checked"), "{why}");
+    }
 }
 
 #[test]

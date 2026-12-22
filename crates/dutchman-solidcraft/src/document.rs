@@ -820,6 +820,7 @@ mod history_tests {
             hides_absorbed: false,
             hidden_bodies: Vec::new(),
             unconfirmed: Default::default(),
+            stale: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             stop: None,

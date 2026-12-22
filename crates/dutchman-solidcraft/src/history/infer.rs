@@ -149,20 +149,47 @@ pub(super) fn map(
     } else {
         candidates(feature, ctx)
     };
+    // A selection the source reports as naming curves its sketch no longer has can read as
+    // another region than the feature used, at the same place: only the recorded body's
+    // volume and face count tell. Without them there is nothing to hold it to.
+    let stale = !spatial && names_deleted_curves(feature) && has_measured_result(feature, ctx);
     let unconfirmed = if spatial {
         "its planar 3D sketch profile has not been confirmed against the source body"
     } else {
         UNCONFIRMED
     };
-    let inferred_profile = !spatial && !first.is_empty();
-    if first.is_empty() && scope.is_none() {
+    let inferred_profile = !spatial && (!first.is_empty() || stale);
+    if first.is_empty() && scope.is_none() && !stale {
         return None;
     }
-    let candidates = if first.is_empty() {
+    let mut candidates = if first.is_empty() {
         vec![feature.clone()]
     } else {
         first
     };
+    if inferred_profile {
+        // The last candidate, when no reading of the selection fits: the profile read from the
+        // one recorded body the feature made or changed.
+        let slot = match super::new_piece::separate(feature, ctx) {
+            Ok(Some(slots)) => match slots.as_slice() {
+                [slot] => Some(*slot),
+                _ => None,
+            },
+            Ok(None) => super::new_piece::changed(feature, ctx),
+            Err(why) => return Some(Err(why)),
+        };
+        let mut piece = feature.clone();
+        if let (Some(slot), Some(profile)) = (
+            slot,
+            piece.pointer_mut("/definition/value/value/profile"),
+        ) {
+            *profile = json!({"kind": "planar", "value": {"kind": "native"}});
+            if let Some(fields) = piece.as_object_mut() {
+                fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
+                candidates.push(piece);
+            }
+        }
+    }
     let mut stored = stored_body_centers(feature);
     if inferred_profile && !final_state {
         if let Some(centers) = stored.as_mut() {
@@ -227,7 +254,8 @@ pub(super) fn map(
             report.push(Severity::Info, describe(feature), "its planar 3D sketch profile is written as a separate planar sketch; the source body check confirmed it");
             return Some(Ok(Mapped::Feature(trial.mapped)));
         }
-        let mapped = if inferred_profile {
+        let recovered = candidate.get(super::new_piece::RECOVER).is_some();
+        let mapped = if inferred_profile && !recovered {
             trial.admit(ctx, history, report, measure, tried, 1)
         } else {
             *ctx = trial.ctx;
@@ -243,7 +271,15 @@ pub(super) fn map(
                 "The source body check confirmed the extrude's selected target bodies",
             );
         }
-        if inferred_profile && candidate.get("recovered_choice").is_none() {
+        if recovered {
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-inferred",
+                "No reading of the sketch selection rebuilds the body this feature records; its profile was recovered from that recorded body and the source body check confirmed it",
+            );
+        }
+        if inferred_profile && !recovered && candidate.get("recovered_choice").is_none() {
             report.push_coded(
             Severity::Degraded,
             describe(feature),
@@ -605,6 +641,30 @@ fn measured(
     Some(Ok(mapped))
 }
 
+/// Whether the source reports that the feature's selection names curves its sketch lost.
+pub(super) fn names_deleted_curves(feature: &Value) -> bool {
+    feature
+        .pointer("/source_properties/profile_from_bodies")
+        .is_some()
+}
+
+/// The bodies the source records after `feature`, when at least one has a volume and a face
+/// count to hold a rebuilt body to.
+fn measured_result(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+    let mut stored = stored_body_centers(feature)?;
+    super::stored_body_faces(feature, ctx, &mut stored);
+    super::stored_body_volumes(feature, ctx, &mut stored);
+    stored
+        .iter()
+        .any(|body| body.volume.is_some() && body.faces.is_some())
+        .then_some(stored)
+}
+
+fn has_measured_result(feature: &Value, ctx: &Context) -> bool {
+    super::operation_kind(feature) == Some("extrude")
+        && measured_result(feature, ctx).is_some()
+}
+
 /// The profile regions of an extrude chosen by the body the source recorded after it.
 ///
 /// Every region set the pick can name is rebuilt in SolidCraft and compared with that body
@@ -629,15 +689,7 @@ fn recorded(
     if super::recovered_pool::bodies(ctx, id, false).is_empty() {
         return None;
     }
-    let mut stored = stored_body_centers(feature)?;
-    super::stored_body_faces(feature, ctx, &mut stored);
-    super::stored_body_volumes(feature, ctx, &mut stored);
-    if !stored
-        .iter()
-        .any(|body| body.volume.is_some() && body.faces.is_some())
-    {
-        return None;
-    }
+    let stored = measured_result(feature, ctx)?;
     let mut failure = None;
     let discovery = Budget::new(1, "profile region discovery");
     let features = discover(&discovery, MEASURE_BUDGET, |_| {
@@ -680,13 +732,20 @@ fn recorded(
         }
     }
     // The sketch's current regions do not give the recorded body: read the profile from it.
-    let refs = unresolved(feature, ctx)?;
-    let [(path, selection)] = refs.as_slice() else {
-        return None;
+    let (path, native) = match unresolved(feature, ctx).as_deref() {
+        Some([(path, selection)]) => (
+            path.clone(),
+            selection.pointer("/value/selections/0")?.clone(),
+        ),
+        // A selection that resolves only because it lost curves is replaced as a whole.
+        _ if names_deleted_curves(feature) => (
+            "/definition/value/value/profile/value".to_owned(),
+            json!(id),
+        ),
+        _ => return None,
     };
-    let native = selection.pointer("/value/selections/0")?.clone();
     let mut candidate = feature.clone();
-    *candidate.pointer_mut(path)? = json!({"kind": "native", "value": native});
+    *candidate.pointer_mut(&path)? = json!({"kind": "native", "value": native});
     let trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
     if trial.ctx.measured != Some(super::recovered_profile::KIND) {
         return None;
