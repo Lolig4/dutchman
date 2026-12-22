@@ -1952,6 +1952,10 @@ as **Developer details (N)**. This group starts collapsed in the desktop app and
 text reports and CLI summaries show one count line. Expand the group for the individual
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
 
+When only some bodies of a design fail the model checks, Dutchman leaves those bodies out and
+converts the rest. The report names each body left out and the check it failed. When every body
+fails, or a check doesn't say which body it means, the conversion still stops.
+
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
 In German mode, the desktop also translates plain-language result notes, report actions, help cards, input source headings, completion counts, checker hints, and the footer. Saved reports and logs keep their original wording.
