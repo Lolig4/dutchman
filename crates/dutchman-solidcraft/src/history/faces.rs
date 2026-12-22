@@ -281,6 +281,16 @@ pub(super) fn historical_surface<'a>(
     feature: &Value,
     value: Option<&Value>,
 ) -> Option<&'a str> {
+    historical_carrier(ctx, feature, value)?
+        .pointer("/surface/kind")?
+        .as_str()
+}
+
+fn historical_carrier<'a>(
+    ctx: &'a Context,
+    feature: &Value,
+    value: Option<&Value>,
+) -> Option<&'a Value> {
     let value = value?;
     let [id] = value.get("faces")?.as_array()?.as_slice() else {
         return None;
@@ -317,7 +327,72 @@ pub(super) fn historical_surface<'a>(
     if rows.next().is_some() {
         return None;
     }
-    row.pointer("/surface/kind")?.as_str()
+    Some(row)
+}
+
+/// A start needs only its explicitly stated input plane, even when its trim is split.
+pub(super) fn start_plane(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+) -> Result<(V3, V3), String> {
+    let selection = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .ok_or("its start face plane is not given; not supported yet")?;
+    let ids = selection
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .ok_or("its start face selection has no faces")?;
+    if ids.is_empty() || ids.len() > 256 {
+        return Err("its start face selection is empty or exceeds the face limit".into());
+    }
+    if ids.len() > 1 {
+        let mut common = None;
+        for id in ids {
+            let mut single = selection.clone();
+            let faces = single
+                .get_mut("value")
+                .and_then(|v| v.get_mut("faces"))
+                .ok_or("its start face selection has no faces")?;
+            *faces = json!([id]);
+            let (origin, normal) = start_plane(ctx, feature, Some(&single))?;
+            if let Some((first_origin, first_normal)) = common {
+                let [x, y, z]: V3 = origin;
+                let [a, b, c]: V3 = first_origin;
+                if dot(normal, first_normal) < 1.0 - 1e-12
+                    || dot([x - a, y - b, z - c], first_normal).abs() > 1e-9
+                {
+                    return Err(
+                        "its start faces do not state the same plane with the same orientation"
+                            .into(),
+                    );
+                }
+            } else {
+                common = Some((origin, normal));
+            }
+        }
+        return common.ok_or_else(|| "its start face selection has no planes".into());
+    }
+    let row = historical_carrier(ctx, feature, selection.get("value"))
+        .ok_or("its start face has no unique stored surface in its own input state")?;
+    let surface = row
+        .get("surface")
+        .ok_or("its start face plane is not given")?;
+    if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+        return Err("a nonplanar start face is not supported yet".to_owned());
+    }
+    let origin = v3(surface.get("origin")).ok_or("its start face plane origin is not given")?;
+    let normal = v3(surface.get("normal"))
+        .and_then(super::sketch::unit)
+        .ok_or("its start face plane normal is not given")?;
+    Ok((
+        origin,
+        if row.get("reversed").and_then(Value::as_bool) == Some(true) {
+            normal.map(|c| -c)
+        } else {
+            normal
+        },
+    ))
 }
 
 /// A body's trim chart is local, while feature picks and sketch normals are in
@@ -599,6 +674,8 @@ fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
 pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Vec<Value> {
     use std::collections::{BTreeMap, BTreeSet};
 
+    prove_unnamed_bodies_unwritable(ctx);
+
     let mut bound: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for binding in ctx.arena("appearance_bindings") {
         if let Some(reason) = scoped_appearance_reason(binding) {
@@ -868,6 +945,49 @@ pub(super) fn placed(body: &Value, p: V3) -> Option<V3> {
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
+// Import naming may only see surviving bodies (for example, a stored feature
+// imported before its unwritable sibling). Absence of a name is not itself a
+// proof of omission: use the same bounded restatement proof as import_names.
+fn prove_unnamed_bodies_unwritable(ctx: &mut Context) {
+    if ctx.arena("appearance_bindings").is_empty() {
+        return;
+    }
+    let Some(source) = ctx.source else { return };
+    let named: std::collections::BTreeSet<&str> =
+        ctx.named_bodies.iter().map(|(id, _)| id.as_str()).collect();
+    let candidates: Vec<String> = ctx
+        .arena("bodies")
+        .iter()
+        .filter(|body| {
+            matches!(
+                body.get("kind").and_then(Value::as_str),
+                Some("solid" | "sheet")
+            )
+        })
+        .filter_map(|body| body.get("id").and_then(Value::as_str))
+        .filter(|id| !ctx.unwritten_bodies.contains(*id) && !named.contains(*id))
+        .take(33)
+        .map(str::to_owned)
+        .collect();
+    if candidates.len() > 32 {
+        return;
+    }
+    for body in candidates {
+        let Ok(part) = dutchman_core::with_bodies(source, &[body.as_str()], source.name.clone())
+        else {
+            continue;
+        };
+        let omitted = match crate::step::restate(&part, &mut dutchman_core::Report::default()) {
+            Ok(step) => shape_count(&step) == 0,
+            Err(dutchman_core::Error::NoGeometry(_)) => true,
+            Err(_) => false,
+        };
+        if omitted {
+            ctx.unwritten_bodies.insert(body);
+        }
+    }
+}
+
 /// STEP emits one surface/solid shape per region, in arena order. Only name that
 /// sequence when its shape count agrees, so an omitted region cannot shift a look.
 pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) -> Vec<String> {
@@ -938,6 +1058,39 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             }
             let mut omitted = std::collections::BTreeSet::new();
             for body in bodies {
+                // Shell members hold free edges and vertices. Faces name their
+                // shell through Face.shell, so an empty members list alone does
+                // not mean that a solid shell is empty.
+                let empty_shells = ctx
+                    .arena("regions")
+                    .iter()
+                    .filter(|region| region.get("body").and_then(Value::as_str) == Some(body))
+                    .flat_map(|region| {
+                        region
+                            .get("shells")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .map(|shell| shell.as_str().and_then(|id| ctx.row("shells", id)))
+                    .collect::<Vec<_>>();
+                if !empty_shells.is_empty()
+                    && empty_shells.iter().all(|shell| {
+                        shell.is_some_and(|shell| {
+                            shell
+                                .get("members")
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                                && !ctx.arena("faces").iter().any(|face| {
+                                    face.get("shell").and_then(Value::as_str)
+                                        == shell.get("id").and_then(Value::as_str)
+                                })
+                        })
+                    })
+                {
+                    omitted.insert(body.to_owned());
+                    continue;
+                }
                 let Ok(part) = dutchman_core::with_bodies(source, &[body], source.name.clone())
                 else {
                     return Vec::new();

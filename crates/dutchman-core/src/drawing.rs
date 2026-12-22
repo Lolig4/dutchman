@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
-use cadmpeg_ir::drawings::{Drawing, DrawingKind};
+use cadmpeg_ir::drawings::{
+    Drawing, DrawingDefinition, Placed, ProjectionAngle, ScaleFrom, ViewDerivation,
+};
+use cadmpeg_ir::pmi::{Placement, PmiAnnotation, PmiDefinition, Presentation, PresentationForm};
 
 use crate::{Format, Model, Report, Severity, Stage};
-
-#[allow(dead_code)]
-mod scoped;
 
 /// The schema of the `drawing` section of a report.
 pub const SCHEMA: &str = "dutchman.drawing/1";
@@ -93,6 +93,8 @@ const MAX_SHEETS: usize = 1000;
 const MAX_VIEWS: usize = 10_000;
 /// The most characters written in one note.
 const MAX_NOTE_CHARS: usize = 10_000;
+/// The deepest chain of listings and offsets followed.
+pub const MAX_DEPTH: usize = 128;
 /// A capital letter's height as a share of the source's text size (its em height).
 const CAP_PER_EM: f64 = 0.7;
 
@@ -325,21 +327,43 @@ pub struct Plan {
     pub projection: Option<Angle>,
 }
 
-fn name(drawing: &Drawing) -> &str {
-    let object = drawing.object.as_str();
+/// The scale as `paper:model` text within SolidCraft's 1:100000 to 1000:1.
+pub fn scale_text(scale: f64) -> Option<String> {
+    if !scale.is_finite() || !(1e-5..=1000.0).contains(&scale) {
+        return None;
+    }
+    let trimmed = |value: f64| {
+        let text = format!("{value:.6}");
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    Some(if scale >= 1.0 {
+        format!("{}:1", trimmed(scale))
+    } else {
+        format!("1:{}", trimmed(1.0 / scale))
+    })
+}
+
+/// The name a drawing record has in its source: the object's name, else its label, else the
+/// tail of its identity.
+pub fn name(drawing: &Drawing) -> &str {
+    let object = drawing
+        .native_ref
+        .as_ref()
+        .map(|identity| identity.as_str())
+        .or(drawing.name.as_deref())
+        .unwrap_or(drawing.id.as_str());
     object.rsplit('#').next().unwrap_or(object)
 }
 
-fn drawing_target<'a>(
-    link: &cadmpeg_ir::ReferenceSelection,
-    objects: &BTreeMap<&str, Option<&'a str>>,
-) -> Option<&'a str> {
-    if !matches!(link.target, cadmpeg_ir::ReferenceTarget::Unresolved)
-        || link.native.as_ref()?.codec.as_str() != "fcstd"
-    {
-        return None;
-    }
-    objects.get(link.native_text()?).copied().flatten()
+/// The name an annotation record has in its source.
+pub fn annotation_name(annotation: &PmiAnnotation) -> &str {
+    let object = annotation
+        .native_ref
+        .as_ref()
+        .map(|identity| identity.as_str())
+        .or(annotation.name.as_deref())
+        .unwrap_or(annotation.id.as_str());
+    object.rsplit('#').next().unwrap_or(object)
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -359,20 +383,187 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     (length.is_finite() && length > 1e-12).then(|| [a[0] / length, a[1] / length, a[2] / length])
 }
 
-/// The scale as `paper:model` text within SolidCraft's 1:100000 to 1000:1.
-pub fn scale_text(scale: f64) -> Option<String> {
-    if !scale.is_finite() || !(1e-5..=1000.0).contains(&scale) {
-        return None;
-    }
-    let trimmed = |value: f64| {
-        let text = format!("{value:.6}");
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+/// A frame of a sheet: where its origin is on the sheet, and how far it is turned
+/// counterclockwise, as the listings from the sheet down place it.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    /// Where the frame's origin is on the sheet, in millimeters.
+    pub origin: [f64; 2],
+    /// How far the frame is turned counterclockwise, in radians.
+    pub angle: f64,
+}
+
+impl Frame {
+    /// The sheet's own frame.
+    pub const SHEET: Frame = Frame {
+        origin: [0.0, 0.0],
+        angle: 0.0,
     };
-    Some(if scale >= 1.0 {
-        format!("{}:1", trimmed(scale))
-    } else {
-        format!("1:{}", trimmed(1.0 / scale))
-    })
+
+    /// The point of this frame, on the sheet.
+    pub fn apply(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let (sin, cos) = self.angle.sin_cos();
+        [
+            self.origin[0] + cos * x - sin * y,
+            self.origin[1] + sin * x + cos * y,
+        ]
+    }
+
+    /// The frame of an item this frame lists.
+    pub fn place(self, placed: &Placed) -> Frame {
+        Frame {
+            origin: self.apply(placed.position.map_or([0.0, 0.0], |p| p.get())),
+            angle: self.angle + placed.rotation.map_or(0.0, |r| r.get()),
+        }
+    }
+}
+
+/// The records of a drawing arena by identity, and the first record that lists each.
+pub struct Arena<'a> {
+    /// The records by identity.
+    pub by_id: BTreeMap<&'a str, &'a Drawing>,
+    listed: BTreeMap<&'a str, (&'a Drawing, &'a Placed)>,
+}
+
+/// What a sheet, a projection group or a clip lists.
+pub fn items(drawing: &Drawing) -> &[Placed] {
+    match &drawing.definition {
+        DrawingDefinition::Sheet(sheet) => &sheet.items,
+        DrawingDefinition::ProjectionGroup(group) => &group.items,
+        DrawingDefinition::Clip(clip) => &clip.items,
+        _ => &[],
+    }
+}
+
+impl<'a> Arena<'a> {
+    /// Indexes the records of a drawing arena.
+    pub fn new(drawings: &'a [Drawing]) -> Self {
+        let mut listed = BTreeMap::new();
+        for drawing in drawings {
+            for placed in items(drawing) {
+                listed
+                    .entry(placed.drawing.as_str())
+                    .or_insert((drawing, placed));
+            }
+        }
+        Arena {
+            by_id: drawings.iter().map(|d| (d.id.as_str(), d)).collect(),
+            listed,
+        }
+    }
+
+    /// The first record that lists `id`, and how it places it.
+    pub fn listing(&self, id: &str) -> Option<(&'a Drawing, &'a Placed)> {
+        self.listed.get(id).copied()
+    }
+
+    /// The sheet a record lies on, and its frame there, by the listings that lead to it.
+    pub fn frame_of(&self, id: &str) -> Option<(&'a Drawing, Frame)> {
+        let mut chain = Vec::new();
+        let mut current = id;
+        for _ in 0..MAX_DEPTH {
+            let drawing = self.by_id.get(current).copied()?;
+            if matches!(drawing.definition, DrawingDefinition::Sheet(_)) {
+                let frame = chain
+                    .iter()
+                    .rev()
+                    .fold(Frame::SHEET, |frame, placed: &&Placed| frame.place(placed));
+                return Some((drawing, frame));
+            }
+            let (lister, placed) = self.listed.get(current).copied()?;
+            chain.push(placed);
+            current = lister.id.as_str();
+        }
+        None
+    }
+
+    /// The scale in force for a view of `sheet`: its own, its group's, or the sheet's where
+    /// the source takes it from there.
+    pub fn scale(&self, view: &Drawing, sheet: &Drawing) -> Option<f64> {
+        let DrawingDefinition::View(stated) = &view.definition else {
+            return None;
+        };
+        let group =
+            self.listed
+                .get(view.id.as_str())
+                .and_then(|(lister, _)| match &lister.definition {
+                    DrawingDefinition::ProjectionGroup(group) => Some(group),
+                    _ => None,
+                });
+        let own = stated.scale.or(group.and_then(|group| group.scale));
+        let from = stated
+            .scale_from
+            .or(group.and_then(|group| group.scale_from));
+        let sheet_scale = (from == Some(ScaleFrom::Sheet))
+            .then_some(match &sheet.definition {
+                DrawingDefinition::Sheet(sheet) => sheet.scale,
+                _ => None,
+            })
+            .flatten();
+        sheet_scale
+            .or(own)
+            .or_else(|| {
+                from.filter(|from| *from == ScaleFrom::Sheet)?;
+                match &sheet.definition {
+                    DrawingDefinition::Sheet(sheet) => sheet.scale,
+                    _ => None,
+                }
+            })
+            .map(|scale| scale.get())
+    }
+}
+
+/// An annotation's place: the sheet it lies on, the frame it is measured in, and the point and
+/// turn it states there.
+pub struct Located<'a> {
+    /// The sheet.
+    pub sheet: &'a Drawing,
+    /// The frame the point is stated in.
+    pub frame: Frame,
+    /// The point in that frame, when the source states one.
+    pub at: Option<[f64; 2]>,
+    /// The turn, in radians, when the source states one.
+    pub rotation: Option<f64>,
+}
+
+/// Where an annotation lies, following an offset from another annotation to the one it is
+/// measured from.
+pub fn locate<'a>(
+    arena: &Arena<'a>,
+    annotations: &BTreeMap<&str, &'a PmiAnnotation>,
+    annotation: &PmiAnnotation,
+    depth: usize,
+) -> Option<Located<'a>> {
+    let PmiDefinition::Presentation(presentation) = &annotation.definition else {
+        return None;
+    };
+    match presentation.placement.as_ref()? {
+        Placement::Drawing { on, at, rotation } => {
+            let (sheet, frame) = arena.frame_of(on.as_str())?;
+            Some(Located {
+                sheet,
+                frame,
+                at: at.map(|at| at.get()),
+                rotation: rotation.map(|r| r.get()),
+            })
+        }
+        Placement::Annotation { on, at, rotation } => {
+            if depth >= MAX_DEPTH {
+                return None;
+            }
+            let host = locate(arena, annotations, annotations.get(on.as_str())?, depth + 1)?;
+            let at = host
+                .at
+                .zip(at.map(|at| at.get()))
+                .map(|(a, b)| [a[0] + b[0], a[1] + b[1]]);
+            Some(Located {
+                at,
+                rotation: rotation.map(|r| r.get()),
+                ..host
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Reads the pages of a FreeCAD TechDraw drawing into a plan of sheets and views, recording
@@ -385,26 +576,15 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
 pub fn plan_with(model: &Model, report: &mut Report, options: Options) -> Plan {
     plan_records(
         &model.ir.model.drawings,
-        &model.ir.model.semantic_annotations,
+        &model.ir.model.pmi,
         report,
         options,
     )
 }
 
-/// The scale a view is drawn at: the page's when the view (or its projection group) follows
-/// the page, else its own, else its group's.
-fn effective_scale(drawing: &Drawing, group: Option<&Drawing>, page: &Drawing) -> Option<f64> {
-    let follows_page = |d: &Drawing| d.scale_from == Some(cadmpeg_ir::drawings::ScaleFrom::Sheet);
-    let from_page = follows_page(drawing) || group.is_some_and(follows_page);
-    let page_scale = page.scale.filter(|_| from_page).map(|s| s.get());
-    page_scale
-        .or_else(|| drawing.scale.map(|s| s.get()))
-        .or_else(|| group.and_then(|g| g.scale).map(|s| s.get()))
-}
-
 fn plan_records(
     drawings: &[Drawing],
-    semantic_annotations: &[cadmpeg_ir::semantic_annotations::SemanticAnnotation],
+    pmi: &[PmiAnnotation],
     report: &mut Report,
     options: Options,
 ) -> Plan {
@@ -423,7 +603,7 @@ fn plan_records(
     }
     let mut pages: Vec<_> = drawings
         .iter()
-        .filter(|d| d.kind == DrawingKind::Page)
+        .filter(|d| matches!(d.definition, DrawingDefinition::Sheet(_)))
         .collect();
     plan.sheets_read = pages.len();
     if pages.len() > MAX_SHEETS {
@@ -438,23 +618,8 @@ fn plan_records(
         );
         pages.truncate(MAX_SHEETS);
     }
-    let by_id: BTreeMap<_, _> = drawings.iter().map(|d| (d.id.as_str(), d)).collect();
-    let mut objects = BTreeMap::new();
-    for drawing in drawings {
-        objects
-            .entry(name(drawing))
-            .and_modify(|target| *target = None)
-            .or_insert(Some(drawing.id.as_str()));
-    }
-    // Keep ambiguous semantic records unresolved rather than silently picking one.
-    let mut annotations = BTreeMap::new();
-    for annotation in semantic_annotations.iter().take(MAX_OBJECTS) {
-        annotations
-            .entry(annotation.object.as_str())
-            .and_modify(|record| *record = None)
-            .or_insert(Some(annotation));
-    }
-    if semantic_annotations.len() > MAX_OBJECTS {
+    let arena = Arena::new(drawings);
+    if pmi.len() > MAX_OBJECTS {
         report.push_coded(
             Severity::Dropped,
             "drawing",
@@ -462,19 +627,37 @@ fn plan_records(
             "the file has too many semantic annotations; only the first 100000 were considered",
         );
     }
+    let pmi = pmi.get(..MAX_OBJECTS).unwrap_or(pmi);
+    let by_pmi: BTreeMap<&str, &PmiAnnotation> = pmi.iter().map(|a| (a.id.as_str(), a)).collect();
+    // The drawn annotations of each sheet, in source order.
+    let mut on_sheet: BTreeMap<&str, Vec<(&PmiAnnotation, Located)>> = BTreeMap::new();
+    for annotation in pmi {
+        if let Some(located) = locate(&arena, &by_pmi, annotation, 0) {
+            on_sheet
+                .entry(located.sheet.id.as_str())
+                .or_default()
+                .push((annotation, located));
+        }
+    }
     let mut views_total = 0_usize;
     let mut source_noted = false;
     let mut style_noted = false;
     for page in pages {
-        let sheet = page.sheet.as_ref().or_else(|| {
-            page.template
-                .as_ref()
-                .and_then(|id| by_id.get(id.as_str()))
-                .and_then(|template| template.sheet.as_ref())
-        });
+        let DrawingDefinition::Sheet(stated) = &page.definition else {
+            continue;
+        };
+        let template = stated
+            .template
+            .as_ref()
+            .and_then(|id| arena.by_id.get(id.as_str()))
+            .and_then(|template| match &template.definition {
+                DrawingDefinition::Template(template) => Some(template),
+                _ => None,
+            });
+        let size = stated.size.or(template.and_then(|template| template.size));
         let mut sheet_plan = SheetPlan {
             name: name(page).to_owned(),
-            size_mm: sheet.map(|s| [s.width_mm.get(), s.height_mm.get()]),
+            size_mm: size.map(|s| [s.width.get(), s.height.get()]),
             views: Vec::new(),
             notes: Vec::new(),
         };
@@ -486,7 +669,7 @@ fn plan_records(
                 "the page has no paper size in the file; A4 landscape was used",
             );
         }
-        if page.template.is_some() {
+        if stated.template.is_some() {
             report.push_coded(
                 Severity::Degraded,
                 name(page),
@@ -494,71 +677,222 @@ fn plan_records(
                 "the page's template (border and title block) is not carried; SolidCraft's own border and title block are used",
             );
         }
-        let mut queue: Vec<(&str, [f64; 2], Option<&Drawing>)> =
-            vec![(page.id.as_str(), [0.0_f64, 0.0], None)];
+        // The page's records in source order, with the frame each is placed in.
+        let mut queue: Vec<(&str, Frame, Option<&Drawing>)> = Vec::new();
+        for placed in stated.items.iter().rev() {
+            queue.push((placed.drawing.as_str(), Frame::SHEET.place(placed), None));
+        }
         let mut visited = BTreeSet::new();
         let mut order = Vec::new();
-        while let Some((id, offset, group)) = queue.pop() {
+        while let Some((id, frame, group)) = queue.pop() {
             if !visited.insert(id) || visited.len() > MAX_OBJECTS {
                 continue;
             }
-            let Some(drawing) = by_id.get(id).copied() else {
+            let Some(drawing) = arena.by_id.get(id).copied() else {
                 continue;
             };
-            order.push((drawing, offset, group));
-            // cadmpeg states the drawing records a page shows or a view collection holds as
-            // typed ids; they take the place of the Views link list.
-            for target in drawing.views.iter().rev() {
-                if drawing.kind == DrawingKind::Projection {
-                    let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
-                    queue.push((
-                        target.as_str(),
-                        [offset[0] + x, offset[1] + y],
-                        Some(drawing),
-                    ));
-                } else {
-                    queue.push((target.as_str(), offset, None));
-                }
-            }
-            for link in drawing
-                .relationships
-                .get("Group")
-                .into_iter()
-                .flatten()
-                .rev()
-            {
-                if let Some(target) = drawing_target(link, &objects) {
-                    queue.push((target, offset, None));
-                }
+            order.push((drawing, frame, group));
+            let lister = matches!(drawing.definition, DrawingDefinition::ProjectionGroup(_))
+                .then_some(drawing);
+            for placed in items(drawing).iter().rev() {
+                queue.push((placed.drawing.as_str(), frame.place(placed), lister));
             }
         }
         // Projection group members, as (view index on this sheet, group), and each written
         // view's index by its drawing id.
         let mut members: Vec<(usize, &Drawing)> = Vec::new();
         let mut index_of: BTreeMap<&str, usize> = BTreeMap::new();
-        for (drawing, offset, group) in order {
-            match drawing.kind {
-                DrawingKind::Page | DrawingKind::Template => {}
-                DrawingKind::Dimension => {
-                    plan.dimensions_read += 1;
-                    let reason = match annotations.get(drawing.object.as_str()) {
-                        None => "the dimension has no semantic annotation record; associative dimensions are not supported yet",
-                        Some(None) => "the dimension has multiple semantic annotation records; choosing an association is not supported yet",
-                        Some(Some(annotation)) if annotation.references.is_empty() =>
-                            "the dimension has no model references; a saved measurement or paper anchors cannot make an associative dimension",
-                        Some(Some(_)) =>
-                            "the dimension has source references, but mapping them to saved SolidCraft geometry names is not supported yet; the dimension was left out",
-                    };
+        for (drawing, frame, group) in order {
+            let DrawingDefinition::View(view) = &drawing.definition else {
+                continue;
+            };
+            plan.views_read += 1;
+            let derived = match &view.derivation {
+                Some(ViewDerivation::Section { .. }) => Some(2),
+                Some(ViewDerivation::Detail { .. }) => Some(3),
+                _ => None,
+            };
+            if let Some(slot) = derived {
+                if let Some(count) = plan.by_kind.get_mut(slot) {
+                    *count += 1;
+                }
+                report.push_coded(
+                    Severity::Dropped,
+                    name(drawing),
+                    code::VIEW_UNSUPPORTED_KIND,
+                    "section and detail views are not written yet; the view is left out",
+                );
+                continue;
+            }
+            let projected = group.is_some()
+                || matches!(view.derivation, Some(ViewDerivation::Projected { .. }));
+            if let Some(count) = plan.by_kind.get_mut(usize::from(projected)) {
+                *count += 1;
+            }
+            views_total += 1;
+            if views_total > MAX_VIEWS {
+                continue;
+            }
+            let Some(direction) = view
+                .direction
+                .map(|d| *d.as_raw())
+                .and_then(unit)
+                .map(|d| [-d[0], -d[1], -d[2]])
+            else {
+                report.push_coded(
+                    Severity::Dropped,
+                    name(drawing),
+                    code::VIEW_NO_DIRECTION,
+                    "the view has no projection direction in the file; it is left out",
+                );
+                continue;
+            };
+            // The paper's right is the view's x direction; up is the view normal
+            // (toward the viewer) crossed with it.
+            let toward_viewer = [-direction[0], -direction[1], -direction[2]];
+            let up = view
+                .x_direction
+                .map(|x| *x.as_raw())
+                .and_then(unit)
+                .and_then(|x| unit(cross(toward_viewer, x)))
+                .filter(|up| dot(*up, direction).abs() < 0.999);
+            let up = if let Some(up) = up {
+                up
+            } else {
+                report.push_coded(
+                    Severity::Info,
+                    name(drawing),
+                    code::VIEW_UP_ASSUMED,
+                    "the view's up direction is not in the file; the model's Z axis (or Y for a view along Z) is up",
+                );
+                let hint = if direction[2].abs() > 0.99 {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                };
+                let k = dot(hint, direction);
+                unit([
+                    hint[0] - k * direction[0],
+                    hint[1] - k * direction[1],
+                    hint[2] - k * direction[2],
+                ])
+                .unwrap_or([0.0, 0.0, 1.0])
+            };
+            if view.perspective.is_some() {
+                report.push_coded(Severity::Degraded, name(drawing), code::VIEW_PERSPECTIVE_DROPPED,
+                    "perspective drawing views are not supported yet; the view is drawn orthographic from the same direction");
+            }
+            let source_scale = arena.scale(drawing, page);
+            if options.effective_scale && source_scale.is_none() {
+                report.push_coded(
+                    Severity::Degraded,
+                    name(drawing),
+                    code::VIEW_SCALE_MISSING,
+                    "the view's scale is not in the file; SolidCraft chooses its scale",
+                );
+            }
+            let scale = source_scale.and_then(|s| {
+                let text = scale_text(s);
+                if text.is_none() {
+                    report.push_coded(
+                        Severity::Degraded,
+                        name(drawing),
+                        code::VIEW_SCALE_FITTED,
+                        format!("the scale {s} is outside SolidCraft's 1:100000 to 1000:1; the view is fitted to the sheet"),
+                    );
+                }
+                text
+            });
+            let member = group.is_some();
+            let rotation = Some(frame.angle).filter(|r| r.is_finite() && r.abs() > 1e-9);
+            let up = match rotation {
+                // A view of its own turns on the page: its image turns counterclockwise
+                // by the rotation, so the model direction now shown as up is the old up
+                // turned toward the paper's right.
+                Some(angle) if !member => {
+                    let right = cross(direction, up);
+                    let (sin, cos) = angle.sin_cos();
+                    unit([
+                        cos * up[0] + sin * right[0],
+                        cos * up[1] + sin * right[1],
+                        cos * up[2] + sin * right[2],
+                    ])
+                    .unwrap_or(up)
+                }
+                Some(_) => {
                     report.push_coded(
                         Severity::Dropped,
                         name(drawing),
+                        code::VIEW_ROTATION_DROPPED,
+                        "the view's rotation on the page is not carried",
+                    );
+                    up
+                }
+                None => up,
+            };
+            if !source_noted {
+                source_noted = true;
+                report.push_coded(
+                    Severity::Info,
+                    "drawing",
+                    code::VIEW_SOURCE_WHOLE_MODEL,
+                    "each view draws the whole converted model; the objects a view named in the source are not carried",
+                );
+            }
+            let index = sheet_plan.views.len();
+            index_of.insert(drawing.id.as_str(), index);
+            if let Some(group) = group {
+                members.push((index, group));
+            }
+            sheet_plan.views.push(ViewPlan {
+                name: name(drawing).to_owned(),
+                position_mm: frame.origin,
+                scale,
+                direction,
+                up,
+                projected: None,
+            });
+        }
+        link_projections(
+            &mut sheet_plan,
+            &members,
+            &index_of,
+            stated.projection,
+            &mut plan.projection,
+            report,
+        );
+        for (annotation, located) in on_sheet.remove(page.id.as_str()).unwrap_or_default() {
+            let PmiDefinition::Presentation(presentation) = &annotation.definition else {
+                continue;
+            };
+            let subject = annotation_name(annotation);
+            match &presentation.form {
+                Some(PresentationForm::Dimension(_)) => {
+                    plan.dimensions_read += 1;
+                    let semantic: Vec<_> = presentation
+                        .semantics
+                        .iter()
+                        .filter_map(|id| by_pmi.get(id.as_str()))
+                        .filter(|a| matches!(a.definition, PmiDefinition::Dimension(_)))
+                        .collect();
+                    let reason = match semantic.as_slice() {
+                        [] => "the dimension has no semantic annotation record; associative dimensions are not supported yet",
+                        [one] if one.targets.is_empty() =>
+                            "the dimension has no model references; a saved measurement or paper anchors cannot make an associative dimension",
+                        [_] =>
+                            "the dimension has source references, but mapping them to saved SolidCraft geometry names is not supported yet; the dimension was left out",
+                        _ => "the dimension has multiple semantic annotation records; choosing an association is not supported yet",
+                    };
+                    report.push_coded(
+                        Severity::Dropped,
+                        subject,
                         code::DIMENSION_UNSUPPORTED,
                         reason,
                     );
                 }
-                DrawingKind::Annotation => {
+                Some(PresentationForm::Note) => {
                     plan.annotations_read += 1;
-                    if let Some(note) = note_plan(drawing, offset, &annotations, report) {
+                    if let Some(note) = note_plan(annotation, presentation, &located, report) {
                         if !style_noted {
                             style_noted = true;
                             report.push_coded(
@@ -571,201 +905,25 @@ fn plan_records(
                         sheet_plan.notes.push(note);
                     }
                 }
-                DrawingKind::Balloon
-                | DrawingKind::Symbol
-                | DrawingKind::Image
-                | DrawingKind::Leader => {
+                Some(other) => {
                     plan.annotations_read += 1;
-                    let reason = match drawing.kind {
-                        DrawingKind::Balloon => "balloons and their item associations are not supported yet; the balloon was left out",
-                        DrawingKind::Symbol => "manufacturing symbols are not supported yet; the symbol was left out",
-                        DrawingKind::Image => "drawing images are not supported yet; the image was left out",
+                    let reason = match other {
+                        PresentationForm::Balloon { .. } => "balloons and their item associations are not supported yet; the balloon was left out",
+                        PresentationForm::Symbol => "manufacturing symbols are not supported yet; the symbol was left out",
+                        PresentationForm::Image => "drawing images are not supported yet; the image was left out",
+                        PresentationForm::CenterMark { .. } => "center marks are not supported yet; the center mark was left out",
                         _ => "leaders and their model associations are not supported yet; the leader was left out",
                     };
                     report.push_coded(
                         Severity::Dropped,
-                        name(drawing),
+                        subject,
                         code::ANNOTATION_UNSUPPORTED,
                         reason,
                     );
                 }
-                DrawingKind::Other => {}
-                DrawingKind::Section | DrawingKind::Detail => {
-                    plan.views_read += 1;
-                    let slot = if drawing.kind == DrawingKind::Section {
-                        2
-                    } else {
-                        3
-                    };
-                    if let Some(count) = plan.by_kind.get_mut(slot) {
-                        *count += 1;
-                    }
-                    report.push_coded(
-                        Severity::Dropped,
-                        name(drawing),
-                        code::VIEW_UNSUPPORTED_KIND,
-                        "section and detail views are not written yet; the view is left out",
-                    );
-                }
-                DrawingKind::View | DrawingKind::Projection => {
-                    let is_group =
-                        drawing.kind == DrawingKind::Projection && !drawing.views.is_empty();
-                    if is_group {
-                        continue;
-                    }
-                    plan.views_read += 1;
-                    let slot = usize::from(drawing.kind == DrawingKind::Projection);
-                    if let Some(count) = plan.by_kind.get_mut(slot) {
-                        *count += 1;
-                    }
-                    views_total += 1;
-                    if views_total > MAX_VIEWS {
-                        continue;
-                    }
-                    let Some(direction) = drawing
-                        .direction
-                        .map(|d| *d.as_raw())
-                        .and_then(unit)
-                        .map(|d| [-d[0], -d[1], -d[2]])
-                    else {
-                        report.push_coded(
-                            Severity::Dropped,
-                            name(drawing),
-                            code::VIEW_NO_DIRECTION,
-                            "the view has no projection direction in the file; it is left out",
-                        );
-                        continue;
-                    };
-                    // The paper's right is the view's x direction; up is the view normal
-                    // (toward the viewer) crossed with it.
-                    let toward_viewer = [-direction[0], -direction[1], -direction[2]];
-                    let up = drawing
-                        .x_direction
-                        .map(|x| *x.as_raw())
-                        .and_then(unit)
-                        .and_then(|x| unit(cross(toward_viewer, x)))
-                        .filter(|up| dot(*up, direction).abs() < 0.999);
-                    let up = if let Some(up) = up {
-                        up
-                    } else {
-                        report.push_coded(
-                            Severity::Info,
-                            name(drawing),
-                            code::VIEW_UP_ASSUMED,
-                            "the view's up direction is not in the file; the model's Z axis (or Y for a view along Z) is up",
-                        );
-                        let hint = if direction[2].abs() > 0.99 {
-                            [0.0, 1.0, 0.0]
-                        } else {
-                            [0.0, 0.0, 1.0]
-                        };
-                        let k = dot(hint, direction);
-                        unit([
-                            hint[0] - k * direction[0],
-                            hint[1] - k * direction[1],
-                            hint[2] - k * direction[2],
-                        ])
-                        .unwrap_or([0.0, 0.0, 1.0])
-                    };
-                    if drawing.perspective.is_some() {
-                        report.push_coded(
-                            Severity::Degraded,
-                            name(drawing),
-                            code::VIEW_PERSPECTIVE_DROPPED,
-                            "perspective drawing views are not supported yet; the view is drawn orthographic from the same direction",
-                        );
-                    }
-                    let member = drawing.kind == DrawingKind::Projection && group.is_some();
-                    let source_scale = if options.effective_scale {
-                        let found = effective_scale(drawing, group.filter(|_| member), page);
-                        if found.is_none() {
-                            report.push_coded(
-                                Severity::Degraded,
-                                name(drawing),
-                                code::VIEW_SCALE_MISSING,
-                                "the view's scale is not in the file; SolidCraft chooses its scale",
-                            );
-                        }
-                        found
-                    } else {
-                        drawing.scale.map(|s| s.get())
-                    };
-                    let scale = source_scale.and_then(|s| {
-                        let text = scale_text(s);
-                        if text.is_none() {
-                            report.push_coded(
-                                Severity::Degraded,
-                                name(drawing),
-                                code::VIEW_SCALE_FITTED,
-                                format!("the scale {s} is outside SolidCraft's 1:100000 to 1000:1; the view is fitted to the sheet"),
-                            );
-                        }
-                        text
-                    });
-                    let rotation = drawing
-                        .rotation
-                        .map(|r| r.get())
-                        .filter(|r| r.is_finite() && r.abs() > 1e-9);
-                    let up = match rotation {
-                        // A view of its own turns on the page: its image turns counterclockwise
-                        // by the rotation, so the model direction now shown as up is the old up
-                        // turned toward the paper's right.
-                        Some(angle) if !member => {
-                            let right = cross(direction, up);
-                            let (sin, cos) = angle.sin_cos();
-                            unit([
-                                cos * up[0] + sin * right[0],
-                                cos * up[1] + sin * right[1],
-                                cos * up[2] + sin * right[2],
-                            ])
-                            .unwrap_or(up)
-                        }
-                        Some(_) => {
-                            report.push_coded(
-                                Severity::Dropped,
-                                name(drawing),
-                                code::VIEW_ROTATION_DROPPED,
-                                "the view's rotation on the page is not carried",
-                            );
-                            up
-                        }
-                        None => up,
-                    };
-                    if !source_noted {
-                        source_noted = true;
-                        report.push_coded(
-                            Severity::Info,
-                            "drawing",
-                            code::VIEW_SOURCE_WHOLE_MODEL,
-                            "each view draws the whole converted model; the objects a view named in the source are not carried",
-                        );
-                    }
-                    let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
-                    let index = sheet_plan.views.len();
-                    index_of.insert(drawing.id.as_str(), index);
-                    if let Some(group) = group.filter(|_| drawing.kind == DrawingKind::Projection) {
-                        members.push((index, group));
-                    }
-                    sheet_plan.views.push(ViewPlan {
-                        name: name(drawing).to_owned(),
-                        position_mm: [offset[0] + x, offset[1] + y],
-                        scale,
-                        direction,
-                        up,
-                        projected: None,
-                    });
-                }
+                None => {}
             }
         }
-        link_projections(
-            &mut sheet_plan,
-            &members,
-            &index_of,
-            page,
-            &objects,
-            &mut plan.projection,
-            report,
-        );
         plan.sheets.push(sheet_plan);
     }
     plan
@@ -773,52 +931,29 @@ fn plan_records(
 
 /// The note a free text annotation is written as, or `None` with the reason in `report`.
 fn note_plan(
-    drawing: &Drawing,
-    offset: [f64; 2],
-    annotations: &BTreeMap<&str, Option<&cadmpeg_ir::semantic_annotations::SemanticAnnotation>>,
+    annotation: &PmiAnnotation,
+    presentation: &Presentation,
+    located: &Located,
     report: &mut Report,
 ) -> Option<NotePlan> {
+    let subject = annotation_name(annotation);
     let mut drop = |code: &str, why: &str| {
-        report.push_coded(Severity::Dropped, name(drawing), code, why.to_owned());
+        report.push_coded(Severity::Dropped, subject, code, why.to_owned());
         None
     };
-    if drawing
-        .runtime_type
-        .as_deref()
-        .is_some_and(|t| t.contains("RichAnno"))
-    {
+    let Some(text) = &presentation.text else {
         return drop(
-            code::ANNOTATION_UNSUPPORTED,
-            "rich text annotations are not supported yet; the annotation was left out",
+            code::NOTE_NOT_WRITTEN,
+            "the note's text was not read from the file; the note was left out",
         );
-    }
-    let record = match annotations.get(drawing.object.as_str()) {
-        None => {
-            return drop(
-                code::NOTE_NOT_WRITTEN,
-                "the note's text was not read from the file; the note was left out",
-            )
-        }
-        Some(None) => {
-            return drop(
-                code::NOTE_NOT_WRITTEN,
-                "the note has more than one text record; choosing one is not supported yet, so the note was left out",
-            )
-        }
-        Some(Some(record)) => record,
     };
-    let Some([x, y]) = drawing.position.map(|p| p.get()) else {
+    let Some(at) = located.at else {
         return drop(
             code::NOTE_NOT_WRITTEN,
             "the note has no position on the page in the file; it was left out",
         );
     };
-    let text = record
-        .text
-        .iter()
-        .map(|line| line.replace('\r', ""))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = text.replace('\r', "");
     if text.trim().is_empty() {
         return drop(
             code::NOTE_NOT_WRITTEN,
@@ -831,22 +966,23 @@ fn note_plan(
             "notes longer than 10000 characters are not supported yet; the note was left out",
         );
     }
-    if drawing.rotation.is_some_and(|r| r.get().abs() > 1e-9) {
+    if located.rotation.is_some_and(|r| r.abs() > 1e-9) {
         report.push_coded(
             Severity::Degraded,
-            name(drawing),
+            subject,
             code::NOTE_ROTATION_DROPPED,
             "the note's rotation on the page is not carried; it is written level",
         );
     }
-    let cap_mm = record
+    let cap_mm = presentation
         .text_style
-        .height
+        .as_ref()
+        .and_then(|style| style.height)
         .map(|h| (h.get() * CAP_PER_EM).clamp(0.5, 100.0))
         .filter(|c| c.is_finite());
     Some(NotePlan {
-        name: name(drawing).to_owned(),
-        position_mm: [offset[0] + x, offset[1] + y],
+        name: subject.to_owned(),
+        position_mm: located.frame.apply(at),
         text,
         cap_mm,
     })
@@ -916,8 +1052,7 @@ fn link_projections(
     sheet: &mut SheetPlan,
     members: &[(usize, &Drawing)],
     index_of: &BTreeMap<&str, usize>,
-    page: &Drawing,
-    objects: &BTreeMap<&str, Option<&str>>,
+    page_angle: Option<ProjectionAngle>,
     projection: &mut Option<Angle>,
     report: &mut Report,
 ) {
@@ -928,33 +1063,30 @@ fn link_projections(
             None => groups.push((group, vec![*index])),
         }
     }
-    let angle_of = |angle: cadmpeg_ir::drawings::ProjectionAngle| match angle {
-        cadmpeg_ir::drawings::ProjectionAngle::First => Angle::First,
-        cadmpeg_ir::drawings::ProjectionAngle::Third => Angle::Third,
+    let angle_of = |angle: ProjectionAngle| match angle {
+        ProjectionAngle::First => Angle::First,
+        ProjectionAngle::Third => Angle::Third,
     };
     for (group, indexes) in groups {
-        let anchor = group
-            .relationships
-            .get("Anchor")
-            .and_then(|links| links.first())
-            .and_then(|link| drawing_target(link, objects))
-            .and_then(|id| index_of.get(id).copied())
+        let DrawingDefinition::ProjectionGroup(stated) = &group.definition else {
+            continue;
+        };
+        let anchor = stated
+            .anchor
+            .as_ref()
+            .and_then(|id| index_of.get(id.as_str()).copied())
             .filter(|anchor| indexes.contains(anchor));
         let parent = anchor.and_then(|anchor| sheet.views.get(anchor).cloned());
         // The group's own angle, else its page's, else the one its views are placed in.
-        let group_angle = group
-            .projection
-            .or(page.projection)
-            .map(angle_of)
-            .or_else(|| {
-                let parent = parent.as_ref()?;
-                indexes.iter().find_map(|index| {
-                    let view = sheet.views.get(*index)?;
-                    [Angle::Third, Angle::First]
-                        .into_iter()
-                        .find(|angle| side_of(parent, view, *angle).is_ok())
-                })
-            });
+        let group_angle = stated.projection.or(page_angle).map(angle_of).or_else(|| {
+            let parent = parent.as_ref()?;
+            indexes.iter().find_map(|index| {
+                let view = sheet.views.get(*index)?;
+                [Angle::Third, Angle::First]
+                    .into_iter()
+                    .find(|angle| side_of(parent, view, *angle).is_ok())
+            })
+        });
         for index in indexes {
             if Some(index) == anchor {
                 continue;
@@ -1001,6 +1133,16 @@ pub const STAGE: Stage = Stage::Map;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadmpeg_core::text::NonBlankString;
+    use cadmpeg_ir::design::names::{CodecId, NativeName, NativeNameValue};
+    use cadmpeg_ir::drawings::{
+        Clip, DrawingId, ProjectionGroup, Sheet, SheetSize, Template, View,
+    };
+    use cadmpeg_ir::ids::{Identity, PmiId};
+    use cadmpeg_ir::pmi::{DimensionDisplay, PmiDimension, PmiDimensionKind, PmiTarget, TextStyle};
+    use cadmpeg_ir::references::InstanceTarget;
+    use cadmpeg_ir::scalar::{PositiveLength, PositiveReal};
+    use cadmpeg_ir::units::{FiniteVector, NonzeroVector};
 
     #[test]
     fn scales_are_paper_to_model_text() {
@@ -1034,55 +1176,41 @@ mod tests {
         assert!(sniff_bytes(Format::DxfDrawing, b"  0\nSECTION\n  2\nHEADER\n", 20).matches_suffix);
     }
 
-    use cadmpeg_core::text::NonBlankString;
-    use cadmpeg_ir::design::names::{CodecId, NativeName, NativeNameValue};
-    use cadmpeg_ir::drawings::{DrawingId, ProjectionAngle};
-    use cadmpeg_ir::ids::Identity;
-    use cadmpeg_ir::scalar::{PositiveLength, PositiveReal};
-    use cadmpeg_ir::units::{FiniteVector, NonzeroVector};
-    use cadmpeg_ir::ReferenceSelection;
-
-    fn link(target: &str) -> ReferenceSelection {
-        ReferenceSelection::unresolved(NativeName {
-            codec: CodecId::new("fcstd").unwrap(),
-            value: NativeNameValue::Text(NonBlankString::new(target).unwrap()),
-        })
+    fn id(name: &str) -> DrawingId {
+        DrawingId::mint(format!("fcstd:model:drawing#{name}:entity")).unwrap()
     }
 
-    fn object(name: &str, kind: DrawingKind) -> Drawing {
-        Drawing::new(
-            DrawingId::mint(format!("fcstd:model:drawing#{name}:entity")).unwrap(),
-            Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
-            kind,
-            Some("TechDraw::Synthetic".to_owned()),
-            None,
+    fn record(name: &str, definition: DrawingDefinition) -> Drawing {
+        let mut drawing = Drawing::new(id(name), definition);
+        drawing.native_ref = Some(Identity::new(format!("fcstd:model:object#{name}")).unwrap());
+        drawing
+    }
+
+    fn at(name: &str, at: [f64; 2]) -> Placed {
+        Placed {
+            drawing: id(name),
+            position: FiniteVector::new(at),
+            rotation: None,
+        }
+    }
+
+    fn turned(mut placed: Placed, turn: f64) -> Placed {
+        placed.rotation = cadmpeg_ir::scalar::Angle::new(turn);
+        placed
+    }
+
+    /// A view: `toward` is TechDraw's direction (toward the viewer) and `x` the paper's right in
+    /// the model.
+    fn view(name: &str, toward: [f64; 3], x: [f64; 3]) -> Drawing {
+        record(
+            name,
+            DrawingDefinition::View(Box::new(View {
+                direction: NonzeroVector::new(toward),
+                x_direction: NonzeroVector::new(x),
+                scale: PositiveReal::new(0.5),
+                ..View::default()
+            })),
         )
-    }
-
-    /// The typed ids cadmpeg states for a page's or a group's `Views`.
-    fn hold(drawing: &mut Drawing, names: &[&str]) {
-        drawing.views = names
-            .iter()
-            .map(|n| DrawingId::mint(format!("fcstd:model:drawing#{n}:entity")).unwrap())
-            .collect();
-    }
-
-    fn links(drawing: &mut Drawing, role: &str, targets: &[&str]) {
-        drawing.relationships.insert(
-            NonBlankString::new(role).unwrap(),
-            targets.iter().map(|t| link(t)).collect(),
-        );
-    }
-
-    /// A projection group member: `toward` is TechDraw's direction (toward the viewer) and `x`
-    /// the paper's right in the model.
-    fn member(name: &str, toward: [f64; 3], x: [f64; 3], at: [f64; 2]) -> Drawing {
-        let mut view = object(name, DrawingKind::Projection);
-        view.direction = NonzeroVector::new(toward);
-        view.x_direction = NonzeroVector::new(x);
-        view.position = FiniteVector::new(at);
-        view.scale = PositiveReal::new(0.5);
-        view
     }
 
     const FRONT: ([f64; 3], [f64; 3]) = ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
@@ -1090,20 +1218,12 @@ mod tests {
     const LEFT: ([f64; 3], [f64; 3]) = ([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]);
     const TOP: ([f64; 3], [f64; 3]) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
 
-    /// A page holding one projection group at (150, 100) anchored on `Front` at its origin, and
-    /// the group's other members.
-    fn group_model(angle: Option<ProjectionAngle>, others: Vec<Drawing>) -> Model {
-        let mut page = object("Page", DrawingKind::Page);
-        hold(&mut page, &["Group"]);
-        let mut group = object("Group", DrawingKind::Projection);
-        group.position = FiniteVector::new([150.0, 100.0]);
-        group.projection = angle;
-        group.scale = PositiveReal::new(0.5);
-        let mut names = vec!["Front"];
-        names.extend(others.iter().map(name));
-        hold(&mut group, &names);
-        links(&mut group, "Anchor", &["Front"]);
-        let front = member("Front", FRONT.0, FRONT.1, [0.0, 0.0]);
+    /// A projection group member and where the group places it.
+    fn member(name: &str, direction: ([f64; 3], [f64; 3]), place: [f64; 2]) -> (Drawing, Placed) {
+        (view(name, direction.0, direction.1), at(name, place))
+    }
+
+    fn model_of(drawings: Vec<Drawing>, pmi: Vec<PmiAnnotation>) -> Model {
         let mut model = Model {
             ir: cadmpeg_ir::CadIr::empty(),
             fidelity: None,
@@ -1115,13 +1235,56 @@ mod tests {
             merge_bodies: false,
             openscad: None,
         };
-        let drawings = &mut model.ir.model.drawings;
-        drawings.extend([page, group, front]);
-        drawings.extend(others);
+        model.ir.model.drawings = drawings;
+        model.ir.model.pmi = pmi;
         model
     }
 
-    fn view<'a>(plan: &'a Plan, name: &str) -> &'a ViewPlan {
+    /// A page holding one projection group at (150, 100) anchored on `Front` at its origin, and
+    /// the group's other members.
+    fn group_model(angle: Option<ProjectionAngle>, others: Vec<(Drawing, Placed)>) -> Model {
+        let mut items = vec![at("Front", [0.0, 0.0])];
+        items.extend(others.iter().map(|(_, placed)| placed.clone()));
+        let group = record(
+            "Group",
+            DrawingDefinition::ProjectionGroup(ProjectionGroup {
+                items,
+                anchor: Some(id("Front")),
+                scale: PositiveReal::new(0.5),
+                projection: angle,
+                ..ProjectionGroup::default()
+            }),
+        );
+        let page = record(
+            "Page",
+            DrawingDefinition::Sheet(Sheet {
+                items: vec![at("Group", [150.0, 100.0])],
+                ..Sheet::default()
+            }),
+        );
+        let front = view("Front", FRONT.0, FRONT.1);
+        let mut drawings = vec![page, group, front];
+        drawings.extend(others.into_iter().map(|(drawing, _)| drawing));
+        model_of(drawings, Vec::new())
+    }
+
+    /// The sheet's items, replaced.
+    fn list(model: &mut Model, items: Vec<Placed>) {
+        let Some(page) = model.ir.model.drawings.first_mut() else {
+            return;
+        };
+        if let DrawingDefinition::Sheet(sheet) = &mut page.definition {
+            sheet.items = items;
+        }
+    }
+
+    fn plan_of(model: &Model) -> (Plan, Report) {
+        let mut report = Report::default();
+        let plan = plan(model, &mut report);
+        (plan, report)
+    }
+
+    fn view_named<'a>(plan: &'a Plan, name: &str) -> &'a ViewPlan {
         plan.sheets[0]
             .views
             .iter()
@@ -1146,48 +1309,160 @@ mod tests {
             .unwrap()
     }
 
+    fn pmi_id(name: &str, part: &str) -> PmiId {
+        PmiId::mint(format!("fcstd:model:pmi#{name}:{part}")).unwrap()
+    }
+
+    fn named(mut annotation: PmiAnnotation, name: &str) -> PmiAnnotation {
+        annotation.native_ref = Some(Identity::new(format!("fcstd:model:object#{name}")).unwrap());
+        annotation
+    }
+
+    /// An annotation drawn on `host`, with `form`, `text` and where it lies.
+    fn drawn(
+        name: &str,
+        form: PresentationForm,
+        text: Option<&str>,
+        host: &str,
+        place: Option<[f64; 2]>,
+        semantics: Vec<PmiId>,
+    ) -> PmiAnnotation {
+        let placement = Placement::Drawing {
+            on: id(host),
+            at: place.and_then(FiniteVector::new),
+            rotation: None,
+        };
+        let mut presentation =
+            Presentation::new(text.map(str::to_owned), Some(placement), semantics);
+        presentation.form = Some(form);
+        named(
+            PmiAnnotation::new(
+                pmi_id(name, "presentation"),
+                Vec::new(),
+                PmiDefinition::Presentation(presentation),
+            ),
+            name,
+        )
+    }
+
+    fn note(name: &str, text: Option<&str>, host: &str, place: Option<[f64; 2]>) -> PmiAnnotation {
+        drawn(name, PresentationForm::Note, text, host, place, Vec::new())
+    }
+
+    fn sized(mut annotation: PmiAnnotation, height: f64) -> PmiAnnotation {
+        if let PmiDefinition::Presentation(presentation) = &mut annotation.definition {
+            presentation.text_style = Some(TextStyle {
+                height: PositiveLength::new(height),
+                font_family: None,
+            });
+        }
+        annotation
+    }
+
+    fn measure(name: &str, references: bool) -> PmiAnnotation {
+        let targets = if references {
+            vec![InstanceTarget::new(PmiTarget::Unresolved {
+                native: NativeName {
+                    codec: CodecId::new("fcstd").unwrap(),
+                    value: NativeNameValue::Text(NonBlankString::new("Body.Edge1").unwrap()),
+                },
+            })]
+        } else {
+            Vec::new()
+        };
+        PmiAnnotation::new(
+            pmi_id(name, "dimension"),
+            targets,
+            PmiDefinition::Dimension(PmiDimension::new(PmiDimensionKind::Linear)),
+        )
+    }
+
+    fn dimension(name: &str, semantics: Vec<PmiId>) -> PmiAnnotation {
+        drawn(
+            name,
+            PresentationForm::Dimension(DimensionDisplay {
+                number_format: None,
+                negated: None,
+                line_directions: None,
+                anchors: Vec::new(),
+                line_at: None,
+            }),
+            None,
+            "Front",
+            Some([0.0, 0.0]),
+            semantics,
+        )
+    }
+
     #[test]
     fn annotation_losses_name_each_object_and_distinguish_missing_associations() {
-        use cadmpeg_ir::semantic_annotations::{
-            SemanticAnnotation, SemanticAnnotationId, SemanticAnnotationKind,
-        };
         let mut model = group_model(
             None,
             vec![
-                object("Missing", DrawingKind::Dimension),
-                object("Measured", DrawingKind::Dimension),
-                object("Referenced", DrawingKind::Dimension),
-                object("Balloon", DrawingKind::Balloon),
-                object("Symbol", DrawingKind::Symbol),
+                member("Section", FRONT, [0.0, 80.0]),
+                member("Detail", FRONT, [0.0, 90.0]),
             ],
         );
-        for (name, references) in [
-            ("Measured", vec![]),
-            ("Referenced", vec![link("Body.Edge1")]),
-        ] {
-            let mut annotation = SemanticAnnotation::new(
-                SemanticAnnotationId::mint(format!("synthetic:model:annotation#{name}")).unwrap(),
-                Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
-                SemanticAnnotationKind::Dimension,
-                None,
-                None,
-            );
-            annotation.value = cadmpeg_ir::scalar::FiniteReal::new(12.0);
-            if !references.is_empty() {
-                annotation
-                    .references
-                    .insert(NonBlankString::new("References2D").unwrap(), references);
+        for name in ["Section", "Detail"] {
+            if let Some(DrawingDefinition::View(stated)) = model
+                .ir
+                .model
+                .drawings
+                .iter_mut()
+                .find(|d| name_of(d) == name)
+                .map(|d| &mut d.definition)
+            {
+                stated.derivation = Some(if name == "Section" {
+                    ViewDerivation::Section {
+                        of: Some(id("Front")),
+                        mark: None,
+                        origin: None,
+                        normal: None,
+                    }
+                } else {
+                    ViewDerivation::Detail {
+                        of: Some(id("Front")),
+                        mark: None,
+                        center: None,
+                        radius: None,
+                    }
+                });
             }
-            model.ir.model.semantic_annotations.push(annotation);
         }
-        let mut report = Report::default();
-        let result = plan(&model, &mut report);
+        model.ir.model.pmi = vec![
+            dimension("Missing", vec![]),
+            measure("Measured", false),
+            dimension("MeasuredLabel", vec![pmi_id("Measured", "dimension")]),
+            measure("Referenced", true),
+            dimension("ReferencedLabel", vec![pmi_id("Referenced", "dimension")]),
+            drawn(
+                "Balloon",
+                PresentationForm::Balloon { tip: None },
+                Some("1"),
+                "Front",
+                Some([0.0, 0.0]),
+                vec![],
+            ),
+            drawn(
+                "Symbol",
+                PresentationForm::Symbol,
+                None,
+                "Front",
+                Some([0.0, 0.0]),
+                vec![],
+            ),
+        ];
+        let (result, report) = plan_of(&model);
         assert_eq!((result.dimensions_read, result.annotations_read), (3, 2));
-        for item in ["Missing", "Measured", "Referenced"] {
+        assert_eq!((result.views_read, result.by_kind), (3, [0, 1, 1, 1, 0]));
+        for item in ["Missing", "MeasuredLabel", "ReferencedLabel"] {
             assert_eq!(codes(&report, item), [code::DIMENSION_UNSUPPORTED]);
         }
         for item in ["Balloon", "Symbol"] {
             assert_eq!(codes(&report, item), [code::ANNOTATION_UNSUPPORTED]);
+        }
+        for item in ["Section", "Detail"] {
+            assert_eq!(codes(&report, item), [code::VIEW_UNSUPPORTED_KIND]);
         }
         let message = |item: &str| {
             report
@@ -1199,64 +1474,45 @@ mod tests {
                 .as_str()
         };
         assert!(message("Missing").contains("no semantic annotation"));
-        assert!(message("Measured").contains("no model references"));
-        assert!(message("Referenced").contains("saved SolidCraft geometry names"));
+        assert!(message("MeasuredLabel").contains("no model references"));
+        assert!(message("ReferencedLabel").contains("saved SolidCraft geometry names"));
         assert!(message("Balloon").contains("item associations"));
         assert!(message("Symbol").contains("manufacturing symbols"));
     }
 
-    fn text_record(name: &str, lines: &[&str], size: Option<f64>) -> SemanticAnnotation {
-        let mut record = SemanticAnnotation::new(
-            SemanticAnnotationId::mint(format!("synthetic:model:annotation#{name}")).unwrap(),
-            Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
-            SemanticAnnotationKind::Text,
-            Some("TechDraw::DrawViewAnnotation".to_owned()),
-            None,
-        );
-        record.text = lines.iter().map(|l| (*l).to_owned()).collect();
-        record.text_style.height = size.and_then(cadmpeg_ir::scalar::PositiveLength::new);
-        record
+    fn name_of(drawing: &Drawing) -> &str {
+        name(drawing)
     }
-
-    fn note(name: &str, at: [f64; 2]) -> Drawing {
-        let mut drawing = object(name, DrawingKind::Annotation);
-        drawing.position = FiniteVector::new(at);
-        drawing
-    }
-
-    use cadmpeg_ir::semantic_annotations::{
-        SemanticAnnotation, SemanticAnnotationId, SemanticAnnotationKind,
-    };
 
     #[test]
     fn free_text_annotations_become_notes_on_their_sheet() {
-        let mut rotated = note("Rotated", [10.0, 20.0]);
-        rotated.rotation = cadmpeg_ir::scalar::Angle::new(0.5);
-        let mut model = group_model(
-            None,
-            vec![
-                note("Note", [5.0, -10.0]),
-                rotated,
-                note("Untexted", [0.0, 0.0]),
-                note("Blank", [0.0, 0.0]),
-                object("Unplaced", DrawingKind::Annotation),
-                note("Twice", [0.0, 0.0]),
-            ],
-        );
-        let records = &mut model.ir.model.semantic_annotations;
-        records.push(text_record(
-            "Note",
-            &["MATERIAL: STEEL\r", "Break edges"],
-            Some(5.0),
-        ));
-        records.push(text_record("Rotated", &["Turned"], None));
-        records.push(text_record("Blank", &["  ", ""], Some(5.0)));
-        records.push(text_record("Unplaced", &["Somewhere"], Some(5.0)));
-        records.push(text_record("Twice", &["One"], None));
-        records.push(text_record("Twice", &["Two"], None));
-        let mut report = Report::default();
-        let result = plan(&model, &mut report);
-        assert_eq!(result.annotations_read, 6);
+        let mut model = group_model(None, vec![]);
+        model.ir.model.pmi = vec![
+            sized(
+                note(
+                    "Note",
+                    Some("MATERIAL: STEEL\r\nBreak edges"),
+                    "Group",
+                    Some([5.0, -10.0]),
+                ),
+                5.0,
+            ),
+            note("Turned", Some("Turned"), "Group", Some([10.0, 20.0])),
+            note("Untexted", None, "Group", Some([0.0, 0.0])),
+            note("Blank", Some("  \n"), "Group", Some([0.0, 0.0])),
+            note("Unplaced", Some("Somewhere"), "Group", None),
+        ];
+        if let Some(PmiDefinition::Presentation(presentation)) =
+            model.ir.model.pmi.get_mut(1).map(|a| &mut a.definition)
+        {
+            presentation.placement = Some(Placement::Drawing {
+                on: id("Group"),
+                at: FiniteVector::new([10.0, 20.0]),
+                rotation: cadmpeg_ir::scalar::Angle::new(0.5),
+            });
+        }
+        let (result, report) = plan_of(&model);
+        assert_eq!(result.annotations_read, 5);
         let notes = &result.sheets[0].notes;
         assert_eq!(notes.len(), 2);
         let first = notes.iter().find(|n| n.name == "Note").unwrap();
@@ -1264,10 +1520,10 @@ mod tests {
         assert_eq!(first.position_mm, [155.0, 90.0]);
         assert_eq!(first.text, "MATERIAL: STEEL\nBreak edges");
         assert!((first.cap_mm.unwrap() - 3.5).abs() < 1e-9);
-        let turned = notes.iter().find(|n| n.name == "Rotated").unwrap();
+        let turned = notes.iter().find(|n| n.name == "Turned").unwrap();
         assert_eq!(turned.cap_mm, None);
-        assert_eq!(codes(&report, "Rotated"), [code::NOTE_ROTATION_DROPPED]);
-        for item in ["Untexted", "Blank", "Unplaced", "Twice"] {
+        assert_eq!(codes(&report, "Turned"), [code::NOTE_ROTATION_DROPPED]);
+        for item in ["Untexted", "Blank", "Unplaced"] {
             assert_eq!(codes(&report, item), [code::NOTE_NOT_WRITTEN], "{item}");
         }
         assert_eq!(codes(&report, "Note"), Vec::<&str>::new());
@@ -1282,21 +1538,24 @@ mod tests {
     }
 
     #[test]
-    fn rich_text_annotations_are_left_out() {
-        let mut rich = note("Rich", [0.0, 0.0]);
-        rich.runtime_type = Some("TechDraw::DrawRichAnno".to_owned());
-        let mut model = group_model(None, vec![rich]);
-        model
-            .ir
-            .model
-            .semantic_annotations
-            .push(text_record("Rich", &["<p>bold</p>"], Some(5.0)));
-        let mut report = Report::default();
-        let result = plan(&model, &mut report);
-        assert_eq!(result.annotations_read, 1);
-        assert!(result.sheets[0].notes.is_empty());
-        assert_eq!(codes(&report, "Rich"), [code::ANNOTATION_UNSUPPORTED]);
-        assert!(!codes(&report, "drawing").contains(&code::NOTE_STYLE_NOT_CARRIED));
+    fn an_offset_note_is_measured_from_the_annotation_it_hangs_on() {
+        let mut model = group_model(None, vec![]);
+        let mut hung = note("Hung", Some("Hung"), "Group", None);
+        if let PmiDefinition::Presentation(presentation) = &mut hung.definition {
+            presentation.placement = Some(Placement::Annotation {
+                on: pmi_id("Base", "presentation"),
+                at: FiniteVector::new([1.0, 2.0]),
+                rotation: None,
+            });
+        }
+        model.ir.model.pmi = vec![note("Base", Some("Base"), "Group", Some([5.0, 5.0])), hung];
+        let (result, _) = plan_of(&model);
+        let hung = result.sheets[0]
+            .notes
+            .iter()
+            .find(|n| n.name == "Hung")
+            .unwrap();
+        assert_eq!(hung.position_mm, [156.0, 107.0]);
     }
 
     /// A page at 1:10 holding a group that follows it (its members store the group's 1:2), a
@@ -1304,24 +1563,36 @@ mod tests {
     fn page_scaled_model() -> Model {
         let mut model = group_model(
             Some(ProjectionAngle::Third),
-            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])],
+            vec![member("Right", RIGHT, [80.0, 0.0])],
         );
-        let mut alone = object("Alone", DrawingKind::View);
-        alone.direction = NonzeroVector::new(TOP.0);
-        alone.x_direction = NonzeroVector::new(TOP.1);
-        alone.scale = PositiveReal::new(2.0);
-        alone.scale_from = Some(cadmpeg_ir::drawings::ScaleFrom::Sheet);
-        let mut bare = object("Bare", DrawingKind::View);
-        bare.direction = NonzeroVector::new(FRONT.0);
-        bare.x_direction = NonzeroVector::new(FRONT.1);
+        let mut alone = view("Alone", TOP.0, TOP.1);
+        if let DrawingDefinition::View(alone) = &mut alone.definition {
+            alone.x_direction = NonzeroVector::new(TOP.1);
+            alone.scale = PositiveReal::new(2.0);
+            alone.scale_from = Some(ScaleFrom::Sheet);
+        }
+        let mut bare = view("Bare", FRONT.0, FRONT.1);
+        if let DrawingDefinition::View(bare) = &mut bare.definition {
+            bare.scale = None;
+        }
         let drawings = &mut model.ir.model.drawings;
         for drawing in drawings.iter_mut() {
             match name(drawing) {
                 "Page" => {
-                    drawing.scale = PositiveReal::new(0.1);
-                    hold(drawing, &["Group", "Alone", "Bare"]);
+                    if let DrawingDefinition::Sheet(sheet) = &mut drawing.definition {
+                        sheet.scale = PositiveReal::new(0.1);
+                        sheet.items = vec![
+                            at("Group", [0.0, 0.0]),
+                            at("Alone", [0.0, 0.0]),
+                            at("Bare", [0.0, 0.0]),
+                        ];
+                    }
                 }
-                "Group" => drawing.scale_from = Some(cadmpeg_ir::drawings::ScaleFrom::Sheet),
+                "Group" => {
+                    if let DrawingDefinition::ProjectionGroup(group) = &mut drawing.definition {
+                        group.scale_from = Some(ScaleFrom::Sheet);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1351,9 +1622,9 @@ mod tests {
         assert_eq!(
             scales(&default_plan),
             [
-                ("Front", Some("1:2")),
-                ("Right", Some("1:2")),
-                ("Alone", Some("2:1")),
+                ("Front", Some("1:10")),
+                ("Right", Some("1:10")),
+                ("Alone", Some("1:10")),
                 ("Bare", None),
             ]
         );
@@ -1389,7 +1660,11 @@ mod tests {
         let mut model = group_model(Some(ProjectionAngle::Third), Vec::new());
         for drawing in model.ir.model.drawings.iter_mut() {
             if name(drawing) == "Front" {
-                drawing.scale = None;
+                match &mut drawing.definition {
+                    DrawingDefinition::View(view) => view.scale = None,
+                    DrawingDefinition::Sheet(sheet) => sheet.scale = None,
+                    _ => {}
+                }
             }
         }
         let settings = Options {
@@ -1397,27 +1672,33 @@ mod tests {
         };
         let mut report = Report::default();
         let plan = plan_with(&model, &mut report, settings);
-        assert_eq!(view(&plan, "Front").scale.as_deref(), Some("1:2"));
+        assert_eq!(view_named(&plan, "Front").scale.as_deref(), Some("1:2"));
         assert!(codes(&report, "Front").is_empty());
         // Without the page's scale, a view that follows the page keeps its own.
         let mut model = page_scaled_model();
         for drawing in model.ir.model.drawings.iter_mut() {
             if name(drawing) == "Page" {
-                drawing.scale = None;
+                match &mut drawing.definition {
+                    DrawingDefinition::View(view) => view.scale = None,
+                    DrawingDefinition::Sheet(sheet) => sheet.scale = None,
+                    _ => {}
+                }
             }
         }
         let plan = plan_with(&model, &mut Report::default(), settings);
-        assert_eq!(view(&plan, "Alone").scale.as_deref(), Some("2:1"));
+        assert_eq!(view_named(&plan, "Alone").scale.as_deref(), Some("2:1"));
     }
 
     #[test]
     fn perspective_loss_is_named_by_default() {
         let orthographic = group_model(
             Some(ProjectionAngle::Third),
-            vec![member("Far", RIGHT.0, RIGHT.1, [80.0, 0.0])],
+            vec![member("Far", RIGHT, [80.0, 0.0])],
         );
-        let mut far = member("Far", RIGHT.0, RIGHT.1, [80.0, 0.0]);
-        far.perspective = PositiveLength::new(400.0);
+        let mut far = member("Far", RIGHT, [80.0, 0.0]);
+        if let DrawingDefinition::View(view) = &mut far.0.definition {
+            view.perspective = PositiveLength::new(400.0);
+        }
         let model = group_model(Some(ProjectionAngle::Third), vec![far]);
         let mut report = Report::default();
         let drawn = plan(&model, &mut report);
@@ -1429,21 +1710,22 @@ mod tests {
 
     #[test]
     fn third_angle_members_are_projected_from_the_anchor() {
-        let mut top = member("Top", TOP.0, TOP.1, [0.0, 60.0]);
-        top.scale = PositiveReal::new(1.0);
+        let mut top = member("Top", TOP, [0.0, 60.0]);
+        if let DrawingDefinition::View(stated) = &mut top.0.definition {
+            stated.scale = PositiveReal::new(1.0);
+        }
         let model = group_model(
             Some(ProjectionAngle::Third),
-            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]), top],
+            vec![member("Right", RIGHT, [80.0, 0.0]), top],
         );
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
+        let (plan, report) = plan_of(&model);
         assert_eq!(plan.projection, Some(Angle::Third));
         let parent = front_index(&plan);
-        let front = view(&plan, "Front");
+        let front = view_named(&plan, "Front");
         assert_eq!(front.projected, None);
         assert_eq!(front.position_mm, [150.0, 100.0]);
         assert_eq!(front.scale.as_deref(), Some("1:2"));
-        let right = view(&plan, "Right");
+        let right = view_named(&plan, "Right");
         assert_eq!(
             right.projected,
             Some(Projected {
@@ -1454,7 +1736,7 @@ mod tests {
         assert_eq!(right.position_mm, [230.0, 100.0]);
         // Same scale as the parent: inherited.
         assert_eq!(right.scale, front.scale);
-        let top = view(&plan, "Top");
+        let top = view_named(&plan, "Top");
         assert_eq!(
             top.projected,
             Some(Projected {
@@ -1469,21 +1751,46 @@ mod tests {
     }
 
     #[test]
+    fn a_view_takes_the_scale_of_its_group_or_its_sheet() {
+        let mut model = group_model(Some(ProjectionAngle::Third), vec![]);
+        for drawing in &mut model.ir.model.drawings {
+            if let DrawingDefinition::View(stated) = &mut drawing.definition {
+                stated.scale = None;
+            }
+        }
+        // The group's scale (1:2) reaches a view with none of its own.
+        let (plan, _) = plan_of(&model);
+        assert_eq!(view_named(&plan, "Front").scale.as_deref(), Some("1:2"));
+        // With no group scale, a view that takes the sheet's scale gets it.
+        for drawing in &mut model.ir.model.drawings {
+            match &mut drawing.definition {
+                DrawingDefinition::ProjectionGroup(group) => group.scale = None,
+                DrawingDefinition::Sheet(sheet) => sheet.scale = PositiveReal::new(0.25),
+                DrawingDefinition::View(stated) => {
+                    stated.scale_from = Some(ScaleFrom::Sheet);
+                }
+                _ => {}
+            }
+        }
+        let (plan, _) = plan_of(&model);
+        assert_eq!(view_named(&plan, "Front").scale.as_deref(), Some("1:4"));
+    }
+
+    #[test]
     fn first_angle_members_sit_on_the_other_side() {
         let model = group_model(
             Some(ProjectionAngle::First),
             vec![
-                member("Right", RIGHT.0, RIGHT.1, [-80.0, 0.0]),
-                member("Top", TOP.0, TOP.1, [0.0, -60.0]),
-                member("Left", LEFT.0, LEFT.1, [80.0, 0.0]),
+                member("Right", RIGHT, [-80.0, 0.0]),
+                member("Top", TOP, [0.0, -60.0]),
+                member("Left", LEFT, [80.0, 0.0]),
             ],
         );
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
+        let (plan, _) = plan_of(&model);
         assert_eq!(plan.projection, Some(Angle::First));
         let sides: Vec<_> = ["Right", "Top", "Left"]
             .iter()
-            .map(|n| view(&plan, n).projected.map(|p| p.side))
+            .map(|n| view_named(&plan, n).projected.map(|p| p.side))
             .collect();
         assert_eq!(
             sides,
@@ -1493,31 +1800,36 @@ mod tests {
 
     #[test]
     fn the_angle_is_read_from_the_page_or_the_places() {
-        let model = group_model(None, vec![member("Right", RIGHT.0, RIGHT.1, [-80.0, 0.0])]);
-        let mut report = Report::default();
-        assert_eq!(plan(&model, &mut report).projection, Some(Angle::First));
+        let model = group_model(None, vec![member("Right", RIGHT, [-80.0, 0.0])]);
+        assert_eq!(plan_of(&model).0.projection, Some(Angle::First));
 
-        let mut model = group_model(None, vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])]);
-        if let Some(page) = model.ir.model.drawings.first_mut() {
-            page.projection = Some(ProjectionAngle::First);
+        let mut model = group_model(None, vec![member("Right", RIGHT, [80.0, 0.0])]);
+        if let Some(DrawingDefinition::Sheet(sheet)) = model
+            .ir
+            .model
+            .drawings
+            .first_mut()
+            .map(|page| &mut page.definition)
+        {
+            sheet.projection = Some(ProjectionAngle::First);
         }
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
+        let (plan, report) = plan_of(&model);
         // The page says first angle, where a right view goes on the left: this one is not.
         assert_eq!(plan.projection, None);
-        assert_eq!(view(&plan, "Right").projected, None);
+        assert_eq!(view_named(&plan, "Right").projected, None);
         assert!(codes(&report, "Right").contains(&code::VIEW_WRITTEN_AS_BASE));
     }
 
     #[test]
     fn a_rotated_member_is_projected_and_its_rotation_noted() {
-        let mut right = member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]);
-        right.rotation = Some(cadmpeg_ir::scalar::Angle::QUARTER_TURN);
-        let model = group_model(Some(ProjectionAngle::Third), vec![right]);
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
+        let (right, placed) = member("Right", RIGHT, [80.0, 0.0]);
+        let model = group_model(
+            Some(ProjectionAngle::Third),
+            vec![(right, turned(placed, std::f64::consts::FRAC_PI_2))],
+        );
+        let (plan, report) = plan_of(&model);
         assert_eq!(
-            view(&plan, "Right").projected.map(|p| p.side),
+            view_named(&plan, "Right").projected.map(|p| p.side),
             Some(Side::Right)
         );
         assert!(codes(&report, "Right").contains(&code::VIEW_ROTATION_DROPPED));
@@ -1526,18 +1838,18 @@ mod tests {
     /// A page holding one view of its own, `Front`, turned on the page by `turn` radians.
     fn turned_front(turn: f64) -> (Plan, Report) {
         let mut model = group_model(None, vec![]);
-        let drawings = &mut model.ir.model.drawings;
-        drawings.retain(|d| d.kind == DrawingKind::Page);
-        if let Some(page) = drawings.first_mut() {
-            hold(page, &["Front"]);
-        }
-        let mut front = member("Front", FRONT.0, FRONT.1, [100.0, 100.0]);
-        front.kind = DrawingKind::View;
-        front.rotation = Some(cadmpeg_ir::scalar::Angle::new(turn).unwrap());
-        drawings.push(front);
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
-        (plan, report)
+        model
+            .ir
+            .model
+            .drawings
+            .retain(|d| matches!(d.definition, DrawingDefinition::Sheet(_)));
+        list(&mut model, vec![turned(at("Front", [100.0, 100.0]), turn)]);
+        model
+            .ir
+            .model
+            .drawings
+            .push(view("Front", FRONT.0, FRONT.1));
+        plan_of(&model)
     }
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
@@ -1549,29 +1861,34 @@ mod tests {
         // Turned a quarter turn counterclockwise, the front view's model X (the paper's right)
         // now points up the page.
         let (plan, report) = turned_front(std::f64::consts::FRAC_PI_2);
-        let front = view(&plan, "Front");
+        let front = view_named(&plan, "Front");
         assert!(close(front.direction, [0.0, 1.0, 0.0]));
         assert!(close(front.up, [1.0, 0.0, 0.0]), "{:?}", front.up);
         assert!(!codes(&report, "Front").contains(&code::VIEW_ROTATION_DROPPED));
         // Turned 30 degrees clockwise, up leans toward the paper's left.
         let (plan, _) = turned_front(-std::f64::consts::FRAC_PI_6);
-        let up = view(&plan, "Front").up;
+        let up = view_named(&plan, "Front").up;
         assert!(close(up, [-0.5, 0.0, 3f64.sqrt() / 2.0]), "{up:?}");
         // No rotation keeps the model's Z up.
         let (plan, _) = turned_front(0.0);
-        assert!(close(view(&plan, "Front").up, [0.0, 0.0, 1.0]));
+        assert!(close(view_named(&plan, "Front").up, [0.0, 0.0, 1.0]));
     }
 
     #[test]
     fn members_that_cannot_be_projected_stay_views_of_their_own() {
-        let turned = member("Turned", RIGHT.0, [0.0, 0.0, 1.0], [80.0, 0.0]);
-        let iso = member("Iso", [1.0, -1.0, 1.0], [1.0, 1.0, 0.0], [80.0, 80.0]);
+        let turned = (
+            view("Turned", RIGHT.0, [0.0, 0.0, 1.0]),
+            at("Turned", [80.0, 0.0]),
+        );
+        let iso = (
+            view("Iso", [1.0, -1.0, 1.0], [1.0, 1.0, 0.0]),
+            at("Iso", [80.0, 80.0]),
+        );
         let model = group_model(Some(ProjectionAngle::Third), vec![turned, iso]);
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
+        let (plan, report) = plan_of(&model);
         assert_eq!(plan.projection, None);
         for name in ["Turned", "Iso"] {
-            let view = view(&plan, name);
+            let view = view_named(&plan, name);
             assert_eq!(view.projected, None);
             assert_eq!(view.scale.as_deref(), Some("1:2"));
             assert!(codes(&report, name).contains(&code::VIEW_WRITTEN_AS_BASE));
@@ -1583,279 +1900,110 @@ mod tests {
     fn a_group_in_the_other_angle_is_written_as_views_of_their_own() {
         let mut model = group_model(
             Some(ProjectionAngle::Third),
-            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])],
+            vec![member("Right", RIGHT, [80.0, 0.0])],
         );
-        let mut second = object("Second", DrawingKind::Projection);
-        second.projection = Some(ProjectionAngle::First);
-        second.position = FiniteVector::new([150.0, 250.0]);
-        hold(&mut second, &["Front2", "Right2"]);
-        links(&mut second, "Anchor", &["Front2"]);
-        let drawings = &mut model.ir.model.drawings;
-        if let Some(page) = drawings.first_mut() {
-            hold(page, &["Group", "Second"]);
-        }
-        drawings.push(second);
-        drawings.push(member("Front2", FRONT.0, FRONT.1, [0.0, 0.0]));
-        drawings.push(member("Right2", RIGHT.0, RIGHT.1, [-80.0, 0.0]));
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
+        let second = record(
+            "Second",
+            DrawingDefinition::ProjectionGroup(ProjectionGroup {
+                items: vec![at("Front2", [0.0, 0.0]), at("Right2", [-80.0, 0.0])],
+                anchor: Some(id("Front2")),
+                projection: Some(ProjectionAngle::First),
+                ..ProjectionGroup::default()
+            }),
+        );
+        list(
+            &mut model,
+            vec![at("Group", [150.0, 100.0]), at("Second", [150.0, 250.0])],
+        );
+        model.ir.model.drawings.extend([
+            second,
+            view("Front2", FRONT.0, FRONT.1),
+            view("Right2", RIGHT.0, RIGHT.1),
+        ]);
+        let (plan, report) = plan_of(&model);
         assert_eq!(plan.projection, Some(Angle::Third));
-        assert!(view(&plan, "Right").projected.is_some());
-        assert_eq!(view(&plan, "Right2").projected, None);
+        assert!(view_named(&plan, "Right").projected.is_some());
+        assert_eq!(view_named(&plan, "Right2").projected, None);
         assert!(codes(&report, "Right2").contains(&code::VIEW_WRITTEN_AS_BASE));
     }
 
     #[test]
     fn a_drawing_without_groups_has_no_projection_angle() {
-        let mut model = group_model(None, vec![]);
-        let drawings = &mut model.ir.model.drawings;
-        drawings.retain(|d| d.kind == DrawingKind::Page);
-        if let Some(page) = drawings.first_mut() {
-            hold(page, &["Front"]);
-        }
-        let mut front = member("Front", FRONT.0, FRONT.1, [100.0, 100.0]);
-        front.kind = DrawingKind::View;
-        drawings.push(front);
-        let mut report = Report::default();
-        let plan = plan(&model, &mut report);
+        let (plan, report) = turned_front(0.0);
         assert_eq!(plan.projection, None);
-        assert_eq!(view(&plan, "Front").projected, None);
+        assert_eq!(view_named(&plan, "Front").projected, None);
         assert!(!codes(&report, "Front").contains(&code::VIEW_WRITTEN_AS_BASE));
-    }
-
-    #[cfg(feature = "design-port-tests")]
-    fn scoped_view(model: &Model) -> crate::ir_read::ReadView {
-        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
-        document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
-        crate::ir_read::ReadView::from_test_document(document)
-    }
-
-    #[cfg(feature = "design-port-tests")]
-    fn assert_scoped_parity(model: &Model) {
-        let before = crate::ir_wire::to_value(&model.ir).unwrap();
-        let mut baseline_report = Report::default();
-        let baseline = plan(model, &mut baseline_report);
-        let view = scoped_view(model);
-        let result = scoped::read(&view, "part", |_| panic!("unexpected fallback"));
-        assert_eq!(result.source, crate::ir_read::Source::Design);
-        assert!(result.fallback.is_none());
-        let read = result.rows.first().unwrap();
-        assert_eq!(read.plan, baseline);
-        assert_eq!(read.report.losses(), baseline_report.losses());
-        assert_eq!(read.report.outcome(), baseline_report.outcome());
-        assert_eq!(read.report.parts(), baseline_report.parts());
-        assert_eq!(crate::ir_wire::to_value(&model.ir).unwrap(), before);
+        assert_eq!(plan.by_kind, [1, 0, 0, 0, 0]);
     }
 
     #[test]
-    #[cfg(feature = "design-port-tests")]
-    fn scoped_drawing_keeps_projection_groups_notes_dimensions_and_warnings() {
-        for angle in [
-            None,
-            Some(ProjectionAngle::First),
-            Some(ProjectionAngle::Third),
-        ] {
-            let mut rotated = member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]);
-            rotated.rotation = Some(cadmpeg_ir::scalar::Angle::QUARTER_TURN);
-            let mut model = group_model(
-                angle,
-                vec![
-                    rotated,
-                    object("Section", DrawingKind::Section),
-                    object("Detail", DrawingKind::Detail),
-                    object("Dimension", DrawingKind::Dimension),
-                    object("Balloon", DrawingKind::Balloon),
-                    note("Text", [10.0, 20.0]),
-                    object("Unplaced", DrawingKind::Annotation),
-                ],
-            );
-            model.ir.model.semantic_annotations.extend([
-                text_record("Text", &["Synthetic note"], Some(5.0)),
-                text_record("Unplaced", &["Unplaced note"], None),
-            ]);
-            assert_scoped_parity(&model);
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "design-port-tests")]
-    fn scoped_drawing_does_not_require_legacy_history_or_design_features() {
-        let model = group_model(None, vec![]);
-        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
-        let model_rows = document["model"].as_object_mut().unwrap();
-        for arena in ["features", "history_bodies", "parameters", "sketches"] {
-            model_rows.remove(arena);
-        }
-        document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
-        let view = crate::ir_read::ReadView::from_test_document(document);
-        let result = scoped::read(&view, "part", |_| panic!("unexpected fallback"));
-        assert_eq!(result.source, crate::ir_read::Source::Design);
-        assert_eq!(result.rows[0].plan.sheets.len(), 1);
-        assert!(result.rows[0].report.outcome().is_none());
-        assert!(result.rows[0].report.parts().is_empty());
-    }
-
-    #[test]
-    #[cfg(feature = "design-port-tests")]
-    fn scoped_drawing_refuses_the_whole_read_and_retains_the_reference_reason() {
+    fn the_sheet_size_comes_from_the_page_or_its_template() {
         let mut model = group_model(None, vec![]);
-        hold(&mut model.ir.model.drawings[0], &["Group", "Missing"]);
-        let view = scoped_view(&model);
-        let result = scoped::read(&view, "part", |_| {
-            let mut report = Report::default();
-            vec![scoped::Read {
-                plan: plan(&model, &mut report),
-                report,
-            }]
-        });
-        assert_eq!(result.source, crate::ir_read::Source::Legacy);
-        let Some(crate::ir_read::Fallback::Incomplete(reason)) = result.fallback else {
-            panic!("expected a complete-read refusal");
+        let (plan, report) = plan_of(&model);
+        assert_eq!(plan.sheets[0].size_mm, None);
+        assert_eq!(codes(&report, "Page"), [code::SHEET_SIZE_ASSUMED]);
+        let size = SheetSize {
+            width: PositiveLength::new(420.0).unwrap(),
+            height: PositiveLength::new(297.0).unwrap(),
         };
-        assert!(reason.contains("Missing"));
-        assert!(reason.contains("could not be resolved"));
-        let mut report = Report::default();
-        assert_eq!(result.rows[0].plan, plan(&model, &mut report));
-        assert_eq!(result.rows[0].report.losses(), report.losses());
+        let template = record(
+            "Template",
+            DrawingDefinition::Template(Template {
+                size: Some(size),
+                ..Template::default()
+            }),
+        );
+        if let Some(DrawingDefinition::Sheet(sheet)) = model
+            .ir
+            .model
+            .drawings
+            .first_mut()
+            .map(|page| &mut page.definition)
+        {
+            sheet.template = Some(id("Template"));
+        }
+        model.ir.model.drawings.push(template);
+        let (plan, report) = plan_of(&model);
+        assert_eq!(plan.sheets[0].size_mm, Some([420.0, 297.0]));
+        assert_eq!(codes(&report, "Page"), [code::TEMPLATE_NOT_CARRIED]);
     }
 
     #[test]
-    #[cfg(feature = "design-port-tests")]
-    fn scoped_drawing_bounds_cycles_duplicates_and_depth() {
-        let original = group_model(None, vec![]);
-        for kind in ["cycle", "duplicate", "depth", "anchor", "cached_depth"] {
-            let mut model = original.clone();
-            match kind {
-                "cycle" => hold(&mut model.ir.model.drawings[1], &["Page"]),
-                "duplicate" => model
-                    .ir
-                    .model
-                    .drawings
-                    .push(model.ir.model.drawings[0].clone()),
-                "anchor" => links(&mut model.ir.model.drawings[1], "Anchor", &["Missing"]),
-                "cached_depth" => {
-                    // Earlier IDs cache the tail first: depth still includes
-                    // that tail when a later root reuses it.
-                    for i in 0..130 {
-                        let mut drawing = object(&format!("Z{i:03}"), DrawingKind::Other);
-                        if i > 0 {
-                            hold(&mut drawing, &[&format!("Z{:03}", i - 1)]);
-                        }
-                        model.ir.model.drawings.push(drawing);
-                    }
-                }
-                _ => {
-                    for i in 0..130 {
-                        let mut drawing = object(&format!("Chain{i}"), DrawingKind::Other);
-                        hold(&mut drawing, &[&format!("Chain{}", i + 1)]);
-                        model.ir.model.drawings.push(drawing);
-                    }
-                    model
-                        .ir
-                        .model
-                        .drawings
-                        .push(object("Chain130", DrawingKind::Other));
-                }
-            }
-            let result = scoped::read(&scoped_view(&model), "part", |_| vec![]);
-            assert_eq!(result.source, crate::ir_read::Source::Legacy, "{kind}");
-            assert!(matches!(
-                result.fallback,
-                Some(crate::ir_read::Fallback::Incomplete(_))
-            ));
-            assert!(result.rows.is_empty());
-        }
+    fn views_in_a_clip_are_placed_through_it() {
+        let mut model = group_model(None, vec![]);
+        model.ir.model.drawings.push(record(
+            "Clip",
+            DrawingDefinition::Clip(Clip {
+                items: vec![at("Inside", [10.0, 5.0])],
+                size: None,
+            }),
+        ));
+        model
+            .ir
+            .model
+            .drawings
+            .push(view("Inside", FRONT.0, FRONT.1));
+        list(
+            &mut model,
+            vec![at("Group", [150.0, 100.0]), at("Clip", [100.0, 200.0])],
+        );
+        let (plan, _) = plan_of(&model);
+        assert_eq!(view_named(&plan, "Inside").position_mm, [110.0, 205.0]);
     }
 
-    #[cfg(feature = "design-port-tests")]
     #[test]
-    fn scoped_drawing_names_ownership_and_configuration_fallbacks() {
-        let model = group_model(None, vec![]);
-        for (scopes, reason) in [
-            (
-                serde_json::json!([{"definition": "part"}, {"definition": "other"}]),
-                "ownership across multiple scopes",
-            ),
-            (
-                serde_json::json!([{"definition": "part", "active_configuration": "alternate"}]),
-                "configuration overrides",
-            ),
-        ] {
-            let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
-            document["design"] = serde_json::json!({"scopes": scopes});
-            let view = crate::ir_read::ReadView::from_test_document(document);
-            let result = scoped::read(&view, "part", |_| vec![]);
-            assert_eq!(result.source, crate::ir_read::Source::Legacy);
-            let Some(crate::ir_read::Fallback::Incomplete(actual)) = result.fallback else {
-                panic!("expected a named ownership fallback");
-            };
-            assert!(actual.contains(reason), "{actual}");
-            assert!(result.rows.is_empty());
+    fn a_cycle_of_listings_is_read_once() {
+        let mut model = group_model(None, vec![]);
+        if let Some(DrawingDefinition::ProjectionGroup(group)) = model
+            .ir
+            .model
+            .drawings
+            .get_mut(1)
+            .map(|drawing| &mut drawing.definition)
+        {
+            group.items.push(at("Page", [0.0, 0.0]));
         }
-    }
-
-    #[cfg(feature = "design-port-tests")]
-    #[test]
-    fn scoped_drawing_refuses_malformed_arenas_without_leaking_a_prefix() {
-        let model = group_model(None, vec![]);
-        for arena in ["drawings", "semantic_annotations"] {
-            for value in [
-                serde_json::json!({}),
-                serde_json::json!(null),
-                serde_json::json!(42),
-            ] {
-                let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
-                document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
-                document["model"][arena] = value;
-                let view = crate::ir_read::ReadView::from_test_document(document);
-                let result = scoped::read(&view, "part", |_| {
-                    let mut report = Report::default();
-                    vec![scoped::Read {
-                        plan: plan(&model, &mut report),
-                        report,
-                    }]
-                });
-                assert_eq!(result.source, crate::ir_read::Source::Legacy);
-                let Some(crate::ir_read::Fallback::Incomplete(reason)) = result.fallback else {
-                    panic!("expected unreadable arena fallback");
-                };
-                assert!(reason.contains(arena), "{reason}");
-                assert_eq!(result.rows.len(), 1);
-                let mut report = Report::default();
-                assert_eq!(result.rows[0].plan, plan(&model, &mut report));
-                assert_eq!(result.rows[0].report.losses(), report.losses());
-            }
-        }
-    }
-}
-
-/// Internal proof seam for downstream drawing writers; absent in normal builds.
-#[cfg(feature = "design-port-tests")]
-#[doc(hidden)]
-pub mod design_port {
-    pub use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
-    use cadmpeg_ir::{drawings::Drawing, semantic_annotations::SemanticAnnotation};
-
-    /// The pinned drawing records admitted as one complete scope.
-    pub type Records = (Vec<Drawing>, Vec<SemanticAnnotation>);
-
-    /// Do not project authoring coordinates into paper space.
-    pub fn read(
-        view: &ReadView,
-        definition: &str,
-        legacy: impl FnOnce() -> Vec<Records>,
-    ) -> ScopeRead<Records, String> {
-        view.read_design_first(
-            definition,
-            |_| legacy(),
-            |scope, record| {
-                let records = super::scoped::records(scope, record)?;
-                if records.0.is_empty() {
-                    Ok(Vec::new())
-                } else {
-                    Ok(vec![records])
-                }
-            },
-        )
+        let (plan, _) = plan_of(&model);
+        assert_eq!(plan.sheets[0].views.len(), 1);
     }
 }

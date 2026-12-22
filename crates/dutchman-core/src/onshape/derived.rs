@@ -32,6 +32,7 @@ pub(super) fn reference(value: &Value, depth: usize) -> Mapping<Option<(&str, &s
             for (key, value) in object {
                 match key.as_str() {
                     "documentId" | "versionId" | "elementId" | "btType" => {},
+                    "parameterId" if value.as_str().is_some() => {},
                     "configuration" if value.as_str() == Some("") => {},
                     _ => return Err(format!("derived reference field {key} is not supported yet; its configuration and placement must be resolved")),
                 }
@@ -257,7 +258,7 @@ pub(super) fn boolean(
     feature: &Value,
     ordinal: usize,
     inputs: &topology::Inputs<'_>,
-    model: &cadmpeg_ir::document::Model,
+    model: &super::History,
 ) -> Mapping<Value> {
     if feature
         .get("namespace")
@@ -328,20 +329,34 @@ pub(super) fn boolean(
             let owners: Vec<_> = model
                 .feature_result_topologies
                 .iter()
-                .filter(|state| state.bodies().iter().any(|body| body.as_str() == local))
+                .filter(|state| {
+                    state
+                        .get("members")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .any(|member| {
+                            member.get("kind").and_then(Value::as_str) == Some("body")
+                                && member.get("id").and_then(Value::as_str) == Some(local.as_str())
+                        })
+                })
                 .collect();
             let [owner] = owners.as_slice() else {
                 return Err(
                     "a Boolean body cannot be tied uniquely to an earlier feature result".into(),
                 );
             };
-            if owner.output_of.as_str() != producer {
+            let output_of = owner
+                .get("output_of")
+                .and_then(Value::as_str)
+                .ok_or("a stored rollback transition has no producer")?;
+            if output_of != producer {
                 return Err(
                     "the Boolean body producer disagrees with its stored rollback transition"
                         .into(),
                 );
             }
-            references.push(json!({"feature":owner.output_of,"local_id":local}));
+            references.push(json!({"feature":output_of,"local_id":local}));
         }
         Ok(
             json!({"kind":"generated","value":{"bodies":references,"native":serde_json::to_string(feature).map_err(|e|e.to_string())?}}),
@@ -351,4 +366,67 @@ pub(super) fn boolean(
         "combine",
         json!({"operands": {"target": generated(target)?, "tools":generated(tools)?}, "op":op, "keep_tools":keep, "destination":"target_component"}),
     ))
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn derived_part_studio_parameter_keeps_both_reference_shapes() {
+        let identity = json!({
+            "documentId":"111111111111111111111111",
+            "versionId":"222222222222222222222222",
+            "elementId":"444444444444444444444444"
+        });
+        let nested = json!({
+            "btType":"BTMParameterReferencePartStudio",
+            "parameterId":"partStudio",
+            "value":identity
+        });
+        let mut flat = identity.clone();
+        flat["btType"] = json!("BTMParameterReferencePartStudio");
+        flat["parameterId"] = json!("partStudio");
+        let expected = Some((
+            "111111111111111111111111",
+            "222222222222222222222222",
+            "444444444444444444444444",
+        ));
+        for parameter in [nested, flat] {
+            let feature = json!({"featureType":"importDerived", "parameters":[parameter]});
+            assert_eq!(reference(&feature, 0).unwrap(), expected);
+            // Metadata admission must not bypass checks within either payload shape.
+            let mut configured = feature.clone();
+            let parameter = &mut configured["parameters"][0];
+            if parameter.get("value").is_some() {
+                parameter["value"]["configuration"] = json!("size=large");
+            } else {
+                parameter["configuration"] = json!("size=large");
+            }
+            assert!(reference(&configured, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn reference_parameter_metadata_does_not_hide_configuration_or_placement() {
+        let mut value = json!({
+            "parameterId":"reference",
+            "documentId":"111111111111111111111111",
+            "versionId":"222222222222222222222222",
+            "elementId":"333333333333333333333333"
+        });
+        assert!(matches!(reference(&value, 0), Ok(Some(_))));
+        for (key, setting) in [
+            ("configuration", json!("size=large")),
+            ("transform", json!([1, 0, 0])),
+            ("parameterId", json!(false)),
+        ] {
+            let mut changed = value.clone();
+            changed[key] = setting;
+            assert!(reference(&changed, 0).is_err());
+        }
+        value["configuration"] = json!("");
+        assert!(matches!(reference(&value, 0), Ok(Some(_))));
+    }
 }

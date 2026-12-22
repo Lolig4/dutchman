@@ -1,6 +1,6 @@
 //! Bounded scalar arithmetic with explicit dimensions and already-defined variables.
 //! This deliberately does not execute FeatureScript or resolve forward references.
-use cadmpeg_ir::document::Model;
+use super::History;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -25,7 +25,7 @@ pub(super) struct Evaluated {
 pub(super) fn evaluate(
     source: &str,
     dimension: Dimension,
-    model: &Model,
+    model: &History,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<Evaluated> {
     if source.len() > 65_536 {
@@ -53,7 +53,7 @@ pub(super) fn evaluate(
 
 struct Parser<'a> {
     rest: &'a str,
-    model: &'a Model,
+    model: &'a History,
     unresolved: &'a BTreeSet<String>,
     dependencies: Vec<String>,
     nodes: usize,
@@ -142,16 +142,15 @@ impl Parser<'_> {
             if self.unresolved.contains(&name) {
                 return Err(format!("variable #{name} has an unresolved latest binding"));
             }
-            let mut found = self
-                .model
-                .parameters
-                .iter()
-                .filter(|p| p.owner.is_none() && p.name == name);
+            let mut found = self.model.parameters.iter().filter(|p| {
+                p.get("owner").is_none_or(Value::is_null)
+                    && p.get("name").and_then(Value::as_str) == Some(name.as_str())
+            });
             let param=found.next().ok_or("the variable is not defined before this feature; forward references are not supported yet")?;
             if found.next().is_some() {
                 return Err("variable reassignment is not supported yet".into());
             }
-            let wire = serde_json::to_value(param).map_err(|_| REFUSED)?;
+            let wire = param;
             let value = wire.get("value").ok_or(REFUSED)?;
             let dim = match value.get("kind").and_then(Value::as_str) {
                 Some("length") => Dimension::Length,
@@ -159,7 +158,11 @@ impl Parser<'_> {
                 Some("real") => Dimension::Scalar,
                 _ => return Err(REFUSED.into()),
             };
-            let id = param.id.as_str().to_owned();
+            let id = param
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or(REFUSED)?
+                .to_owned();
             if self.display_unit.is_none() {
                 self.display_unit = wire
                     .pointer("/properties/display_unit")
@@ -169,7 +172,7 @@ impl Parser<'_> {
             if !self.dependencies.contains(&id) {
                 self.dependencies.push(id);
             }
-            return Ok((number(value, "value")?, dim, param.name.clone()));
+            return Ok((number(value, "value")?, dim, name));
         }
         self.rest = self.rest.trim_start();
         let end = self

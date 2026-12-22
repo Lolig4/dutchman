@@ -184,7 +184,7 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
             .unwrap()
             .push(feature);
     }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
     let mut baseline = None;
     for slow in [false, true] {
         let host = Arc::new(DeadlineHost {

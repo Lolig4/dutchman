@@ -7,7 +7,7 @@ Format-specific guides: [Onshape](docs/agents/onshape.md), [Solid Edge](docs/age
 
 ## Build and test
 
-Rust 1.88 or newer.
+Rust 1.89 or newer.
 
 ```sh
 cargo build --release

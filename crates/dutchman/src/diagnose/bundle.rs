@@ -37,10 +37,8 @@ pub fn save(
     if folder.join("prepared.json").exists() {
         return Ok(Prepared::load(folder)?.preview());
     }
-    let options = repro::CutOptions {
-        context,
-        ..Default::default()
-    };
+    let mut options = repro::CutOptions::default();
+    options.context = context;
     let Some(bundle) = repro::bundle(document, &options, budget, cancel)? else {
         return Ok(no_bundle());
     };
@@ -118,7 +116,11 @@ pub fn extract(
         .lock()
         .map_err(|_| "The local model could not be retained.")?
         .pop();
-    let standalone = !format.is_assembly() && format != dutchman_core::Format::FusionMultiDocument;
+    let standalone = !format.is_assembly()
+        && !matches!(
+            format,
+            dutchman_core::Format::FusionMultiDocument | dutchman_core::Format::AlibreAssembly
+        );
     let (doc, part) = match model {
         Ok(model) => {
             let number = settings.target_part.unwrap_or(1);

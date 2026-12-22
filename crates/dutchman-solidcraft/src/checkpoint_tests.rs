@@ -136,6 +136,7 @@ fn fixture() -> (Model, String, history::History) {
             history.stored_bodies.insert(
                 id,
                 vec![verify::StoredBody {
+                    lengths: None,
                     center: [5.0; 3],
                     exact: true,
                     volume: None,
@@ -384,6 +385,7 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
         .get_mut(&2)
         .unwrap()
         .push(verify::StoredBody {
+            lengths: None,
             center: [25.0; 3],
             exact: true,
             volume: None,
@@ -449,6 +451,7 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
             "body_names":["Stored shell"]});
         for stored in history.stored_bodies.values_mut() {
             stored.push(verify::StoredBody {
+                lengths: None,
                 center: [25.0; 3],
                 exact: true,
                 volume: None,

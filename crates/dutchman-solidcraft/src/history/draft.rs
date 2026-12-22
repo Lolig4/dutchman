@@ -104,8 +104,56 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         outside
     };
     let outputs = feature.get("outputs").cloned().unwrap_or(Value::Null);
-    let names =
-        super::modify::body_names(feature, &json!({"kind": "bodies", "value": outputs}), ctx)?;
+    let names = if outputs.as_array().is_some_and(|rows| !rows.is_empty()) {
+        super::modify::body_names(feature, &json!({"kind": "bodies", "value": outputs}), ctx)?
+    } else {
+        // A design operation need not restate its output identities. Bind the
+        // target from the selected faces in its own captured input instead.
+        let reason = "its selected faces are not on the body it drafts";
+        let state = selection
+            .pointer("/value/state")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("feature_input_topologies", id))
+            .ok_or(reason)?;
+        if state.get("input_of") != feature.get("id") {
+            return Err(reason.into());
+        }
+        let held = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .ok_or(reason)?;
+        let owners = state
+            .get("face_owners")
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= FACE_ROWS)
+            .ok_or(reason)?;
+        let faces = selection
+            .pointer("/value/faces")
+            .and_then(Value::as_array)
+            .filter(|rows| !rows.is_empty() && rows.len() <= FACE_ROWS)
+            .ok_or(reason)?;
+        let mut targets = Vec::new();
+        for face in faces {
+            let mut matches = owners.iter().filter(|row| row.get("face") == Some(face));
+            let owner = matches
+                .next()
+                .and_then(|row| row.get("body"))
+                .ok_or(reason)?;
+            if matches.next().is_some() || !held.contains(owner) {
+                return Err(reason.into());
+            }
+            if !targets.contains(owner) {
+                targets.push(owner.clone());
+            }
+        }
+        let chosen = json!({"kind":"bodies","value":targets});
+        super::modify::body_names(feature, &chosen, ctx).or_else(|_| {
+            let slot = json!({"value":{"bodies":targets}});
+            super::modify::slot_bodies(feature, held, &slot, ctx)
+                .map(|rows| rows.into_iter().map(|(_, name)| name).collect())
+                .ok_or_else(|| reason.to_owned())
+        })?
+    };
     let [body] = names.as_slice() else {
         return Err("drafting several bodies at once is not supported yet".to_owned());
     };

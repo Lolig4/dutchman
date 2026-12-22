@@ -1383,17 +1383,22 @@ fn describe_feature(
     let Ok(part) = parts::select(model, part, false) else {
         return (None, None);
     };
-    let Some(row) = parts::feature_position(&part, feature)
-        .and_then(|position| part.ir.model.features.get(position))
+    let Ok(wire) = dutchman_core::ir_wire::to_value(&part.ir) else {
+        return (None, None);
+    };
+    let wire = wire.get("model").unwrap_or(&Value::Null);
+    let mut rows: Vec<&Value> = wire["features"].as_array().into_iter().flatten().collect();
+    rows.sort_by_key(|row| row["ordinal"].as_u64());
+    // Features are numbered from 1 in the history, as `--stop-at-feature` counts them.
+    let Some(row) = feature
+        .checked_sub(1)
+        .and_then(|position| rows.get(position))
+        .copied()
     else {
         return (None, None);
     };
-    let name = row.name.clone();
-    let id = row.id.as_str().to_owned();
-    let Ok(wire) = dutchman_core::ir_wire::to_value(&part.ir) else {
-        return (None, name);
-    };
-    let wire = wire.get("model").unwrap_or(&Value::Null);
+    let name = row["name"].as_str().map(str::to_owned);
+    let id = row["id"].as_str().unwrap_or_default().to_owned();
     let shape = wire["features"]
         .as_array()
         .into_iter()

@@ -183,7 +183,7 @@ pub(crate) fn original_looks(doc: &mut Value, looks: &History) {
 
 /// A reader can opt in to retaining parameters without a mapped sketch.
 fn retain_parameters(model: &Model) -> bool {
-    model.ir.model.parameters.iter().any(|parameter| {
+    crate::source_params::of(model).iter().any(|parameter| {
         parameter
             .properties
             .get("retain_without_sketches")
@@ -278,6 +278,7 @@ pub(crate) fn history_design(
         history.face_looks.clear();
     }
     let mut features = history.features.clone();
+    strip_outside_marks(&mut features);
     if hidden {
         // The visible Import is the part; the hidden copy builds no second body.
         crate::history::suppress_bodies(&mut features);
@@ -366,6 +367,17 @@ pub(crate) fn history_design(
         "next_id": next_id,
         "features": features,
     });
+    // The rollback bar of the source: SolidCraft's timeline marker counts the features kept
+    // active. Only a design whose last feature is the live one can carry it: with the original
+    // alongside (`Original`, `Partial`, `Unverified`) the features after the bar would hide
+    // the original import appended after them.
+    if let (Some(marker), true, Some(fields)) = (
+        history.timeline_marker(),
+        matches!(live, Live::History | Live::Whole),
+        doc.as_object_mut(),
+    ) {
+        fields.insert("marker".to_owned(), json!(marker));
+    }
     if let (Some(first), Some(fields)) = (history.sheet_rules.first(), doc.as_object_mut()) {
         fields.insert(
             "sheet".to_owned(),
@@ -573,7 +585,7 @@ fn report_scoped_attributes_with_seen(
 
 /// Records what an import design does not carry over from the model.
 pub(crate) fn report_unmapped(model: &Model, references: Option<&History>, report: &mut Report) {
-    let m = &model.ir.model;
+    let m = &model.ir.design;
     let sketches = if references.is_none() {
         m.sketches.len()
     } else {
@@ -808,6 +820,7 @@ mod history_tests {
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            native_loft_replay_required: false,
             mapped: 2,
             not_needed: 0,
             reapplied: 0,
@@ -820,6 +833,7 @@ mod history_tests {
             unconfirmed: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
+            marker: None,
             stop: None,
             replayed_bodies: None,
             rest_from: None,
@@ -1303,5 +1317,27 @@ mod history_tests {
         assert_eq!(features.len(), 3);
         assert!(features.iter().all(|f| f["type"] != "remove"));
         assert_eq!(features[2]["name"], "Rest of the design");
+    }
+}
+
+/// The marks an unproved outside cut carries are for the writer's own check, so no design has them.
+fn strip_outside_marks(features: &mut [Value]) {
+    for fields in features.iter_mut().filter_map(Value::as_object_mut) {
+        fields.remove(crate::history::OUTSIDE_BOUNDS);
+        fields.remove(crate::history::OUTSIDE_TARGETS);
+    }
+}
+
+#[cfg(test)]
+mod outside_mark_tests {
+    #[test]
+    fn designs_carry_no_outside_marks_and_keep_linked_data() {
+        let mut features = vec![serde_json::json!({"_outside_bounds": {},
+            "_outside_targets": [], "_linked_design": {"hex": "00"}, "id": 1})];
+        super::strip_outside_marks(&mut features);
+        assert_eq!(
+            features,
+            vec![serde_json::json!({"_linked_design": {"hex": "00"}, "id": 1})]
+        );
     }
 }

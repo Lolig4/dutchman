@@ -69,7 +69,9 @@ fn factors(format: Option<Format>) -> Factors {
 
 /// Whether the format starts first: it holds its geometry in many documents or parts.
 fn starts_first(format: Option<Format>) -> bool {
-    format.is_some_and(|f| f.is_assembly() || f == Format::FusionMultiDocument)
+    format.is_some_and(|f| {
+        f.is_assembly() || matches!(f, Format::FusionMultiDocument | Format::AlibreAssembly)
+    })
 }
 
 /// The bytes a job's input holds: a file's size, a folder's files (one level down).

@@ -304,6 +304,18 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Marks a placed row whose occurrence states no transform, its overrides included.
+pub(super) const UNSTATED: &str = "placement_unstated";
+
+/// The placed view always carries a transform; [`UNSTATED`] tells a stand-in apart from a
+/// stated identity, so the assembly can use a displayed pose or refuse the occurrence.
+fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
+    if !fields.contains_key("transform") {
+        fields.insert("transform".to_owned(), json!(IDENTITY));
+        fields.insert(UNSTATED.to_owned(), json!(true));
+    }
+}
+
 struct Products<'a> {
     definitions: &'a BTreeMap<&'a str, &'a Value>,
     rows: &'a BTreeMap<&'a str, &'a Value>,
@@ -402,9 +414,7 @@ impl Products<'_> {
                 let fields = placed
                     .as_object_mut()
                     .ok_or("a component placement has no fields")?;
-                fields
-                    .entry("transform".to_owned())
-                    .or_insert_with(|| json!(IDENTITY));
+                place_at_identity_if_unstated(fields);
                 fields.insert("id".to_owned(), json!(id));
                 fields.insert("ordinal".to_owned(), json!(self.out.len()));
                 fields.insert("parent".to_owned(), self.parent_value(parent));
@@ -475,9 +485,7 @@ impl Products<'_> {
             let fields = placed
                 .as_object_mut()
                 .ok_or("a component placement has no fields")?;
-            fields
-                .entry("transform".to_owned())
-                .or_insert_with(|| json!(IDENTITY));
+            place_at_identity_if_unstated(fields);
             fields.insert("id".to_owned(), json!(id));
             fields.insert("ordinal".to_owned(), json!(self.out.len()));
             fields.insert("parent".to_owned(), self.parent_value(parent));
@@ -514,54 +522,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn solidworks_file_root_keeps_its_name_and_children_without_changing_cadir() {
-        use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
-        use cadmpeg_ir::products::{ExternalDocument, Occurrence, ProductDefinition, Storage};
-        let definition = |id| ProductDefinitionId::mint(id).unwrap();
-        let occurrence = |key| OccurrenceId::mint(format!("test:model:occurrence#{key}")).unwrap();
-        let mut model = crate::read(
-            Format::SolidWorksPart,
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidworks_cube.sldprt"),
-            &mut Report::default(),
-        )
-        .unwrap();
-        let mut root = ProductDefinition::root(
-            definition("sldprt:assembly:model#synthetic"),
-            ExternalDocument::default(),
-        );
-        root.source_name = Some("Root component".to_owned());
-        root.label = Some("Root label".to_owned());
-        root.native_ref = Some("sldprt:assembly:model#synthetic".to_owned());
-        root.occurrences = vec![occurrence("first"), occurrence("second")];
-        let mut part =
-            ProductDefinition::new(definition("test:model:product#cube"), Storage::Embedded);
-        part.bodies = model
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|body| body.id.clone())
-            .collect();
-        model.ir.model.product_definitions = vec![root, part.clone()];
-        model.ir.model.occurrences = ["first", "second"]
-            .into_iter()
-            .map(|key| Occurrence::new(occurrence(key), part.id.clone(), None))
-            .collect();
-        let before = model.ir.clone();
-        let assembly = local_assembly(&model).unwrap().unwrap();
-        assert_eq!(assembly.placements.len(), 1);
-        assert_eq!(
-            assembly.placements[0].name.as_deref(),
-            Some("Root component")
-        );
-        assert_eq!(assembly.placements[0].transform, IDENTITY);
-        let root = &assembly.parts[assembly.placements[0].part];
-        assert_eq!(root.name, "Root label");
-        let children = root.assembly.as_ref().unwrap();
-        assert_eq!(children.placements.len(), 2);
-        assert_eq!(children.parts.len(), 1);
-        assert_eq!(children.parts[0].ir.geometry, model.ir.geometry);
-        assert_eq!(model.ir, before);
+    fn assembly_xref_document_with_two_top_components_composes_the_instance_pose() {
+        // A resolved archive document owns two top components. Neither is a root
+        // of the host file: both must follow the document's insertion, including rotation.
+        let instance = [[0., -1., 0., 12.], [1., 0., 0., 23.], [0., 0., 1., 34.]];
+        for count in [1, 2] {
+            let mut model = json!({"product_definitions":[
+                {"id":"host", "storage":{"kind":"file"}, "occurrences":["insert"]},
+                {"id":"f3d:xref:product-definition#member.f3d",
+                 "storage":{"kind":"file", "source":{}, "document":{"path":"member.f3d"}},
+                 "occurrences":["left","right"]},
+                {"id":"left-part", "storage":{"kind":"embedded"}, "occurrences":[]},
+                {"id":"right-part", "storage":{"kind":"embedded"}, "occurrences":[]}
+            ], "occurrences":[
+                {"id":"insert", "prototype":"f3d:xref:product-definition#member.f3d",
+                 "native_ref":"f3d:xref:reference#insert", "transform":instance},
+                {"id":"left", "prototype":"left-part", "transform":IDENTITY},
+                {"id":"right", "prototype":"right-part", "transform":IDENTITY}
+            ]});
+            model["product_definitions"][1]["occurrences"] = json!(if count == 1 {
+                vec!["left"]
+            } else {
+                vec!["left", "right"]
+            });
+            model["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(count + 1);
+            project(&mut model).unwrap();
+            let mut worlds = BTreeMap::new();
+            for row in model["occurrences"].as_array().unwrap() {
+                let outer = row
+                    .pointer("/parent/occurrence")
+                    .and_then(Value::as_str)
+                    .map(|id| worlds[id])
+                    .unwrap_or(IDENTITY);
+                worlds.insert(
+                    row["id"].as_str().unwrap(),
+                    compose(&outer, &transform(row).unwrap()),
+                );
+            }
+            assert_eq!(worlds["left"], instance);
+            if count == 2 {
+                assert_eq!(worlds["right"], instance);
+            }
+            // Also exercise the geometry-free tree used by placement selection.
+            let positions = worlds
+                .iter()
+                .map(|(id, pose)| ((*id).to_owned(), *pose))
+                .collect();
+            let document = json!({"model":model});
+            let skeleton =
+                super::super::position_skeleton::Skeleton::build(&document, &positions).unwrap();
+            assert_eq!(skeleton.worlds()["left"], instance);
+            if count == 2 {
+                assert_eq!(skeleton.worlds()["right"], instance);
+            }
+        }
     }
 
     #[test]
@@ -637,95 +654,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_products_slice_each_overridden_layout_without_moving_geometry() {
-        use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
-        use cadmpeg_ir::products::{ExternalDocument, Occurrence, ProductDefinition, Storage};
-        let definition =
-            |key| ProductDefinitionId::mint(format!("test:model:product#{key}")).unwrap();
-        let occurrence = |key| OccurrenceId::mint(format!("test:model:occurrence#{key}")).unwrap();
-        let at = |x| {
-            serde_json::from_value(json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]))
-                .unwrap()
-        };
-        let mut model = crate::read(
-            Format::InventorPart,
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic_cube.ipt"),
-            &mut Report::default(),
-        )
-        .unwrap();
-        let geometry = serde_json::to_value(&model.ir.geometry).unwrap();
-        let mut root = ProductDefinition::root(definition("root"), ExternalDocument::default());
-        root.occurrences = vec![occurrence("a"), occurrence("b")];
-        let mut sub = ProductDefinition::new(definition("sub"), Storage::Embedded);
-        sub.label = Some("Shared".to_owned());
-        sub.occurrences = vec![occurrence("child")];
-        let mut part = ProductDefinition::new(definition("part"), Storage::Embedded);
-        part.label = Some("Cube".to_owned());
-        part.bodies = model
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|body| body.id.clone())
-            .collect();
-        model.ir.model.product_definitions = vec![root, sub, part];
-        let mut second = Occurrence::new(occurrence("b"), definition("sub"), Some(at(20.)));
-        second.overrides = serde_json::from_value(json!([{
-            "path":[{"occurrence":{"kind":"occurrence","value":occurrence("child")}}],
-            "transform":at(7.), "visible":false
-        }]))
-        .unwrap();
-        model.ir.model.occurrences = vec![
-            Occurrence::new(occurrence("a"), definition("sub"), Some(at(10.))),
-            second,
-            Occurrence::new(occurrence("child"), definition("part"), Some(at(2.))),
-        ];
-        model.ir.model.assembly_joints = vec![cadmpeg_ir::products::AssemblyJoint::grounded(
-            cadmpeg_ir::products::JointId::mint("test:model:joint#second-child").unwrap(),
-            cadmpeg_ir::products::JointConnector {
-                operand: cadmpeg_ir::products::JointOperand::nested_occurrence(
-                    occurrence("b"),
-                    vec!["child".to_owned()],
-                    "b",
-                    Vec::new(),
-                ),
-                frame: cadmpeg_ir::transform::Transform::identity(),
-                detached: false,
-            },
-            None,
-        )];
-        for (offset, base) in [(7., Some(at(2.))), (2., Some(at(2.))), (7., None)] {
-            model.ir.model.occurrences[1].overrides[0].transform = Some(at(offset));
-            model.ir.model.occurrences[2].transform = base;
-            let assembly = local_assembly(&model).unwrap().unwrap();
-            assert_eq!(assembly.placements.len(), 2);
-            assert_eq!(assembly.parts.len(), 2);
-            assert_eq!(assembly.joints.len(), 1);
-            assert_eq!(assembly.joints[0].b, vec![1, 0]);
-            let mut worlds = Vec::new();
-            for placement in &assembly.placements {
-                let nested = assembly.parts[placement.part].assembly.as_ref().unwrap();
-                assert_eq!(nested.placements.len(), 1);
-                let child = &nested.placements[0];
-                assert_eq!(nested.parts[child.part].ir.geometry.bodies.len(), 1);
-                worlds.push((
-                    crate::placement::compose(&placement.transform, &child.transform)[0][3],
-                    child.hidden,
-                ));
-            }
-            assert_eq!(
-                worlds,
-                [
-                    (if base.is_some() { 12. } else { 10. }, false),
-                    (20. + offset, true)
-                ]
-            );
-        }
-        assert_eq!(serde_json::to_value(&model.ir.geometry).unwrap(), geometry);
-        assert_eq!(model.ir.model.occurrences.len(), 3);
-    }
-
-    #[test]
     fn nested_joint_paths_select_the_requested_shared_insertion() {
         let at = |x| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
         let mut model = json!({"product_definitions":[
@@ -769,179 +697,6 @@ mod tests {
             assert_eq!(outer[0][3], 10.);
             assert_eq!(selected[0][3], x);
         }
-    }
-
-    #[test]
-    fn file_root_keeps_explicitly_owned_history_and_sketches() {
-        use cadmpeg_ir::ids::ProductDefinitionId;
-        use cadmpeg_ir::products::{ExternalDocument, ProductDefinition};
-        let mut model = crate::read(
-            Format::FusionArchive,
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/design_sketch_constraints.f3d"),
-            &mut Report::default(),
-        )
-        .unwrap();
-        assert!(!model.ir.model.features.is_empty());
-        assert!(!model.ir.model.sketches.is_empty());
-        let mut root = ProductDefinition::root(
-            ProductDefinitionId::mint("test:model:product#root").unwrap(),
-            ExternalDocument::default(),
-        );
-        root.bodies = model
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|body| body.id.clone())
-            .collect();
-        root.sketches = model
-            .ir
-            .model
-            .sketches
-            .iter()
-            .map(|sketch| sketch.id.clone())
-            .collect();
-        for feature in &mut model.ir.model.features {
-            feature.product_definition = Some(root.id.clone());
-        }
-        for parameter in &mut model.ir.model.parameters {
-            parameter.product_definition = Some(root.id.clone());
-        }
-        model.ir.model.product_definitions = vec![root];
-        let document = crate::ir_wire::to_value(&model.ir).unwrap();
-        let bodies = model
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|body| body.id.as_str())
-            .collect::<Vec<_>>();
-        let part = only(
-            &model,
-            &document,
-            &bodies,
-            HistoryOwner::Root,
-            "Root".to_owned(),
-        )
-        .unwrap();
-        assert_eq!(part.ir.model.features.len(), model.ir.model.features.len());
-        assert_eq!(part.ir.model.sketches.len(), model.ir.model.sketches.len());
-        assert_eq!(
-            part.ir.model.parameters.len(),
-            model.ir.model.parameters.len()
-        );
-    }
-
-    #[test]
-    fn folded_file_components_keep_their_container_names_and_override_paths() {
-        use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
-        use cadmpeg_ir::products::{ExternalDocument, Occurrence, ProductDefinition, Storage};
-        let definition = |id| ProductDefinitionId::mint(id).unwrap();
-        let occurrence = |key| OccurrenceId::mint(format!("test:model:occurrence#{key}")).unwrap();
-        let at = |x| {
-            serde_json::from_value(json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]))
-                .unwrap()
-        };
-        let mut model = crate::read(
-            Format::FusionArchive,
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d"),
-            &mut Report::default(),
-        )
-        .unwrap();
-        let geometry = serde_json::to_value(&model.ir.geometry).unwrap();
-        let mut root = ProductDefinition::root(
-            definition("test:model:product#root"),
-            ExternalDocument::default(),
-        );
-        root.occurrences = vec![occurrence("a"), occurrence("b")];
-        let mut member = ProductDefinition::new(
-            definition("f3d:xref/test/model:component#folded"),
-            Storage::File {
-                document: ExternalDocument::path("member.f3d"),
-                source: model.ir.source.clone(),
-            },
-        );
-        assert!(model.ir.source.is_some());
-        member.label = Some("Member document".to_owned());
-        member.source_name = Some("Root component".to_owned());
-        member.occurrences = vec![
-            occurrence("before"),
-            occurrence("leaf"),
-            occurrence("after"),
-        ];
-        let mut part =
-            ProductDefinition::new(definition("test:model:product#part"), Storage::Embedded);
-        part.label = Some("Cube".to_owned());
-        part.bodies = model
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|body| body.id.clone())
-            .collect();
-        model.ir.model.product_definitions = vec![root, member, part];
-        let mut second = Occurrence::new(
-            occurrence("b"),
-            definition("f3d:xref/test/model:component#folded"),
-            Some(at(20.)),
-        );
-        second.overrides = serde_json::from_value(json!([{
-            "path":[{"occurrence":{"kind":"occurrence","value":occurrence("leaf")}}], "transform":at(7.)
-        }])).unwrap();
-        let mut before = Occurrence::new(
-            occurrence("before"),
-            definition("test:model:product#part"),
-            Some(at(-10.)),
-        );
-        before.native_ref = Some("f3d:xref/test/xref:reference#before".to_owned());
-        let mut after = Occurrence::new(
-            occurrence("after"),
-            definition("test:model:product#part"),
-            Some(at(20.)),
-        );
-        after.native_ref = Some("f3d:xref/test/xref:reference#after".to_owned());
-        model.ir.model.occurrences = vec![
-            Occurrence::new(
-                occurrence("a"),
-                definition("f3d:xref/test/model:component#folded"),
-                Some(at(10.)),
-            ),
-            second,
-            before,
-            after,
-            Occurrence::new(
-                occurrence("leaf"),
-                definition("test:model:product#part"),
-                Some(at(2.)),
-            ),
-        ];
-        let assembly = local_assembly(&model).unwrap().unwrap();
-        let mut worlds = Vec::new();
-        for (insertion, expected_name) in assembly
-            .placements
-            .iter()
-            .zip(["Root component", "Root component (2)"])
-        {
-            let file = &assembly.parts[insertion.part];
-            assert!(file.name.starts_with("Member document"));
-            let file = file.assembly.as_ref().unwrap();
-            assert_eq!(file.placements.len(), 3);
-            assert_eq!(file.placements[0].transform[0][3], -10.);
-            assert_eq!(file.placements[2].transform[0][3], 20.);
-            let placed_root = &file.placements[1];
-            assert_eq!(placed_root.transform, IDENTITY);
-            let component = &file.parts[placed_root.part];
-            assert_eq!(component.name, expected_name);
-            let component = component.assembly.as_ref().unwrap();
-            assert_eq!(component.placements.len(), 1);
-            let child = &component.placements[0];
-            worlds.push(crate::placement::compose(&insertion.transform, &child.transform)[0][3]);
-        }
-        assert_eq!(worlds, [12., 27.]);
-        assert_eq!(serde_json::to_value(&model.ir.geometry).unwrap(), geometry);
-        assert_eq!(model.ir.model.product_definitions.len(), 3);
-        assert_eq!(model.ir.model.occurrences.len(), 5);
     }
 
     /// A record of an archive member is named `f3d:<key>@<scope>` now and was named

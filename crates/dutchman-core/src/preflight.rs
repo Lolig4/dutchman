@@ -602,12 +602,19 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
 }
 
 fn feature_count(model: &crate::Model) -> usize {
-    let own = model
+    // The Onshape bundle reader keeps its history rows in the `onshape` native namespace.
+    let onshape = model
         .ir
-        .model
-        .features
-        .len()
-        .max(model.ir.design.features.len());
+        .native
+        .namespace("onshape")
+        .and_then(|namespace| {
+            namespace
+                .arenas()
+                .iter()
+                .find(|(name, _)| name.as_str() == "features")
+        })
+        .map_or(0, |(_, records)| records.len());
+    let own = model.ir.design.features.len().saturating_add(onshape);
     model.assembly.as_ref().map_or(own, |assembly| {
         assembly
             .parts

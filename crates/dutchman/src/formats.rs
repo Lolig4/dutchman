@@ -49,6 +49,9 @@ pub fn converts(format: Format) -> &'static str {
         Format::SolidEdgePart | Format::SolidEdgeSheetMetal => {
             "geometry; the feature history isn't read yet, so no history is written"
         }
+        Format::AlibreAssembly => {
+            "placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet"
+        }
         Format::SolidEdgeAssembly => {
             "the bodies the file holds; component placements aren't read yet, so none are written"
         }

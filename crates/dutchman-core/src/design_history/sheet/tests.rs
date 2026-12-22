@@ -1,370 +1,563 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+use super::super::tests::{feature_id, sketch_id, square_sketch};
 use super::*;
-use crate::ir_read::Fallback;
 
-fn document(kinds: Vec<Value>) -> Value {
-    let features: Vec<_> = kinds
-        .into_iter()
-        .enumerate()
-        .map(|(i, kind)| {
-            json!({
-                "id":format!("f{i}"), "definition":{"operation":{"kind":"sheet_metal","value":{
-                    "kind":kind,"native_options":{},"source_settings":{}
-                }}}
-            })
-        })
-        .collect();
-    let members: Vec<_> = features
-        .iter()
-        .map(|f| json!({"kind":"feature","value":f["id"]}))
-        .collect();
-    json!({"design":{"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":members}}],"features":features}})
+fn sheet(kind: &str, value: Value) -> Value {
+    json!({"kind":{"kind":kind,"value":value},"native_options":{},"source_settings":{}})
 }
-fn legacy(_: Scope<'_>) -> Vec<Sheet> {
-    vec![Sheet {
-        feature: json!({"id":"legacy"}),
-        operation: json!({"kind":"kept"}),
-        input_topologies: Vec::new(),
-    }]
+fn design() -> Value {
+    let (sketch, entities) = square_sketch(1, 1);
+    json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+            {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+        "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+            {"id":feature_id(2),"definition":{"operation":{"kind":"sheet_metal","value":sheet("flat_pattern",json!({}))}}}],
+        "sketches":[sketch],"sketch_entities":entities})
 }
-#[test]
-fn design_only_flat_pattern_keeps_the_legacy_noop() {
-    let view =
-        ReadView::from_test_document(document(vec![json!({"kind":"flat_pattern","value":{}})]));
-    let result = read(&view, "part", legacy);
-    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-    assert_eq!(result.rows[0].operation["value"]["kind"], "FlatPattern");
+fn run(value: Value) -> Result<(Value, Vec<String>), String> {
+    let d = design();
+    project(
+        &value,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+}
+fn selection(target: Value) -> Value {
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":target}]}})
 }
 #[test]
-fn incomplete_suffix_discards_the_successful_prefix() {
-    let view = ReadView::from_test_document(document(vec![
-        json!({"kind":"flat_pattern","value":{}}),
-        json!({"kind":"native","value":"Unknown"}),
-    ]));
-    let result = read(&view, "part", legacy);
-    assert_eq!(result.source, Source::Legacy);
-    assert_eq!(result.rows, legacy_for_comparison());
-    assert!(matches!(result.fallback, Some(Fallback::Incomplete(_))));
-}
-fn legacy_for_comparison() -> Vec<Sheet> {
-    vec![Sheet {
-        feature: json!({"id":"legacy"}),
-        operation: json!({"kind":"kept"}),
-        input_topologies: Vec::new(),
-    }]
+fn wall_preserves_thickness_side_and_dependency() {
+    let (row, dependencies) = run(sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "thickness":{"kind":"literal","value":1.25},"side":"against"}),
+    ))
+    .unwrap();
+    assert_eq!(row["kind"], "sheet_metal_base_flange");
+    assert_eq!(row["value"]["thickness"], 1.25);
+    assert_eq!(row["value"]["side"], "reverse");
+    assert_eq!(dependencies, vec![feature_id(1)]);
 }
 #[test]
-fn duplicate_identity_and_native_options_fall_back() {
-    let mut wire = document(vec![json!({"kind":"flat_pattern","value":{}})]);
-    let f = wire["design"]["features"][0].clone();
-    wire["design"]["features"].as_array_mut().unwrap().push(f);
+fn symmetric_wall_reaches_the_writers_named_refusal() {
+    let (row, _) = run(sheet(
+        "wall",
+        json!({
+            "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+            "thickness":{"kind":"literal","value":1.25}, "side":"symmetric"
+        }),
+    ))
+    .unwrap();
+    assert_eq!(row["value"]["side"], "symmetric");
+}
+#[test]
+fn contour_preserves_entity_order_and_travel() {
+    let mut profile =
+        selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#11"}));
+    profile["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"target":{"kind":"sketch_entity","value":"test:design:sketch-entity#10"}}));
+    let (row, _) = run(sheet("contour_flange",json!({"profile":profile,
+        "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":12.0}}},
+        "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"right"}}},
+        "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"},"vertex_bends":[]}))).unwrap();
     assert_eq!(
-        read(&ReadView::from_test_document(wire), "part", legacy).source,
-        Source::Legacy
+        row["value"]["construction"]["profile"]["value"]["entities"],
+        json!([
+            "test:design:sketch-entity#11",
+            "test:design:sketch-entity#10"
+        ])
     );
-    let mut wire = document(vec![json!({"kind":"flat_pattern","value":{}})]);
-    wire["design"]["features"][0]["definition"]["operation"]["value"]["native_options"] =
-        json!({"inventor:unknown":{"kind":"bool","value":{"kind":"literal","value":true}}});
     assert_eq!(
-        read(&ReadView::from_test_document(wire), "part", legacy).source,
-        Source::Legacy
-    );
-}
-#[test]
-fn value_depth_is_bounded_before_deserializing() {
-    let mut wire = document(vec![json!({"kind":"flat_pattern","value":{}})]);
-    let mut nested = json!(0);
-    for _ in 0..20 {
-        nested = json!([nested]);
-    }
-    wire["design"]["features"][0]["extra"] = nested;
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Legacy);
-    assert!(format!("{:?}", result.fallback).contains("deeply"));
-}
-
-#[test]
-fn missing_and_colliding_scopes_keep_the_whole_baseline() {
-    let mut wire = document(vec![json!({"kind":"flat_pattern","value":{}})]);
-    wire["design"]["scopes"] = json!([]);
-    assert_eq!(
-        read(&ReadView::from_test_document(wire.clone()), "part", legacy).fallback,
-        Some(Fallback::MissingScope)
-    );
-    wire["design"]["scopes"] =
-        json!([{"definition":"part","roots":["root"]},{"definition":"part","roots":["other"]}]);
-    assert_eq!(
-        read(&ReadView::from_test_document(wire), "part", legacy).fallback,
-        Some(Fallback::AmbiguousScope)
+        row["value"]["construction"]["direction"],
+        json!({"x":0.0,"y":0.0,"z":1.0})
     );
 }
 #[test]
-fn container_cycle_discards_all_rows() {
-    let mut wire = document(vec![json!({"kind":"flat_pattern","value":{}})]);
-    wire["design"]["containers"][0]["value"]["members"] =
-        json!([{"kind":"container","value":"root"}]);
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Legacy);
-    assert_eq!(result.rows, legacy_for_comparison());
-}
-
-#[test]
-fn native_sheet_cut_discards_a_flat_pattern_prefix() {
-    let mut wire = document(vec![
-        json!({"kind":"flat_pattern","value":{}}),
-        json!({"kind":"flat_pattern","value":{}}),
-    ]);
-    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"extrude","value":{"sheet_cut":{"cut_across_bends":true,"cut_normal_to_flat":true}}});
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Legacy);
-    assert_eq!(result.rows, legacy_for_comparison());
-    assert!(format!("{:?}", result.fallback).contains("cut_across_bends"));
-}
-
-#[test]
-fn wall_reads_literal_thickness_and_reverse_side_from_design_only() {
-    let sketch = "synthetic:model:sketch#1";
-    let mut wire = document(vec![
-        json!({"kind":"flat_pattern","value":{}}),
-        json!({"kind":"wall","value":{
-            "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]}},
-            "thickness":{"kind":"literal","value":1.25},"side":"against"
-        }}),
-    ]);
-    wire["design"]["features"][0]["definition"]["operation"] =
-        json!({"kind":"sketch","value":sketch});
-    wire["design"]["sketches"] = json!([{"id":sketch,"owner":"f0"}]);
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+fn flat_pattern_is_the_existing_noop() {
     assert_eq!(
-        result.rows[0].operation,
-        json!({"kind":"sheet_metal_base_flange","value":{"profile":{"kind":"sketch","value":sketch},"thickness":1.25,"side":"reverse"}})
+        run(sheet("flat_pattern", json!({}))).unwrap().0["value"]["kind"],
+        "FlatPattern"
     );
 }
-
 #[test]
-fn contour_keeps_explicit_entity_order_and_resolved_travel() {
-    let sketch = "synthetic:model:sketch#1";
-    let a = "synthetic:model:sketch-entity#1";
-    let b = "synthetic:model:sketch-entity#2";
-    let mut wire = document(vec![
-        json!({"kind":"flat_pattern","value":{}}),
-        json!({"kind":"contour_flange","value":{
-            "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":b}},{"target":{"kind":"sketch_entity","value":a}}]}},
-            "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":12.0}}},
-            "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"right"}}},
-            "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"},"vertex_bends":[]
-        }}),
-    ]);
-    wire["design"]["features"][0]["definition"]["operation"] =
-        json!({"kind":"sketch","value":sketch});
-    wire["design"]["sketches"] = json!([{"id":sketch,"owner":"f0","plane":{"kind":"placed","resolved":{"origin":[0,0,0],"x_axis":[1,0,0],"z_axis":[0,0,1]}}}]);
-    wire["design"]["sketch_entities"] = json!([{"id":a,"sketch":sketch},{"id":b,"sketch":sketch}]);
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-    assert_eq!(
-        result.rows[0]
-            .operation
-            .pointer("/value/construction/profile/value/entities"),
-        Some(&json!([b, a]))
-    );
-    assert_eq!(
-        result.rows[0]
-            .operation
-            .pointer("/value/construction/direction"),
-        Some(&json!({"x":0.0,"y":0.0,"z":1.0}))
-    );
-}
-
-#[test]
-fn line_bend_cannot_impersonate_an_attached_plate_bend() {
-    let wire = document(vec![
-        json!({"kind":"flat_pattern","value":{}}),
-        json!({"kind":"bend","value":{
-            "line":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":"synthetic:model:sketch-entity#1"}}]}},
-            "angle":{"kind":"literal","value":1.0}
-        }}),
-    ]);
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Legacy);
-    assert_eq!(result.rows, legacy_for_comparison());
-    assert!(format!("{:?}", result.fallback).contains("attached plate"));
-}
-
-#[test]
-fn native_cut_options_cannot_be_silently_skipped() {
-    for flag in ["cut_across_bends", "cut_normal_to_flat"] {
-        for arena in ["native_options", "source_settings"] {
-            let mut wire = document(vec![
-                json!({"kind":"flat_pattern","value":{}}),
-                json!({"kind":"flat_pattern","value":{}}),
-            ]);
-            let mut options = serde_json::Map::new();
-            options.insert(
-                format!("freecad:{flag}"),
-                json!({"kind":"bool","value":{"kind":"literal","value":true}}),
-            );
-            let mut data = serde_json::Map::new();
-            data.insert(arena.into(), Value::Object(options));
-            wire["design"]["features"][1]["definition"]["operation"] =
-                json!({"kind":"extrude","value":data});
-            let result = read(&ReadView::from_test_document(wire), "part", legacy);
-            assert_eq!(result.source, Source::Legacy);
-            assert_eq!(result.rows, legacy_for_comparison());
-        }
+fn unsupported_kinds_keep_the_existing_reasons() {
+    for kind in ["unfold", "refold", "break_corner", "closed_corner", "hem"] {
+        let reason = run(sheet(kind, json!({}))).unwrap_err();
+        assert!(reason.contains(kind));
     }
 }
-
-fn edge_document() -> Value {
-    let cube = crate::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
-    let edge = cube["geometry"]["edges"][0]["id"].clone();
-    let mut wire = document(vec![json!({"kind":"flange","value":{
-        "edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":"synthetic:model:feature#base","index":0}}}}]}},
+#[test]
+fn options_rules_and_fixed_flat_patterns_are_not_silently_dropped() {
+    let mut value = sheet("flat_pattern", json!({}));
+    value["native_options"] = json!({"synthetic:option":true});
+    assert!(run(value).unwrap_err().contains("native_options"));
+    // A rule is stated by reference; the projection does not resolve one yet.
+    assert!(run(sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})), "rule":"r"})
+    ))
+    .unwrap_err()
+    .contains("rule"));
+    assert!(run(sheet(
+        "flat_pattern",
+        json!({"fixed":selection(json!({"kind":"face","value":"f"}))})
+    ))
+    .unwrap_err()
+    .contains("fixed"));
+}
+#[test]
+fn flange_uses_only_its_own_input_edges() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["e"]}));
+    let value = sheet(
+        "flange",
+        json!({"edges":selection(json!({"kind":"edge","value":"e"})),
         "height":{"kind":"distance","value":{"kind":"literal","value":5.0}},
         "angle":{"kind":"literal","value":1.0},"width":{"kind":"full"},
         "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside"},
-        "height_datum":"outer_sharp","position":"material_outside"
-    }})]);
-    let delta = |records| json!({"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
-    let position = |side| json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":"f0"}}});
-    wire["design"]["evaluations"] = json!([
-        {"id":"before","scope":"part","status":"current","of":position("before"),"content":{"base":{"kind":"empty"},"delta":delta(cube["geometry"].clone())}},
-        {"id":"after","scope":"part","status":"current","of":position("after"),"content":{"base":{"kind":"evaluation","value":"before"},"delta":delta(json!({}))}}
-    ]);
-    wire["design"]["evaluations"][0]["content"]["delta"]["names"] = json!([[{"kind":"edge","value":edge},{"name":{"kind":"generated","value":{"kind":"edge","feature":"synthetic:model:feature#base","index":0}}}]]);
-    wire
+        "height_datum":"outer_sharp","position":"material_outside",
+        "rule":{"thickness":{"kind":"literal","value":1.5},"bend_radius":{"kind":"literal","value":1.0}}}),
+    );
+    let row = project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap()
+    .0;
+    assert_eq!(row["kind"], "sheet_metal_edge_flange");
+    assert_eq!(row["value"]["thickness"], 1.5);
+    assert_eq!(row["value"]["bend_radius"], 1.0);
+    assert_eq!(row["value"]["edges"]["value"]["state"], "before");
+    plan.input_topologies[0]["input_of"] = json!(feature_id(1));
+    assert!(project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null)
+    )
+    .unwrap_err()
+    .contains("input state"));
 }
+
 #[test]
-fn edge_flange_reads_only_its_stored_input_geometry() {
-    let wire = edge_document();
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-    let row = &result.rows[0];
-    assert_eq!(row.operation["kind"], "sheet_metal_edge_flange");
-    assert_eq!(row.operation["value"]["height"]["value"], 5.0);
-    assert_eq!(row.input_topologies.len(), 1);
-    assert_eq!(row.input_topologies[0]["input_of"], "f0");
+fn resolved_flange_edges_still_require_historical_membership() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["edge"]}));
+    let mut value = sheet(
+        "flange",
+        json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":feature_id(1)},
+        "resolved":[{"kind":"edge","value":"edge"}]}]}},"bend":{"radius_side":"inside"}}),
+    );
+    let project_row = |value: &Value| {
+        project(
+            value,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
     assert_eq!(
-        row.input_topologies[0]["edge_geometry"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        project_row(&value).unwrap().0["value"]["edges"]["value"]["edges"],
+        json!(["edge"])
+    );
+    value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"] =
+        json!("final-edge");
+    assert_eq!(
+        project_row(&value).unwrap_err(),
+        "its selected flange edge does not belong to its input body"
+    );
+    value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["kind"] = json!("face");
+    assert!(project_row(&value).is_err());
+}
+
+#[test]
+fn wall_rule_preserves_dimensions_and_refuses_unknown_fields() {
+    let mut value = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "rule":{"thickness":{"kind":"literal","value":1.5},"bend_radius":{"kind":"literal","value":2.5},"k_factor":{"kind":"literal","value":0.42}}}),
+    );
+    let row = run(value.clone()).unwrap().0;
+    assert_eq!(row["value"]["thickness"], 1.5);
+    assert_eq!(row["value"]["bend_radius"], 2.5);
+    assert_eq!(row["value"]["neutral_factor"], 0.42);
+    value["kind"]["value"]["rule"]["relief"] = json!("custom");
+    let reason = run(value).unwrap_err();
+    assert!(
+        reason.contains("rule") && reason.contains("relief"),
+        "{reason}"
     );
 }
+
 #[test]
-fn missing_or_stale_flange_states_keep_the_legacy_scope() {
-    for stale in [false, true] {
-        let mut wire = edge_document();
-        if stale {
-            wire["design"]["evaluations"][0]["status"] = json!("stale");
-        } else {
-            wire["design"]["evaluations"] = json!([]);
-        }
-        let result = read(&ReadView::from_test_document(wire), "part", legacy);
-        assert_eq!(result.source, Source::Legacy);
-        assert_eq!(result.rows, legacy_for_comparison());
-        assert!(format!("{:?}", result.fallback).contains("flange input state"));
+fn negative_contour_travel_reverses_the_axis_and_keeps_the_distance() {
+    let profile = selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#11"}));
+    let (row, _) = run(sheet("contour_flange",json!({"profile":profile,
+        "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":-12.0}}},
+        "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"right"}}},
+        "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"}}))).unwrap();
+    assert_eq!(row["value"]["construction"]["direction"]["z"], -1.0);
+    assert_eq!(
+        row["value"]["construction"]["extent"]["side"]["termination"]["length"],
+        12.0
+    );
+}
+
+#[test]
+fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
+    let mut d = design();
+    d["sheet_metal_rules"] = json!([{
+        "id":"test:design:sheet-metal-rule#1", "scope":"part",
+        "thickness":{"kind":"literal","value":2.0},
+        "bend":{"radius":{"kind":"literal","value":2.0},"radius_side":"inside"},
+        "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}},
+        "native_options":{},"source_settings":{}
+    }]);
+    let plan = Plan::new(&d).unwrap();
+    let data = json!({"rule":"test:design:sheet-metal-rule#1"});
+    let mut operands = json!({"thickness":2.0,"bend_radius":2.0});
+    rule(&data, &mut operands, &plan, &Binder::new(&d)).unwrap();
+    assert_eq!(operands["neutral_factor"], 0.4);
+    operands["thickness"] = json!(3.0);
+    assert!(rule(&data, &mut operands, &plan, &Binder::new(&d))
+        .unwrap_err()
+        .contains("conflicts"));
+    assert!(rule(
+        &json!({"rule":"test:design:sheet-metal-rule#missing"}),
+        &mut json!({}),
+        &plan,
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("not resolved"));
+    d["sheet_metal_rules"][0]["allowance"]["kind"] = json!("bend_table");
+    assert!(rule(
+        &data,
+        &mut json!({}),
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("not supported yet"));
+}
+
+#[test]
+fn generated_flange_edge_targets_still_require_their_own_input_state() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["test:geometry:edge#edge-a","test:geometry:edge#edge-b"]}));
+    let picks: Vec<_> = ["test:geometry:edge#edge-a", "test:geometry:edge#edge-b"]
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| {
+            json!({
+        "target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"edge","feature":feature_id(1),"index":index}}},
+        "resolved":[{"kind":"edge","value":edge}]})
+        })
+        .collect();
+    let mut value = sheet(
+        "flange",
+        json!({"edges":{"at":{"kind":"input"},
+        "picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}}),
+    );
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(value.clone()).unwrap();
+    let project_row = |value: &Value| {
+        project(
+            value,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    assert_eq!(
+        project_row(&value).unwrap().0["value"]["edges"]["value"]["edges"],
+        json!(["test:geometry:edge#edge-a", "test:geometry:edge#edge-b"])
+    );
+    value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
+        json!("test:geometry:edge#final-edge");
+    // The refusal names the one selected edge ("does not belong").
+    assert!(project_row(&value)
+        .unwrap_err()
+        .contains("does not belong to its input body"));
+    value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
+        json!("test:geometry:edge#edge-a");
+    assert!(project_row(&value).unwrap_err().contains("repeated"));
+    value["kind"]["value"]["edges"]["picks"]["value"][1]["target"]["value"]["value"]["kind"] =
+        json!("face");
+    assert!(project_row(&value)
+        .unwrap_err()
+        .contains("whole named input edges"));
+}
+
+#[test]
+fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"bend-input","input_of":feature_id(2),"edges":["test:geometry:edge#attachment"]}));
+    for plate in [feature_id(1), feature_id(7)] {
+        let value = sheet(
+            "attached_bend",
+            json!({"plate":plate,
+            "attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":plate},
+                "resolved":[{"kind":"edge","value":"test:geometry:edge#attachment"}]}]}},
+            "inside_radius":{"kind":"literal","value":2.0},
+            "relief":{"form":"style_default","width":{"kind":"literal","value":1.0},"depth":{"kind":"literal","value":0.5},"minimum_remnant":{"kind":"literal","value":0.0},"seam_gap":{"kind":"literal","value":0.0}},
+            "transition_form":"style_default","transition_radius":{"kind":"literal","value":0.0}}),
+        );
+        // Exercise the pinned wire type as well as the projection.
+        let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+            serde_json::from_value(value.clone()).unwrap();
+        let (row, _) = project(
+            &value,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(row["kind"], "sheet_metal_bend");
+        assert_eq!(row["value"]["plate"], plate);
+        assert_eq!(row["value"]["inside_radius"], 2.0);
+        assert_eq!(row["value"]["attachment"]["value"]["state"], "bend-input");
+        assert_eq!(
+            row["value"]["attachment"]["value"]["edges"],
+            json!(["test:geometry:edge#attachment"])
+        );
+        assert_eq!(row["value"]["relief"]["width"], 1.0);
+        assert_eq!(row["value"]["transition"]["form"], "style_default");
+        assert_eq!(row["value"]["transition"]["radius"], 0.0);
     }
 }
 
 #[test]
-fn ordinary_sheet_cut_preserves_span_direction_and_profile_owner() {
-    let sketch = "synthetic:model:sketch#1";
-    let mut wire = document(vec![
-        json!({"kind":"flat_pattern","value":{}}),
-        json!({"kind":"flat_pattern","value":{}}),
-    ]);
-    wire["design"]["features"][0]["definition"]["operation"] =
-        json!({"kind":"sketch","value":sketch});
-    wire["design"]["sketches"] = json!([{"id":sketch,"owner":"f0"}]);
-    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"extrude","value":{
-        "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]}},
-        "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":true}},"origin":{"kind":"profile_plane"},
-        "span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"through_all"}},
-        "output":{"boolean":{"kind":"apply","op":{"kind":"cut"}},"body":{"kind":"solid"}},"native_options":{},"source_settings":{}
-    }});
-    let result = read(&ReadView::from_test_document(wire.clone()), "part", legacy);
-    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-    assert_eq!(
-        result.rows[0].operation,
-        json!({"kind":"extrude","value":{
-            "profile":{"kind":"planar","value":{"kind":"sketch","value":sketch}},"direction":{"kind":"reversed_profile_normal"},"start":{"kind":"profile_plane"},
-            "extent":{"kind":"one_sided","side":{"termination":{"kind":"through_all"}}},"op":"cut","solid":true
-        }})
+fn attached_plate_keeps_profile_side_and_sketch_dependency() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"plate-input","input_of":feature_id(2),"edges":["test:geometry:edge#attachment"]}));
+    let value = sheet(
+        "attached_plate",
+        json!({
+        "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "thickness":{"kind":"literal","value":1.0}, "side":"along",
+        "attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":feature_id(1)},
+            "resolved":[{"kind":"edge","value":"test:geometry:edge#attachment"}]}]}}}),
     );
-    wire["design"]["sketches"][0]["owner"] = json!("f1");
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(value.clone()).unwrap();
+    let (row, dependencies) = project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["kind"], "sheet_metal_attached_plate");
+    assert_eq!(row["value"]["profile"]["value"], sketch_id(1));
+    assert_eq!(row["value"]["side"], "forward");
     assert_eq!(
-        read(&ReadView::from_test_document(wire), "part", legacy).source,
-        Source::Legacy
+        row["value"]["attachment"]["value"]["edges"],
+        json!(["test:geometry:edge#attachment"])
     );
+    assert_eq!(dependencies, vec![feature_id(1)]);
+    assert!(run(sheet("bend", json!({})))
+        .unwrap_err()
+        .contains("plate reference is missing"));
+    plan.input_topologies[0]["input_of"] = json!(feature_id(1));
+    assert!(project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null)
+    )
+    .unwrap_err()
+    .contains("input state"));
 }
 
 #[test]
-fn record_count_cap_precedes_feature_decoding() {
-    let mut wire = document(vec![json!({"kind":"flat_pattern","value":{}})]);
-    wire["design"]["features"] = json!(vec![Value::Null; 100_001]);
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Legacy);
-    assert!(format!("{:?}", result.fallback).contains("too many features"));
-}
-
-#[test]
-fn timeline_order_suppression_and_native_provenance_survive_the_read() {
-    let mut wire = document(vec![
-        json!({"kind":"flat_pattern","value":{}}),
-        json!({"kind":"flat_pattern","value":{}}),
-    ]);
-    wire["design"]["features"][0]["suppressed"] = json!({"kind":"literal","value":true});
-    wire["design"]["features"][0]["native_ref"] = json!("synthetic-native-flat");
-    let expected = wire["design"]["features"].as_array().unwrap().clone();
-    wire["design"]["features"].as_array_mut().unwrap().reverse();
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+fn an_explicitly_unchanged_corner_reaches_the_writers_no_op() {
+    let source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
+    let _: cadmpeg_ir::design::feature::FeatureOperation =
+        serde_json::from_value(json!({"kind":"sheet_metal","value":source})).unwrap();
+    let (row, dependencies) = run(source).unwrap();
     assert_eq!(
-        result
-            .rows
-            .into_iter()
-            .map(|row| row.feature)
-            .collect::<Vec<_>>(),
-        expected
+        row,
+        json!({"kind":"sheet_metal_corner","value":{
+        "bend":feature_id(1),"effect":"unchanged"}})
     );
+    assert!(dependencies.is_empty());
+    assert!(run(sheet("unchanged_corner", json!({}))).is_err());
+    assert!(run(sheet(
+        "unchanged_corner",
+        json!({"bend":feature_id(1),"relief":1.0})
+    ))
+    .is_err());
 }
 
 #[test]
-fn rollback_cannot_be_silently_replayed_to_the_end() {
-    let mut wire = document(vec![json!({"kind":"flat_pattern","value":{}})]);
-    wire["design"]["containers"][0]["value"]["rollback"] =
-        json!({"kind":"before","value":{"kind":"feature","value":"f0"}});
-    let result = read(&ReadView::from_test_document(wire), "part", legacy);
-    assert_eq!(result.source, Source::Legacy);
-    assert_eq!(result.rows, legacy_for_comparison());
-    assert!(format!("{:?}", result.fallback).contains("rollback"));
-}
-
-#[test]
-fn missing_or_ambiguous_input_names_keep_the_legacy_scope() {
-    for ambiguous in [false, true] {
-        let mut wire = edge_document();
-        let delta = &mut wire["design"]["evaluations"][0]["content"]["delta"];
-        if ambiguous {
-            let edge = delta["records"]["edges"][1]["id"].clone();
-            let name = delta["names"][0][1].clone();
-            delta["names"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!([{"kind":"edge","value":edge},name]));
-        } else {
-            delta["names"] = json!([]);
+fn sheet_rule_resolves_bound_dimensions_and_names_missing_values() {
+    for resolved in [true, false] {
+        let mut d = design();
+        d["parameters"] = json!([{"id":"size","name":"Thickness",
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"}}]);
+        if resolved {
+            d["parameters"][0]["value"] = json!({"kind":"number","value":2.0});
         }
-        let result = read(&ReadView::from_test_document(wire), "part", legacy);
-        assert_eq!(result.source, Source::Legacy);
-        assert_eq!(result.rows, legacy_for_comparison());
-        let detail = format!("{:?}", result.fallback);
+        let binder = Binder::new(&d);
+        let plan = Plan::new(&d).unwrap();
+        let mut row = json!({});
+        let result = rule(
+            &json!({"rule":{"thickness":{"kind":"parameter","value":"size"}}}),
+            &mut row,
+            &plan,
+            &binder,
+        );
+        if resolved {
+            result.unwrap();
+            assert_eq!(row["thickness"], 2.0);
+            assert_eq!(binder.take(), ["Thickness"]);
+        } else {
+            let why = result.unwrap_err();
+            assert!(
+                why.contains("Thickness") && why.contains("resolved value"),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wall_thickness_uses_the_parameter_cache() {
+    let mut d = design();
+    d["parameters"] = json!([{"id":"size","name":"Thickness",
+        "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+        "definition":{"kind":"driven"},"value":{"kind":"number","value":1.5}}]);
+    let binder = Binder::new(&d);
+    let value = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "thickness":{"kind":"parameter","value":"size"},"side":"along"}),
+    );
+    let (row, _) = project(
+        &value,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &binder,
+    )
+    .unwrap();
+    assert_eq!(row["value"]["thickness"], 1.5);
+    assert_eq!(binder.take(), ["Thickness"]);
+}
+
+#[test]
+fn seam_and_remnant_options_are_not_silently_dropped() {
+    for key in ["inventor:seam_gap", "inventor:minimum_remnant"] {
+        let mut value = sheet("flat_pattern", json!({}));
+        value["native_options"][key] =
+            json!({"kind":"length","value":{"kind":"parameter","value":"size"}});
+        let why = run(value).unwrap_err();
         assert!(
-            detail.contains(if ambiguous { "ambiguous" } else { "absent" }),
-            "{detail}"
+            why.contains(key) && why.contains("not supported yet"),
+            "{why}"
         );
     }
+}
+
+#[test]
+fn source_settings_require_checked_constructions_and_preserve_typed_refusals() {
+    let mut value = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "thickness":{"kind":"literal","value":1.25},"side":"against"}),
+    );
+    value["source_settings"] =
+        json!({"test:setting":{"kind":"text","value":{"kind":"literal","value":"private-value"}}});
+    let row = run(value.clone()).unwrap().0;
+    assert_eq!(row["value"]["unread_sheet_options"], true);
+    assert_eq!(row["value"]["unread_source_settings_count"], 1);
+    assert_eq!(row["value"]["thickness"], 1.25);
+    assert_eq!(row["value"]["side"], "reverse");
+    value["kind"]["value"]["side"] = json!("unresolved");
+    assert!(run(value.clone()).unwrap_err().contains("side"));
+    value["kind"] = json!({"kind":"flat_pattern","value":{}});
+    assert!(run(value).unwrap_err().contains("source_settings"));
+}
+
+#[test]
+fn referenced_source_settings_do_not_hide_typed_rule_operands() {
+    let mut d = design();
+    d["sheet_metal_rules"] = json!([{
+        "id":"test:design:sheet-metal-rule#1", "scope":"part",
+        "thickness":{"kind":"literal","value":2.0},
+        "bend":{"radius":{"kind":"literal","value":2.0},"radius_side":"inside"},
+        "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}},
+        "native_options":{},"source_settings":{"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}}
+    }]);
+    let data = json!({"rule":"test:design:sheet-metal-rule#1"});
+    let mut operands = json!({});
+    rule(
+        &data,
+        &mut operands,
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d),
+    )
+    .unwrap();
+    assert_eq!(operands["thickness"], 2.0);
+    assert_eq!(operands["bend_radius"], 2.0);
+    assert_eq!(operands["neutral_factor"], 0.4);
+    let value = sheet("wall", data.clone());
+    assert_eq!(unread_source_settings(&value, &Plan::new(&d).unwrap()), 1);
+    for (field, replacement, reason) in [
+        (
+            "bend",
+            json!({"radius":{"kind":"literal","value":2.0},"radius_side":"outside"}),
+            "radius side",
+        ),
+        ("allowance", json!({"kind":"table"}), "allowance"),
+        ("relief", json!({"kind":"native"}), "relief"),
+    ] {
+        let mut refused = d.clone();
+        refused["sheet_metal_rules"][0][field] = replacement;
+        assert!(rule(
+            &data,
+            &mut json!({}),
+            &Plan::new(&refused).unwrap(),
+            &Binder::new(&refused)
+        )
+        .unwrap_err()
+        .contains(reason));
+    }
+    assert!(rule(
+        &data,
+        &mut json!({"thickness":3.0}),
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("thickness conflicts"));
 }

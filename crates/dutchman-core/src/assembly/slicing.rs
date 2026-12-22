@@ -2,7 +2,7 @@
 //! a component reaches it; only structure and history need an expanded JSON view.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
@@ -139,9 +139,6 @@ pub(super) struct Index<'a> {
     /// Reverse presentation edges, shared by all component slices. Ids are
     /// complete identities, including instance scope; suffixes are not aliases.
     pub bindings: BTreeMap<&'a str, Vec<&'a Value>>,
-    /// `body_centers` lists that features of more than one definition carry. Such a list
-    /// can't be the state of each owning component, so a component's slice leaves it out.
-    pub shared_centers: BTreeSet<&'a str>,
     /// History bodies by the feature that produces or consumes them. A slice keeping
     /// either feature carries the complete nested body with it.
     pub nests: BTreeMap<String, Vec<String>>,
@@ -173,34 +170,11 @@ impl<'a> Index<'a> {
                 bindings.entry(target).or_default().push(binding);
             }
         }
-        let mut owners: BTreeMap<&str, BTreeSet<Option<&str>>> = BTreeMap::new();
-        for feature in document
-            .pointer("/model/features")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(centers) = feature
-                .pointer("/source_properties/body_centers")
-                .and_then(Value::as_str)
-            {
-                owners
-                    .entry(centers)
-                    .or_default()
-                    .insert(feature.get("product_definition").and_then(Value::as_str));
-            }
-        }
-        let shared_centers = owners
-            .into_iter()
-            .filter(|(_, definitions)| definitions.len() > 1)
-            .map(|(centers, _)| centers)
-            .collect();
         Self {
             document,
             rows: BTreeMap::new(),
             children: BTreeMap::new(),
             bindings,
-            shared_centers,
             nests: BTreeMap::new(),
         }
     }
@@ -215,6 +189,7 @@ impl<'a> Index<'a> {
             id: Option<String>,
             body: Option<String>,
             shell: Option<String>,
+            region: Option<String>,
             produced_by: Option<String>,
             consumed_by: Option<String>,
             input_of: Option<String>,
@@ -236,6 +211,7 @@ impl<'a> Index<'a> {
                     }
                     let parent = match arena {
                         "regions" => identity.body,
+                        "shells" => identity.region,
                         "faces" => identity.shell,
                         "feature_input_topologies" => identity.input_of,
                         "feature_result_topologies" => identity.output_of,
@@ -300,6 +276,7 @@ impl<'a> Index<'a> {
                     }
                     let parent = match arena.as_str() {
                         "regions" => row.get("body"),
+                        "shells" => row.get("region"),
                         "faces" => row.get("shell"),
                         "feature_input_topologies" => row.get("input_of"),
                         "feature_result_topologies" => row.get("output_of"),

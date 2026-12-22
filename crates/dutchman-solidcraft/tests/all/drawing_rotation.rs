@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cadmpeg_ir::drawings::{Drawing, DrawingId, DrawingKind};
+use cadmpeg_ir::drawings::{Drawing, DrawingDefinition, DrawingId, Placed, Sheet, View};
 use cadmpeg_ir::ids::Identity;
 use cadmpeg_ir::scalar::{Angle, PositiveReal};
 use cadmpeg_ir::units::{FiniteVector, NonzeroVector};
@@ -27,14 +27,13 @@ fn solidcraft() -> Option<PathBuf> {
     cli
 }
 
-fn object(name: &str, kind: DrawingKind) -> Drawing {
-    Drawing::new(
+fn object(name: &str, definition: DrawingDefinition) -> Drawing {
+    let mut drawing = Drawing::new(
         DrawingId::mint(format!("fcstd:model:drawing#{name}:entity")).unwrap(),
-        Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
-        kind,
-        Some("TechDraw::Synthetic".to_owned()),
-        None,
-    )
+        definition,
+    );
+    drawing.native_ref = Some(Identity::new(format!("fcstd:model:object#{name}")).unwrap());
+    drawing
 }
 
 /// The cube with a page holding one front view at 1:2, turned 30 degrees counterclockwise.
@@ -50,14 +49,26 @@ fn turned_model() -> Model {
         openscad: None,
         assembly: None,
     };
-    let mut page = object("Page", DrawingKind::Page);
-    page.views = vec![DrawingId::mint("fcstd:model:drawing#Front:entity").unwrap()];
-    let mut front = object("Front", DrawingKind::View);
-    front.direction = NonzeroVector::new([0.0, -1.0, 0.0]);
-    front.x_direction = NonzeroVector::new([1.0, 0.0, 0.0]);
-    front.position = FiniteVector::new([150.0, 100.0]);
-    front.scale = PositiveReal::new(0.5);
-    front.rotation = Angle::new(std::f64::consts::FRAC_PI_6);
+    let page = object(
+        "Page",
+        DrawingDefinition::Sheet(Sheet {
+            items: vec![Placed {
+                drawing: DrawingId::mint("fcstd:model:drawing#Front:entity").unwrap(),
+                position: FiniteVector::new([150.0, 100.0]),
+                rotation: Angle::new(std::f64::consts::FRAC_PI_6),
+            }],
+            ..Sheet::default()
+        }),
+    );
+    let front = object(
+        "Front",
+        DrawingDefinition::View(Box::new(View {
+            direction: NonzeroVector::new([0.0, -1.0, 0.0]),
+            x_direction: NonzeroVector::new([1.0, 0.0, 0.0]),
+            scale: PositiveReal::new(0.5),
+            ..View::default()
+        })),
+    );
     model.ir.model.drawings.extend([page, front]);
     model
 }

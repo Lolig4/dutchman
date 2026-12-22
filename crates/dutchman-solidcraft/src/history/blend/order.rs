@@ -204,8 +204,9 @@ pub(super) fn binding(
         .get("id")
         .and_then(Value::as_str)
         .ok_or(UNRESOLVED)?;
-    let topology = dutchman_core::design_history::resolve_blend_input(ctx.design, id)
-        .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
+    let topology =
+        dutchman_core::design_history::resolve_blend_input(&ctx.source.ok_or(UNRESOLVED)?.ir, id)
+            .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
     let set = source_set(feature, group, ctx);
     let first = set.as_ref().map(first_faces).transpose()?.flatten();
     let ids = group
@@ -248,10 +249,9 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
     let Some(groups) = groups else {
         return Vec::new();
     };
-    let topology = feature
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|id| dutchman_core::design_history::resolve_blend_input(ctx.design, id).ok());
+    let topology = feature.get("id").and_then(Value::as_str).and_then(|id| {
+        dutchman_core::design_history::resolve_blend_input(&ctx.source?.ir, id).ok()
+    });
     groups
         .iter()
         .take(LIMIT)
@@ -324,12 +324,12 @@ mod tests {
         let mut push =
             |arena: &str, value: Value| topology[arena].as_array_mut().unwrap().push(value);
         for (id, p) in [
-            ("a", [0., 0., 0.]),
-            ("b", [10., 0., 0.]),
-            ("c", [10., 4., 0.]),
-            ("d", [0., 4., 0.]),
-            ("e", [10., 0., 4.]),
-            ("f", [0., 0., 4.]),
+            ("test:design:a#1", [0., 0., 0.]),
+            ("test:design:b#1", [10., 0., 0.]),
+            ("test:design:c#1", [10., 4., 0.]),
+            ("test:design:d#1", [0., 4., 0.]),
+            ("test:design:e#1", [10., 0., 4.]),
+            ("test:design:f#1", [0., 0., 4.]),
         ] {
             push(
                 "points",
@@ -338,13 +338,13 @@ mod tests {
             push("vertices", json!({"id":id,"point":id}));
         }
         for (id, a, b) in [
-            ("seed", "a", "b"),
-            ("bc", "b", "c"),
-            ("cd", "c", "d"),
-            ("da", "d", "a"),
-            ("af", "a", "f"),
-            ("fe", "f", "e"),
-            ("eb", "e", "b"),
+            ("test:design:seed#1", "test:design:a#1", "test:design:b#1"),
+            ("test:design:bc#1", "test:design:b#1", "test:design:c#1"),
+            ("test:design:cd#1", "test:design:c#1", "test:design:d#1"),
+            ("test:design:da#1", "test:design:d#1", "test:design:a#1"),
+            ("test:design:af#1", "test:design:a#1", "test:design:f#1"),
+            ("test:design:fe#1", "test:design:f#1", "test:design:e#1"),
+            ("test:design:eb#1", "test:design:e#1", "test:design:b#1"),
         ] {
             push(
                 "curves",
@@ -357,23 +357,23 @@ mod tests {
         }
         for (face, normal, edges) in [
             (
-                "top",
+                "test:design:top#1",
                 [0., 0., 1.],
                 vec![
-                    ("seed", "forward"),
-                    ("bc", "forward"),
-                    ("cd", "forward"),
-                    ("da", "forward"),
+                    ("test:design:seed#1", "forward"),
+                    ("test:design:bc#1", "forward"),
+                    ("test:design:cd#1", "forward"),
+                    ("test:design:da#1", "forward"),
                 ],
             ),
             (
-                "front",
+                "test:design:front#1",
                 [0., 1., 0.],
                 vec![
-                    ("seed", "reversed"),
-                    ("af", "forward"),
-                    ("fe", "forward"),
-                    ("eb", "forward"),
+                    ("test:design:seed#1", "reversed"),
+                    ("test:design:af#1", "forward"),
+                    ("test:design:fe#1", "forward"),
+                    ("test:design:eb#1", "forward"),
                 ],
             ),
         ] {
@@ -400,9 +400,12 @@ mod tests {
     #[test]
     fn edge_sets_bind_first_to_the_forward_loop_in_each_direction() {
         let mut topology = topology();
-        assert_eq!(first_side(&topology, "seed", None).unwrap(), [0., 1., 0.]);
+        assert_eq!(
+            first_side(&topology, "test:design:seed#1", None).unwrap(),
+            [0., 1., 0.]
+        );
         for coedge in topology["coedges"].as_array_mut().unwrap() {
-            if coedge["edge"] == "seed" {
+            if coedge["edge"] == "test:design:seed#1" {
                 coedge["sense"] = json!(if coedge["sense"] == "forward" {
                     "reversed"
                 } else {
@@ -414,33 +417,39 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find(|edge| edge["id"] == "seed")
+            .find(|edge| edge["id"] == "test:design:seed#1")
             .unwrap();
-        seed["ends"] = json!({"start":"b","end":"a"});
-        assert_eq!(first_side(&topology, "seed", None).unwrap(), [0., 0., 1.]);
+        seed["ends"] = json!({"start":"test:design:b#1","end":"test:design:a#1"});
+        assert_eq!(
+            first_side(&topology, "test:design:seed#1", None).unwrap(),
+            [0., 0., 1.]
+        );
     }
 
     #[test]
     fn face_sets_bind_first_to_the_first_face_set_regardless_of_loop_direction() {
         let topology = topology();
-        let set = json!({"kind":"face","value":{"first":["front"],"second":["top"]}});
+        let set = json!({"kind":"face","value":{"first":["test:design:front#1"],"second":["test:design:top#1"]}});
         let ids = first_faces(&set).unwrap().unwrap();
         assert_eq!(
-            first_side(&topology, "seed", Some(&ids)).unwrap(),
+            first_side(&topology, "test:design:seed#1", Some(&ids)).unwrap(),
             [0., 0., 1.]
         );
-        let ids = [vec!["top".to_owned()], vec!["front".to_owned()]];
+        let ids = [
+            vec!["test:design:top#1".to_owned()],
+            vec!["test:design:front#1".to_owned()],
+        ];
         assert_eq!(
-            first_side(&topology, "seed", Some(&ids)).unwrap(),
+            first_side(&topology, "test:design:seed#1", Some(&ids)).unwrap(),
             [0., 1., 0.]
         );
     }
 
     #[test]
     fn binding_and_diagnostics_use_the_composed_input_evaluation() {
-        let group = json!({"edges":{"kind":"historical","value":{"state":"input","edges":["seed"]}},
+        let group = json!({"edges":{"kind":"historical","value":{"state":"test:design:input#1","edges":["test:design:seed#1"]}},
             "radius":{"kind":"asymmetric","offset_one":1.,"offset_two":3.},"dutchman_set_index":0});
-        let feature = json!({"id":"blend","definition":{"kind":"operation","value":{
+        let feature = json!({"id":"test:design:blend#1","definition":{"kind":"operation","value":{
             "kind":"fillet","value":{"groups":[group.clone()]}}}});
         let input = Input {
             point: [5., 0., 0.],
@@ -450,16 +459,74 @@ mod tests {
             straight: true,
             circle: None,
         };
-        let design = json!({"features":[{"id":"blend","definition":{"operation":{"value":{
-            "sets":[{"kind":"face","value":{"first":["front"],"second":["top"],
+        let design = json!({"features":[{"id":"test:design:blend#1","definition":{"operation":{"value":{
+            "sets":[{"kind":"face","value":{"first":["test:design:front#1"],"second":["test:design:top#1"],
             "cross_section":{"kind":"offsets"}}}]}}}}],"evaluations":[{
-            "id":"input","scope":"part","status":"current",
-            "of":{"kind":"state","value":{"kind":"before","value":{"kind":"feature","value":"blend"}}},
+            "id":"test:design:input#1","scope":"test:design:part#1","status":"current",
+            "of":{"kind":"state","value":{"kind":"before","value":{"kind":"feature","value":"test:design:blend#1"}}},
             "content":{"base":{"kind":"empty"},"delta":{"records":topology(),"removed":[],
                 "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]});
+        // Store the synthetic input at the start of a 0.7 ordered design container.
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        let mut typed = serde_json::to_value(&ir.design).unwrap();
+        typed["scopes"] = json!([{"definition":"test:design:part#1","roots":["test:design:timeline#1"],
+            "active_arrangements":[],"occurrences":{},"current":[],"unproduced":[]}]);
+        typed["containers"] = json!([{"kind":"ordered","value":{"id":"test:design:timeline#1",
+            "kind":"timeline","members":[{"kind":"feature","value":"test:design:blend#1"}],
+            "folders":[],"rollback":{"kind":"end"}}}]);
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        for (arena, rows) in topology().as_object().unwrap() {
+            records[arena] = rows.clone();
+        }
+        for face in records["faces"].as_array_mut().unwrap() {
+            face["loops"]["kind"] = json!("classified");
+            face["loops"]["inner"] = json!([]);
+            face["shell"] = json!("test:design:shell#1");
+            face["sense"] = json!("forward");
+        }
+        for boundary in records["loops"].as_array_mut().unwrap() {
+            boundary["face"] = boundary["id"].clone();
+            boundary["boundary"]["kind"] = json!("ring");
+            boundary["boundary"]["vertex_uses"] = json!([]);
+        }
+        for curve in records["curves"].as_array_mut().unwrap() {
+            curve["geometry"] = json!({"kind":"solved","value":{"kind":"line",
+                "origin":{"x":0.,"y":0.,"z":0.},"direction":{"x":1.,"y":0.,"z":0.}}});
+        }
+        for surface in records["surfaces"].as_array_mut().unwrap() {
+            surface["geometry"]["kind"] = json!("solved");
+            surface["geometry"]["value"]["u_axis"] = json!({"x":1.,"y":0.,"z":0.});
+        }
+        for coedge in records["coedges"].as_array_mut().unwrap() {
+            let id = coedge["id"].as_str().unwrap();
+            coedge["owner_loop"] = json!(if id.starts_with("test:design:top#1") {
+                "test:design:top#1"
+            } else {
+                "test:design:front#1"
+            });
+            coedge["radial_next"] = coedge["id"].clone();
+            coedge["pcurves"] = json!([]);
+        }
+        typed["evaluations"] = design["evaluations"].clone();
+        typed["evaluations"][0]["of"]["value"] =
+            json!({"kind":"start","value":"test:design:timeline#1"});
+        typed["evaluations"][0]["content"]["delta"]["records"] = records;
+        ir.design = serde_json::from_value(typed).unwrap();
+        let source = dutchman_core::Model {
+            ir,
+            fidelity: None,
+            name: "Synthetic blend".into(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            merge_bodies: false,
+            openscad: None,
+            configuration_geometry: Default::default(),
+        };
         let model = json!({});
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
+        ctx.source = Some(&source);
         let bound = binding(&feature, &group, &ctx, std::slice::from_ref(&input)).unwrap();
         assert_eq!(bound, vec![(input.point, [0., 0., 1.])]);
         assert_eq!(
@@ -467,7 +534,7 @@ mod tests {
             vec![["fillet", "offsets", "face", "resolved"].map(str::to_owned)]
         );
         let mut bare = group;
-        bare["edges"]["value"]["edges"] = json!(["bare"]);
+        bare["edges"]["value"]["edges"] = json!(["test:design:bare#1"]);
         assert!(binding(&feature, &bare, &ctx, &[input])
             .unwrap_err()
             .contains("cadmpeg#3624"));
@@ -479,11 +546,11 @@ mod tests {
     #[test]
     fn bare_seed_is_not_resolved_from_final_geometry() {
         let mut topology = topology();
-        assert!(first_side(&topology, "bare", None)
+        assert!(first_side(&topology, "test:design:bare#1", None)
             .unwrap_err()
             .contains("cadmpeg#3624"));
         topology["edges"] = json!([]);
-        assert!(first_side(&topology, "seed", None)
+        assert!(first_side(&topology, "test:design:seed#1", None)
             .unwrap_err()
             .contains("isn't resolved in its input state"));
     }

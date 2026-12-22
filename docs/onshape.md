@@ -1,5 +1,14 @@
 # Onshape links and bundles
 
+Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
+design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
+legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
+The fallback also applies when the codec reports incomplete rollback boundaries or an
+unsupported history operand: those histories need the established reader’s producer and
+required-control checks. The codec’s typed source history remains available for diagnosis
+and inspection while the fallback history drives conversion. Malformed containers and resource limits do not trigger that fallback.
+Unsupported individual features remain named native operations.
+
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,
 but assembly bundle conversion is not supported yet. For placed assembly geometry,
@@ -28,7 +37,7 @@ access, and making a bundle (`dutchman onshape fetch` or the app) still happens 
 SolidCraft.
 
 If a bundle download is cut off, Dutchman names the missing or incomplete ZIP header
-or directory. A bundle without its manifest reports `manifest.json is missing`.
+or directory and keeps the bundle reader's diagnostic. A bundle without its manifest reports `manifest.json is missing`.
 Download the bundle again with `dutchman onshape fetch` using the same Part Studio
 link, then convert the new bundle.
 
@@ -70,6 +79,11 @@ plane behavior remain supported.
 
 ## Editable history
 
+Design-layer history follows the timeline even when final parts cannot be matched to
+producing features. `design-history/parts-unbound` names the missing bindings: rows
+remain, but part identities and colors cannot be attached to those rows. Resolved
+body bindings are retained. Unsupported operations still carry their own named refusal.
+
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
@@ -78,6 +92,8 @@ modified; its dependency still follows the latest modification. Missing creation
 proof, unrelated producers, and IDs reused after disappearance remain refused.
 Every present scope query list is validated, while an empty list keeps implicit scope.
 Thread depth follows explicit `isTappedThrough` and `tappedDepth`, independently of bore depth.
+An explicitly full thread length remains a hole-depth thread in the projected history;
+an unstated thread length remains unstated.
 A record the reader cannot convert becomes a named loss and the remaining records continue.
 Unreadable or oversized members use `onshape/member.not-supported`; malformed features
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
@@ -134,9 +150,11 @@ conversion falls back to the STEP body. Sketch dimensions and blind extrude dept
 that use `#name` retain the parameter dependency, including symmetric extrudes.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
-parameter properties explicitly request retention without sketches, and feature
-properties identify symmetric parameters measured over the total span. Readers
-without these capabilities retain their previous default output.
+design-level parameters remain available when no sketch maps when the source
+explicitly states that retention capability. Declared length
+units (millimeters, centimeters, meters, inches, or feet) are retained for display
+while evaluated lengths remain in millimeters. Feature properties identify
+symmetric parameters measured over the total span.
 
 Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
 `MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
@@ -819,6 +837,31 @@ Unexpected response errors (`onshape/response`) read "Onshape returned an unexpe
 Onshape API-key JSON config diagnostics name the file, line, and key and describe
 what value is expected, without printing credential values. Unknown keys produce a
 warning and are ignored; existing API-key settings continue to work.
+
+The fallback REST reader uses the STEP member for final geometry only. Its snapshot
+design does not replace the Part Studio timeline, sketches, or parameters. When
+REST history is retained in the Onshape namespace, that history takes precedence
+over STEP snapshot rows in the document view.
+
+When a decoded producer has both a captured state-transition output and a
+separate captured tool body, history keeps both as result evidence. Repeated
+body identities keep the state-transition witness once. A captured tool does
+not replace the proof required for a later Boolean selection.
+
+A decoded blend that explicitly supplies its complete edge list retains that
+provenance through design projection. SolidCraft must blend only those edges;
+targets older than 0.40 keep the source geometry with a named refusal. Unresolved
+propagation settings do not establish a complete edge list.
+
+Captured derived Part Studios retain their linked companion designs when read through
+cadmpeg's typed design history. Reusing a captured studio preserves its design for
+each insert. A reference that was not captured keeps a named message and the final
+geometry; fetch a new bundle with its referenced studio to include the companion.
+
+We can rebuild a plain through-all hole without a stored input evaluation when its
+native body pick names the sole earlier extrusion and its sketch point and plane
+prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
+planes that do not establish an inward drilling direction remain unsupported.
 
 Fetch troubleshooting:
 

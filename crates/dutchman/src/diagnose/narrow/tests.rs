@@ -359,10 +359,22 @@ fn part(name: &str, features: u64) -> Model {
     let mut ir = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let rows: Vec<Value> = (1..=features)
         .map(|at| {
-            json!({"id": format!("f3d:model:feature#{}", at + 1000), "ordinal": at, "name": format!("SecretFeature{at}"), "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []})
+            json!({"id": format!("test:design:feature#{}", at + 1000), "name": format!("SecretFeature{at}"),
+                "definition": {"operation": {"kind": "native", "value": {"kind": "test:Mystery", "native_options": {}, "source_settings": {}}}}})
         })
         .collect();
-    ir["model"]["features"] = Value::Array(rows);
+    if !rows.is_empty() {
+        let members: Vec<Value> = rows
+            .iter()
+            .map(|row| json!({"kind": "feature", "value": row["id"]}))
+            .collect();
+        let design = &mut ir["design"];
+        design["scopes"] = json!([{"definition": "test:design:product-definition#1", "roots": ["test:design:container#1"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+        design["containers"] = json!([{"kind": "ordered", "value": {"id": "test:design:container#1", "kind": "timeline",
+            "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
+        design["features"] = Value::Array(rows);
+    }
     model.ir = dutchman_core::ir_wire::from_value(ir).unwrap();
     model.name = name.to_owned();
     model

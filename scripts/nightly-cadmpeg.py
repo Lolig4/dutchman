@@ -49,10 +49,18 @@ def pinned_rev(cargo_toml):
     return match.group(1)
 
 
+# Remove this with the last 0.7-blocker issue.
+FEWER_STEPS = (
+    "**This build rebuilds fewer shape steps than Dutchman 0.6.2** (extrudes, holes, fillets). More\n"
+    "parts arrive as finished shapes without editable steps. For editable history, use 0.6.2.\n\n"
+)
+
+
 def notes(mode, dutchman, cadmpeg_main, pinned, date, error):
     if mode == "main":
         return (
             "Nightly, not a stable release.\n\n"
+            f"{FEWER_STEPS}"
             f"- Dutchman main @ {dutchman}\n"
             f"- cadmpeg main @ {cadmpeg_main}\n"
             f"- Built {date}\n\n"
@@ -62,6 +70,7 @@ def notes(mode, dutchman, cadmpeg_main, pinned, date, error):
         )
     return (
         "Nightly, not a stable release.\n\n"
+        f"{FEWER_STEPS}"
         f"- Dutchman main @ {dutchman}\n"
         f"- cadmpeg @ {pinned} (the commit Dutchman's main pins)\n"
         f"- cadmpeg main @ {cadmpeg_main} (not used)\n"

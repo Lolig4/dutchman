@@ -6,7 +6,7 @@ pub(super) use proof::ClosedProfile;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::document::Model;
+use super::{History, Row};
 use serde_json::{json, Value};
 
 use super::{id, query, rows, text, topology, Mapping};
@@ -145,7 +145,7 @@ fn kind(query: &Value, entity: &str, query_type: &str) -> Mapping<()> {
 
 pub(super) fn profile(
     queries: &[Value],
-    model: &Model,
+    model: &History,
     inputs: &topology::Inputs<'_>,
 ) -> Mapping<Value> {
     let mut recovery = inputs
@@ -175,7 +175,7 @@ pub(super) fn profile(
         let native = operation(&resolved, ".imprint")?;
         let sketch_id = id("sketch", native);
         recovery.budget.work(model.sketches.len())?;
-        if !model.sketches.iter().any(|s| s.id.as_str() == sketch_id) {
+        if !model.sketches.iter().any(|s| s.id().as_str() == sketch_id) {
             return Err("the selected sketch has no resolved geometry and plane".into());
         }
         if sketch.as_ref().is_some_and(|s| s != &sketch_id) {
@@ -222,8 +222,7 @@ pub(super) fn profile(
                 .iter()
                 .find(|e| e.id().as_str() == entity_id)
                 .ok_or("a sketch-region boundary has no solved source curve")?;
-            let mut entity = serde_json::to_value(entity)
-                .map_err(|_| "a sketch-region source curve is unreadable")?;
+            let mut entity = entity.clone();
             if entity.get("construction").and_then(Value::as_bool) == Some(true) {
                 return Err("a sketch-region boundary selects construction geometry".into());
             }
@@ -505,7 +504,7 @@ impl Edge {
         json!({"entity": self.id, "parameter_range": self.range, "reversed": reverse})
     }
 }
-fn attach_tangencies(edges: &mut [Edge], model: &Model, budget: &mut Budget) -> Mapping<()> {
+fn attach_tangencies(edges: &mut [Edge], model: &History, budget: &mut Budget) -> Mapping<()> {
     budget.work(
         model
             .sketch_constraints
@@ -515,8 +514,7 @@ fn attach_tangencies(edges: &mut [Edge], model: &Model, budget: &mut Budget) -> 
     )?;
     let mut peers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for constraint in &model.sketch_constraints {
-        let wire = serde_json::to_value(constraint)
-            .map_err(|_| "a stored tangent constraint is unreadable")?;
+        let wire = constraint;
         let Some(definition) = wire.get("definition") else {
             continue;
         };
@@ -1347,19 +1345,20 @@ impl Ring {
         Ok(crossings % 2 == 1)
     }
 }
-fn source_loops(sketch: &str, model: &Model, budget: &mut Budget) -> Mapping<Loops> {
-    let refused = "the outside sketch region has no unique enclosing source loop";
+fn source_loops(sketch: &str, model: &History, budget: &mut Budget) -> Mapping<Loops> {
     let mut edges = Vec::new();
     budget.work(model.sketch_entities.len())?;
     for entity in &model.sketch_entities {
-        if entity.sketch.as_str() != sketch || entity.construction {
+        if entity.get("sketch").and_then(Value::as_str) != Some(sketch)
+            || entity.get("construction").and_then(Value::as_bool) == Some(true)
+        {
             continue;
         }
-        let wire = serde_json::to_value(entity).map_err(|_| refused)?;
+        let wire = entity;
         if wire.pointer("/geometry/kind").and_then(Value::as_str) == Some("point") {
             continue;
         }
-        edges.push(Edge::new(entity.id().as_str().to_owned(), &wire)?);
+        edges.push(Edge::new(entity.id().as_str().to_owned(), wire)?);
     }
     attach_tangencies(&mut edges, model, budget)?;
     let scale = edges
@@ -1434,7 +1433,7 @@ fn source_loops(sketch: &str, model: &Model, budget: &mut Budget) -> Mapping<Loo
 fn exterior_region(
     sketch: &str,
     witnesses: &[Edge],
-    model: &Model,
+    model: &History,
     recovery: &mut Recovery,
 ) -> Mapping<Value> {
     let refused = "the outside sketch region has no unique enclosing source loop";
@@ -1727,8 +1726,8 @@ mod tests {
         }
     }
 
-    fn frame_model() -> Model {
-        let mut model = cadmpeg_ir::CadIr::empty().model;
+    fn frame_model() -> History {
+        let mut model = History::default();
         let mut geometries = vec![
             json!({"kind":"line","start":{"u":-4.0,"v":-1.0},"end":{"u":-2.0,"v":-1.0}}),
             json!({"kind":"line","start":{"u":-2.0,"v":-1.0},"end":{"u":-2.0,"v":1.0}}),
@@ -1740,9 +1739,8 @@ mod tests {
         geometries.extend(half.edges.into_iter().map(|(e, _)| e.geometry));
         for (i, g) in geometries.into_iter().enumerate() {
             model.sketch_entities.push(
-                serde_json::from_value(json!({"id":format!("synthetic:model:sketch-entity#{i}"),
-                "sketch":"synthetic:model:sketch#frame","construction":false,"endpoint_refs":[],"geometry":g}))
-                .unwrap(),
+                json!({"id":format!("synthetic:model:sketch-entity#{i}"),
+                "sketch":"synthetic:model:sketch#frame","construction":false,"endpoint_refs":[],"geometry":g}),
             );
         }
         model
@@ -1770,12 +1768,12 @@ mod tests {
     #[test]
     fn long_escaped_ids_exhaust_bytes_before_boundary_expansion() {
         let mut model = frame_model();
-        let mut wire = serde_json::to_value(&model.sketch_entities[0]).unwrap();
+        let mut wire = model.sketch_entities[0].clone();
         wire["id"] = json!(format!(
             "synthetic:model:sketch-entity#{}",
             "quoted\"".repeat(512)
         ));
-        model.sketch_entities[0] = serde_json::from_value(wire).unwrap();
+        model.sketch_entities[0] = wire;
         let witness = edge(
             "synthetic:model:sketch-entity#4",
             json!({"kind":"circle","center":{"u":-3.25,"v":0.0},"radius":0.25}),

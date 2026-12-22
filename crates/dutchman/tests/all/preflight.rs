@@ -319,8 +319,12 @@ fn freecad_planning_matches_the_build_feature() {
         .join("../dutchman-core/tests/fixtures/freecad-1.1.4-A01/P01a.FCStd");
     let forecast = preflight(&path, test_budget());
     if cfg!(feature = "freecad") {
-        assert_eq!(forecast.tier, Tier::Planned);
-        assert_eq!(forecast.targets[0].outcome, Prediction::FullHistory);
+        assert_eq!(forecast.tier, Tier::Planned, "{forecast:#?}");
+        assert_eq!(
+            forecast.targets[0].outcome,
+            Prediction::FullHistory,
+            "{forecast:#?}"
+        );
     } else {
         assert_eq!(forecast.tier, Tier::Prefix);
         assert_eq!(forecast.scan.reason, Reason::FormatNotSupported);

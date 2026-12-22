@@ -1,140 +1,119 @@
-//! Internal sweep operand transaction. No converter calls this reader.
-use std::collections::BTreeMap;
-
-use serde_json::{json, Value};
-
+//! Design operands projected for the existing history mapper.
 use super::json::{kind, number, payload, text, vector, xyz};
-use crate::input_edges::stored_state::{self, Request};
-use crate::ir_read::{ReadView, Scope, ScopeRead, Source};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Sweep {
-    /// Complete source identity, suppression, parameters and provenance.
-    pub feature: Value,
-    /// Legacy-shaped operands for the existing sweep mapper, never a new writer.
-    pub operation: Value,
+use super::{parameters::Binder, sketch::Sketches, Plan};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    _sketches: &Sketches<'_>,
+    _binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
+        .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
+    native_options(operation)?;
+    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
+        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+        .cloned()
+        .collect();
+    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
+        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+        .cloned()
+        .collect();
+    let sketches = index(&sketches_rows)?;
+    let entities = index(&entity_rows)?;
+    let positions = plan
+        .positions
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    let selections = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: feature,
+        topologies: &plan.input_topologies,
+    };
+    // Use the same profile projection as extrude and revolve: a section can name
+    // regions (including trimmed boundaries), not only a whole sketch.
+    let mut normalized = operation.clone();
+    let section = if operation.get("section").and_then(kind) == Some("profile")
+        && operation
+            .pointer("/section/picks/kind")
+            .and_then(Value::as_str)
+            == Some("named")
+    {
+        let (selected, _) =
+            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches)?;
+        if let Some(map) = normalized.as_object_mut() {
+            map.insert("section".into(), json!({"kind":"generated"}));
+        }
+        Some(json!({"kind":"profile","value":{"kind":"planar","value":selected}}))
+    } else {
+        None
+    };
+    let mut row = normalize(&normalized, &selections)?;
+    if let Some(section) = section {
+        if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
+            shape.insert("section".into(), section);
+        }
+    }
+    let mut dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    // Normalizing a generated edge pick to its resolved historical edge must
+    // not discard the sketch producer explicitly named by the source pick.
+    for pick in operation
+        .pointer("/path/picks/value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("entity")
+            || pick.pointer("/target/value/kind").and_then(Value::as_str) != Some("generated")
+            || pick
+                .pointer("/target/value/value/kind")
+                .and_then(Value::as_str)
+                != Some("edge")
+        {
+            continue;
+        }
+        let Some(owner) = pick
+            .pointer("/target/value/value/feature")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if plan
+            .positions
+            .get(owner)
+            .zip(plan.positions.get(feature))
+            .is_none_or(|(producer, consumer)| producer >= consumer)
+        {
+            return Err("its input edge producer is not available at input".into());
+        }
+        if let Some(sketch) = plan
+            .features
+            .get(owner)
+            .filter(|feature| {
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("sketch")
+            })
+            .and_then(|feature| feature.pointer("/definition/operation/value"))
+            .and_then(Value::as_str)
+        {
+            _sketches.build(sketch)?;
+            dependencies.push(owner.to_owned());
+        }
+    }
+    dependencies.sort();
+    dependencies.dedup();
+    Ok((
+        json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),
+        dependencies,
+    ))
 }
-
-pub fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce(Scope<'_>) -> Vec<Sweep>,
-) -> ScopeRead<Sweep, String> {
-    view.read_design_first(definition, legacy, |scope, _| {
-        let mut budget = 1_000_000;
-        for arena in [
-            "features",
-            "sketches",
-            "sketch_entities",
-            "spatial_sketches",
-            "spatial_sketch_entities",
-        ] {
-            let rows = scope.design.rows(arena);
-            if rows.len() > 100_000 {
-                return Err(format!("too many {arena} records to read sweeps"));
-            }
-            for row in rows {
-                super::sketch_geometry::bounded(row, 0, &mut budget)?;
-            }
-        }
-        let timeline = super::timeline::scoped::read(view, definition, |_| vec![]);
-        if timeline.source != Source::Design {
-            return Err(format!(
-                "sweep timeline is not complete: {:?}",
-                timeline.fallback
-            ));
-        }
-        let owners = super::sketch_geometry::owners(scope)?;
-        for member in timeline.rows.iter().flat_map(|row| &row.members) {
-            if owners.get(member).is_none_or(|claims| {
-                claims.len() != 1 || claims.first().is_none_or(|claim| claim != definition)
-            }) {
-                return Err("sweep feature ownership is ambiguous".into());
-            }
-        }
-        let features = index(scope.design.rows("features"))?;
-        let mut sketches = index(scope.design.rows("sketches"))?;
-        for (id, row) in index(scope.design.rows("spatial_sketches"))? {
-            if sketches.insert(id, row).is_some() {
-                return Err("sweep sketch identities are ambiguous".into());
-            }
-        }
-        let mut entities = index(scope.design.rows("sketch_entities"))?;
-        for (id, row) in index(scope.design.rows("spatial_sketch_entities"))? {
-            if entities.insert(id, row).is_some() {
-                return Err("sweep curve identities are ambiguous".into());
-            }
-        }
-        let members: Vec<_> = timeline.rows.iter().flat_map(|row| &row.members).collect();
-        let positions: BTreeMap<_, _> = members
-            .iter()
-            .enumerate()
-            .map(|(i, id)| (id.as_str(), i))
-            .collect();
-        let mut out = Vec::new();
-        let mut requests = Vec::new();
-        for id in members {
-            let feature = features
-                .get(id.as_str())
-                .ok_or("a sweep feature is missing")?;
-            let Some(op) = feature.pointer("/definition/operation") else {
-                continue;
-            };
-            if matches!(kind(op), Some("native" | "unresolved")) {
-                return Err("a sweep operation is not resolved".into());
-            }
-            if kind(op) != Some("sweep") {
-                continue;
-            }
-            if ["unstated", "placement", "driven_by"]
-                .iter()
-                .any(|k| feature.get(k).is_some())
-            {
-                return Err("sweep overrides are not supported yet".into());
-            }
-            let operation = payload(op);
-            let _: cadmpeg_ir::design::ops::swept::Sweep =
-                serde_json::from_value(operation.clone())
-                    .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
-            for field in ["native_options", "source_settings"] {
-                if operation
-                    .get(field)
-                    .and_then(Value::as_object)
-                    .is_none_or(|v| !v.is_empty())
-                {
-                    return Err(format!("sweep {field} are not supported yet"));
-                }
-            }
-            let selection = Selections {
-                sketches: &sketches,
-                entities: &entities,
-                positions: &positions,
-                consumer: id,
-            };
-            let row = normalize(operation, &selection)?;
-            out.push(Sweep {
-                feature: (*feature).clone(),
-                operation: row,
-            });
-            requests.push(Request {
-                feature: id.clone(),
-                input: position(id, "before"),
-                result: position(id, "after"),
-            });
-        }
-        if !requests.is_empty() {
-            let states = stored_state::read(view, definition, None, &requests, Vec::new);
-            if states.source != Source::Design {
-                return Err(format!(
-                    "sweep state is not complete: {:?}",
-                    states.fallback
-                ));
-            }
-        }
-        Ok(out)
-    })
-}
-
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {
@@ -146,18 +125,92 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     Ok(out)
 }
 
-fn position(id: &str, side: &str) -> Value {
-    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
-}
-
 struct Selections<'a> {
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
     consumer: &'a str,
+    /// The input states of the design's features, for a path picked among input edges.
+    topologies: &'a [Value],
 }
 
+/// The most input edges one path names, and the most input states searched for it.
+const MAX_EDGES: usize = 256;
+const MAX_STATES: usize = 10_000;
+
 impl Selections<'_> {
+    /// A path of whole named edges of the sweep's own input state, as the history row states
+    /// it: the state and the edges, resolved against nothing else.
+    fn input_edges(&self, picks: &[Value]) -> Result<Value, String> {
+        if picks.len() > MAX_EDGES {
+            return Err("its path names more input edges than are projected".to_owned());
+        }
+        let mut edges = Vec::new();
+        for pick in picks {
+            let target = pick.get("target").unwrap_or(&Value::Null);
+            let edge = if kind(target) == Some("edge")
+                && pick.as_object().is_some_and(|p| p.len() == 1)
+            {
+                payload(target)
+                    .as_str()
+                    .ok_or("its input edge name is missing")?
+            } else if (kind(target) == Some("native")
+                || (kind(target) == Some("entity")
+                    && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
+                    && target.pointer("/value/value/kind").and_then(Value::as_str) == Some("edge")))
+                && pick.as_object().is_some_and(|p| {
+                    p.keys()
+                        .all(|key| matches!(key.as_str(), "target" | "resolved" | "native"))
+                        && (p.get("native").is_none()
+                            || (kind(target) == Some("native")
+                                && super::json::native_pick_text(pick).is_some()))
+                })
+            {
+                let resolved = pick
+                    .get("resolved")
+                    .and_then(Value::as_array)
+                    .filter(|rows| rows.len() == 1)
+                    .and_then(|rows| rows.first())
+                    .ok_or("its input edge is not uniquely resolved")?;
+                if kind(resolved) != Some("edge") {
+                    return Err("its input edge is not resolved to an edge".to_owned());
+                }
+                payload(resolved)
+                    .as_str()
+                    .ok_or("its input edge name is missing")?
+            } else {
+                return Err("its path is not whole named edges of the input state".to_owned());
+            };
+            edges.push(edge);
+        }
+        if self.topologies.len() > MAX_STATES {
+            return Err("its input topology exceeds the resolution limit".to_owned());
+        }
+        let mut states = self
+            .topologies
+            .iter()
+            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(self.consumer));
+        let state = states
+            .next()
+            .ok_or("its resolved historical input topology is missing")?;
+        if states.next().is_some() {
+            return Err("its historical input topology is ambiguous".to_owned());
+        }
+        let members = state
+            .get("edges")
+            .and_then(Value::as_array)
+            .ok_or("its input edges are missing")?;
+        if !edges
+            .iter()
+            .all(|edge| members.iter().any(|member| member.as_str() == Some(edge)))
+        {
+            return Err("its selected edges are not in its historical input topology".to_owned());
+        }
+        Ok(json!({"kind":"historical_edges","value":{
+            "state":state.get("id").ok_or("its input topology has no id")?,
+            "edges":edges,"native":"design input edges"}}))
+    }
+
     fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
         if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
             || selection.get("native").is_some()
@@ -173,6 +226,23 @@ impl Selections<'_> {
         }
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
+        if picks.iter().any(|pick| {
+            (pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge"))
+                || pick.get("target").and_then(kind) == Some("edge")
+                || pick
+                    .pointer("/target/value/value/kind")
+                    .and_then(Value::as_str)
+                    == Some("edge")
+        }) {
+            return self.input_edges(picks);
+        }
+        if picks
+            .iter()
+            .any(|pick| pick.get("target").and_then(kind) == Some("native"))
+        {
+            return Err(format!("its {what} uses native selection records, which are not supported yet; select resolved sketch curves"));
+        }
         let mut sketch_id = None;
         let mut curves = Vec::new();
         let mut spatial = false;
@@ -185,6 +255,9 @@ impl Selections<'_> {
             let target = pick
                 .get("target")
                 .ok_or_else(|| format!("its {what} is not resolved"))?;
+            if what == "path" && kind(target) == Some("native") {
+                return Err("a path given by a native reference is not mapped yet".into());
+            }
             let id = payload(target)
                 .as_str()
                 .ok_or_else(|| format!("its {what} target is missing"))?;
@@ -233,13 +306,134 @@ impl Selections<'_> {
     }
 }
 
+fn native_options(op: &Value) -> Result<(), String> {
+    for arena in ["native_options", "source_settings"] {
+        let options = op
+            .get(arena)
+            .and_then(Value::as_object)
+            .ok_or("its sweep options are unreadable")?;
+        for (key, option) in options {
+            let value = option
+                .get("value")
+                .and_then(super::json::literal)
+                .ok_or_else(|| format!("its sweep option {key} is not resolved"))?;
+            let refusal = match key.as_str() {
+                "dutchman:path_tangent" if value == &json!(false) => None,
+                "dutchman:path_tangent" => Some("sweeps that extend the path through tangent-connected edges are not mapped yet"),
+                "dutchman:linearize" if value == &json!(false) => None,
+                "dutchman:linearize" => Some("sweeps that simplify linear edges and planar faces are not mapped yet"),
+                "dutchman:extra_sections" if value == &json!(false) => None,
+                "dutchman:extra_sections" => Some("sweeps through several sections are not mapped yet"),
+                "dutchman:transformation" => match value.as_str() {
+                    Some("constant") => None,
+                    Some("linear") => Some("sweeps with linear section interpolation are not mapped yet"),
+                    Some("multi_section") => Some("sweeps with multiple section interpolation are not mapped yet"),
+                    Some("s_shape") => Some("sweeps with S-shaped section interpolation are not mapped yet"),
+                    Some("interpolation") => Some("sweeps with native smooth section interpolation are not mapped yet"),
+                    _ => return Err("its sweep section interpolation is not supported yet".into()),
+                },
+                _ => return Err(format!("its sweep option {key} is not supported yet")),
+            };
+            if let Some(reason) = refusal {
+                return Err(reason.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Project explicit, unoriented bodies at the feature input. "All" omits the
+/// list because an unscoped SolidCraft sweep acts on every body at that step.
+fn targets(value: &Value) -> Result<Option<Value>, String> {
+    let refusal = "its sweep target form is not supported yet";
+    if kind(value) == Some("all") {
+        return Ok(None);
+    }
+    if kind(value) != Some("selected") {
+        return Err(refusal.into());
+    }
+    match value.pointer("/at/kind").and_then(Value::as_str) {
+        Some("input") => {}
+        Some("pinned") => {
+            return Err("its sweep targets at a pinned position are not supported yet".into());
+        }
+        Some("current") => {
+            return Err("its sweep targets at the current state are not supported yet".into());
+        }
+        Some("native") => {
+            return Err("its sweep targets at a native state are not supported yet".into());
+        }
+        _ => return Err("its sweep target state is not resolved".into()),
+    }
+    if value.get("native").is_some() {
+        return Err(
+            "its sweep targets with a native selection record are not supported yet".into(),
+        );
+    }
+    match value.get("picks").and_then(kind) {
+        Some("named") => {}
+        Some("unread") => return Err("its sweep target members are not read yet".into()),
+        Some("rule") => return Err("its sweep target selection rule is not supported yet".into()),
+        _ => return Err("its sweep target members are not resolved".into()),
+    }
+    let picks = value
+        .get("picks")
+        .filter(|p| kind(p) == Some("named"))
+        .and_then(|p| payload(p).as_array())
+        .filter(|p| !p.is_empty())
+        .ok_or("its sweep target body list is empty or unreadable")?;
+    let mut bodies = Vec::new();
+    let mut seen = BTreeSet::new();
+    for pick in picks {
+        if pick.as_object().is_none_or(|p| {
+            p.keys()
+                .any(|key| !matches!(key.as_str(), "target" | "resolved"))
+        }) {
+            return Err("its sweep target pick qualifiers are not supported yet".into());
+        }
+        let target = pick
+            .get("target")
+            .ok_or("its sweep target pick is not an explicit body")?;
+        let id = if super::body::topology_target(target, "body") {
+            let resolved = pick
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() == 1)
+                .and_then(|rows| rows.first())
+                .filter(|row| kind(row) == Some("body"))
+                .ok_or("its sweep target body identity is not readable")?;
+            payload(resolved).as_str()
+        } else if kind(target) == Some("body") {
+            // Retain the legacy projection form for existing callers.
+            if pick.get("resolved").is_some() {
+                return Err("its sweep target pick qualifiers are not supported yet".into());
+            }
+            payload(target).as_str()
+        } else {
+            return Err("its sweep target pick is not an explicit body".into());
+        }
+        .filter(|id| !id.is_empty())
+        .ok_or("its sweep target body identity is not readable")?;
+        if seen.insert(id) {
+            bodies.push(id);
+        }
+    }
+    Ok(Some(json!({"kind":"bodies","value":bodies})))
+}
+
 fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let section = op
         .get("section")
         .ok_or("its sweep section is not resolved")?;
     let section = match kind(section) {
         Some("profile") => {
-            let profile = selections.read(section, "section")?;
+            let profile = selections.read(section, "section").map_err(|reason| {
+                if reason.contains("is not resolved") {
+                    "its sweep section is not resolved".to_owned()
+                } else {
+                    reason
+                }
+            })?;
             json!({"kind":"profile","value":{"kind":"planar","value":profile}})
         }
         Some("generated") => json!({"kind":"generated"}),
@@ -254,15 +448,14 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let boolean = output
         .get("boolean")
         .ok_or("its sweep combination is not resolved")?;
+    let targets = boolean.get("targets").map(targets).transpose()?;
     let boolean = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") if boolean.get("targets").is_none() => {
-            match boolean.get("op").and_then(kind) {
-                Some(k @ ("join" | "cut" | "intersect")) => k,
-                _ => return Err("its sweep combination is not supported yet".into()),
-            }
-        }
-        _ => return Err("its sweep targets are not supported yet".into()),
+        Some("apply") => match boolean.get("op").and_then(kind) {
+            Some(k @ ("join" | "cut" | "intersect")) => k,
+            _ => return Err("its sweep combination is not supported yet".into()),
+        },
+        _ => return Err("its sweep combination form is not supported yet".into()),
     };
     let path = selections.read(op.get("path").ok_or("it has no path")?, "path")?;
     let mut row =
@@ -270,6 +463,9 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let fields = row
         .as_object_mut()
         .ok_or("a sweep row could not be built")?;
+    if let Some(Some(targets)) = targets {
+        fields.insert("targets".into(), targets);
+    }
     if let Some(extent) = op.get("extent") {
         fields.insert("path_extent".into(), extent_row(extent)?);
     }
@@ -377,161 +573,129 @@ fn extent_row(extent: &Value) -> Result<Value, String> {
     Ok(Value::Object(row))
 }
 
+/// Name every sketch carrier read by the normalized operand and verify its rows.
+pub(super) fn dependencies(
+    row: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<Vec<String>, String> {
+    let mut refs = Vec::new();
+    crate::assembly::strings(row, &mut refs);
+    let mut dependencies = std::collections::BTreeSet::new();
+    for id in refs {
+        if let Some(carrier) = plan.sketch_features.get(id) {
+            sketches.build(id)?;
+            dependencies.insert(carrier.clone());
+        } else if let Some(record) =
+            super::json::rows(&plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id))
+        {
+            let owner = text(record, "owner").ok_or("a spatial sketch has no owner")?;
+            let producer = plan
+                .positions
+                .get(owner)
+                .ok_or("a spatial sketch owner is outside the scope")?;
+            let consumer = plan
+                .positions
+                .get(feature)
+                .ok_or("its feature is not in the timeline")?;
+            if producer >= consumer {
+                return Err("its path sketch is not available at input".into());
+            }
+            super::spatial::project(&plan.design, id)?;
+            dependencies.insert(owner.to_owned());
+        }
+    }
+    Ok(dependencies.into_iter().collect())
+}
+
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod native_edge_regressions {
     use super::*;
-    use crate::ir_read::Fallback;
 
-    fn selection(id: &str) -> Value {
-        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-            {"target":{"kind":"sketch","value":id}}]}})
+    #[test]
+    fn distinct_native_names_still_require_captured_input_membership() {
+        let pick = |edge: &str| {
+            json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"test","value":{"kind":"text","value":edge}},
+            "resolved":[{"kind":"edge","value":edge}]})
+        };
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named",
+            "value":[pick("test:geometry:edge#1"),pick("test:geometry:edge#2")]}});
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selection.clone()).unwrap();
+        let states = vec![json!({"id":"input", "input_of":"consumer",
+            "edges":["test:geometry:edge#1","test:geometry:edge#2"]})];
+        let rows = BTreeMap::new();
+        let positions = BTreeMap::new();
+        let selections = Selections {
+            sketches: &rows,
+            entities: &rows,
+            positions: &positions,
+            consumer: "consumer",
+            topologies: &states,
+        };
+        let result = selections.read(&selection, "path").unwrap();
+        assert_eq!(
+            result["value"]["edges"],
+            json!(["test:geometry:edge#1", "test:geometry:edge#2"])
+        );
+        let mut foreign = selection.clone();
+        foreign["picks"]["value"][1]["resolved"][0]["value"] = json!("test:geometry:edge#3");
+        assert!(selections
+            .read(&foreign, "path")
+            .unwrap_err()
+            .contains("not in its historical input"));
+        let mut unread = selection.clone();
+        unread["picks"]["value"] = json!([{"target":{"kind":"native","value":{}}}]);
+        assert!(selections
+            .read(&unread, "path")
+            .unwrap_err()
+            .contains("native selection"));
+        let absent = Selections {
+            sketches: &rows,
+            entities: &rows,
+            positions: &positions,
+            consumer: "consumer",
+            topologies: &[],
+        };
+        assert!(absent
+            .read(&selection, "path")
+            .unwrap_err()
+            .contains("missing"));
+        let ambiguous = vec![states[0].clone(), states[0].clone()];
+        let ambiguous = Selections {
+            sketches: &rows,
+            entities: &rows,
+            positions: &positions,
+            consumer: "consumer",
+            topologies: &ambiguous,
+        };
+        assert!(ambiguous
+            .read(&selection, "path")
+            .unwrap_err()
+            .contains("ambiguous"));
     }
+}
 
-    fn document() -> Value {
-        let mut section = selection("test:model:sketch#s");
-        section["kind"] = json!("profile");
-        let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
-        json!({"design":{
-            "scopes":[{"definition":"part","roots":["t"]}],
-            "containers":[{"kind":"ordered","value":{"id":"t","members":[
-                {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
-            "features":[{"id":"sw","name":"Sweep","suppressed":false,
-                "definition":{"operation":{"kind":"sweep","value":{
-                    "section":section,"path":selection("test:model:sketch#s"),"controls":{},"guides":[],
-                    "limits":{},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
-                    "native_options":{},"source_settings":{}}}}}, {"id":"sk"}],
-            "sketches":[{"id":"test:model:sketch#s","owner":"sk"}],
-            "evaluations":[
-                {"id":"in","scope":"part","status":"current","of":position("sw","before"),"content":{"base":{"kind":"empty"},"delta":delta}},
-                {"id":"out","scope":"part","status":"current","of":position("sw","after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]
-        }})
-    }
+#[cfg(test)]
+mod all_target_tests {
+    use super::*;
 
-    fn baseline(doc: &Value) -> Vec<Sweep> {
-        vec![Sweep {
-            feature: doc["design"]["features"][0].clone(),
-            operation: json!({
-            "kind":"sweep","shape":{"kind":"solid","section":{"kind":"profile","value":{
-                "kind":"planar","value":{"kind":"sketch","value":"test:model:sketch#s"}}},"op":"new_body"},
-            "path":{"kind":"sketch","value":"test:model:sketch#s"}}),
-        }]
+    #[test]
+    fn all_sweep_targets_use_the_unscoped_boolean() {
+        assert_eq!(targets(&json!({"kind":"all"})).unwrap(), None);
     }
 
     #[test]
-    fn ordered_rows_match_the_baseline_without_legacy_arenas() {
-        for with_legacy in [true, false] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            if with_legacy {
-                doc["model"] = json!({"features":expected[0].feature});
-            }
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-            assert_eq!(result.rows, expected);
-            assert_eq!(result.fallback, None);
-        }
-    }
-
-    #[test]
-    fn solid_surface_boolean_twist_and_extent_operands_are_preserved() {
-        for (body, shape) in [("solid", "solid"), ("sheet", "surface")] {
-            for boolean in ["new_body", "join", "cut", "intersect"] {
-                let mut doc = document();
-                let op = &mut doc["design"]["features"][0]["definition"]["operation"]["value"];
-                op["output"]["body"] = json!({"kind":body});
-                op["output"]["boolean"] = if boolean == "new_body" {
-                    json!({"kind":boolean})
-                } else {
-                    json!({"kind":"apply","op":{"kind":boolean}})
-                };
-                op["controls"] = json!({"orientation":{"kind":"fixed"},"twist":{"kind":"angle","value":{"kind":"literal","value":0.5}}});
-                op["extent"] = json!({"along":{"kind":"literal","value":0.5}});
-                let result = read(&ReadView::from_test_document(doc), "part", |_| vec![]);
-                assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-                let op = &result.rows[0].operation;
-                assert_eq!(op["shape"]["kind"], shape);
-                assert_eq!(op["shape"]["op"], boolean);
-                assert_eq!(op["orientation"]["kind"], "fixed");
-                assert_eq!(op["twist"], 0.5);
-                assert_eq!(op["path_extent"]["along_fraction"], 0.5);
-            }
-        }
-    }
-
-    #[test]
-    fn unresolved_path_or_section_keeps_the_whole_scope_and_reason() {
-        for field in ["path", "section"] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            doc["design"]["features"][0]["definition"]["operation"]["value"][field]["picks"] =
-                json!({"kind":"unread"});
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.rows, expected);
-            assert_eq!(result.source, Source::Legacy);
-            assert_eq!(
-                result.fallback,
-                Some(Fallback::Incomplete(format!("its {field} is not resolved")))
-            );
-        }
-    }
-
-    #[test]
-    fn stale_missing_and_cyclic_states_never_publish_a_prefix() {
-        for mode in ["missing", "stale", "cycle"] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            match mode {
-                "missing" => doc["design"]["evaluations"] = json!([]),
-                "stale" => doc["design"]["evaluations"][0]["status"] = json!("stale"),
-                _ => {
-                    doc["design"]["evaluations"][0]["content"]["base"] =
-                        json!({"kind":"evaluation","value":"out"})
-                }
-            }
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.source, Source::Legacy);
-            assert_eq!(result.rows, expected);
-            assert!(
-                matches!(result.fallback, Some(Fallback::Incomplete(ref r)) if r.contains("state"))
-            );
-        }
-    }
-
-    #[test]
-    fn duplicate_scope_ids_forward_sketches_and_depth_are_refused() {
-        for mode in ["scope", "id", "forward", "depth"] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            match mode {
-                "scope" => {
-                    let row = doc["design"]["scopes"][0].clone();
-                    doc["design"]["scopes"].as_array_mut().unwrap().push(row);
-                }
-                "id" => {
-                    let row = doc["design"]["sketches"][0].clone();
-                    doc["design"]["sketches"].as_array_mut().unwrap().push(row);
-                }
-                "forward" => doc["design"]["sketches"][0]["owner"] = json!("sw"),
-                _ => {
-                    let mut value = json!(0);
-                    for _ in 0..20 {
-                        value = json!([value]);
-                    }
-                    doc["design"]["features"][0]["extra"] = value;
-                }
-            }
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.source, Source::Legacy);
-            assert_eq!(result.rows, expected);
-            assert!(result.fallback.is_some());
-        }
+    fn unsupported_sweep_target_form_keeps_named_refusal() {
+        assert_eq!(
+            targets(&json!({"kind":"native"})).unwrap_err(),
+            "its sweep target form is not supported yet"
+        );
     }
 }

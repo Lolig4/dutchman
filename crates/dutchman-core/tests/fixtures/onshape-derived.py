@@ -24,8 +24,8 @@ def generate(cli):
     source_extrude["parameters"][-1]["expression"] = "4 mm"
     host = [shapes.rectangle("Base sketch"), shapes.extrude(),
             shapes.feature("importDerived", "Derived", [shapes.param(
-                "partStudio", "BTMParameterReferencePartStudio", value={
-                    "documentId": D, "versionId": V, "elementId": E})]),
+                "partStudio", "BTMParameterReferencePartStudio",
+                documentId=D, versionId=V, elementId=E)]),
             shapes.feature("boolean", "Cut", [shapes.enum("operationType", "SUBTRACTION"),
                 shapes.query("targets", deterministicIds=["base"]),
                 shapes.query("tools", deterministicIds=["inserted"]),

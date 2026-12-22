@@ -319,7 +319,7 @@ Every Dutchman download includes the electronics module. Circuit boards convert 
 
 ## From source
 
-With Rust 1.88 or newer:
+With Rust 1.89 or newer:
 
 ```sh
 cargo install --git https://github.com/dutchman-cad/dutchman dutchman

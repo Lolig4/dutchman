@@ -30,6 +30,20 @@ pub(super) fn payload(value: &Value) -> &Value {
     value.get("value").unwrap_or(&Value::Null)
 }
 
+/// Whether a selection anchor is the consumer's input state: `input`, or the state right after
+/// `input_after`, the feature the stored input state follows. Any other anchor is not.
+pub(super) fn at_input(at: &Value, input_after: Option<&str>) -> bool {
+    at == &json!({"kind":"input"})
+        || input_after.is_some_and(|feature| {
+            at == &json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature}}})
+        })
+}
+
+/// The feature a stored input state follows, when it states one.
+pub(super) fn state_input_after(state: &Value) -> Option<&str> {
+    state.get("input_after").and_then(Value::as_str)
+}
+
 /// The kind and id of a container member.
 pub(super) fn member(value: &Value) -> Option<(&str, &str)> {
     Some((kind(value)?, payload(value).as_str()?))
@@ -68,4 +82,57 @@ pub(super) fn vector(value: &Value) -> Option<[f64; 3]> {
 /// A model-history point or vector.
 pub(super) fn xyz(v: [f64; 3]) -> Value {
     json!({"x": v[0], "y": v[1], "z": v[2]})
+}
+
+/// Native text on a named pick, in the current tagged target or the legacy annotation.
+pub(super) fn native_pick_text(pick: &Value) -> Option<&str> {
+    let target = pick.get("target")?;
+    if kind(target) != Some("native") {
+        return None;
+    }
+    let value = payload(target).get("value");
+    if let Some(value) = value.filter(|value| kind(value) == Some("text")) {
+        return payload(value).as_str();
+    }
+    let legacy = pick.pointer("/native/value")?;
+    (kind(legacy) == Some("text"))
+        .then(|| payload(legacy).as_str())
+        .flatten()
+}
+
+/// Append only a bounded kind/family label, never a feature or entity name.
+pub(super) fn kind_reason(reason: &str, label: Option<&str>) -> String {
+    match label.filter(|label| {
+        !label.trim().is_empty()
+            && label.len() <= 64
+            && label.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':' | b'.' | b' ')
+            })
+    }) {
+        Some(label) => format!("{reason} (\"{label}\")"),
+        None => reason.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_bounded_ascii_kinds() {
+        for label in [
+            "sldprt:synthetic_kind-1.0",
+            "synthetic family",
+            &"a".repeat(64),
+        ] {
+            assert_eq!(
+                kind_reason("stop", Some(label)),
+                format!("stop (\"{label}\")")
+            );
+        }
+        for label in ["", " ", "a/b", "a\n", "a\t", "a\"b", "é", &"a".repeat(65)] {
+            assert_eq!(kind_reason("stop", Some(label)), "stop");
+        }
+        assert_eq!(kind_reason("stop", None), "stop");
+    }
 }

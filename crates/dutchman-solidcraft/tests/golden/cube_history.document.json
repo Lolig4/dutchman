@@ -187,13 +187,13 @@
     {
       "expr": "10 mm",
       "model": true,
-      "name": "d1",
+      "name": "side",
       "unit": "mm"
     },
     {
       "expr": "10 mm",
       "model": true,
-      "name": "side",
+      "name": "d1",
       "unit": "mm"
     }
   ],

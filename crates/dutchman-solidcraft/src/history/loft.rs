@@ -41,9 +41,15 @@ fn loops_selected(section: &Value, ctx: &Context) -> usize {
     let section = super::profile::planar(section);
     let value = section.get("value");
     match section.get("kind").and_then(Value::as_str) {
-        Some("sketch") => value
-            .and_then(Value::as_str)
-            .map_or(0, |sketch| profile_count(ctx, sketch)),
+        Some("sketch") => value.and_then(Value::as_str).map_or(0, |sketch| {
+            // Other consumers' region picks need not list every whole-sketch
+            // loop. Complete line rings can add a refusal, not a new selection.
+            let entities = super::profile::sketch_entities(ctx, sketch);
+            let recovered = super::infer::line_rings::recover(&entities)
+                .and_then(|row| row.get("profiles").and_then(Value::as_array).map(Vec::len))
+                .unwrap_or(0);
+            profile_count(ctx, sketch).max(recovered)
+        }),
         Some("sketch_profiles") => value
             .and_then(|value| value.get("profiles"))
             .and_then(Value::as_array)
@@ -231,6 +237,14 @@ pub(crate) fn map(
         if split_spline(sketch, None) {
             return Err(SPLIT.to_owned());
         }
+        if reference.get("kind").and_then(Value::as_str) == Some("sketch_entities")
+            && profiles
+                .get("loops")
+                .and_then(Value::as_array)
+                .is_some_and(|loops| loops.len() > 1)
+        {
+            return Err(SEVERAL_LOOPS.to_owned());
+        }
         sections.push(json!({"sketch": sketch.feature, "profiles": profiles}));
     }
     // A surface loft is a sheet of its own; SolidCraft makes it a new surface body.
@@ -262,6 +276,7 @@ pub(crate) fn map(
             fields.insert("body_names".to_owned(), json!(names));
         }
     }
+    ctx.native_loft_replay_required |= definition.get("native_option_names").is_some();
     preceding.extend(apex_sketches);
     Ok(out)
 }
@@ -298,6 +313,53 @@ mod tests {
                 .map(|(id, c)| (id.to_owned(), Shape::Curve(c)))
                 .collect::<BTreeMap<_, _>>(),
         }
+    }
+
+    #[test]
+    fn whole_sections_count_loops_missing_from_the_profile_table() {
+        use serde_json::json;
+        let mut entities = Vec::new();
+        for offset in [0.0, 3.0] {
+            let points = [
+                [offset, 0.0],
+                [offset + 1.0, 0.0],
+                [offset + 1.0, 1.0],
+                [offset, 1.0],
+            ];
+            for i in 0..4 {
+                let a = points[i];
+                let b = points[(i + 1) % 4];
+                entities.push(
+                    json!({"id":format!("line-{offset}-{i}"),"sketch":"s","geometry":{
+                    "kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}),
+                );
+            }
+        }
+        let mut model = json!({"sketches":[{"id":"s","profiles":[[]]}],"sketch_entities":entities});
+        let whole = json!({"kind":"sketch","value":"s"});
+        let single = json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[0]}});
+        assert_eq!(
+            super::loops_selected(&whole, &super::Context::new(&model)),
+            2
+        );
+        assert_eq!(
+            super::loops_selected(&single, &super::Context::new(&model)),
+            1
+        );
+        model["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"open","sketch":"s",
+            "geometry":{"kind":"line","start":{"u":10.0,"v":0.0},"end":{"u":11.0,"v":0.0}}}));
+        assert_eq!(
+            super::loops_selected(&whole, &super::Context::new(&model)),
+            1
+        );
+        model["sketch_entities"][8]["construction"] = json!(true);
+        assert_eq!(
+            super::loops_selected(&whole, &super::Context::new(&model)),
+            2
+        );
     }
 
     #[test]

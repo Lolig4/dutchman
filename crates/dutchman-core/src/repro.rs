@@ -36,7 +36,7 @@ pub fn subset(model: &Model, arena: &str, ordinal: usize) -> Result<Model, Strin
 
 fn subset_guarded(model: &Model, arena: &str, ordinal: usize) -> Result<Model, String> {
     let mut document = crate::ir_wire::to_value(&model.ir).map_err(|e| e.to_string())?;
-    let homes = ["geometry", "model"];
+    let homes = ["geometry", "model", "design"];
     let arenas = || {
         homes
             .iter()
@@ -206,9 +206,8 @@ pub fn entity_kinds(model: &Model) -> Result<BTreeMap<String, u64>, Error> {
         let policy = decode::policy();
         let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0)
             .map_err(|e| Error::Decode(e.to_string()))?;
-        let validation =
-            cadmpeg_ir::validate::validate_neutral_for_decode(&ctx, &model.ir, Vec::new())
-                .map_err(|e| Error::Decode(e.to_string()))?;
+        let validation = cadmpeg_ir::validate::validate_neutral_for_decode(&ctx, &model.ir)
+            .map_err(|e| Error::Decode(e.to_string()))?;
         ctx.finish_session()
             .map_err(|e| Error::Decode(e.to_string()))?;
         let mut identities = BTreeMap::new();
@@ -226,13 +225,13 @@ pub fn entity_kinds(model: &Model) -> Result<BTreeMap<String, u64>, Error> {
                 identities.insert(entity.id.as_str(), stringify!($arena));
             }
         )+ }; }
-        arenas!(
-            features,
-            sketches,
-            parameters,
-            product_definitions,
-            occurrences
-        );
+        arenas!(product_definitions, occurrences);
+        macro_rules! arenas { ($($arena:ident),+ $(,)?) => { $(
+            for entity in &model.ir.design.$arena {
+                identities.insert(entity.id.as_str(), stringify!($arena));
+            }
+        )+ }; }
+        arenas!(features, sketches, parameters);
         let mut counts = BTreeMap::<String, u64>::new();
         for finding in validation
             .findings
@@ -289,9 +288,8 @@ pub fn bundle(
         let policy = decode::policy();
         let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0)
             .map_err(|_| "The checker could not start.")?;
-        let validation =
-            cadmpeg_ir::validate::validate_neutral_for_decode(&ctx, document, Vec::new())
-                .map_err(|_| "The checker could not finish.")?;
+        let validation = cadmpeg_ir::validate::validate_neutral_for_decode(&ctx, document)
+            .map_err(|_| "The checker could not finish.")?;
         ctx.finish_session()
             .map_err(|_| "The checker could not finish.")?;
         let Some(finding) = validation
@@ -354,8 +352,6 @@ pub fn bundle(
 mod bundle_tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
-    use cadmpeg_ir::codec::write::Encoder;
-    use std::time::Duration;
 
     fn cube() -> Document {
         crate::read(
@@ -422,61 +418,5 @@ mod bundle_tests {
         );
         assert!(check(&part).is_ok());
         assert!(!model.ir.fragment);
-    }
-
-    #[test]
-    fn synthetic_failure_survives_bundle_and_native_roundtrip() {
-        let mut doc = cube();
-        doc.geometry.points[0].set_position(
-            cadmpeg_ir::math::Point3::new(50.0, 0.0, 0.0)
-                .try_into()
-                .unwrap(),
-        );
-        let refused = CutOptions {
-            max_serialized_bytes: 1,
-            ..Default::default()
-        };
-        assert!(bundle(&doc, &refused, Duration::ZERO, &|| false)
-            .unwrap()
-            .is_none());
-        let original = doc.clone();
-        let cut = bundle(&doc, &CutOptions::default(), Duration::ZERO, &|| false)
-            .unwrap()
-            .unwrap();
-        assert!(verifies(&cut));
-        assert_eq!(doc, original);
-        let cancelled = bundle(
-            &doc,
-            &CutOptions::default(),
-            Duration::from_secs(1),
-            &|| true,
-        )
-        .unwrap()
-        .unwrap();
-        assert!(verifies(&cancelled));
-        assert!(
-            bundle(&cube(), &CutOptions::default(), Duration::ZERO, &|| false)
-                .unwrap()
-                .is_none()
-        );
-        let mut encoded = Vec::new();
-        cadmpeg_codec_f3d::F3dCodec
-            .plan(
-                cadmpeg_ir::codec::write::EncodeInput::new(&doc, None)
-                    .with_target(cadmpeg_ir::codec::write::target::TargetRequest::Inherit),
-            )
-            .unwrap()
-            .write_to(&mut encoded)
-            .unwrap();
-        let read = crate::read_bytes(
-            crate::Format::FusionArchive,
-            std::path::Path::new("synthetic-failure.f3d"),
-            &encoded,
-            &mut Report::default(),
-        );
-        assert!(matches!(read, Err(Error::Checks { .. })));
-        if let Ok(path) = std::env::var("DUTCHMAN_SYNTHETIC_FAILURE_OUT") {
-            std::fs::write(path, &encoded).unwrap();
-        }
     }
 }

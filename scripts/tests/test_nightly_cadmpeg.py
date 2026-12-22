@@ -53,6 +53,11 @@ class Pinned(unittest.TestCase):
 
 
 class Notes(unittest.TestCase):
+    def test_notes_say_that_fewer_steps_rebuild(self):
+        for mode in ("main", "pinned"):
+            text = NIGHTLY.notes(mode, "d" * 40, "c" * 40, "abc1234", "2026-11-29", "")
+            self.assertIn("fewer shape steps than Dutchman 0.6.2", text)
+
     def test_main_notes_name_cadmpeg_main(self):
         text = NIGHTLY.notes("main", "d" * 40, "c" * 40, "p" * 7, "2026-11-29", "")
         self.assertIn("cadmpeg main @ " + "c" * 40, text)

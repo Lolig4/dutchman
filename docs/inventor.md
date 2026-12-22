@@ -5,7 +5,7 @@ Dutchman reads Inventor through cadmpeg's Inventor codec (cadmpeg-registry's
 when the pin is bumped. This page says what Dutchman makes of what that codec gives, and which
 upstream gaps keep Inventor history from replaying. It drives what is asked of cadmpeg next.
 
-State as of the cadmpeg commit Dutchman pins (`eeccf299ef`, fork stack dutchman-pin-2026-11-29b; see `Cargo.toml`).
+State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork).
 Fixed-spacing rectangular body patterns and more face operands now decode, and resolved
 split targets retain their earlier body producer for history mapping. Body patterns still
 need earlier mapped body names; feature-local body selections remain unsupported.
@@ -22,6 +22,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | Extrude, hole, constant-radius fillet, equal-distance chamfer, when every property, dimension, and selection resolves. | Extrude: mapped when cadmpeg resolves its profile to sketch profiles or regions, blind, through all, or to a resolved plane parallel to the sketch (including a placed work plane; after earlier features, as a blind distance on SolidCraft 0.46 or newer); resolved parallel planar faces on earlier named bodies also map. Native face selections, tilted terminating planes, vertex selections, and to-next-face ends are not mapped yet. Holes map where their placement resolves, drilled the way the hole points; constant-radius fillets and equal-setback chamfers map with proven feature input edge geometry (see guide.md). |
 | A through-all cut after a body named by its unique captured feature result, even when that body has no final-model output ID. | Mapped on SolidCraft 0.45 or newer. Missing or ambiguous captured result identities keep the existing refusal. |
 | Resolved revolve with a sketch profile, axis, and fixed angle. | Maps full turns and one-sided partial solid sweeps when selected profile bounds prove the sweep side about the oriented axis; see [revolve coverage](guide.md). |
+| Resolved cylindrical coil section picks. | A single sketch-region or closed sketch-entity pick maps when the shared profile resolver proves it selects exactly every loop of one earlier mapped sketch. Partial, trimmed, ambiguous, and unresolved picks stay refused; other target kinds are named in the reason. Replay and geometry verification still decide whether the rebuild is kept. |
 | Mirror of features about a work plane. | Mapped as a SolidCraft mirror pattern of those features about that plane. |
 | Rectangular pattern of features with fixed spacing, in one or two directions. | Mapped as a SolidCraft rectangular pattern of those features. |
 | Rectangular pattern with suppressed instances. | Not mapped yet: SolidCraft's rectangular pattern fills the whole grid. The report names the pattern and how many positions it skips, and the part keeps its exact geometry. |
@@ -283,3 +284,54 @@ construction. The original geometry remains the fallback.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+Resolved `along` extrusion directions can be projected when their normalized vectors
+are parallel or antiparallel to the selected sketch's resolved normal, allowing a
+dot-product error of at most `1e-12`. An antiparallel vector reverses the extrusion;
+negative and symmetric spans retain their stated side semantics. Oblique vectors
+and unresolved directions remain unsupported.
+
+When an extrusion direction cannot be projected, the report distinguishes an
+oblique `along` vector (with its angle in degrees from the oriented sketch normal)
+from another direction kind. For another kind, it lists the kind and the direction
+and payload field names, without operand values. Keep the original geometry when
+that direction is not supported yet.
+
+Through-all bore holes with placed positions and an unread target can use the one
+rebuilt input face containing every resolved position and facing against the
+stated drilling direction. Planar faces are considered first; a cylindrical face
+needs unique matching positions and two complete measured rims. Missing or
+ambiguous matches stop the feature. Parameter-bound placements use their stated
+resolved positions. A successful inference adds an informational report note:
+"its target face is not stated in the file; Dutchman used the one face at the hole positions".
+
+If the hole's body target is unread and its stored input state has one body,
+Dutchman uses that body only after replay confirms exactly one body still exists
+before the hole. Zero or several bodies stop the feature. The informational note
+is "its target body is not stated in the file; Dutchman used the only body at this point".
+
+Sheet faces with named input sketch regions use the same boundary proof as extrusions:
+selected loops remain selected, and unresolved boundaries retain a named refusal.
+Extrusion modes whose SolidCraft equivalence is not established remain unsupported;
+the refusal names the stated mode rather than silently treating it as a solid extrusion.
+Sheet-metal thicknesses, distances, angles, and rule dimensions bound to a parameter
+use its stated resolved value. Missing resolved values keep a refusal naming the
+parameter. Edge-flange height, angle, and radius retain an unambiguous bound
+parameter as an expression; numeric sheet-rule values retain the resolved value
+and the source binding in the report.
+
+Loft sections that name one earlier sketch and native profile names use the same
+profile selection proof as extrusions. The selected profile must still pass replay
+and geometry verification. Native selection records without a mapped profile
+meaning, unread picks, selection rules, contexts, and ambiguous sketch picks remain
+not supported yet, with separate reasons. Face sections still require their input
+topology proof; a face, face loop, or point is not inferred to be a sketch profile.
+
+Sweep Boolean targets preserve explicit, unqualified body picks at the feature input.
+“All bodies” keeps its existing conversion behavior. Pinned, current, and native
+states, unread members, selection rules, native selection records, qualified picks,
+and picks other than explicit bodies remain refused with separate reasons. Cached
+rule results do not prove which bodies a replay should select. A target body must
+have a unique name from an earlier mapped feature. Surface targets remain unsupported;
+explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
+checks continue to apply.

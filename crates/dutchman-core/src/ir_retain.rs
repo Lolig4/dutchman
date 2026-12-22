@@ -46,6 +46,54 @@ topology_arenas!(
     procedural_curves,
 );
 
+/// Drops the shells that no kept body owns, with their faces, loops and coedges. A slice follows
+/// a reference from a feature into topology (a sketch drawn on a face of another component's
+/// body); the body itself is not followed, so the region, shell and faces would stay behind as a
+/// shell with no body, and a STEP restatement of the part would count it as one more body.
+pub(crate) fn drop_unowned_shells(topology: &mut Topology) {
+    use std::collections::BTreeSet;
+    let bodies: BTreeSet<String> = topology
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str().to_owned())
+        .collect();
+    topology
+        .regions
+        .retain(|region| bodies.contains(region.body.as_str()));
+    let regions: BTreeSet<String> = topology
+        .regions
+        .iter()
+        .map(|region| region.id.as_str().to_owned())
+        .collect();
+    topology
+        .shells
+        .retain(|shell| regions.contains(shell.region.as_str()));
+    let shells: BTreeSet<String> = topology
+        .shells
+        .iter()
+        .map(|shell| shell.id.as_str().to_owned())
+        .collect();
+    topology
+        .faces
+        .retain(|face| shells.contains(face.shell.as_str()));
+    let faces: BTreeSet<String> = topology
+        .faces
+        .iter()
+        .map(|face| face.id.as_str().to_owned())
+        .collect();
+    topology
+        .loops
+        .retain(|boundary| faces.contains(boundary.face.as_str()));
+    let loops: BTreeSet<String> = topology
+        .loops
+        .iter()
+        .map(|boundary| boundary.id.as_str().to_owned())
+        .collect();
+    topology
+        .coedges
+        .retain(|coedge| loops.contains(coedge.owner_loop.as_str()));
+}
+
 macro_rules! design_arenas {
     ($($field:ident),* $(,)?) => {
         #[cfg(test)]
@@ -95,24 +143,10 @@ macro_rules! model_arenas {
         #[cfg(test)]
         pub(crate) const MODEL_ARENAS: &[&str] = &[$(stringify!($field)),*];
 
-        /// The rows of `source` whose identity `keep` accepts, arena by arena and in order,
-        /// with the regeneration predecessor of each kept feature whose predecessor is kept.
+        /// The rows of `source` whose identity `keep` accepts, arena by arena and in order.
         pub(crate) fn model(source: &Model, keep: &dyn Fn(&str) -> bool) -> Result<Model, String> {
             let mut selected = Model::default();
             $(selected.$field = pick(&source.$field, keep);)*
-            let edges: Vec<_> = selected
-                .features
-                .iter()
-                .filter_map(|feature| {
-                    let parent = source.feature_regeneration_parent(&feature.id)?;
-                    keep(parent.as_str()).then(|| (feature.id.clone(), parent.clone()))
-                })
-                .collect();
-            for (child, parent) in edges {
-                selected
-                    .set_feature_regeneration_parent(&child, &parent)
-                    .map_err(|err| err.to_string())?;
-            }
             Ok(selected)
         }
     };
@@ -120,23 +154,9 @@ macro_rules! model_arenas {
 
 model_arenas!(
     assets,
-    features,
-    feature_input_topologies,
-    feature_result_topologies,
-    configurations,
-    parameters,
-    sketches,
-    sketch_entities,
-    sketch_constraints,
-    spatial_sketches,
-    spatial_sketch_entities,
-    spatial_sketch_constraints,
-    spreadsheets,
     product_definitions,
     occurrences,
-    assembly_joints,
     drawings,
-    semantic_annotations,
     tessellations,
     appearances,
     appearance_bindings,
@@ -152,7 +172,6 @@ model_arenas!(
     solver_settings,
     declared_measures,
     point_clouds,
-    history_bodies,
 );
 
 #[cfg(test)]

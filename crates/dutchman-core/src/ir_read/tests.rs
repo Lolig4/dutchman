@@ -29,36 +29,12 @@ fn view() -> ReadView {
     view
 }
 
-fn legacy(scope: Scope<'_>) -> Vec<Value> {
-    scope
-        .model
-        .rows("features")
-        .iter()
-        .filter(|row| {
-            row.get("product_definition").and_then(Value::as_str) == Some(scope.definition)
-        })
-        .cloned()
-        .collect()
-}
-
-#[test]
-fn legacy_is_the_default_even_with_both_layers() {
-    let view = view();
-    let read = view.read(A, legacy);
-    assert_eq!(read.source, Source::Legacy);
-    assert_eq!(read.rows.len(), 1);
-    assert_eq!(read.rows[0]["id"], "legacy-a");
-    assert_eq!(read.fallback, None);
-}
-
 #[test]
 fn both_layers_cannot_double_count() {
     let view = view();
-    let read = view.read_design_first(
-        A,
-        |_| panic!("legacy must not run"),
-        |scope, _| Ok::<_, String>(scope.design.rows("features").to_vec()),
-    );
+    let read = view.read_design_first(A, |scope, _| {
+        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
+    });
     assert_eq!(read.source, Source::Design);
     assert_eq!(read.rows.len(), 1);
     assert_eq!(read.rows[0]["id"], "design-a");
@@ -67,27 +43,27 @@ fn both_layers_cannot_double_count() {
 #[test]
 fn empty_design_falls_back_for_only_that_scope() {
     let view = view();
-    let a = view.read_design_first(A, legacy, |scope, _| {
-        Ok::<_, String>(scope.design.rows("features").to_vec())
+    let a = view.read_design_first(A, |scope, _| {
+        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
     });
-    let b = view.read_design_first(B, legacy, |_, _| Ok::<_, String>(vec![]));
+    let b = view.read_design_first(B, |_, _| Ok::<Vec<Value>, String>(vec![]));
     assert_eq!(a.source, Source::Design);
-    assert_eq!(b.source, Source::Legacy);
-    assert_eq!(b.rows, legacy(view.scope(B)));
+    assert_eq!(b.source, Source::Declined);
+    assert!(b.rows.is_empty());
     assert_eq!(b.fallback, Some(Fallback::EmptyDesign));
 }
 
 #[test]
 fn a_failed_prefix_is_discarded_as_a_whole() {
     let view = view();
-    let read = view.read_design_first(A, legacy, |scope, _| {
+    let read = view.read_design_first(A, |scope, _| {
         let mut prefix = scope.design.rows("features").to_vec();
         prefix.push(json!({"id": "partial"}));
         // A later operand is not supported yet: none of this prefix is usable.
         assert_eq!(prefix.len(), 2);
-        Err("operand not supported yet")
+        Err::<Vec<Value>, _>("operand not supported yet")
     });
-    assert_eq!(read.rows, legacy(view.scope(A)));
+    assert!(read.rows.is_empty());
     assert_eq!(
         read.fallback,
         Some(Fallback::Incomplete("operand not supported yet"))
@@ -98,10 +74,10 @@ fn a_failed_prefix_is_discarded_as_a_whole() {
 fn missing_scope_does_not_call_the_design_reader() {
     let mut view = view();
     view.document["design"]["scopes"] = json!([]);
-    let read = view.read_design_first(A, legacy, |_, _| -> Result<Vec<Value>, String> {
+    let read = view.read_design_first(A, |_, _| -> Result<Vec<Value>, String> {
         panic!("missing scope must not be read")
     });
-    assert_eq!(read.rows, legacy(view.scope(A)));
+    assert!(read.rows.is_empty());
     assert_eq!(read.fallback, Some(Fallback::MissingScope));
 }
 
@@ -112,39 +88,11 @@ fn colliding_scopes_fall_back_without_choosing_one() {
         {"definition": A, "roots": ["first"]},
         {"definition": A, "roots": ["second"]}
     ]);
-    let read = view.read_design_first(A, legacy, |_, _| -> Result<Vec<Value>, String> {
+    let read = view.read_design_first(A, |_, _| -> Result<Vec<Value>, String> {
         panic!("ambiguous scope must not be read")
     });
     assert_eq!(read.fallback, Some(Fallback::AmbiguousScope));
-    assert_eq!(read.rows, legacy(view.scope(A)));
-}
-
-#[test]
-fn duplicate_ids_keep_the_first_row_and_do_not_reorder_rows() {
-    let mut view = view();
-    view.document["design"]["features"] = json!([
-        {"id": "z", "name": "First"},
-        {"id": "a", "name": "Middle"},
-        {"id": "z", "name": "Last"}
-    ]);
-    assert_eq!(
-        view.design().find("features", "z").unwrap()["name"],
-        "First"
-    );
-    assert_eq!(view.design().rows("features")[1]["id"], "a");
-    assert!(view.model().find("features", "z").is_none());
-}
-
-#[test]
-fn layers_and_missing_arenas_are_explicit() {
-    let view = view();
-    assert!(view.geometry().rows("features").is_empty());
-    assert!(view.model().rows("scopes").is_empty());
-    assert!(view.design().rows("not-an-arena").is_empty());
-    assert_eq!(
-        view.scope(A).geometry.rows("bodies"),
-        view.geometry().rows("bodies")
-    );
+    assert!(read.rows.is_empty());
 }
 
 #[test]
@@ -152,8 +100,7 @@ fn reading_does_not_change_ir_wire_round_trips() {
     let ir = document();
     let before = crate::ir_wire::to_value(&ir).unwrap();
     let view = ReadView::new(&ir).unwrap();
-    let _ = view.read(A, legacy);
-    let _ = view.read_design_first(A, legacy, |_, _| Ok::<_, String>(vec![]));
+    let _ = view.read_design_first(A, |_, _| Ok::<Vec<Value>, String>(vec![]));
     assert_eq!(crate::ir_wire::to_value(&ir).unwrap(), before);
     let again = crate::ir_wire::from_value(before.clone()).unwrap();
     assert_eq!(crate::ir_wire::to_value(&again).unwrap(), before);
@@ -165,11 +112,9 @@ fn reading_does_not_change_ir_wire_round_trips() {
 fn a_design_only_scope_never_needs_legacy_rows() {
     let mut view = view();
     view.document["model"]["features"] = json!([]);
-    let read = view.read_design_first(
-        A,
-        |_| panic!("no legacy history"),
-        |scope, _| Ok::<_, String>(scope.design.rows("features").to_vec()),
-    );
+    let read = view.read_design_first(A, |scope, _| {
+        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
+    });
     assert_eq!(read.source, Source::Design);
     assert_eq!(read.rows.len(), 1);
 }
@@ -194,9 +139,9 @@ fn decoded_design_records_survive_the_read_boundary_and_wire() {
     let decoded = crate::ir_wire::from_value(wire).unwrap();
     let before = crate::ir_wire::to_value(&decoded).unwrap();
     let view = ReadView::new(&decoded).unwrap();
-    let read = view.read_design_first(definition, legacy, |scope, record| {
+    let read = view.read_design_first(definition, |scope, record| {
         assert_eq!(record["definition"], definition);
-        Ok::<_, String>(scope.design.rows("features").to_vec())
+        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
     });
     assert_eq!(read.source, Source::Design);
     assert_eq!(read.rows[0]["id"], feature);
@@ -212,7 +157,7 @@ fn collecting_a_scope_refuses_every_row_when_a_later_row_fails() {
         {"id": "supported", "supported": true},
         {"id": "missing-operand", "supported": false}
     ]);
-    let read = view.read_design_first(A, legacy, |scope, _| {
+    let read = view.read_design_first(A, |scope, _| {
         scope
             .design
             .rows("features")
@@ -226,21 +171,21 @@ fn collecting_a_scope_refuses_every_row_when_a_later_row_fails() {
             })
             .collect()
     });
-    assert_eq!(read.source, Source::Legacy);
-    assert_eq!(read.rows, legacy(view.scope(A)));
+    assert_eq!(read.source, Source::Declined);
+    assert!(read.rows.is_empty());
     assert_eq!(read.fallback, Some(Fallback::Incomplete("missing operand")));
 }
 
 #[test]
 fn selecting_a_scope_does_not_select_another_definitions_record() {
     let view = view();
-    let read = view.read_design_first(B, legacy, |scope, record| {
+    let read = view.read_design_first(B, |scope, record| {
         assert_eq!(scope.definition, B);
         assert_eq!(record["definition"], B);
         // A reader cannot use scope A's features to claim scope B is complete.
         // Ownership is the operation reader's responsibility, not arena order.
-        Ok::<_, String>(vec![])
+        Ok::<Vec<Value>, String>(vec![])
     });
-    assert_eq!(read.rows[0]["id"], "legacy-b");
-    assert_eq!(read.source, Source::Legacy);
+    assert!(read.rows.is_empty());
+    assert_eq!(read.source, Source::Declined);
 }

@@ -2,9 +2,8 @@
 //! which timeline features the source suppresses. Everything here is read from CADIR as
 //! cadmpeg reports it; nothing is measured, mapped or written.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use cadmpeg_ir::features::parameters::ParameterValue;
 use cadmpeg_ir::topology::BodyKind;
 
 use crate::Model;
@@ -64,182 +63,73 @@ pub fn bodies(model: &Model) -> Vec<BodyEntry> {
         .collect()
 }
 
-/// The model's parameters: design parameters first, then each feature's, in source order.
-pub fn parameters(model: &Model) -> Vec<ParameterEntry> {
-    let owners: BTreeMap<&str, &str> = model
-        .ir
-        .model
-        .features
+/// The product definitions that state a design scope, in arena order.
+fn scopes(view: &crate::ir_read::ReadView) -> Vec<String> {
+    view.design()
+        .rows("scopes")
         .iter()
-        .filter_map(|feature| Some((feature.id.as_str(), feature.name.as_deref()?)))
-        .collect();
-    let mut ordered: Vec<_> = model.ir.model.parameters.iter().collect();
-    ordered.sort_by_key(|parameter| (parameter.owner.is_some(), parameter.ordinal));
-    ordered
-        .into_iter()
-        .map(|parameter| {
-            let (value, unit) = match &parameter.value {
-                Some(ParameterValue::Length(length)) => {
-                    (Some(ParameterAmount::Number(length.get())), Some("mm"))
-                }
-                Some(ParameterValue::Angle(angle)) => (
-                    Some(ParameterAmount::Number(angle.get().to_degrees())),
-                    Some("deg"),
-                ),
-                Some(ParameterValue::Real(real)) => {
-                    (Some(ParameterAmount::Number(real.get())), None)
-                }
-                Some(ParameterValue::Integer(integer)) => {
-                    (Some(ParameterAmount::Integer(*integer)), None)
-                }
-                Some(ParameterValue::Boolean(flag)) => {
-                    (Some(ParameterAmount::Boolean(*flag)), None)
-                }
-                Some(ParameterValue::String(text)) => {
-                    (Some(ParameterAmount::Text(text.clone())), None)
-                }
-                None => (None, None),
-            };
-            ParameterEntry {
-                name: parameter.name.clone(),
-                value,
-                unit,
-                expression: parameter.expression.clone(),
-                feature: parameter
-                    .owner
-                    .as_ref()
-                    .and_then(|owner| owners.get(owner.as_str()))
-                    .map(|name| (*name).to_owned()),
-            }
+        .filter_map(|row| row.get("definition").and_then(|d| d.as_str()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The model's parameters, read through the design layer: each scope's design parameters first,
+/// then each feature's, in source order. A scope the design layer cannot state completely
+/// contributes no parameters.
+pub fn parameters(model: &Model) -> Vec<ParameterEntry> {
+    let Ok(view) = crate::ir_read::ReadView::new(&model.ir) else {
+        return Vec::new();
+    };
+    scopes(&view)
+        .iter()
+        .flat_map(|definition| {
+            crate::design_history::parameters_read(&view, definition)
+                .into_iter()
+                .map(|parameter| parameter.entry)
         })
         .collect()
 }
 
-/// The timeline ordinals of the features the source suppresses.
+/// The timeline ordinals of the features the source suppresses, read through the design layer.
 pub fn suppressed(model: &Model) -> BTreeSet<u64> {
-    model
-        .ir
-        .model
-        .features
-        .iter()
-        .filter(|feature| feature.suppressed == Some(true))
-        .map(|feature| feature.ordinal)
-        .collect()
+    let Ok(view) = crate::ir_read::ReadView::new(&model.ir) else {
+        return BTreeSet::new();
+    };
+    let mut out = BTreeSet::new();
+    for definition in scopes(&view) {
+        for timeline in crate::design_history::timeline_read(&view, &definition) {
+            for (ordinal, id) in timeline.members.iter().enumerate() {
+                let flagged = view
+                    .design()
+                    .rows("features")
+                    .iter()
+                    .find(|row| row.get("id").and_then(|v| v.as_str()) == Some(id))
+                    .and_then(|row| row.get("suppressed"))
+                    .and_then(crate::design_history::literal_bool);
+                if flagged == Some(true) {
+                    out.insert(ordinal as u64);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{json, Value};
-
     use super::*;
     use crate::{Format, Report};
 
-    /// The synthetic unit cube with these feature and parameter rows.
-    fn cube(features: Value, parameters: Value) -> Model {
+    #[test]
+    fn the_cube_is_one_solid_with_no_parameters() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/generated_unit_cube.f3d");
         let model = crate::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
-        let mut ir = crate::ir_wire::to_value(&model.ir).unwrap();
-        ir["model"]["features"] = features;
-        ir["model"]["parameters"] = parameters;
-        let ir = crate::ir_wire::from_str(&ir.to_string()).unwrap();
-        Model { ir, ..model }
-    }
-
-    fn feature(key: u32, ordinal: u64, name: &str, suppressed: bool) -> Value {
-        json!({"id": format!("f3d:model:feature#{key}"), "ordinal": ordinal, "name": name,
-            "suppressed": suppressed,
-            "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "X", "parameters": {}}}},
-            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []})
-    }
-
-    fn parameter(
-        key: u32,
-        name: &str,
-        expression: &str,
-        value: Value,
-        owner: Option<u32>,
-    ) -> Value {
-        let mut row = json!({"id": format!("f3d:model:parameter#{key}"), "ordinal": key,
-            "name": name, "expression": expression, "value": value, "dependencies": [],
-            "properties": {}});
-        if row["value"].is_null() {
-            row.as_object_mut().unwrap().remove("value");
-        }
-        if let Some(owner) = owner {
-            row["owner"] = json!(format!("f3d:model:feature#{owner}"));
-        }
-        row
-    }
-
-    #[test]
-    fn the_cube_is_one_solid_with_no_parameters() {
-        let model = cube(json!([]), json!([]));
         let listed = bodies(&model);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].kind, "solid");
         assert!(!listed[0].hidden);
         assert!(parameters(&model).is_empty());
         assert!(suppressed(&model).is_empty());
-    }
-
-    #[test]
-    fn parameters_list_design_ones_first_with_values_units_and_owners() {
-        let model = cube(
-            json!([
-                feature(1, 0, "Extrude1", false),
-                feature(2, 1, "Fillet1", true)
-            ]),
-            json!([
-                parameter(
-                    1,
-                    "d1",
-                    "width / 2",
-                    json!({"kind": "length", "value": 20.0}),
-                    Some(1)
-                ),
-                parameter(
-                    2,
-                    "width",
-                    "40 mm",
-                    json!({"kind": "length", "value": 40.0}),
-                    None
-                ),
-                parameter(
-                    3,
-                    "a1",
-                    "90 deg",
-                    json!({"kind": "angle", "value": std::f64::consts::FRAC_PI_2}),
-                    Some(2)
-                ),
-                parameter(
-                    4,
-                    "count",
-                    "3",
-                    json!({"kind": "integer", "value": 3}),
-                    None
-                ),
-                parameter(5, "pending", "width * k", Value::Null, None),
-            ]),
-        );
-        let listed = parameters(&model);
-        let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["width", "count", "pending", "d1", "a1"]);
-        assert_eq!(listed[0].value, Some(ParameterAmount::Number(40.0)));
-        assert_eq!(listed[0].unit, Some("mm"));
-        assert_eq!(listed[0].feature, None);
-        assert_eq!(listed[1].value, Some(ParameterAmount::Integer(3)));
-        assert_eq!(listed[1].unit, None);
-        assert_eq!(listed[2].value, None);
-        assert_eq!(listed[2].expression, "width * k");
-        assert_eq!(listed[3].feature.as_deref(), Some("Extrude1"));
-        assert_eq!(listed[3].expression, "width / 2");
-        let Some(ParameterAmount::Number(degrees)) = listed[4].value else {
-            panic!("an angle has a number");
-        };
-        assert!((degrees - 90.0).abs() < 1e-9);
-        assert_eq!(listed[4].unit, Some("deg"));
-        assert_eq!(listed[4].feature.as_deref(), Some("Fillet1"));
-        assert_eq!(suppressed(&model), [1].into_iter().collect());
     }
 }

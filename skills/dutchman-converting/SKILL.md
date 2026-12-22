@@ -1500,12 +1500,13 @@ evaluator error or nonzero exit without named failed features means verification
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
 
-Variable-radius fillets with an unproven chain direction report `variable fillets need
-a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+A variable-radius fillet whose source states its chain start vertex becomes a SolidCraft
+variable fillet (0.60 or newer) along one open tangent chain. Without a stated start it reports
+`variable fillets need a proven chain direction: their radius stations are not bound to a
+source start vertex, which is not supported yet`: carrier sample order alone does not supply a
+direction. Other unmet conditions report their own reason starting with `variable fillets`
+(closed, branched, separate, or partial chains, stations outside the chain, or an older
+target). The editable prefix and original final geometry are retained on a refusal.
 
 The SolidCraft plugin checks estimated memory, time and Fusion archive fuel before native decoding.
 Its manifest requests 100,000,000,000 fuel, SolidCraft's default **Max plugin fuel**, so no

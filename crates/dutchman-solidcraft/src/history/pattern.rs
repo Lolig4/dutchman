@@ -662,8 +662,9 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
         .take(8)
         .map(|stage| {
             stage
-                .pointer("/pattern/kind")
+                .get("layout_kind")
                 .and_then(Value::as_str)
+                .or_else(|| stage.pointer("/pattern/kind").and_then(Value::as_str))
                 .unwrap_or("unknown")
         })
         .collect::<Vec<_>>()

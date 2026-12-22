@@ -111,6 +111,15 @@ fn profile_curve(entity: &Value) -> bool {
             .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
 }
 
+/// Prove that all stated solid curves form exactly one simple line region.
+/// This replaces no ambiguous selection: several rings and incomplete proofs fail.
+fn only_line_region(entities: &[&Value]) -> bool {
+    super::infer::line_rings::recover(entities).is_some_and(|source| {
+        super::crossing::loop_regions(&source, entities)
+            .is_some_and(|regions| regions == vec![vec![0]])
+    })
+}
+
 /// The sketch a profile reference uses, and the SolidCraft profile selection for it.
 pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String, Value), String> {
     let profile = planar(profile.ok_or("it has no profile")?);
@@ -189,6 +198,56 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
             {
                 return Ok((sketch.to_owned(), selection));
             }
+            // The one loop of a one-loop sketch whose other curves bound no profile: they
+            // are written as construction, so the loop's curves are all the sketch has and
+            // every profile is exactly the pick. A sketch without such curves keeps its
+            // listed loop, so a written design does not change.
+            if let ([only], [ring]) = (indices.as_slice(), loops.as_slice()) {
+                if only.as_u64() == Some(0)
+                    && profile_count(ctx, sketch) == 1
+                    && !needs_split(ctx, sketch, only, ring)
+                {
+                    if let Some(source) = ctx.row("sketches", sketch) {
+                        let entities = sketch_entities(ctx, sketch);
+                        // Every release in the supported window reads pinched regions, so
+                        // the curves written as construction are the ones it would demote.
+                        let demoted = super::crossing::demoted(
+                            source,
+                            &entities,
+                            ctx.arena("features"),
+                            true,
+                        );
+                        if !demoted.stray.is_empty() || !demoted.crossing.is_empty() {
+                            return Ok((sketch.to_owned(), json!({"type": "all"})));
+                        }
+                    }
+                }
+            }
+            // The design layer states a whole, hole-free loop selection as profile indices,
+            // whether the source listed loops or picked regions. Loops that share an edge or
+            // cross bound their regions by points, as region picks do; any other selection
+            // keeps its listed loops, so a written design does not change.
+            if indices
+                .iter()
+                .zip(&loops)
+                .all(|(index, ring)| !needs_split(ctx, sketch, index, ring))
+            {
+                let picked: Vec<Value> = indices
+                    .iter()
+                    .map(|index| json!({"kind": "loops", "outer": index, "holes": []}))
+                    .collect();
+                if shares_an_edge(&picked, ctx, sketch)
+                    || loops_cross(&picked, ctx, sketch)
+                    || picked_loops_touch(&picked, ctx, sketch)
+                {
+                    if let Some(points) = region_points(&picked, ctx, sketch, mapped) {
+                        return Ok((
+                            sketch.to_owned(),
+                            json!({"type": "points", "points": points}),
+                        ));
+                    }
+                }
+            }
             let mut selected = Vec::new();
             for (index, ring) in indices.iter().zip(loops) {
                 if needs_split(ctx, sketch, index, &ring) {
@@ -217,7 +276,11 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 .row("sketches", sketch)
                 .ok_or("its sketch has no profiles")?;
             let entities = sketch_entities(ctx, sketch);
-            if count == 1 {
+            if count == 0 && only_line_region(&entities) {
+                // A recovered boundary is still an inferred source selection.
+                // Let infer::map confirm it against the feature's source body.
+                return Err("its native profile region needs a source body check".into());
+            } else if count == 1 {
                 // Other curves of the sketch can divide its one stored loop into several
                 // regions, and the source picked one of them: cutting the whole sketch would
                 // take them all.
@@ -443,7 +506,9 @@ pub(super) fn sweep_enclosure(
     let value = profile.get("value")?;
     let sketch = match profile.get("kind")?.as_str()? {
         "sketch" => value.as_str()?,
-        "sketch_profiles" => value.get("sketch")?.as_str()?,
+        // The enclosure covers every primitive curve of the carrier, so it
+        // also encloses a selected region (including trimmed boundaries).
+        "sketch_profiles" | "sketch_regions" => value.get("sketch")?.as_str()?,
         _ => return None,
     };
     let row = ctx.row("sketches", sketch)?;
@@ -522,6 +587,71 @@ fn nested(ctx: &Context, sketch: &str, wanted: &[usize], mapped: &Mapped) -> Opt
     }
     // `crossing::nesting` takes at most `MAX_LINES` (128) loops, none repeated, so this pick is
     // always within what SolidCraft loads.
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
+}
+
+/// What an outside cut takes from its region sketch: the enclosing rectangle and the profile's
+/// loops under even-odd nesting, so the rectangle's ring and the holes inside the profile go and
+/// the profile's own material stays. SolidCraft's `all` takes every region of the sketch, the
+/// profile's island too, so the whole boundaries are stated. `entities` are the region's rows,
+/// the profile's then the enclosure's `outside-boundary-` lines; `source` is the profile sketch's
+/// row, whose loops those entities keep. `None` when no unique nesting is found.
+pub(super) fn outside_selection(
+    source: &Value,
+    entities: &[Value],
+    mapped: &Mapped,
+) -> Option<Value> {
+    let named: BTreeSet<&str> = entities
+        .iter()
+        .filter_map(|entity| entity.get("id").and_then(Value::as_str))
+        .collect();
+    let mut table: Vec<Vec<Value>> = super::crossing::loops(source)
+        .into_iter()
+        .filter(|members| {
+            !members.is_empty()
+                && members.iter().all(|member| {
+                    member
+                        .get("entity")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| named.contains(id))
+                })
+        })
+        .map(<[Value]>::to_vec)
+        .collect();
+    let enclosure: Vec<Value> = entities
+        .iter()
+        .filter_map(|entity| entity.get("id").and_then(Value::as_str))
+        .filter(|id| id.starts_with("outside-boundary-"))
+        .map(|id| json!({"entity": id, "reversed": false}))
+        .collect();
+    if enclosure.is_empty() || table.len() + 1 > MAX_WHOLE_PROFILES {
+        return None;
+    }
+    table.push(enclosure);
+    let row = json!({"profiles": table});
+    let refs: Vec<&Value> = entities.iter().collect();
+    let wanted: Vec<usize> = (0..table.len()).collect();
+    let nesting = super::crossing::nesting(&row, &refs, &wanted)?;
+    let ring = |index: usize| -> Option<Vec<String>> {
+        let ids = table
+            .get(index)?
+            .iter()
+            .map(|uses| {
+                curve_ids(
+                    uses.get("entity"),
+                    mapped,
+                    uses.get("reversed").and_then(Value::as_bool) == Some(true),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        Some(canonical_loop(ids.into_iter().flatten().collect(), mapped))
+    };
+    let mut whole = Vec::with_capacity(nesting.len());
+    for (outer, holes) in nesting {
+        let holes = holes.into_iter().map(ring).collect::<Option<Vec<_>>>()?;
+        whole.push(json!({"outer": ring(outer)?, "holes": holes}));
+    }
     sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
 }
 
@@ -864,6 +994,12 @@ fn split_loop(
 
 /// Why a crossed profile is refused: its own loop crosses itself, or other curves cross it.
 fn crossed_message(members: &[Value], entities: &[&Value]) -> String {
+    if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+        eprintln!(
+            "REGION_COUNTS refused=split_loop merged={}",
+            super::crossing::merged_regions(members, entities)
+        );
+    }
     if super::crossing::merged_regions(members, entities) {
         "its profile is several selected regions merged into one self-crossing loop; this is not mapped yet"
     } else {
@@ -938,8 +1074,98 @@ fn curve_ids(
         .ok_or_else(|| "its profile uses a curve the sketch does not carry".to_owned())
 }
 
-/// Profile regions. Whole source loops become exact whole boundaries (outer and holes).
-/// Trimmed boundaries name interior points: several regions can share the same carrier ids.
+/// Opt-in categorical diagnostics; never emit source identifiers or coordinates.
+fn region_counts(regions: &[Value], ctx: &Context, sketch: &str) {
+    if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_none() {
+        return;
+    }
+    if std::env::var("DUTCHMAN_REGION_COUNTS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .is_some_and(|count| count != regions.len())
+    {
+        return;
+    }
+    let entities = sketch_entities(ctx, sketch);
+    eprintln!("REGION_COUNTS selected={}", regions.len());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut vertices: Vec<Value> = Vec::new();
+    for region in regions {
+        let whole = region.get("kind").and_then(Value::as_str) == Some("loops");
+        let rings: Vec<&[Value]> = if whole {
+            region
+                .get("outer")
+                .into_iter()
+                .chain(
+                    region
+                        .get("holes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .filter_map(|index| source_members(ctx, sketch, index).ok())
+                .collect()
+        } else {
+            region
+                .get("outer_boundary")
+                .into_iter()
+                .chain(
+                    region
+                        .get("hole_boundaries")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .filter_map(Value::as_array)
+                .map(Vec::as_slice)
+                .collect()
+        };
+        eprintln!("REGION_COUNTS whole={} rings={}", whole, rings.len());
+        for ring in rings {
+            let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
+            let mut shared = false;
+            let mut shared_vertex = false;
+            let mut ring_vertices: Vec<Value> = Vec::new();
+            for edge in ring {
+                if let Some(id) = edge.get("entity").and_then(Value::as_str) {
+                    shared |= !seen.insert(id.to_owned());
+                    if let Some(geometry) = entities
+                        .iter()
+                        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+                        .and_then(|e| e.get("geometry"))
+                    {
+                        for point in [geometry.get("start"), geometry.get("end")]
+                            .into_iter()
+                            .flatten()
+                        {
+                            shared_vertex |= vertices.contains(point);
+                            if !ring_vertices.contains(point) {
+                                ring_vertices.push(point.clone());
+                            }
+                        }
+                    }
+                    let kind = entities
+                        .iter()
+                        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+                        .and_then(|e| e.pointer("/geometry/kind"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unstated");
+                    *kinds.entry(kind).or_default() += 1;
+                }
+            }
+            vertices.extend(ring_vertices);
+            eprintln!(
+                "REGION_COUNTS carriers={:?} shared_carrier={} shared_stated_vertex={} reversed={}",
+                kinds,
+                shared,
+                shared_vertex,
+                ring.iter()
+                    .any(|e| e.get("reversed").and_then(Value::as_bool) == Some(true))
+            );
+        }
+    }
+}
+
 fn regions(
     regions: Option<&Value>,
     ctx: &Context,
@@ -950,6 +1176,7 @@ fn regions(
         .and_then(Value::as_array)
         .filter(|regions| !regions.is_empty())
         .ok_or("its profile regions are malformed")?;
+    region_counts(regions, ctx, sketch);
     // The one loop of a one-loop sketch, whole: every profile, which needs no boundary order.
     if let [region] = regions.as_slice() {
         let holes = region
@@ -1034,6 +1261,13 @@ fn regions(
                     }
                 }
                 outers.push(outer);
+            }
+            Some("unresolved") => {
+                return Err(region
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("its selected region is not supported yet")
+                    .to_owned())
             }
             _ => return Err("its profile regions are malformed".to_owned()),
         }
@@ -1206,6 +1440,48 @@ fn loops_cross(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
     })
 }
 
+/// Whether two different loops among the picked whole-loop regions use one curve or cross each
+/// other. SolidCraft then splits them where they meet, so the regions are named by points.
+fn picked_loops_touch(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
+    let entities = sketch_entities(ctx, sketch);
+    let loops: Vec<&Value> = regions
+        .iter()
+        .filter_map(|region| region.get("outer"))
+        .collect();
+    let members: Vec<Option<&[Value]>> = loops
+        .iter()
+        .map(|index| source_members(ctx, sketch, index).ok())
+        .collect();
+    let ids = |members: &[Value]| -> BTreeSet<String> {
+        members
+            .iter()
+            .filter_map(|member| member.get("entity").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    };
+    for (i, a) in members.iter().enumerate() {
+        let Some(a) = *a else { continue };
+        for (j, b) in members.iter().enumerate().skip(i + 1) {
+            let Some(b) = *b else { continue };
+            if loops.get(i) == loops.get(j) {
+                continue;
+            }
+            if !ids(a).is_disjoint(&ids(b)) {
+                return true;
+            }
+            if let (Some(ra), Some(rb)) = (
+                super::crossing::loop_ring(a, &entities),
+                super::crossing::loop_ring(b, &entities),
+            ) {
+                if super::crossing::rings_cross(&ra, &rb) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Each region named by a point strictly inside its trimmed boundary, clear of holes
 /// and of the possible chord error. A boundary that does not resolve is refused.
 fn region_points(
@@ -1370,6 +1646,16 @@ fn region_points_at(
     let frame = sketch_to_mapped(ctx.row("sketches", sketch)?, mapped)?;
     let mut points = Vec::with_capacity(rings.len());
     for (ring, holes) in rings.iter().zip(&holes) {
+        // Design regions can state a touching hole separately from the outer ring.
+        // That has the same pinched topology as a single perimeter traversing the
+        // junction twice, and needs the same writer version gate.
+        if !gate
+            && holes
+                .iter()
+                .any(|hole| super::crossing::rings_cross(ring, hole))
+        {
+            return None;
+        }
         // Regions can overlap: one stored with no hole can cover a smaller one selected beside
         // it. Its point stays out of the smaller one, which has its own.
         let area = super::crossing::ring_area(ring);
@@ -2004,6 +2290,43 @@ mod tests {
             json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [1]}}),
         );
         assert_eq!(plain.unwrap(), json!({"type": "curves", "loops": [["c1"]]}));
+    }
+
+    #[test]
+    fn a_missing_profile_table_needs_one_complete_simple_line_region() {
+        let square = |offset: f64| {
+            let points = [
+                [offset, 0.0],
+                [offset + 1.0, 0.0],
+                [offset + 1.0, 1.0],
+                [offset, 1.0],
+            ];
+            (0..4)
+                .map(|i| {
+                    let a = points[i];
+                    let b = points[(i + 1) % 4];
+                    json!({"id":format!("line-{offset}-{i}"),"geometry":{"kind":"line",
+                        "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut entities = square(0.0);
+        assert!(super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
+        entities.extend(square(3.0));
+        assert!(!super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
+        let _ = entities.pop();
+        assert!(!super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
+        entities.clear();
+        entities.push(json!({"id":"opaque","geometry":{"kind":"native"}}));
+        assert!(!super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
     }
 
     #[test]

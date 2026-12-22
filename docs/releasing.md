@@ -362,7 +362,7 @@ A Linux job runs on one of our `flyer` runners while there is a place in their s
 GitHub's when the line is full or ours are offline. `scripts/assign-flyer.py` gives each free place
 to one job, in a fixed order that starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
 stay on GitHub and why.
-The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
+The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.89
 toolchain beside stable, both wasm targets, `wasm-tools`, and a permanent swap file, so the jobs
 never install anything or need root there. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
@@ -389,37 +389,10 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `ca79146b3a0394d3db1ff1950dc46290d88b9d21`: tag
-`dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
-(the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
-Fusion design by a route that left the rebuilt body short of the original's volume, which
-stopped that design's history at its first extrude; without them the design rebuilds as it did
-before the pin, and the public corpus, RailCore, and placements are unchanged. Two sets of
-commits are added. The Solid Edge set reads geometry from files saved by more Solid Edge versions,
-solves swept surfaces with a stated scale, and reports what it can't read instead of refusing the
-whole file (https://github.com/cadmpeg/cadmpeg/pull/3649,
-https://github.com/cadmpeg/cadmpeg/pull/3706, https://github.com/cadmpeg/cadmpeg/pull/3746). The
-FreeCAD commit resolves fillet and chamfer edge picks in the stored shape each one starts from
-(https://github.com/cadmpeg/cadmpeg/pull/3039). The tag
-`dutchman-pin-2026-12-09` is `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
-decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
-revolve profiles and axes from their stored references (#2927, #2829, #2904), with the Fusion
-Thread input-face commits reverted: in a public assembly they marked a Thread pick resolved against
-a state the document no longer stores, which stopped its history at that Thread. The
-`dutchman-pin-2026-12-08d` tag was `dutchman-pin-2026-12-02k2` plus two-sided through-all extent and Thread
-input-face fixes, the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922,
-FreeCAD Group and Body member states, Solid Edge assembly occurrences and relations, Inventor revolve
-directions, SolidWorks sketch block placement (https://github.com/cadmpeg/cadmpeg/pull/2666), the Fusion
-Sweep section orientation (https://github.com/cadmpeg/cadmpeg/pull/2735) and Onshape face edits
-(https://github.com/cadmpeg/cadmpeg/pull/2858). It leaves out the Fusion archive timeline-state backport
-and the FreeCAD legacy-pick commits that changed the shared validator: on a public corpus they lost
-rebuilt features (archives) and made large designs time out (validator). The
-`dutchman-pin-2026-12-02k2` tag was the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
-#2753, #2734, #2739, #2598, #2063 and member-file fixes), Onshape codec fixes (#2608, #2777, #2778,
-#2779) and Inventor older-part features (#2756). cadmpeg main has since removed the history-body,
-spreadsheet and drawing-kind APIs Dutchman reads, so this pin stays on the 0.4.x API line until
-Dutchman moves to the new API (#1271). Move back to cadmpeg main then. This tagged fork stack is an
-exception to the stable-release policy below.
+Dutchman pins cadmpeg at `dff3e1bcd79704881b7c6ce7dba216fca3323ab9`, cadmpeg 0.7.8 with fixes from our fork. Dutchman reads every
+design's history through cadmpeg's design layer, which replaced the history-body, spreadsheet and
+drawing-kind APIs the earlier tagged fork stacks (`dutchman-pin-2026-12-09` and before) were kept for
+(https://github.com/dutchman-cad/dutchman/issues/1271).
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every

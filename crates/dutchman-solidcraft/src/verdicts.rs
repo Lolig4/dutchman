@@ -157,14 +157,39 @@ impl SolidCraftWriter {
         let mut parameters = BTreeSet::new();
         descendant_records(model, model, &mut features, &mut parameters);
         let mut ir = model.ir.clone();
-        ir.model
+        ir.design
             .features
             .retain(|row| !features.contains(row.id.as_str()));
-        ir.model
+        ir.design
             .parameters
             .retain(|row| !parameters.contains(row.id.as_str()));
-        if ir.model.features.is_empty() && ir.model.parameters.is_empty() {
+        if ir.design.features.is_empty() && ir.design.parameters.is_empty() {
             return;
+        }
+        // The container's timeline still lists the records its sub-assemblies own; drop them
+        // too, or the timeline names features that are no longer there and nothing reads.
+        if let Ok(mut wire) = dutchman_core::ir_wire::to_value(&ir) {
+            for container in wire
+                .pointer_mut("/design/containers")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(members) = container
+                    .pointer_mut("/value/members")
+                    .and_then(Value::as_array_mut)
+                {
+                    members.retain(|member| {
+                        member["kind"] != "feature"
+                            || !member["value"]
+                                .as_str()
+                                .is_some_and(|id| features.contains(id))
+                    });
+                }
+            }
+            if let Ok(pruned) = dutchman_core::ir_wire::from_value(wire) {
+                ir = pruned;
+            }
         }
         let mut own = Model {
             ir,
@@ -259,8 +284,8 @@ fn descendant_records<'a>(
     if let Some(assembly) = &model.assembly {
         for part in &assembly.parts {
             if part.source_file == root.source_file {
-                features.extend(part.ir.model.features.iter().map(|row| row.id.as_str()));
-                parameters.extend(part.ir.model.parameters.iter().map(|row| row.id.as_str()));
+                features.extend(part.ir.design.features.iter().map(|row| row.id.as_str()));
+                parameters.extend(part.ir.design.parameters.iter().map(|row| row.id.as_str()));
             }
             descendant_records(root, part, features, parameters);
         }
@@ -272,7 +297,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{cube, feature, with};
+    use crate::testing::design::{datum, lit, native};
+    use crate::testing::{cube, design_with as with};
 
     #[test]
     fn a_design_without_history_has_one_part_and_says_why_nothing_maps() {
@@ -291,23 +317,17 @@ mod tests {
 
     #[test]
     fn each_feature_gets_the_mappers_verdict() {
-        let native = json!({"kind": "native", "value": {"kind": "X", "parameters": {}}});
-        let mut suppressed = feature(2, 1, "Hidden", native.clone());
-        suppressed["suppressed"] = json!(true);
+        let mut suppressed = native(2, "Hidden", "X");
+        suppressed["suppressed"] = lit(json!(true));
         let model = with(
             cube(),
-            json!([
-                feature(
-                    1,
-                    0,
-                    "XY",
-                    json!({"kind": "datum_principal_plane", "value": {"plane": "top"}})
-                ),
+            vec![
+                datum(1, "XY"),
                 suppressed,
-                feature(3, 2, "Odd", native.clone()),
-                feature(4, 3, "Later", native),
-            ]),
-            json!([]),
+                native(3, "Odd", "X"),
+                native(4, "Later", "X"),
+            ],
+            vec![],
         );
         let parts = SolidCraftWriter::new().verdicts(&model);
         let verdicts: Vec<(Option<&str>, Verdict)> = parts[0]

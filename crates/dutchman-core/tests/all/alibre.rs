@@ -80,6 +80,80 @@ fn alibre_without_required_streams_explains_next_step() {
     assert!(message.contains("export a STEP file"), "{error}");
 }
 
+fn asm_fixtures() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alibre-asm-cc0")
+}
+
+fn has_loss(report: &Report, code: &str) -> bool {
+    report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(code))
+}
+
+#[test]
+fn an_assembly_extension_is_detected_in_any_case() {
+    for name in ["x.AD_ASM", "x.ad_asm", "dir/Gearbox.Ad_Asm"] {
+        assert_eq!(
+            Format::from_path(Path::new(name)),
+            Some(Format::AlibreAssembly),
+            "{name}"
+        );
+    }
+    assert_eq!(Format::AlibreAssembly.id(), "alibre_assembly");
+    assert_eq!(Format::AlibreAssembly.extension(), "AD_ASM");
+    assert_eq!(Format::AlibreAssembly.family(), "Alibre Design");
+    assert!(Format::AlibreAssembly.can_convert());
+    // The codec composes the components itself; Dutchman does not read the parts one by one.
+    assert!(!Format::AlibreAssembly.is_assembly());
+}
+
+#[test]
+fn a_two_part_assembly_places_both_components_from_the_files_beside_it() {
+    let mut report = Report::default();
+    let model = dutchman_core::read(
+        Format::AlibreAssembly,
+        &asm_fixtures().join("asm_two.AD_ASM"),
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(model.ir.model.occurrences.len(), 2);
+    assert!(!model.ir.geometry.bodies.is_empty());
+    assert!(!has_loss(&report, "alibre/assembly.member-unavailable"));
+    // cadmpeg's Alibre reader now carries the parts' feature models in the assembly's design
+    // layer, so the "history is not supported" note, which says no history rows were read,
+    // is dropped as it is for a part with history rows.
+    assert!(!model.ir.design.features.is_empty());
+    assert!(!has_loss(&report, "alibre/history.not-supported"));
+}
+
+#[test]
+fn a_missing_component_file_is_a_loss_not_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    // The assembly alone: neither part file is beside it.
+    let path = dir.path().join("asm_two.AD_ASM");
+    std::fs::copy(asm_fixtures().join("asm_two.AD_ASM"), &path).unwrap();
+    let mut report = Report::default();
+    let model = dutchman_core::read(Format::AlibreAssembly, &path, &mut report).unwrap();
+    assert_eq!(model.ir.model.occurrences.len(), 2);
+    assert!(model.ir.geometry.bodies.is_empty());
+    assert!(has_loss(&report, "alibre/assembly.member-unavailable"));
+}
+
+#[test]
+fn the_component_files_beside_the_assembly_are_listed_for_a_bundle() {
+    let files = dutchman_core::assembly_references(
+        &asm_fixtures().join("asm_two.AD_ASM"),
+        &dutchman_core::PartSearch::default(),
+    )
+    .unwrap();
+    let names: Vec<_> = files
+        .iter()
+        .filter_map(|file| file.file_name()?.to_str())
+        .collect();
+    assert_eq!(names, ["asm_box.AD_PRT", "asm_cylinder.AD_PRT"]);
+}
+
 /// The public CC0 Alibre part P01a (see `fixtures/README.md`): its design-layer history keeps
 /// the origin datums and the parameter-driven extrusion as rows, not as a stop at the first
 /// feature.
@@ -89,8 +163,9 @@ fn p01a_history_keeps_its_datums_and_parameter_driven_extrusion() {
     let bytes = std::fs::read(&path).unwrap();
     let mut report = Report::default();
     let model = read_bytes(Format::AlibrePart, &path, &bytes, &mut report).unwrap();
-    let rows = serde_json::to_value(&model.ir.model.features).unwrap();
-    let kinds: Vec<&str> = rows
+    let (projected, _) =
+        dutchman_core::design_history::project(&model.ir, &mut Report::default()).unwrap();
+    let kinds: Vec<&str> = projected["features"]
         .as_array()
         .unwrap()
         .iter()

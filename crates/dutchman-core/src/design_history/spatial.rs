@@ -1,143 +1,122 @@
-//! Atomic spatial sketch reads for the internal design port.
-//! Keep this disconnected from conversion until the complete parity gate passes.
+//! Spatial sketch rows, retaining solved host coordinates and ordered Include selections.
 use super::json::{kind, payload, text, vector, xyz};
-use crate::ir_read::{ReadView, ScopeRead, Source};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-const MAX_RECORDS: usize = 100_000;
-const MAX_VALUES: usize = 1_000_000;
-
-#[derive(Debug, PartialEq)]
-pub struct Spatial {
-    pub owner: String,
-    pub sketch: Value,
-    pub entities: Vec<Value>,
-    pub constraints: Vec<Value>,
+pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Vec<Value>), String> {
+    let matches: Vec<_> = super::json::rows(design, "spatial_sketches")
+        .filter(|r| text(r, "id") == Some(id))
+        .collect();
+    let [sketch] = matches.as_slice() else {
+        return Err("spatial sketch identities are ambiguous or missing".into());
+    };
+    if sketch
+        .get("profiles")
+        .is_some_and(|v| v.as_array().is_none_or(|v| !v.is_empty()))
+    {
+        return Err("spatial region winding and frame are not supported yet".into());
+    }
+    let entities: Vec<_> = super::json::rows(design, "spatial_sketch_entities")
+        .filter(|r| text(r, "sketch") == Some(id))
+        .collect();
+    if entities.len() > 100_000 {
+        return Err("too many spatial entities".into());
+    }
+    let ids: BTreeSet<_> = entities.iter().filter_map(|r| text(r, "id")).collect();
+    if ids.len() != entities.len() {
+        return Err("spatial entity identities are ambiguous".into());
+    }
+    let mut references = BTreeSet::new();
+    let mut unresolved = false;
+    for feature in super::json::rows(design, "features") {
+        collect_references(feature, &mut references, &mut unresolved);
+    }
+    for entity in super::json::rows(design, "spatial_sketch_entities") {
+        for field in ["definition", "roles"] {
+            if let Some(value) = entity.get(field) {
+                collect_references(value, &mut references, &mut unresolved);
+            }
+        }
+    }
+    let unused = |e: &&Value| {
+        !unresolved
+            && !references.contains(id)
+            && text(e, "id").is_some_and(|id| !references.contains(id))
+    };
+    let rows = entities
+        .iter()
+        .map(|e| entity_row(e, id, &ids, unused(e)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let constraints = super::json::rows(design, "spatial_sketch_constraints")
+        .filter(|r| text(r, "sketch") == Some(id))
+        .map(|r| constraint_row(r, id, &ids))
+        .collect::<Result<Vec<_>, _>>()?;
+    let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
+    let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
+    if entities
+        .iter()
+        .any(|e| !unused(e) && e.get("construction").and_then(Value::as_bool).is_none())
+    {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("construction_stated".into(), json!(false));
+        }
+    }
+    if let (Some(name), Some(o)) = (text(sketch, "name"), row.as_object_mut()) {
+        o.insert("name".into(), json!(name));
+    }
+    Ok((row, rows, constraints))
+}
+// A conservative reference inventory: strings outside picks may count an entity
+// as selected, but can never incorrectly establish that it is unused.
+fn collect_references<'a>(
+    value: &'a Value,
+    references: &mut BTreeSet<&'a str>,
+    unresolved: &mut bool,
+) {
+    match value {
+        Value::String(value) => {
+            references.insert(value);
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_references(value, references, unresolved);
+            }
+        }
+        Value::Object(fields) => {
+            if let Some(picks) = fields.get("picks") {
+                let members = match kind(picks) {
+                    Some("named") => payload(picks).as_array(),
+                    Some("rule") => payload(picks).get("resolved").and_then(Value::as_array),
+                    _ => None,
+                };
+                let complete = members.is_some_and(|members| {
+                    members.iter().all(|pick| {
+                        pick.get("target").is_some_and(|target| {
+                            kind(target).is_some() && payload(target).is_string()
+                        })
+                    })
+                });
+                *unresolved |= !complete;
+            }
+            for value in fields.values() {
+                collect_references(value, references, unresolved);
+            }
+        }
+        _ => {}
+    }
 }
 
-pub fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce(crate::ir_read::Scope<'_>) -> Vec<Spatial>,
-) -> ScopeRead<Spatial, String> {
-    view.read_design_first(definition, legacy, |scope, _| {
-        let mut budget = MAX_VALUES;
-        for arena in [
-            "scopes",
-            "containers",
-            "features",
-            "spatial_sketches",
-            "spatial_sketch_entities",
-            "spatial_sketch_constraints",
-        ] {
-            let rows = scope.design.rows(arena);
-            if rows.len() > MAX_RECORDS {
-                return Err(format!("too many {arena} records to read spatial sketches"));
-            }
-            for row in rows {
-                super::sketch_geometry::bounded(row, 0, &mut budget)?;
-            }
-        }
-        let timeline = super::timeline::scoped::read(view, definition, |_| Vec::new());
-        if timeline.source != Source::Design {
-            return Err(format!(
-                "spatial sketch ownership is not established: {:?}",
-                timeline.fallback
-            ));
-        }
-        let owners = super::sketch_geometry::owners(scope)?;
-        let mut sketches = BTreeMap::new();
-        for sketch in scope.design.rows("spatial_sketches") {
-            let id = text(sketch, "id").ok_or("a spatial sketch has no id")?;
-            if sketches.insert(id, sketch).is_some() {
-                return Err("spatial sketch identities are ambiguous".into());
-            }
-        }
-        let mut entities: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
-        let mut ids = BTreeSet::new();
-        for row in scope.design.rows("spatial_sketch_entities") {
-            let id = text(row, "id").ok_or("a spatial entity has no id")?;
-            if !ids.insert(id) {
-                return Err("spatial entity identities are ambiguous".into());
-            }
-            let sketch = text(row, "sketch").ok_or("a spatial entity has no sketch")?;
-            if !sketches.contains_key(sketch) {
-                return Err("a spatial entity names a missing sketch".into());
-            }
-            entities.entry(sketch).or_default().push(row);
-        }
-        let mut constraints: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
-        let mut ids = BTreeSet::new();
-        for row in scope.design.rows("spatial_sketch_constraints") {
-            let id = text(row, "id").ok_or("a spatial constraint has no id")?;
-            if !ids.insert(id) {
-                return Err("spatial constraint identities are ambiguous".into());
-            }
-            let sketch = text(row, "sketch").ok_or("a spatial constraint has no sketch")?;
-            if !sketches.contains_key(sketch) {
-                return Err("a spatial constraint names a missing sketch".into());
-            }
-            constraints.entry(sketch).or_default().push(row);
-        }
-        let mut out = Vec::new();
-        // Preserve source arena order, including repeated names and distinct instances.
-        for sketch in scope.design.rows("spatial_sketches") {
-            let id = text(sketch, "id").ok_or("a spatial sketch has no id")?;
-            let owner = text(sketch, "owner").ok_or("a spatial sketch has no owner")?;
-            let claims = owners
-                .get(owner)
-                .ok_or("a spatial sketch owner is missing")?;
-            let [claim] = claims.as_slice() else {
-                return Err("a spatial sketch owner is ambiguous".into());
-            };
-            if claim != definition {
-                continue;
-            }
-            // No region may be silently replaced by an empty profile list.
-            if sketch
-                .get("profiles")
-                .and_then(Value::as_array)
-                .is_none_or(|p| !p.is_empty())
-            {
-                return Err("spatial region winding and frame are not supported yet".into());
-            }
-            let entity_ids: BTreeSet<_> = entities
-                .get(id)
-                .into_iter()
-                .flatten()
-                .filter_map(|e| text(e, "id"))
-                .collect();
-            let mut rows = Vec::new();
-            for entity in entities.get(id).into_iter().flatten() {
-                rows.push(entity_row(entity, id, &entity_ids)?);
-            }
-            let mut row = json!({"id":id,"profiles":[]});
-            if let (Some(name), Some(object)) = (text(sketch, "name"), row.as_object_mut()) {
-                object.insert("name".into(), json!(name));
-            }
-            out.push(Spatial {
-                owner: owner.into(),
-                sketch: row,
-                constraints: constraints
-                    .get(id)
-                    .into_iter()
-                    .flatten()
-                    .map(|row| constraint_row(row, id, &entity_ids))
-                    .collect::<Result<_, _>>()?,
-                entities: rows,
-            });
-        }
-        Ok(out)
-    })
-}
-
-fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
+fn entity_row(
+    entity: &Value,
+    sketch: &str,
+    entities: &BTreeSet<&str>,
+    unused: bool,
+) -> Result<Value, String> {
     let id = text(entity, "id").ok_or("a spatial entity has no id")?;
     let construction = entity
         .get("construction")
         .and_then(Value::as_bool)
-        .ok_or("a spatial entity's construction state is unknown")?;
+        .unwrap_or(unused);
     let roles = entity
         .get("roles")
         .and_then(Value::as_array)
@@ -165,6 +144,21 @@ fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result
             let form = body
                 .get("form")
                 .ok_or("a spatial defining form is missing")?;
+            // An unread native curve still has an identity. Retain that row so
+            // the sketch writer can report its omission and a sweep selecting it
+            // can stop for that curve, without discarding the other solved curves.
+            if kind(form) == Some("native") && body.get("solved").is_none_or(Value::is_null) {
+                let native_kind = payload(form)
+                    .as_str()
+                    .ok_or("a spatial native curve kind is missing")?;
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert(
+                        "geometry".into(),
+                        json!({"kind":"native","native_kind":native_kind}),
+                    );
+                }
+                return Ok(row);
+            }
             if kind(form) != Some("derived")
                 || payload(form).get("mode").and_then(kind) != Some("include")
             {
@@ -258,6 +252,69 @@ fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Resul
         return Err("spatial constraint contact operands are not supported yet".into());
     }
     let definition = match family {
+        "length" => {
+            let [entity] = body
+                .get("of")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .ok_or("spatial length curves are missing")?
+            else {
+                return Err("spatial length of several curves is not supported yet".into());
+            };
+            let entity = entity
+                .as_str()
+                .filter(|id| entities.contains(id))
+                .ok_or("a spatial constraint entity is missing")?;
+            let dimension = body.get("value").ok_or("a spatial dimension is missing")?;
+            if kind(dimension) != Some("parameter") {
+                return Err("spatial length without a parameter is not supported yet".into());
+            }
+            json!({"kind":"line_length","entity":entity,"parameter":payload(dimension)})
+        }
+        "distance" => {
+            if body.get("along").is_some() || body.get("doubled").is_some() {
+                return Err("directed spatial distances are not supported yet".into());
+            }
+            let dimension = body.get("value").ok_or("a spatial dimension is missing")?;
+            if kind(dimension) != Some("parameter") {
+                return Err("spatial distance without a parameter is not supported yet".into());
+            }
+            json!({"kind":"point_distance","first":operand("a")?,"second":operand("b")?,"parameter":payload(dimension)})
+        }
+        "parallel" if body.pointer("/b/kind").and_then(Value::as_str) == Some("model") => {
+            let selection = body
+                .pointer("/b/value")
+                .ok_or("its spatial axis is missing")?;
+            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+                || selection.as_object().is_none_or(|o| o.len() != 2)
+                || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+            {
+                return Err("its spatial axis is not an input principal axis".into());
+            }
+            let picks = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .ok_or("its spatial axis pick is missing")?;
+            let [pick] = picks.as_slice() else {
+                return Err("its spatial axis pick is ambiguous".into());
+            };
+            let target = pick
+                .get("target")
+                .ok_or("its spatial axis target is missing")?;
+            if pick.as_object().is_none_or(|o| o.len() != 1)
+                || kind(target) != Some("principal")
+                || payload(target).get("container").is_some()
+            {
+                return Err("its spatial axis is not a definition principal axis".into());
+            }
+            let direction = match text(payload(target), "entity") {
+                Some("x_axis") => [1.0, 0.0, 0.0],
+                Some("y_axis") => [0.0, 1.0, 0.0],
+                Some("z_axis") => [0.0, 0.0, 1.0],
+                _ => return Err("its spatial principal pick is not an axis".into()),
+            };
+            json!({"kind":"parallel_to_direction","entity":operand("a")?,"direction":xyz(direction)})
+        }
         "coincident" | "parallel" | "perpendicular" | "collinear" | "tangent" => {
             json!({"kind":family,"first":operand("a")?,"second":operand("b")?})
         }
@@ -309,6 +366,68 @@ fn curve(curve: &Value) -> Result<Value, String> {
         }
         Some("circle") => Ok(json!({"kind":"circle","center":point(body,"center")?,
             "normal":point(body,"normal")?,"radius":scalar(body,"radius")?})),
+        Some("bounded") => {
+            let carrier = body.get("carrier").ok_or("a spatial carrier is missing")?;
+            let range = body.get("range").and_then(Value::as_array);
+            match kind(carrier) {
+                Some("line") => {
+                    let origin = carrier
+                        .get("origin")
+                        .and_then(vector)
+                        .ok_or("a spatial line origin is missing")?;
+                    let direction = carrier
+                        .get("direction")
+                        .and_then(vector)
+                        .ok_or("a spatial line direction is missing")?;
+                    let range = range.ok_or("a spatial line interval is missing")?;
+                    let at = |i| -> Result<Value, String> {
+                        let t = range
+                            .get(i)
+                            .and_then(Value::as_f64)
+                            .ok_or("a spatial line bound is missing")?;
+                        Ok(xyz([
+                            origin[0] + t * direction[0],
+                            origin[1] + t * direction[1],
+                            origin[2] + t * direction[2],
+                        ]))
+                    };
+                    Ok(json!({"kind":"line","start":at(0)?,"end":at(1)?}))
+                }
+                Some("circle") => {
+                    let mut row = json!({"kind":"circle","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?,
+                        "reference_direction":point(carrier,"ref_direction")?});
+                    if let Some(range) = range {
+                        let start = range
+                            .first()
+                            .cloned()
+                            .ok_or("a spatial arc start is missing")?;
+                        let end = range
+                            .get(1)
+                            .cloned()
+                            .ok_or("a spatial arc end is missing")?;
+                        row = json!({"kind":"arc","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?,
+                            "reference_direction":point(carrier,"ref_direction")?,"start_angle":start,"end_angle":end});
+                    }
+                    Ok(row)
+                }
+                Some("nurbs") if range.is_none() => {
+                    let mut curve = carrier.clone();
+                    if let Some(fields) = curve.as_object_mut() {
+                        fields.remove("kind");
+                    }
+                    Ok(json!({"kind":"nurbs","curve":curve}))
+                }
+                _ => Err(format!(
+                    "a spatial {} curve with {} interval is not supported yet",
+                    kind(carrier).unwrap_or("unstated"),
+                    if range.is_some() {
+                        "a bounded"
+                    } else {
+                        "an unstated"
+                    }
+                )),
+            }
+        }
         // Other families require their full frame and parameterization, never samples.
         Some(family) => Err(format!("spatial {family} geometry is not supported yet")),
         None => Err("a spatial curve has no kind".into()),
@@ -316,251 +435,4 @@ fn curve(curve: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ir_read::Fallback;
-
-    fn document() -> Value {
-        json!({"design":{
-            "scopes":[{"definition":"part","roots":["t"]}],
-            "containers":[{"kind":"ordered","value":{"id":"t","members":[
-                {"kind":"feature","value":"f"}],"rollback":{"kind":"end"}}}],
-            "features":[{"id":"f"}],
-            "spatial_sketches":[{"id":"s","owner":"f","name":"Sketch","profiles":[]}],
-            "spatial_sketch_entities":[{"id":"e","sketch":"s","construction":false,
-                "roles":[],"definition":{"kind":"free","value":{"kind":"line","value":{
-                    "start":[1,2,3],"end":[4,6,9]}}}}]
-        }})
-    }
-
-    fn baseline() -> Vec<Spatial> {
-        vec![Spatial {
-            owner: "f".into(),
-            sketch: json!({"id":"s","name":"Sketch","profiles":[]}),
-            entities: vec![
-                json!({"id":"e","sketch":"s","construction":false,"geometry":{
-                "kind":"line","start":{"x":1.0,"y":2.0,"z":3.0},"end":{"x":4.0,"y":6.0,"z":9.0}}}),
-            ],
-            constraints: vec![],
-        }]
-    }
-
-    #[test]
-    fn spatial_rows_match_the_legacy_baseline_and_design_only_read() {
-        let mut doc = document();
-        doc["model"] = json!({"spatial_sketches":[baseline()[0].sketch]});
-        for legacy_present in [true, false] {
-            if !legacy_present {
-                doc.as_object_mut().unwrap().remove("model");
-            }
-            let view = ReadView::from_test_document(doc.clone());
-            let result = read(&view, "part", |_| baseline());
-            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-            assert_eq!(result.rows, baseline());
-            assert_eq!(result.fallback, None);
-        }
-    }
-
-    #[test]
-    fn incomplete_regions_keep_the_entire_legacy_scope_and_reason() {
-        let mut doc = document();
-        doc["design"]["spatial_sketches"][0]["profiles"] =
-            json!([{"boundary":[{"entity":"e","reversed":true}]}]);
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.source, Source::Legacy);
-        assert_eq!(result.rows, baseline());
-        assert_eq!(
-            result.fallback,
-            Some(Fallback::Incomplete(
-                "spatial region winding and frame are not supported yet".into()
-            ))
-        );
-    }
-
-    #[test]
-    fn unknown_construction_roles_and_include_never_publish_partial_rows() {
-        for (field, value, reason) in [
-            ("construction", Value::Null, "construction state"),
-            ("roles", json!(["reference"]), "role"),
-            ("definition", json!({"kind":"include"}), "source instances"),
-        ] {
-            let mut doc = document();
-            doc["design"]["spatial_sketch_entities"][0][field] = value;
-            let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-            assert_eq!(result.rows, baseline());
-            assert!(
-                matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains(reason))
-            );
-        }
-    }
-
-    #[test]
-    fn duplicate_entities_and_scope_claims_are_refused() {
-        let mut doc = document();
-        let duplicate = doc["design"]["spatial_sketch_entities"][0].clone();
-        doc["design"]["spatial_sketch_entities"]
-            .as_array_mut()
-            .unwrap()
-            .push(duplicate);
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert!(
-            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("ambiguous"))
-        );
-        let mut doc = document();
-        let duplicate = doc["design"]["scopes"][0].clone();
-        doc["design"]["scopes"]
-            .as_array_mut()
-            .unwrap()
-            .push(duplicate);
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.fallback, Some(Fallback::AmbiguousScope));
-    }
-    fn included_document() -> Value {
-        let mut doc = document();
-        let free = doc["design"]["spatial_sketch_entities"][0]["definition"]["value"].clone();
-        let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-            {"target":{"kind":"spatial_sketch_entity","value":"test:model:spatial_sketch_entity#source"},
-             "context":{"kind":"occurrence","value":[{"occurrence":{"kind":"occurrence","value":"test:model:occurrence#left"}}]}},
-            {"target":{"kind":"spatial_sketch_entity","value":"test:model:spatial_sketch_entity#source"},
-             "context":{"kind":"occurrence","value":[{"occurrence":{"kind":"occurrence","value":"test:model:occurrence#right"}}]}}
-        ]}});
-        doc["design"]["spatial_sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{
-            "form":{"kind":"derived","value":{"mode":{"kind":"include"},"source":source}},
-            "solved":free}});
-        doc
-    }
-
-    #[test]
-    fn include_keeps_ordered_instances_and_host_coordinates_without_legacy() {
-        let doc = included_document();
-        let expected = doc["design"]["spatial_sketch_entities"][0]["definition"]["value"]["form"]
-            ["value"]
-            .clone();
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-        assert_eq!(
-            result.rows[0].entities[0]["geometry"],
-            baseline()[0].entities[0]["geometry"]
-        );
-        assert_eq!(result.rows[0].entities[0]["design_derivation"], expected);
-    }
-
-    #[test]
-    fn include_without_solved_geometry_declines_the_whole_scope() {
-        let mut doc = included_document();
-        doc["design"]["spatial_sketch_entities"][0]["definition"]["value"]
-            .as_object_mut()
-            .unwrap()
-            .remove("solved");
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.rows, baseline());
-        assert!(
-            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("solved geometry"))
-        );
-    }
-
-    #[test]
-    fn roles_and_constraints_keep_explicit_entities_and_refuse_missing_operands() {
-        let mut doc = document();
-        let point = json!({"id":"p","sketch":"s","construction":false,
-            "roles":[{"of":"e","role":{"kind":"start"}}],
-            "definition":{"kind":"free","value":{"kind":"point","value":[1,2,3]}}});
-        doc["design"]["spatial_sketch_entities"]
-            .as_array_mut()
-            .unwrap()
-            .push(point);
-        doc["design"]["spatial_sketch_constraints"] = json!([{"id":"c","sketch":"s",
-            "relation":{"kind":"coincident","value":{"a":{"kind":"entity","value":"p"},
-                "b":{"kind":"entity","value":"e"}}}}]);
-        let result = read(&ReadView::from_test_document(doc.clone()), "part", |_| {
-            baseline()
-        });
-        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-        assert_eq!(
-            result.rows[0].constraints[0]["definition"],
-            json!({"kind":"coincident","first":"p","second":"e"})
-        );
-        assert_eq!(
-            result.rows[0].entities[1]["design_roles"],
-            json!([{"of":"e","role":{"kind":"start"}}])
-        );
-        doc["design"]["spatial_sketch_constraints"][0]["relation"]["value"]["b"]["value"] =
-            json!("missing");
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.rows, baseline());
-        assert!(
-            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("operand missing"))
-        );
-    }
-    #[test]
-    fn repeated_includes_keep_each_placed_solved_curve() {
-        let mut doc = included_document();
-        let mut second = doc["design"]["spatial_sketch_entities"][0].clone();
-        second["id"] = json!("placed");
-        second["definition"]["value"]["solved"]["value"]["start"] = json!([11, 22, 33]);
-        second["definition"]["value"]["solved"]["value"]["end"] = json!([14, 26, 39]);
-        doc["design"]["spatial_sketch_entities"]
-            .as_array_mut()
-            .unwrap()
-            .push(second);
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-        assert_eq!(result.rows[0].entities.len(), 2);
-        assert_eq!(
-            result.rows[0].entities[0]["geometry"]["start"],
-            json!({"x":1.0,"y":2.0,"z":3.0})
-        );
-        assert_eq!(
-            result.rows[0].entities[1]["geometry"]["start"],
-            json!({"x":11.0,"y":22.0,"z":33.0})
-        );
-    }
-
-    #[test]
-    fn unresolved_selection_and_excessive_depth_decline_atomically() {
-        let mut doc = included_document();
-        doc["design"]["spatial_sketch_entities"][0]["definition"]["value"]["form"]["value"]
-            ["source"]["picks"] = json!({"kind":"unread"});
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.rows, baseline());
-        assert!(
-            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("unresolved"))
-        );
-        let mut doc = document();
-        let mut nested = json!(0);
-        for _ in 0..20 {
-            nested = json!([nested]);
-        }
-        doc["design"]["spatial_sketch_entities"][0]["roles"] = nested;
-        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
-        assert_eq!(result.rows, baseline());
-        assert!(
-            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("deeply"))
-        );
-    }
-    #[test]
-    fn unrepresentable_region_keeps_legacy_winding_and_frame() {
-        let mut doc = included_document();
-        doc["design"]["spatial_sketches"][0]["profiles"] = json!([{
-            "outer":[{"entity":"e"}],"holes":[]}]);
-        let mut legacy = baseline();
-        legacy[0].sketch["profiles"] = json!([{
-            "origin":{"x":3.0,"y":4.0,"z":5.0},
-            "normal":{"x":0.0,"y":0.0,"z":-1.0},
-            "u_axis":{"x":1.0,"y":0.0,"z":0.0},
-            "boundary":[{"entity":"e","reversed":true}]}]);
-        let result = read(&ReadView::from_test_document(doc), "part", |_| {
-            let mut rows = baseline();
-            rows[0].sketch = legacy[0].sketch.clone();
-            rows
-        });
-        assert_eq!(result.source, Source::Legacy);
-        assert_eq!(result.rows, legacy);
-        assert_eq!(
-            result.fallback,
-            Some(Fallback::Incomplete(
-                "spatial region winding and frame are not supported yet".into()
-            ))
-        );
-    }
-}
+mod tests;

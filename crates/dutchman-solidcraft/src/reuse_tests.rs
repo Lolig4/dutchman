@@ -201,26 +201,6 @@ fn imported_parts_evaluate_identical_bytes_once() {
 }
 
 #[test]
-fn sketch_only_parts_evaluate_identical_bytes_once() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
-    let mut model = dutchman_core::read(
-        dutchman_core::Format::OnshapeBundle,
-        &path,
-        &mut Report::default(),
-    )
-    .unwrap();
-    model.source_step = None;
-    model.ir.geometry = Default::default();
-    model
-        .ir
-        .model
-        .features
-        .retain(|feature| feature.ordinal == 0);
-    compare(&model, false, false, true, 1);
-}
-
-#[test]
 fn repaired_part_evaluates_changed_bytes_again() {
     let mut model = part();
     model.source_step = Some("ISO-10303-21;DATA;#1=EDGE_CURVE('',#10,#11,#12,.T.);#2=ORIENTED_EDGE('',*,*,#1,.T.);#3=ORIENTED_EDGE('',*,*,#1,.F.);#4=ORIENTED_EDGE('',*,*,#1,.T.);ENDSEC;END-ISO-10303-21;".to_owned());

@@ -259,14 +259,6 @@ impl<'a> Inputs<'a> {
         Ok(())
     }
 
-    pub(super) fn sketch_entities(&self, native: &str) -> Mapping<&[Value]> {
-        let source = self
-            .features
-            .iter()
-            .find(|source| source.get("featureId").and_then(Value::as_str) == Some(native))
-            .ok_or("the source sketch is missing")?;
-        rows(source, "entities")
-    }
     pub(super) fn sketch_entity(&self, sketch: &str, entity: &str) -> Mapping<&Value> {
         let sketch = self
             .features

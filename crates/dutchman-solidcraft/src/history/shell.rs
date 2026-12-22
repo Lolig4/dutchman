@@ -19,16 +19,17 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let thickness = number(definition.get("thickness"))
         .filter(|v| *v > 0.0)
         .ok_or("its shell thickness is not resolved")?;
-    let outward = definition
-        .get("outward")
-        .and_then(Value::as_bool)
-        .ok_or("its shell direction is not resolved")?;
-    if definition
-        .get("mode")
-        .is_some_and(|v| !v.is_null() && v.as_str() != Some("skin"))
-    {
-        return Err("this shell offset mode is not supported yet".to_owned());
-    }
+    // BothSides states the direction itself; the one-sided outward flag is
+    // optional in CADIR and must never be defaulted when no mode states it.
+    let direction = match definition.get("mode").and_then(Value::as_str) {
+        Some("both_sides") => "both",
+        None | Some("skin") => match definition.get("outward").and_then(Value::as_bool) {
+            Some(true) => "outside",
+            Some(false) => "inside",
+            None => return Err("its shell direction is not resolved".to_owned()),
+        },
+        _ => return Err("this shell offset mode is not supported yet".to_owned()),
+    };
     if definition
         .get("join")
         .is_some_and(|v| !v.is_null() && v.as_str() != Some("intersection"))
@@ -44,8 +45,14 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         // SolidCraft can choose the unique earlier body. With several it needs an
         // explicit source scope so an overlapping face cannot select another body.
-        match ctx.named_bodies.as_slice() {
-            [(_, name)] => Some(name.clone()),
+        let names: std::collections::BTreeSet<_> = ctx
+            .named_bodies
+            .iter()
+            .map(|(_, name)| name)
+            .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+            .collect();
+        match names.into_iter().collect::<Vec<_>>().as_slice() {
+            [name] => Some((*name).clone()),
             _ => return Err("its shell target is not a unique earlier named body".to_owned()),
         }
     };
@@ -54,7 +61,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Shell{id}")),
         "type": "shell", "suppressed": false, "faces": points,
         "thickness": format!("{thickness} mm"),
-        "direction": if outward { "outside" } else { "inside" }, "tangent_chain": false});
+        "direction": direction, "tangent_chain": false});
     if let (Some(body), Some(fields)) = (body, out.as_object_mut()) {
         fields.insert("body".to_owned(), json!(body));
     }

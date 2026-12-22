@@ -75,6 +75,16 @@ impl FreeCadWriter {
             mapping.parameter_values
         ))?);
         script.push('\n');
+        let wire = dutchman_core::ir_wire::to_value(&model.ir)
+            .map_err(|error| Error::Encode(error.to_string()))?;
+        if let Some(parameters) = wire
+            .pointer("/model/parameters")
+            .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
+        {
+            script.push_str("parameter_table(");
+            script.push_str(&generate::data(parameters)?);
+            script.push_str(")\n");
+        }
         let multi = model.ir.geometry.bodies.len() > 1;
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
@@ -125,12 +135,12 @@ impl FreeCadWriter {
             }
         }
         outcomes.extend(features);
-        let parameters = serde_json::to_value(&model.ir.model.parameters)
-            .map_err(|error| Error::Encode(error.to_string()))?;
-        if parameters.as_array().is_some_and(|rows| !rows.is_empty()) {
-            script.push_str("parameter_table(");
-            script.push_str(&generate::data(&parameters)?);
-            script.push_str(")\n");
+        if !dutchman_core::design_history::parameters(&model.ir).is_empty() {
+            report.push(
+                Severity::Info,
+                "parameters",
+                "the FreeCAD parameter table is not written through the design layer yet",
+            );
         }
         script.push_str("original = original_step(");
         script.push_str(&generate::quoted(&model.name)?);
@@ -253,7 +263,7 @@ impl FreeCadWriter {
     /// Why nothing of `model`'s history was rebuilt, when it has one: the first feature that
     /// stopped, or a history held only in the design layer (CADIR v11). `None` when there was
     /// no history, or none was asked for (`import_only`).
-    fn first_stop(&self, model: &Model, features: &[FeatureOutcome]) -> Option<String> {
+    fn first_stop(&self, _model: &Model, features: &[FeatureOutcome]) -> Option<String> {
         if self.import_only {
             return None;
         }
@@ -268,9 +278,7 @@ impl FreeCadWriter {
             let why = feature.reason.as_deref().unwrap_or("not mapped");
             return Some(format!("history stopped at feature \"{name}\": {why}"));
         }
-        (model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()).then(|| {
-            "its history is held only in the design layer, which is not mapped yet".to_owned()
-        })
+        None
     }
 }
 

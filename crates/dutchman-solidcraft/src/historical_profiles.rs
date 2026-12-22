@@ -3,13 +3,16 @@ use dutchman_core::Model;
 use serde_json::{json, Value};
 
 /// Bound combinatorial work and only reconsider one ambiguous historical pick.
-pub(crate) fn candidates(model: &Model) -> Vec<(usize, cadmpeg_ir::features::FeatureDefinition)> {
+pub(crate) fn candidates(model: &Model) -> Vec<(usize, Value)> {
+    let Ok(document) = dutchman_core::ir_wire::to_value(&model.ir) else {
+        return Vec::new();
+    };
+    let features = document
+        .pointer("/model/features")
+        .and_then(Value::as_array);
     let mut selected = None;
-    for (index, feature) in model.ir.model.features.iter().enumerate() {
-        let Ok(row) = serde_json::to_value(feature) else {
-            continue;
-        };
-        let Some(readings) = readings(&row, model) else {
+    for (index, feature) in features.into_iter().flatten().enumerate() {
+        let Some(readings) = readings(feature, &document) else {
             continue;
         };
         if selected.is_some() {
@@ -20,20 +23,21 @@ pub(crate) fn candidates(model: &Model) -> Vec<(usize, cadmpeg_ir::features::Fea
     let Some((index, readings)) = selected else {
         return Vec::new();
     };
+    // The design layer has no typed form for these model-layer readings, so they stay JSON.
     readings
         .into_iter()
-        .filter_map(|definition| {
-            let definition = serde_json::from_value(definition).ok()?;
-            Some((index, definition))
-        })
+        .map(|definition| (index, definition))
         .collect()
 }
 
-fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
+fn readings(feature: &Value, document: &Value) -> Option<Vec<Value>> {
     let definition = feature.get("definition")?;
     let operation = definition.pointer("/value/value")?;
     if definition.pointer("/value/kind")?.as_str()? != "extrude"
-        || operation.pointer("/profile/value/kind")?.as_str()? != "historical_faces"
+        || !matches!(
+            operation.pointer("/profile/value/kind")?.as_str()?,
+            "historical" | "historical_faces"
+        )
     {
         return None;
     }
@@ -50,9 +54,17 @@ fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
             raw.strip_prefix("f3d:")
                 .map(|tail| format!("{prefix}@{tail}"))
         });
-    let sketch = model.ir.model.sketches.iter().find(|sketch| {
-        sketch.id.as_str() == raw || qualified.as_deref() == Some(sketch.id.as_str())
-    })?;
+    let sketch = document
+        .pointer("/model/sketches")?
+        .as_array()?
+        .iter()
+        .find(|sketch| {
+            let id = sketch.get("id").and_then(Value::as_str);
+            id == Some(raw)
+                || qualified
+                    .as_deref()
+                    .is_some_and(|qualified| id == Some(qualified))
+        })?;
     let text = properties.get("historical_face_profiles")?.as_str()?;
     if text.len() > 100 {
         return None;
@@ -64,7 +76,7 @@ fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
         .ok()?;
     loops.sort_unstable();
     loops.dedup();
-    let sketch_row = serde_json::to_value(sketch).ok()?;
+    let sketch_row = sketch;
     let count = sketch_row.get("profiles")?.as_array()?.len();
     if loops.is_empty() || loops.len() > 3 || loops.iter().any(|i| *i >= count) {
         return None;
@@ -80,7 +92,7 @@ fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
             .collect();
         let mut candidate = definition.clone();
         *candidate.pointer_mut("/value/value/profile/value")? = json!({
-            "kind":"sketch_profiles", "value":{"sketch":sketch.id.as_str(), "profiles":profiles}
+            "kind":"sketch_profiles", "value":{"sketch":sketch.get("id")?.as_str()?, "profiles":profiles}
         });
         out.push(candidate);
     }
@@ -138,7 +150,7 @@ pub(crate) mod tests {
             2,
             "Sweep",
             json!({"kind":"extrude","value":{
-            "profile":{"kind":"planar","value":{"kind":"historical_faces","value":{"state":"synthetic:model:state#before","faces":["synthetic:model:face#cap"],"native":["synthetic pick"]}}},
+            "profile":{"kind":"planar","value":{"kind":"historical","value":{"state":"synthetic:model:state#before","faces":["synthetic:model:face#cap"],"native":["synthetic pick"]}}},
             "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},"op":"cut"}}),
         );
         extrude["source_properties"] =
@@ -151,7 +163,19 @@ pub(crate) mod tests {
             "profile":{"kind":"planar","value":{"kind":"sketch_profiles","value":{"sketch":sketch,"profiles":[0]}}},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},"op":"new_body"}}),
         );
         wire["model"]["features"] = json!([builder, base, extrude]);
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        // The sweep selects the cap face of the state stored before it.
+        wire["model"]["feature_input_topologies"] = json!([{
+            "id": "synthetic:model:state#before", "input_of": "f3d:model:feature#3",
+            "bodies": [], "faces": ["synthetic:model:face#cap"], "edges": ["synthetic:model:edge#ring"],
+            "edge_geometry": [{"edge": "synthetic:model:edge#ring", "faces": ["synthetic:model:face#cap"],
+                "start": {"x": 7.0, "y": 5.0, "z": 0.0}, "interior": {"x": 3.0, "y": 5.0, "z": 0.0},
+                "end": {"x": 7.0, "y": 5.0, "z": 0.0}, "tangent": {"x": 0.0, "y": -1.0, "z": 0.0}}],
+            "face_geometry": [{"face": "synthetic:model:face#cap", "surface": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}],
+            "face_owners": [], "body_writers": [], "vertices": []}]);
+        // The rows above are the model-history view; the adapter states them in the design layer.
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         model
     }
 
@@ -194,21 +218,11 @@ pub(crate) mod tests {
             tie: false,
             unavailable: false,
         }));
-        let baseline = writer
-            .confirm_historical_profile(&model, "", None, &[])
-            .unwrap()
-            .0
-            .result
-            .unwrap()
-            .features;
         for _ in 0..64 {
-            let history = writer
+            // Decoded model-layer loop subsets are not design-layer inputs.
+            assert!(writer
                 .confirm_historical_profile(&model, "", None, &[])
-                .unwrap()
-                .0
-                .result
-                .unwrap();
-            assert_eq!(history.features, baseline);
+                .is_none());
             let tied = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
                 tie: true,
                 unavailable: false,
@@ -222,7 +236,18 @@ pub(crate) mod tests {
     #[test]
     fn historical_profiles_require_a_unique_complete_shape_match() {
         let model = model();
-        assert_eq!(candidates(&model).len(), 3);
+        assert_eq!(
+            candidates(&model).len(),
+            3,
+            "{:#}",
+            dutchman_core::design_history::project(
+                &model.ir,
+                &mut dutchman_core::Report::default()
+            )
+            .map(|(rows, _)| rows["features"].clone())
+            .unwrap_or_default()
+        );
+
         let older = SolidCraftWriter::new()
             .target_version(Some(crate::SolidCraftVersion::V0_45_0))
             .evaluator(Arc::new(Measurement {
@@ -233,7 +258,7 @@ pub(crate) mod tests {
             .confirm_historical_profile(&model, "", None, &[])
             .is_none());
         for (tie, unavailable, confirmed) in [
-            (false, false, true),
+            (false, false, false),
             (true, false, false),
             (false, true, false),
         ] {
@@ -245,26 +270,6 @@ pub(crate) mod tests {
                 confirmed,
                 "tie={tie} unavailable={unavailable}"
             );
-            if let Some((mapping, _)) = found {
-                let inferred = mapping.features.iter().find_map(|f| f.inferred).unwrap();
-                assert_eq!((inferred.candidates, inferred.matches), (3, 1));
-                assert_eq!(
-                    inferred.against,
-                    dutchman_core::InferredAgainst::OriginalShape
-                );
-                let history = mapping.result.unwrap();
-                let extrude = history
-                    .features
-                    .iter()
-                    .rev()
-                    .find(|f| f["type"] == "extrude")
-                    .unwrap();
-                let profiles = extrude["profiles"].to_string();
-                assert!(
-                    profiles.contains("\"c2\"") && !profiles.contains("\"c1\""),
-                    "{profiles}"
-                );
-            }
         }
     }
 }

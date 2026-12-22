@@ -108,6 +108,13 @@ even when volume and area fall within their allowances. Missing regions still fa
 per-piece checks apply. Single-region bodies and designs with multiple source bodies
 keep their existing one-to-one comparisons.
 
+When the source rolls its history back to an earlier feature, Dutchman writes that position as
+SolidCraft's timeline marker. The features after the rollback bar are written unsuppressed past
+the marker, so they stay editable, and the replay is compared with the body at the marker. A
+suppressed feature is still left out and reported, separate from the rolled-back features. The
+marker is written when the history is `verified` or the whole design; a `partial`, `flattened`
+or `unverified` result writes none.
+
 ### Verification tolerances
 
 Every number below is a constant in `crates/dutchman-solidcraft/src/tolerances.rs`, and the
@@ -332,9 +339,8 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets lack a proven
-chain direction. Their radius positions need a binding to an ordered, directed input chain;
-carrier sample order alone does not establish that binding. A two-offset (asymmetric) fillet, with its
+cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
+chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
 cross-section where the faces are square. CADIR's side convention decides the order:
@@ -501,6 +507,10 @@ That is not mapped yet, and the report says its profile is several selected regi
 one self-crossing loop, to tell it from a profile whose loop is crossed by other curves of the
 sketch ("a profile crossed by its own sketch's curves is not mapped yet"). The self-crossing
 test covers lines, arcs, and circles; a loop with other curve types gets the second message.
+
+A convex profile with straight cuts retraced inside its outline keeps those cuts when the
+selected outline is matched to its source loop. The cuts still divide the editable sketch
+into atomic regions. Retraces outside the outline do not qualify for this match.
 
 A selection cadmpeg keeps native (it names no profile Dutchman can read) maps only when the
 region is certain. In a sketch with one profile loop that is the whole sketch, unless other solid
@@ -853,6 +863,11 @@ changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
 
+Design sketch-region projection keeps outer and hole loops separate, including their
+boundary direction. Retained sketches without a feature that references them do not
+become sketches owned by an unrelated primitive. Native sketch-selection candidates
+with a stated sketch carrier still require the existing region and source-body checks.
+
 SolidCraft 0.62.0 saves design format 89 and drawings format 24. Dutchman
 still writes design format 23; SolidCraft writes drawings through its own drawing
 commands. The default target is 0.60. Joint origins use explicit coordinate
@@ -860,15 +875,54 @@ frames, so the new refusal of ambiguous plane names does not affect Dutchman.
 Existing writer settings and version gates stay unchanged. Designs saved by 0.61
 rebuild features whose kernel results changed once on first open in 0.62.
 
+Typed CADIR sheet-metal walls and full-edge flanges can use named sheet-metal rules.
+Unresolved rules and unsupported relief or bend allowances keep the original geometry
+with a specific reason.
+
+The internal Corner Join mapper accepts only fully known, unassumed seam controls.
+Native Inventor corner seams remain unsupported until cadmpeg supplies those controls.
+
+When projecting design history, trimmed selected region boundaries retain their curve
+parameter ranges on each consuming feature. They are not treated as loops of whole
+sketch curves: several regions may share those curves without making a self-crossing
+whole profile.
+
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
 format 23, keeps the default target at 0.60, and preserves all existing writer
 settings and version gates.
+
+A nested unordered group containing modeling features stops editable history at
+that group. Features before the group retain their history; the group and the
+remaining modeling features use the original geometry because the source states
+no safe modeling order within the group.
+
+When neutral validation identifies a particular feature or a pick declared within
+it, Dutchman refuses that feature's recipe and checks the document again. If the
+remaining document passes, editable history before the refused feature is kept;
+the refused feature and the remaining modeling history are blocked with the
+validation reason. Findings that cannot be assigned to a feature, or failures
+that remain after refusing its recipe, still use the geometry-only fallback.
+A missing-anchor finding may identify the selected face or edge rather than its
+consumer. Dutchman follows that pick back to the owning feature. If the finding
+provides no usable identity, Dutchman locates topological selections whose anchor
+states are absent. This inference applies only to missing-anchor findings, and
+the resulting document must still pass neutral validation.
+
+Several validation issues on one feature share a single refusal recipe. Its
+reason retains each distinct issue text. Diagnostics and recovery consume the
+same attribution results, so the reported owning features are the ones refused.
 
 SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23,
 the default target at 0.60, and all existing writer settings and version gates.
 STEP import now places Onshape assembly parts where the file puts them and keeps
 part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
 operations. These fixes do not relax Dutchman's existing history refusals.
+
+An extrude or a directed hole can start on part of a split planar face when the
+source explicitly supplies that face’s plane in the feature’s own input topology.
+The start uses the plane and preserves the stated offset. A nonplanar face or a
+face without a stated plane still receives a named refusal; the original shape
+is retained. Existing complete-face history mappings keep their current behavior.
 
 SolidCraft 0.65.0 folds the design format at the release bump (#32844) and saves
 `solidcraft/92`, confirmed with the 0.65.0 release CLI. The CLI also reopens an
@@ -880,6 +934,31 @@ and face-operation fixes do not require a writer command change.
 SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
 We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
 No command we write changed.
+
+A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
+fillet (0.60 or newer). None of the source readers records a chain start yet, so converted files
+keep their source geometry until one does. One edge of the chain is written, with `radius` at
+the stated start, `radius2` at the other end, `start` at the start vertex, and `mid` for the
+stations between, at positions from 0 to 1 along the whole chain. A smooth radius law sets
+`smooth`; a linear law leaves it out. One end radius may be 0, where the round closes to the
+corner. The selected edges are ordered from the start by their ends and tangents, whatever
+their stored directions, and SolidCraft's replay must show no other edge running on from them.
+
+We keep the original geometry and name the reason when:
+
+- no start is stated, or it does not resolve to a vertex of the input edges;
+- the start is not an end of the chain;
+- the edges are not one open tangent chain (they are closed, branched, separate, or turn a
+  corner), or take only part of a tangent chain;
+- a station is outside the chain, is not placed as a fraction of the whole chain, is out of
+  order, or the ends have no station;
+- a radius is zero anywhere but one end;
+- the interpolation is not stated or is neither linear nor smooth;
+- the target is older than SolidCraft 0.60.
+
+A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
+along single edges or at constructed points are not converted. Each radius set stays its own
+SolidCraft fillet.
 
 SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
 We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.

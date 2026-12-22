@@ -22,7 +22,15 @@ pub(super) struct Bundle {
     failures: BTreeMap<String, String>,
 }
 
-fn failure(detail: impl std::fmt::Display) -> Error {
+pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
+    let detail = detail.to_string();
+    let detail = detail.strip_prefix("Onshape bundle: ").unwrap_or(&detail);
+    // The codec cannot distinguish a partial header from a missing directory.
+    // Retain its diagnosis and name both checks without inspecting bundle bytes.
+    let detail = detail.replace(
+        "ZIP directory cannot be read",
+        "ZIP directory cannot be read; check whether the ZIP bundle header is missing or incomplete, or the ZIP directory is missing, incomplete, or unreadable",
+    );
     Error::Decode(format!(
         "Onshape bundle: {detail}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"
     ))

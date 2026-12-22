@@ -38,12 +38,8 @@ pub(crate) struct Timeline {
 }
 
 /// Read one scope completely or retain its legacy reading and the precise reason.
-pub(crate) fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce(Scope<'_>) -> Vec<Timeline>,
-) -> ScopeRead<Timeline, String> {
-    view.read_design_first(definition, legacy, |scope, record| {
+pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Timeline, String> {
+    view.read_design_first(definition, |scope, record| {
         let timeline = timeline(scope, record)?;
         if timeline.members.is_empty() {
             Ok(Vec::new())
@@ -62,8 +58,10 @@ fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
 }
 
 fn timeline(scope: Scope<'_>, record: &Value) -> Result<Timeline, String> {
-    if record.get("active_configuration").is_some() {
-        return Err("active configuration overrides are not supported yet".to_owned());
+    let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
+    if let Some(reason) = crate::design_history::configuration::overridden(&configurations, record)
+    {
+        return Err(reason);
     }
     if scope.design.rows("containers").len() > MAX_RECORDS
         || scope.design.rows("features").len() > MAX_RECORDS
@@ -95,21 +93,58 @@ fn timeline(scope: Scope<'_>, record: &Value) -> Result<Timeline, String> {
         containers,
         features,
         duplicates,
+        independent: scope
+            .design
+            .rows("features")
+            .iter()
+            .filter(|feature| super::independent_group_feature(feature))
+            .filter_map(|feature| text(feature, "id"))
+            .collect(),
         visited: BTreeSet::new(),
         seen: BTreeSet::new(),
         positions: Vec::new(),
         count: 0,
     };
     let mut members = Vec::new();
-    // Scope roots have no sequence guarantee. Multiple productive roots cannot be
-    // concatenated using their serialization order.
+    // Match projection: one productive timeline may stand beside independent
+    // groups. Visit the timeline first without assigning an order to two body roots.
+    let mut roots = Vec::new();
+    let mut groups = Vec::new();
     for root in list(record, "roots")? {
         let id = root.as_str().ok_or("a scope root has no container id")?;
+        let independent = walk.containers.get(id).is_some_and(|container| {
+            let body = payload(container);
+            kind(container) == Some("unordered")
+                && text(body, "kind") == Some("group")
+                && body
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .is_some_and(|members| {
+                        members.iter().all(|entry| {
+                            member(entry).is_some_and(|(what, target)| {
+                                what == "feature" && walk.independent.contains(target)
+                            })
+                        })
+                    })
+        });
+        if independent {
+            groups.push(id);
+        } else {
+            roots.push(id);
+        }
+    }
+    if roots.is_empty() && groups.len() > 1 {
+        return Err("order is not established across scope roots".to_owned());
+    }
+    for id in roots {
         let branch = walk.container(id, 0)?;
         if !members.is_empty() && !branch.is_empty() {
             return Err("order is not established across scope roots".to_owned());
         }
         members.extend(branch);
+    }
+    for id in groups {
+        members.extend(walk.container(id, 0)?);
     }
     Ok(Timeline {
         definition: scope.definition.to_owned(),
@@ -122,6 +157,7 @@ struct Walk<'a> {
     containers: BTreeMap<&'a str, &'a Value>,
     features: BTreeSet<&'a str>,
     duplicates: BTreeSet<&'a str>,
+    independent: BTreeSet<&'a str>,
     visited: BTreeSet<String>,
     seen: BTreeSet<String>,
     positions: Vec<ContainerPosition>,
@@ -187,9 +223,12 @@ impl Walk<'_> {
         // sketch owners that no timeline item places: independent members, so any order builds
         // the same history. A group at the root, or one holding containers, can order features
         // that depend on each other, and like any other unordered container states no order.
-        let feature_group = depth > 0
-            && text(body, "kind") == Some("group")
-            && entries.iter().all(|entry| kind(entry) == Some("feature"));
+        let feature_group = text(body, "kind") == Some("group")
+            && entries.iter().all(|entry| {
+                member(entry).is_some_and(|(what, target)| {
+                    what == "feature" && (depth > 0 || self.independent.contains(target))
+                })
+            });
         if !ordered && !feature_group && productive > 1 {
             return Err(format!(
                 "order is not established in unordered container {id}"

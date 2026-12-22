@@ -17,6 +17,7 @@ dutchman-launcher.workspace = true
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 cadmpeg-core.workspace = true
 cadmpeg-codec-f3d.workspace = true
+cadmpeg-codec-onshape = { workspace = true, optional = true }
 cadmpeg-ir.workspace = true
 cadmpeg-registry.workspace = true
 roxmltree.workspace = true
@@ -30,15 +31,15 @@ zip.workspace = true
 [features]
 # Scoped disk-full injection for cross-crate regression tests only.
 write-failure-tests = []
-# Internal cross-crate reader proofs only; never enabled by normal builds.
-design-port-tests = []
+# Expose the legacy reader for design-layer comparison tests; never enabled by normal builds.
+design-port-tests = ["onshape"]
 # Every input format but FreeCAD. A build may name only the formats it reads (as a
 # sandboxed importer does), so it links only those cadmpeg codecs.
 default = ["formats", "source-reader"]
 # Capability-based reader API for sandboxed front ends.
 source-reader = []
 formats = ["fusion", "inventor", "solidworks", "catia", "creo", "nx", "rhino", "step", "iges", "sat", "pvz", "solidedge", "alibre", "onshape"]
-onshape = ["step", "dep:base64", "dep:flate2"]
+onshape = ["step", "dep:cadmpeg-codec-onshape", "cadmpeg-registry/onshape", "dep:base64", "dep:flate2"]
 fusion = ["cadmpeg-registry/f3d"]
 inventor = ["cadmpeg-registry/inventor"]
 solidworks = ["cadmpeg-registry/sldprt"]

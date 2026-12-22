@@ -131,6 +131,20 @@ fn independent_sketches(feature: &Value, ctx: &Context) -> bool {
         .all(|f| super::helpers::resolved_sketch(f, ctx))
 }
 
+pub(super) fn carried_by_sketches(feature: &Value, ctx: &Context) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    independent_sketches(feature, ctx)
+        && ctx.arena("features").iter().any(|consumer| {
+            super::helpers::resolved_sketch(consumer, ctx)
+                && consumer
+                    .get("dependencies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.iter().any(|value| value.as_str() == Some(id)))
+        })
+}
+
 pub(super) fn value(frame: &Frame) -> Value {
     let point = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
     json!({"origin": point(frame.origin), "normal": point(frame.normal), "u_axis": point(frame.x)})

@@ -3,7 +3,7 @@ const POINT_U_TOLERANCE: f64 = 1e-6;
 const POINT_V_TOLERANCE: f64 = 1e-6;
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::document::Model;
+use super::{History, Row};
 use serde_json::{json, Value};
 
 use super::{
@@ -15,7 +15,7 @@ use crate::Report;
 const ORIGIN_ID: &str = "IB";
 fn frame(
     feature: &Value,
-    model: &Model,
+    model: &History,
     face: &dyn Fn(&str) -> Mapping<Value>,
     stored: &Mapping<Option<&Value>>,
 ) -> Mapping<Value> {
@@ -102,15 +102,15 @@ fn frame(
 pub(super) fn built_in_frame(feature: &Value) -> bool {
     frame(
         feature,
-        &cadmpeg_ir::CadIr::empty().model,
+        &History::default(),
         &|_| Err("historical face".into()),
         &Ok(None),
     )
     .is_ok()
 }
 
-fn cap_frame(_query: &Value, _model: &Model) -> Mapping<Value> {
-    Err("the cap face has no stored sketch attachment origin, normal, and x axis".into())
+fn cap_frame(_query: &Value, _model: &History) -> Mapping<Value> {
+    Err("the cap face has no stored sketch attachment origin, normal, or x axis".into())
 }
 
 // Onshape's sketchMatrix is a row-major homogeneous sketch-to-world transform.
@@ -163,7 +163,11 @@ fn information_plane(sketch: &Value) -> Mapping<Value> {
     )
 }
 
-fn attachment_frame(feature: &Value, support: &Value, stored: Option<&Value>) -> Mapping<Value> {
+pub(super) fn attachment_frame(
+    feature: &Value,
+    support: &Value,
+    stored: Option<&Value>,
+) -> Mapping<Value> {
     let stored_plane = stored.map(information_plane).transpose()?;
     // Legacy bundles may already carry an explicit plane in their feature response.
     let plane = stored_plane.as_ref().or_else(|| feature.get("plane"))
@@ -273,6 +277,15 @@ pub(super) fn geometry(entity: &Value) -> Mapping<Value> {
             if x == 0.0 && y == 0.0 {
                 return Err("the ellipse axis has no resolved direction".into());
             }
+            let (major, minor) = (
+                number(geometry, "radius")?,
+                number(geometry, "minorRadius")?,
+            );
+            if major <= 0.0 || minor <= 0.0 || minor > major {
+                return Err(
+                    "the ellipse radii must be positive with the major axis longest".into(),
+                );
+            }
             let mut curve = json!({"kind": "ellipse",
                 "center": point(coordinate(geometry, "xCenter")? * 1000.0,
                     coordinate(geometry, "yCenter")? * 1000.0),
@@ -358,7 +371,7 @@ pub(super) fn map(
     feature: &Value,
     ordinal: usize,
     inputs: &topology::Inputs<'_>,
-    model: &mut Model,
+    model: &mut History,
     report: &mut Report,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<Value> {
@@ -457,15 +470,13 @@ pub(super) fn map(
     ))
 }
 
-fn locus_position(locus: &Value, model: &Model) -> Mapping<Value> {
+fn locus_position(locus: &Value, model: &History) -> Mapping<Value> {
     let entity_id = text(locus, "value")?;
     let entity = model
         .sketch_entities
         .iter()
         .find(|e| e.id().as_str() == entity_id)
         .ok_or("the sketch point's entity is missing")?;
-    let entity =
-        serde_json::to_value(entity).map_err(|_| "the sketch point's entity is unreadable")?;
     let geometry = entity
         .get("geometry")
         .ok_or("the sketch point's geometry is missing")?;
@@ -563,7 +574,7 @@ fn constraint_row(
     sketch_id: &str,
     plane: &Value,
     loci: &BTreeMap<String, Value>,
-    model: &mut Model,
+    model: &mut History,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<Value> {
     constraint_output(constraint)?;
@@ -679,10 +690,7 @@ fn constraint_row(
                 .parameters
                 .iter()
                 .filter(|parameter| {
-                    parameter
-                        .owner
-                        .as_ref()
-                        .is_some_and(|scope| scope.as_str() == owner)
+                    parameter.get("owner").and_then(Value::as_str) == Some(owner.as_str())
                 })
                 .count();
             let evaluated = dimension

@@ -8,14 +8,20 @@ fn a_deadline_discards_planning_without_writing_a_design() {
     let _integration_test = crate::parallel_test();
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/freecad-1.1.4-A01/P01a.FCStd");
-    let model =
-        dutchman_core::read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
+    let mut read_report = Report::default();
+    let model = dutchman_core::read(Format::FreeCadDocument, &path, &mut read_report).unwrap();
     let writer = SolidCraftWriter::new();
     let mut report = Report::default();
     assert!(writer
         .plan_until(&model, &mut report, Instant::now())
         .is_none());
-    let ordinary = writer.plan(&model, &mut Report::default());
+    let mut ordinary_report = Report::default();
+    let ordinary = writer.plan(&model, &mut ordinary_report);
+    assert_eq!(
+        ordinary.mode,
+        dutchman_core::Mode::History,
+        "public sketch-and-pad fixture must keep editable history: outcome={ordinary:#?}, read={read_report:#?}, plan={ordinary_report:#?}"
+    );
     let bounded = writer
         .plan_until(
             &model,
@@ -51,15 +57,7 @@ fn components_without_exportable_geometry_have_no_planned_history() {
         } else {
             empty.ir.geometry.faces.clear();
         }
-        empty.ir.model.features = serde_json::from_value(serde_json::json!([{
-            "id": "f3d:model:feature#1", "ordinal": 0, "name": "History",
-            "suppressed": false, "dependencies": [], "source_properties": {},
-            "source_content": [], "outputs": [],
-            "definition": {"kind": "operation", "value": {
-                "kind": "tree_node", "value": {"role": "history", "children": {"children": []}}
-            }}
-        }]))
-        .unwrap();
+        empty.ir.design.features.clear();
         let mut model = cube.clone();
         model.ir.geometry.bodies.clear();
         model.assembly = Some(Assembly {

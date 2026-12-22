@@ -578,6 +578,11 @@ pub enum Mode {
 /// `NotApplicable`: [`Report::set_outcome`] makes it `Flattened` with this loss's detail.
 pub const HISTORY_LEFT_OUT: &str = "history/left-out-for-checks";
 
+/// Loss code for an Onshape bundle that cadmpeg's Onshape decoder refused and Dutchman's own
+/// reader took instead; the detail names the decoder's reason.
+#[cfg(feature = "onshape")]
+pub const ONSHAPE_IN_TREE_READER: &str = "onshape/in-tree-reader";
+
 /// Loss code of a part whose history `--stop-at-feature` cut short: the features after the
 /// named one are left out, and the finished design's stored shape stays as it is, so no kept
 /// feature is the design's last.

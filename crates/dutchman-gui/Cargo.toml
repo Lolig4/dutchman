@@ -52,7 +52,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 # Dutchman Sync's desktop notifications: D-Bus (the pure Rust zbus) on Linux, the Windows
 # toast API and the macOS notification centre elsewhere (MIT OR Apache-2.0).
-# notify-rust 4.18+ needs Rust 1.89; keep the workspace at 1.88.
+# notify-rust 4.18+ needed Rust 1.89 while the workspace built with 1.88; lift this pin on purpose.
 notify-rust = "=4.17.0"
 
 # Dutchman Sync's tray icon. Windows and macOS: tray-icon (MIT OR Apache-2.0). Linux: ksni, a

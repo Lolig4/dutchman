@@ -87,6 +87,7 @@ impl ResultModel {
         &self.report
     }
 }
+/// Decode through exactly the route a user's conversion takes.
 pub(super) fn decode(bytes: &[u8]) -> ResultModel {
     let mut report = crate::Report::default();
     let model = crate::read_bytes(
@@ -95,9 +96,29 @@ pub(super) fn decode(bytes: &[u8]) -> ResultModel {
         bytes,
         &mut report,
     )
+    .unwrap_or_else(|error| {
+        let fallback = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("onshape/in-tree-reader"));
+        panic!("public Onshape decode failed: {error}; fallback marker: {fallback:?}");
+    });
+    ResultModel { model, report }
+}
+
+// Admission checks for typed operations exercise the codec boundary directly:
+// the established public fallback deliberately refuses thin-wall conversion.
+pub(super) fn decode_codec(bytes: &[u8]) -> ResultModel {
+    let mut report = crate::Report::default();
+    let model = crate::read_onshape_codec(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        bytes,
+        &mut report,
+    )
     .unwrap();
     ResultModel { model, report }
 }
+
 pub(super) fn wire(result: &ResultModel) -> Value {
     let mut wire = crate::ir_wire::to_value(result.ir()).unwrap();
     wire["model"]["features"]
@@ -122,16 +143,20 @@ pub(super) fn wire(result: &ResultModel) -> Value {
     wire
 }
 pub(super) fn validate(result: ResultModel) {
-    let validation = cadmpeg_ir::validate_neutral(&result.model.ir, Vec::new()).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    let validation = cadmpeg_ir::validate_neutral(&result.model.ir).unwrap();
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
     if let Some(fidelity) = result.model.fidelity {
-        let validation = cadmpeg_ir::validate_neutral_with_source_fidelity(
-            &result.model.ir,
-            &fidelity,
-            Vec::new(),
-        )
-        .unwrap();
-        assert!(validation.is_ok(), "{validation:#?}");
+        let validation =
+            cadmpeg_ir::validate_neutral_with_source_fidelity(&result.model.ir, &fidelity).unwrap();
+        assert!(
+            validation.is_ok(),
+            "{}",
+            crate::design_history::tests::validation_failure_summary(&validation)
+        );
     }
 }
 pub(crate) fn parameter<'a>(feature: &'a mut Value, name: &str) -> &'a mut Value {
@@ -203,6 +228,7 @@ fn latest_refused_variable_binding_blocks_later_consumers() {
 
 #[test]
 fn boolean_operands_refuse_invalid_and_repeated_values_and_keep_valid_controls() {
+    use crate::design_history::tests::{blind, extrude, feature, native, new_body, sketch_id};
     for key in [
         "oppositeDirection",
         "hasDraft",
@@ -216,21 +242,38 @@ fn boolean_operands_refuse_invalid_and_repeated_values_and_keep_valid_controls()
             vec![json!(1)],
             vec![json!(false), json!(true)],
         ] {
-            let bytes = edit(&fixture("plate-fillet"), |path, response| {
-                if !path.ends_with("features.json") {
-                    return;
-                }
-                let parameters = response["features"][1]["parameters"]
-                    .as_array_mut()
-                    .unwrap();
-                for value in &values {
-                    parameters.push(json!({"parameterId":key,"value":value}));
-                }
-            });
-            let result = decode(&bytes);
-            let wire = wire(&result);
+            let source = json!({"parameters":values.iter().map(|value|
+                json!({"parameterId":key,"value":value})).collect::<Vec<_>>()});
+            let parsed = super::features::enabled(&source, key);
             let valid = values.len() == 1 && values[0].is_boolean();
+            assert_eq!(parsed.is_ok(), valid, "{key} {values:?}");
+            if valid {
+                assert_eq!(parsed.as_ref().unwrap(), &values[0].as_bool().unwrap());
+            }
             let gated = matches!(key, "hasDraft" | "hasSecondDirection") && values[0] == true;
+            // The codec retains unread controls as a native feature. Direction and
+            // symmetry have direct typed counterparts; draft/second-side admission
+            // remains a source-codec responsibility.
+            let operation = if !valid || gated {
+                native("onshape:unresolved_extrude_controls")
+            } else {
+                let mut operation = extrude(1, Some(blind(3.0)), new_body());
+                if key == "oppositeDirection" {
+                    operation["value"]["direction"]["reversed"] =
+                        json!({"kind":"literal","value":parsed.unwrap()});
+                } else if key == "symmetric" && parsed.unwrap() {
+                    operation["value"]["span"] = json!({"kind":"symmetric",
+                        "amount":{"kind":"literal","value":3.0},"measure":"total"});
+                }
+                operation
+            };
+            let (wire, report) = projected_parameter_design(
+                vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Boolean controls", operation),
+                ],
+                Vec::new(),
+            );
             assert_eq!(
                 kind(&wire, 1),
                 if valid && !gated { "extrude" } else { "native" },
@@ -247,26 +290,82 @@ fn boolean_operands_refuse_invalid_and_repeated_values_and_keep_valid_controls()
                     }
                 );
             }
-            if !valid || gated {
-                assert!(loss(&result, "onshape/history.not-supported"));
+            if valid && !gated && key == "symmetric" {
+                assert_eq!(
+                    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["kind"],
+                    if values[0] == true {
+                        "symmetric"
+                    } else {
+                        "one_sided"
+                    }
+                );
             }
-            validate(result);
+            if !valid || gated {
+                assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                    == Some(crate::design_history::CODE_FEATURE)
+                    && loss.subject == "Boolean controls"));
+            }
         }
     }
     for key in ["suppressed", "parentSuppressed"] {
         for value in [json!("false"), json!(0), json!(null)] {
-            let bytes = edit(&fixture("plate-fillet"), |path, response| {
-                if path.ends_with("features.json") {
-                    response["features"][1][key] = value.clone();
-                }
-            });
-            let result = decode(&bytes);
-            let wire = wire(&result);
+            let mut source = json!({});
+            source[key] = value;
+            assert!(super::suppression(&source).is_err());
+            let (wire, report) = projected_parameter_design(
+                vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(
+                        2,
+                        "Unread suppression",
+                        native("onshape:unresolved_suppression"),
+                    ),
+                ],
+                Vec::new(),
+            );
             assert_eq!(kind(&wire, 1), "native");
             assert!(wire["model"]["features"][1].get("suppressed").is_none());
-            assert!(loss(&result, "onshape/history.not-supported"));
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(crate::design_history::CODE_FEATURE)
+                && loss.subject == "Unread suppression"));
         }
     }
+}
+
+// Preserve source-quantity admission checks independently of typed projection.
+fn quantity_design(source: &Value, angle: bool) -> (Value, crate::Report, Option<f64>) {
+    use crate::design_history::tests::{
+        extrude, feature, feature_id, new_body, revolve, sketch_id,
+    };
+    let resolved = super::features::quantity(
+        source,
+        angle,
+        &super::History::default(),
+        &Default::default(),
+    )
+    .ok();
+    let name = if angle { "Angle" } else { "Depth" };
+    let mut parameter = super::tests::design_parameter(1, name, resolved.unwrap_or(0.), angle);
+    parameter["owner"] = json!({"kind":"feature","value":feature_id(2)});
+    if resolved.is_none() {
+        // An unread source quantity has no cache. Never substitute the raw default.
+        parameter.as_object_mut().unwrap().remove("value");
+    }
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+    let operation = if angle {
+        revolve(1, span)
+    } else {
+        extrude(1, Some(span), new_body())
+    };
+    let (wire, report) = projected_parameter_design(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Quantity consumer", operation),
+        ],
+        vec![parameter],
+    );
+    (wire, report, resolved)
 }
 
 #[test]
@@ -287,15 +386,8 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
             Some(6.0),
         ),
     ] {
-        let bytes = edit(&fixture("plate-fillet"), |path, response| {
-            if path.ends_with("features.json") {
-                let target = parameter(&mut response["features"][1], "depth");
-                *target = source.clone();
-                target["parameterId"] = json!("depth");
-            }
-        });
-        let result = decode(&bytes);
-        let wire = wire(&result);
+        let (wire, report, resolved) = quantity_design(&source, false);
+        assert_eq!(resolved, expected, "{source}");
         if let Some(expected) = expected {
             assert_eq!(kind(&wire, 1), "extrude");
             assert_eq!(
@@ -305,9 +397,15 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
             );
         } else {
             assert_eq!(kind(&wire, 1), "native");
-            assert!(loss(&result, "onshape/history.not-supported"));
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(crate::design_history::CODE_FEATURE)
+                && loss.subject == "Quantity consumer"
+                && loss.detail.contains("Depth")));
+            assert_eq!(
+                wire["model"]["parameters"][0]["value"]["kind"],
+                "unresolved"
+            );
         }
-        validate(result);
     }
     for (units, value, expected) in [
         (json!(null), 1.0, None),
@@ -315,18 +413,9 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
         (json!("deg"), 90.0, Some(std::f64::consts::FRAC_PI_2)),
         (json!("rad"), 1.0, Some(1.0)),
     ] {
-        let bytes = edit(&fixture("revolve"), |path, response| {
-            if path.ends_with("features.json") {
-                let feature = &mut response["features"][1];
-                parameter(feature, "revolveType")["value"] = json!("ONE_DIRECTION");
-                feature["parameters"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"parameterId":"angle","value":value,"units":units}));
-            }
-        });
-        let result = decode(&bytes);
-        let wire = wire(&result);
+        let source = json!({"value":value,"units":units});
+        let (wire, report, resolved) = quantity_design(&source, true);
+        assert_eq!(resolved, expected, "{source}");
         if let Some(expected) = expected {
             assert_eq!(kind(&wire, 1), "revolve");
             let angle = wire["model"]["features"][1]["definition"]["value"]["value"]
@@ -336,10 +425,43 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
             assert!((angle - expected).abs() <= f64::EPSILON);
         } else {
             assert_eq!(kind(&wire, 1), "native");
-            assert!(loss(&result, "onshape/history.not-supported"));
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(crate::design_history::CODE_FEATURE)
+                && loss.subject == "Quantity consumer"
+                && loss.detail.contains("Angle")));
+            assert_eq!(
+                wire["model"]["parameters"][0]["value"]["kind"],
+                "unresolved"
+            );
         }
-        validate(result);
     }
+}
+
+// Thin features now have typed design records. Check their refusal through the
+// design projection itself, rather than requiring the legacy reader's empty arena.
+pub(super) fn assert_typed_native_fallback(result: &ResultModel, ordinal: usize) {
+    let source = wire(result);
+    let feature_id = source["model"]["features"][ordinal]["id"].as_str().unwrap();
+    let typed = crate::ir_wire::from_value(serde_json::to_value(result.ir()).unwrap()).unwrap();
+    assert!(!typed.design.features.is_empty());
+    assert_eq!(typed.design, result.ir().design);
+    assert_eq!(typed.geometry, result.ir().geometry);
+    let validation = cadmpeg_ir::validate_neutral(&typed).unwrap();
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
+    let (projected, _) =
+        crate::design_history::project(&typed, &mut crate::Report::default()).unwrap();
+    let feature = projected["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id)
+        .unwrap();
+    assert_eq!(feature["definition"]["value"]["kind"], "native");
+    assert_eq!(feature["source_properties"]["projected_from"], "design");
 }
 
 #[test]
@@ -371,7 +493,7 @@ fn thin_open_curves_refuse_unresolved_sides_for_both_directions_and_flips() {
             });
             let result = decode(&bytes);
             assert_eq!(kind(&wire(&result), 1), "native");
-            assert!(result.ir().design.features.is_empty());
+            assert_typed_native_fallback(&result, 1);
             assert!(loss(&result, "onshape/extrude.thin-not-supported"));
             validate(result);
         }
@@ -433,6 +555,27 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
                 _ => panic!("unknown synthetic case"),
             }
         });
+        // Each rollback response states the plate present before drilling.
+        // Final STEP geometry alone cannot witness a hole's historical input.
+        let bytes = members(&bytes, |members| {
+            members.insert(
+                "partstudios/studio/bodydetails/index.json".into(),
+                serde_json::to_vec(&json!([0, 1, 2, 3, 4, 5])).unwrap(),
+            );
+            for index in 0..=5 {
+                let bodies = if index < 2 {
+                    json!([])
+                } else {
+                    let mut body = super::rereview::body();
+                    body["faces"][0]["surface"]["origin"]["z"] = json!(-0.01);
+                    json!([body])
+                };
+                members.insert(
+                    format!("partstudios/studio/bodydetails/{index}.json"),
+                    serde_json::to_vec(&json!({"bodies":bodies})).unwrap(),
+                );
+            }
+        });
         let result = decode(&bytes);
         let wire = wire(&result);
         if matches!(case, "left" | "tip") {
@@ -459,35 +602,52 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
     }
 }
 
+// Parameter regressions begin at the typed design boundary. The source evaluator
+// belongs to cadmpeg; a refused source assignment is retained as a native operation.
+pub(super) fn projected_parameter_design(
+    features: Vec<Value>,
+    parameters: Vec<Value>,
+) -> (Value, crate::Report) {
+    let ir = crate::design_history::tests::design_with_parameters(
+        features,
+        vec![crate::design_history::tests::square_sketch(1, 1)],
+        None,
+        parameters,
+    );
+    let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
+    let mut report = crate::Report::default();
+    crate::design_history::project(&ir, &mut report).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|f| f["ordinal"].as_u64());
+    (wire, report)
+}
+
 #[test]
 fn negative_variable_angles_keep_their_signed_parameter_value() {
-    let bytes = edit(&fixture("revolve"), |path, response| {
-        if !path.ends_with("features.json") {
-            return;
-        }
-        let features = response["features"].as_array_mut().unwrap();
-        parameter(&mut features[1], "revolveType")["value"] = json!("ONE_DIRECTION");
-        features[1]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"parameterId":"angle","expression":"#sweep"}));
-        features.insert(1, variable("sweep", "sweep-var", "ANGLE", "-90 deg"));
-    });
-    let bytes = members(&bytes, |members| {
-        let state = members
-            .remove("partstudios/studio/bodydetails/1.json")
-            .unwrap();
-        members.insert("partstudios/studio/bodydetails/2.json".into(), state);
-        members.insert(
-            "partstudios/studio/bodydetails/index.json".into(),
-            b"[2]".to_vec(),
-        );
-    });
-    let result = decode(&bytes);
-    let wire = wire(&result);
+    use crate::design_history::tests::{feature, feature_id, native, revolve, sketch_id};
+    let variable = super::tests::design_parameter(1, "sweep", -std::f64::consts::FRAC_PI_2, true);
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+    let (wire, report) = projected_parameter_design(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Variable", native("test:tree_node")),
+            feature(3, "Ring", revolve(1, span)),
+        ],
+        vec![variable],
+    );
     assert_eq!(kind(&wire, 2), "native");
-    assert!(result.report().losses().iter().any(|l| l.code.as_deref()
-        == Some("onshape/history.not-supported")
+    assert!(report.losses().iter().any(|l| l.code.as_deref()
+        == Some(crate::design_history::CODE_FEATURE)
+        && l.subject == "Ring"
         && l.detail.contains("negative revolve angle")));
     let parameters = wire["model"]["parameters"].as_array().unwrap();
     let variable = parameters
@@ -498,30 +658,38 @@ fn negative_variable_angles_keep_their_signed_parameter_value() {
         (variable["value"]["value"].as_f64().unwrap() + std::f64::consts::FRAC_PI_2).abs()
             < f64::EPSILON
     );
-    assert!(result.ir().model.parameters.iter().all(|p| {
-        p.owner
-            .as_ref()
-            .is_none_or(|owner| owner.as_str() != super::id("feature", "Ring"))
-    }));
-    validate(result);
+    assert!(parameters
+        .iter()
+        .all(|p| p["owner"].as_str() != Some(feature_id(3).as_str())));
+    assert!(wire["model"]["features"][2]["source_properties"]
+        .get("bound_parameter")
+        .is_none());
+    // Typed serialization must retain the signed cache as well as its projected value.
+    assert_eq!(
+        wire["design"]["parameters"][0]["value"]["value"],
+        -std::f64::consts::FRAC_PI_2
+    );
 }
 
 #[test]
 fn a_resolved_binding_after_a_refused_initial_assignment_can_drive_a_consumer() {
-    let bytes = edit(&fixture("plate-fillet"), |path, response| {
-        if !path.ends_with("features.json") {
-            return;
-        }
-        let features = response["features"].as_array_mut().unwrap();
-        parameter(&mut features[1], "depth")["expression"] = json!("#span");
-        features.insert(1, variable("span", "resolved-binding", "LENGTH", "2 mm"));
-        features.insert(
-            1,
-            variable("span", "refused-binding", "LENGTH", "unsupported(1 mm)"),
-        );
-    });
-    let result = decode(&bytes);
-    let wire = wire(&result);
+    use crate::design_history::tests::{extrude, feature, native, new_body, sketch_id};
+    let parameter = super::tests::design_parameter(1, "span", 2.0, false);
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+    let (wire, report) = projected_parameter_design(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(
+                2,
+                "Refused assignment",
+                native("test:unresolved_assignment"),
+            ),
+            feature(3, "Resolved binding", native("test:tree_node")),
+            feature(4, "Extrude", extrude(1, Some(span), new_body())),
+        ],
+        vec![parameter],
+    );
     assert_eq!(kind(&wire, 1), "native");
     assert_eq!(kind(&wire, 2), "tree_node");
     assert_eq!(kind(&wire, 3), "extrude");
@@ -530,49 +698,87 @@ fn a_resolved_binding_after_a_refused_initial_assignment_can_drive_a_consumer() 
             ["termination"]["length"],
         2.0
     );
-    validate(result);
+    assert_eq!(
+        wire["model"]["features"][3]["source_properties"]["bound_parameter"],
+        "span"
+    );
+    let refusals: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE))
+        .collect();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].subject, "Refused assignment");
 }
 
 #[test]
 fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values_unused() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, native, new_body, sketch_id,
+        square_sketch,
+    };
     for constraint_consumer in [false, true] {
-        let bytes = edit(&fixture("plate-fillet"), |path, response| {
-            if !path.ends_with("features.json") {
-                return;
-            }
-            let features = response["features"].as_array_mut().unwrap();
-            if constraint_consumer {
-                parameter(&mut features[0]["constraints"][1], "length")["expression"] =
-                    json!("#span");
-                features.insert(0, variable("span", "replacement", "LENGTH", "2 mm"));
-                features.insert(0, variable("span", "original", "LENGTH", "1 mm"));
-            } else {
-                parameter(&mut features[1], "depth")["expression"] = json!("#span");
-                parameter(&mut features[1], "endBound")["value"] = json!("THROUGH_ALL");
-                features.insert(1, variable("span", "replacement", "LENGTH", "2 mm"));
-                features.insert(1, variable("span", "original", "LENGTH", "1 mm"));
-            }
-        });
-        let result = decode(&bytes);
-        let wire = wire(&result);
-        assert_eq!(kind(&wire, 3), "extrude");
-        let consumer = super::id(
-            "feature",
-            if constraint_consumer {
-                "Base sketch"
-            } else {
-                "Plate"
-            },
-        );
-        assert!(result.ir().model.parameters.iter().all(|p| {
-            p.owner
-                .as_ref()
-                .is_none_or(|owner| owner.as_str() != consumer)
-        }));
+        // Keep source-expression admission coverage without asking the removed
+        // reader path to reconstruct its old parameter ownership table.
+        let unresolved = std::collections::BTreeSet::from(["span".to_owned()]);
+        let source_depth = json!({"expression":"#span"});
         if constraint_consumer {
-            assert!(result.report().losses().iter().any(|l| l.code.as_deref()
-                == Some("onshape/sketch.constraint-not-supported")
-                && l.detail.contains("unresolved latest binding")));
+            let reason = super::features::quantity(
+                &source_depth,
+                false,
+                &super::History::default(),
+                &unresolved,
+            )
+            .unwrap_err();
+            assert!(reason.contains("unresolved latest binding"), "{reason}");
+        }
+        let span = if constraint_consumer {
+            blind(5.0)
+        } else {
+            json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"through_all"}})
+        };
+        let ir = design_only(
+            vec![
+                feature(
+                    1,
+                    "Base sketch",
+                    json!({"kind":"sketch","value":sketch_id(1)}),
+                ),
+                feature(2, "Original span", native("test:tree_node")),
+                feature(3, "Replacement span", native("test:tree_node")),
+                feature(4, "Plate", extrude(1, Some(span), new_body())),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut document = crate::ir_wire::to_value(&ir).unwrap();
+        if constraint_consumer {
+            // A source dimension whose latest assignment could not be resolved
+            // is retained as a native relation, with no invented cached value.
+            document["design"]["sketch_constraints"] = json!([{
+                "id":"test:design:sketch-constraint#unresolved-depth","sketch":sketch_id(1),
+                "relation":{"kind":"native","value":{"kind":"onshape:LENGTH","operands":[],"values":[]}},
+                "native_options":{},"source_settings":{}
+            }]);
+        }
+        let ir = crate::ir_wire::from_value(document).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|f| f["ordinal"].as_u64());
+        assert_eq!(kind(&wire, 3), "extrude");
+        let consumer = feature_id(if constraint_consumer { 1 } else { 4 });
+        assert!(wire["model"]["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|p| p["owner"].as_str() != Some(consumer.as_str())));
+        if constraint_consumer {
+            let constraints = wire["model"]["sketch_constraints"].as_array().unwrap();
+            assert_eq!(constraints.len(), 1);
+            assert_eq!(constraints[0]["definition"]["kind"], "native");
+            assert!(constraints[0]["definition"].get("parameter").is_none());
         } else {
             assert_eq!(
                 wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]
@@ -580,7 +786,12 @@ fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values
                 "through_all"
             );
         }
-        validate(result);
+        let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+        assert!(
+            validation.is_ok(),
+            "{}",
+            crate::design_history::tests::validation_failure_summary(&validation)
+        );
     }
 }
 
@@ -646,32 +857,75 @@ fn caller_context_bounds_json_and_history_before_step() {
 
 #[test]
 fn next_face_extents_refuse_recesses_and_uncovered_interiors() {
+    use crate::design_history::tests::{design_only, feature, native, sketch_id, square_sketch};
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Profile",
+            json!({"kind":"sketch","value":sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let projected = crate::ir_wire::to_value(&ir).unwrap();
+    let model = super::History {
+        sketches: projected["model"]["sketches"].as_array().unwrap().clone(),
+        sketch_entities: projected["model"]["sketch_entities"]
+            .as_array()
+            .unwrap()
+            .clone(),
+        ..Default::default()
+    };
+    let profile = json!({"kind":"sketch","value":sketch_id(1)});
+    // Prove the test reaches target-face coverage, rather than failing on an
+    // absent source sketch or an unsupported Boolean operation.
+    super::regions::ClosedProfile::read(&profile, &model).unwrap();
+    let source = json!({"parameters":[{"parameterId":"operationType","value":"ADD"}]});
     for obstruction in ["recess", "interior-gap", "none"] {
-        let bytes = edit(&fixture("plate-fillet"), |path, response| {
-            if path.ends_with("features.json") {
-                response["features"][2] = response["features"][1].clone();
-                response["features"][2]["featureId"] = json!("next");
-                parameter(&mut response["features"][2], "endBound")["value"] = json!("UP_TO_NEXT");
-            }
-            if path.ends_with("bodydetails/2.json") {
-                response["bodies"][0]["faces"].as_array_mut().unwrap().push(json!({
-                    "id":obstruction,"surface":{"type":"PLANE","origin":{"x":0.01,"y":0.005,"z":0.001},"normal":{"z":1.0}},
-                    "loops":[{"coedges":[]}]}));
-            }
-        });
-        let result = decode(&bytes);
-        assert_eq!(kind(&wire(&result), 2), "native");
-        assert!(result
-            .report()
+        let mut state = super::topology::State::testing(vec![]);
+        state.row = json!({"id":"test:design:state#input","bodies":["test:geometry:body#1"]});
+        // Preserve the original missing-loop-evidence cases: a plane alone
+        // cannot prove complete coverage, regardless of its nominal role.
+        state.faces.insert(obstruction.to_owned(),json!({
+            "id":obstruction,"surface":{"type":"PLANE","origin":{"x":0.01,"y":0.005,"z":0.001},"normal":{"z":1.0}},
+            "loops":[{"isOuter":true,"coedges":[]}]}));
+        let reason = super::extent::next(&state, &source, &profile, &model).unwrap_err();
+        assert!(
+            reason.contains("complete profile"),
+            "{obstruction}: {reason}"
+        );
+        let ir = design_only(
+            vec![
+                feature(1, "Profile", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Body", native("test:tree_node")),
+                feature(3, "Next", native("onshape:Extrude")),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut report = crate::Report::default();
+        crate::design_history::project(&ir, &mut report).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|f| f["ordinal"].as_u64());
+        assert_eq!(kind(&wire, 2), "native");
+        assert!(report
             .losses()
             .iter()
-            .any(|l| l.detail.contains("complete profile")));
-        validate(result);
+            .any(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
+        let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+        assert!(
+            validation.is_ok(),
+            "{}",
+            crate::design_history::tests::validation_failure_summary(&validation)
+        );
     }
 }
 
 #[test]
-fn thin_variants_keep_source_fidelity_valid_and_do_not_create_design_rows() {
+fn thin_variants_keep_source_fidelity_valid_and_native_design_fallback() {
     for midplane in [false, true] {
         for flip in [false, true] {
             for second in ["0 mm", "0.2 mm"] {
@@ -689,7 +943,7 @@ fn thin_variants_keep_source_fidelity_valid_and_do_not_create_design_rows() {
                 });
                 let result = decode(&bytes);
                 assert_eq!(kind(&wire(&result), 1), "native");
-                assert!(result.ir().design.features.is_empty());
+                assert_typed_native_fallback(&result, 1);
                 assert!(loss(&result, "onshape/extrude.thin-not-supported"));
                 validate(result);
             }

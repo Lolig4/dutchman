@@ -47,7 +47,7 @@ Add `--build` only to build the image from the checkout instead, which takes muc
 
 Then open `http://<server>:8080` and sign in as `dutchman` with that password.
 
-Linux release and nightly archives include `dutchman-web`. Or build it with Rust 1.88 or newer:
+Linux release and nightly archives include `dutchman-web`. Or build it with Rust 1.89 or newer:
 
 ```sh
 cargo install --git https://github.com/dutchman-cad/dutchman dutchman-web

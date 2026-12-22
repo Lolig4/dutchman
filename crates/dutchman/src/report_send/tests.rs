@@ -228,6 +228,7 @@ fn metadata_identifies_native_apps_without_guessing_exchange_file_authors() {
         ("ad_prt", "Alibre Design"),
         ("ad_smp", "Alibre Design"),
         ("alibre_part", "Alibre Design"),
+        ("alibre_assembly", "Alibre Design"),
         ("3dm", "Rhino"),
         ("prt", "unknown"),
         ("step", "unknown"),

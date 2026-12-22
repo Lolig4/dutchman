@@ -4,7 +4,7 @@
 # without the desktop app. docs/docker.md says how to build and run it.
 
 # The same Rust as the workspace's rust-version (Cargo.toml); update both together.
-FROM rust:1.88-bookworm AS build
+FROM rust:1.89-bookworm AS build
 # How many crates to compile at once (default: one per core). Each can take more than 1 GB, so
 # lower it where the build runs short of memory, for example --build-arg CARGO_BUILD_JOBS=2. Cargo
 # reads the variable itself; it must not be empty, so the default is `default`.

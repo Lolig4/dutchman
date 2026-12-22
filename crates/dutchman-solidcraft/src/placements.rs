@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::features::geometry::FinitePoint3;
 use cadmpeg_ir::geometry::analytic::{
     CircleCurve, ConeSurface, CylinderSurface, DegenerateCurve, EllipseCurve, HyperbolaCurve,
     LineCurve, ParabolaCurve, PlaneSurface, SphereSurface, TorusSurface,
@@ -13,6 +12,7 @@ use cadmpeg_ir::geometry::{
 use cadmpeg_ir::math::{Point3, Vector3};
 use cadmpeg_ir::topology::{LoopBoundary, Sense};
 use cadmpeg_ir::transform::Transform;
+use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
 use dutchman_core::{Assembly, Error, Model, Report, Severity};
@@ -137,15 +137,15 @@ impl Copies<'_> {
                         );
                         continue;
                     }
-                    if !part.ir.model.features.is_empty() || !part.ir.model.sketches.is_empty() {
+                    if !part.ir.design.features.is_empty() || !part.ir.design.sketches.is_empty() {
                         self.report.push(Severity::Degraded, "history", format!(
                             "{}: mirrored definition written as imported geometry only; reflecting its feature history is not supported yet",
                             part.name
                         ));
                     }
-                    copy.ir.model.features.clear();
-                    copy.ir.model.sketches.clear();
-                    copy.ir.model.parameters.clear();
+                    copy.ir.design.features.clear();
+                    copy.ir.design.sketches.clear();
+                    copy.ir.design.parameters.clear();
                 }
                 indices.insert((index, mirrored), parts.len());
                 definitions.push(if mirrored {

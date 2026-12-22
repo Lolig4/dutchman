@@ -106,7 +106,7 @@ punctuation with clap's `verbatim_doc_comment` attribute. The recursive
 including flattened options. Clap's generated help and version entries and Pilot's
 internals (maintained in its own repository) are outside this audit.
 
-You need Rust 1.88 or newer.
+You need Rust 1.89 or newer.
 
 ```sh
 cargo build --release
@@ -168,7 +168,7 @@ SolidCraft round trips, in 0.18.2 and the newest release. Mock servers use `acce
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
-Windows, macOS, ARM64, Rust 1.88, WebAssembly,
+Windows, macOS, ARM64, Rust 1.89, WebAssembly,
 Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
 The Unix web integration test `concurrent_uploads_keep_their_results_and_queue_the_third`
 wraps the real web conversion worker in a bounded barrier. It verifies that the default two

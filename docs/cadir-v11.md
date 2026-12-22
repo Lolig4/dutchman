@@ -287,6 +287,12 @@ Source endpoint references and constraint start/end loci retain their original
 meaning. Plane remapping transforms the signed interval without wrapping its
 ends independently; profile sampling and intersections use the same source arc.
 
+Selected fragment boundaries collapse duplicate bounded circular arcs whose
+parameter intervals differ by exact full turns. This keeps the original selected
+interval and does not merge distinct spans sharing endpoints. Endpoint chaining
+still requires a unique continuation within the existing sketch tolerance;
+ambiguous branches and larger gaps remain unprojected.
+
 Spatial sketch arcs also carry a `normal` defining positive angular travel and
 a `reference_direction` defining parameter zero. Negative sweeps keep their
 source start, midpoint, and end samples and reverse the written arc normal.
@@ -297,3 +303,37 @@ Design-only profile selections at a feature's input may reference a preceding sk
 or a sketch owned by that feature. A reference to a later sketch stops projection
 at that feature with `design-history/feature-not-projected`. Repeated or cyclic
 timelines decline projection with `design-history/not-projected`, keeping final geometry.
+
+Synthetic history fixtures use the shared `dutchman-solidcraft/tests/common` adapter.
+Sketch consumers and native blockers remain in their stated timeline scope; body ownership
+alone does not move them into another product's timeline when that history has sketches.
+Parameter rows retain their ordinal order, and native profile picks retain their source name.
+
+For a public Fusion regression investigation, `lanejob/amb.sh` builds the CLI and
+`fusion_design_inventory` example, then records RailCore conversion reports and
+decoded design records under `.lane/out`. Run it through buildq with the RailCore
+input directory supplied through `--needs`. The inventory uses the normal reader;
+it does not decode native records separately. Counts of design records and emitted
+history rows must be compared separately because projection follows timeline
+membership, synthesizes owned sketches, and omits Fusion Position snapshots.
+
+Construction planes without a cached placement can also project when their inputs
+explicitly fix the local origin (literal coordinates or a resolved built point)
+and both in-plane axis directions (resolved built directions). Ordered literal
+translations and rotations about the resulting local axes are supported. Cached
+placements retain precedence. Parameter-bound coordinates, source method options,
+solution selectors, and other construction steps retain the named unresolved-origin
+refusal. An offset from a face, an angle, three incident points, or a mid-plane
+relation alone does not specify a sketch's local origin and axes; Dutchman does
+not choose those from final topology or a source method name.
+
+### Unstated spatial construction state
+
+The internal spatial reader distinguishes construction helpers from geometry used by
+features. When a spatial entity has no construction state, it carries the entity as
+construction only if no feature or spatial derivation references it or its whole
+sketch. The projection reports a note when it carries an unstated entity as construction.
+Referenced entities, including those with unresolved picks, are read as profile
+geometry, with one construction-state note per sketch and
+`construction_stated: false`. Paths and guides in these sketches require a proven chain.
+Explicit construction states are unchanged.

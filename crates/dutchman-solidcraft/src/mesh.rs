@@ -9,8 +9,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Read};
 
-use cadmpeg_ir::features::mesh::MeshSelection;
-use cadmpeg_ir::features::FeatureOperation;
 use cadmpeg_ir::tessellation::Meshed;
 use dutchman_core::{Error, Model, Report, Severity};
 use serde_json::{json, Value};
@@ -49,15 +47,27 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
     // meshes must not become extra bodies alongside those placed solids.
     let only_meshes = ir.geometry.bodies.is_empty() && model.assembly.is_none();
     let mut suppressed = BTreeSet::new();
-    for feature in &ir.model.features {
-        if feature.suppressed != Some(true) {
+    for feature in &ir.design.features {
+        let Ok(row) = serde_json::to_value(feature) else {
+            continue;
+        };
+        if row.pointer("/suppressed/kind").and_then(Value::as_str) != Some("literal")
+            || row.pointer("/suppressed/value").and_then(Value::as_bool) != Some(true)
+            || row
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("stored")
+        {
             continue;
         }
-        if let FeatureOperation::MeshImport {
-            tessellations: MeshSelection::Tessellations(ids),
-        } = feature.evaluation.definition().operation()
+        for id in row
+            .pointer("/definition/operation/value/tessellations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
         {
-            suppressed.extend(ids.iter().map(|id| id.as_str()));
+            suppressed.insert(id.to_owned());
         }
     }
     let mut bodies = Vec::new();
@@ -111,7 +121,7 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
 /// positions, the triangles over them (degenerate and out-of-range ones dropped), and for each
 /// kept triangle the index it had in the source.
 fn weld(
-    vertices: &[cadmpeg_ir::features::geometry::FinitePoint3],
+    vertices: &[cadmpeg_ir::units::FinitePoint3],
     triangles: &[[u32; 3]],
 ) -> (Vec<f64>, Vec<u32>, Vec<usize>) {
     let mut index: HashMap<[u64; 3], u32> = HashMap::new();
@@ -146,7 +156,7 @@ fn weld(
 /// The shading normals of the kept triangles' corners, or none when the source states a normal
 /// for no corner, for too few, or an unusable one.
 fn normals(
-    source: &[cadmpeg_ir::features::geometry::FiniteVector3],
+    source: &[cadmpeg_ir::units::FiniteVector3],
     kept: &[usize],
     indices: usize,
 ) -> Vec<f64> {
@@ -485,25 +495,29 @@ mod tests {
     #[test]
     fn mesh_import_replays_in_order_without_appending_a_duplicate() {
         let mut model = model(vec![tetrahedron("test:model:tessellation#mesh")]);
-        let feature = |id: &str, ordinal: u64, operation: Value| {
-            serde_json::from_value(json!({"id": id, "ordinal": ordinal,
-                "suppressed": false, "definition": {"kind": "operation", "value": operation},
-                "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
+        use crate::testing::{design_feature, designed};
+        let mut definition = cadmpeg_ir::examples::unit_cube()
             .unwrap()
-        };
-        model.ir.model.features = vec![
-            feature(
-                "test:model:feature#mesh",
-                0,
-                json!({"kind": "mesh_import", "value": {
-                "tessellations": {"kind": "tessellations", "value": ["test:model:tessellation#mesh"]}}}),
-            ),
-            feature(
-                "test:model:feature#later",
-                1,
-                json!({"kind": "tree_node", "value": {"role": "history", "children": {"children": []}}}),
-            ),
-        ];
+            .model
+            .product_definitions[0]
+            .clone();
+        definition.bodies.clear();
+        definition.occurrences.clear();
+        model.ir.model.product_definitions.push(definition);
+        let mesh = design_feature(
+            1,
+            "Base mesh",
+            json!({"kind":"stored","value":{
+            "bodies":[], "tessellations":["test:model:tessellation#mesh"], "origin":{"kind":"base"},
+            "native_options":{}, "source_settings":{}}}),
+        );
+        let later = design_feature(
+            2,
+            "Later",
+            json!({"kind":"native","value":{
+            "kind":"test:tree_node", "native_options":{}, "source_settings":{}}}),
+        );
+        model = designed(model, vec![mesh.clone(), later.clone()], vec![], vec![]);
         for version in ["0.18.2".parse().unwrap(), SolidCraftVersion::default()] {
             let mut report = Report::default();
             let mapping = crate::history::map(&model, &mut report, version);
@@ -536,7 +550,39 @@ mod tests {
                 1
             );
         }
-        model.ir.model.features[0].suppressed = Some(true);
+        // A history consisting entirely of the base mesh also retains one import.
+        let single = designed(model.clone(), vec![mesh.clone()], vec![], vec![]);
+        let history = crate::history::map(
+            &single,
+            &mut Report::default(),
+            SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap();
+        assert_eq!(history.mapped, 1);
+        assert!(history.stop.is_none());
+        assert_eq!(
+            history
+                .features
+                .iter()
+                .filter(|row| row["type"] == "mesh_import")
+                .count(),
+            1
+        );
+
+        let mut incomplete = mesh.clone();
+        incomplete["unstated"] = json!("members");
+        let incomplete = designed(model.clone(), vec![incomplete], vec![], vec![]);
+        let mapping = crate::history::map(
+            &incomplete,
+            &mut Report::default(),
+            SolidCraftVersion::default(),
+        );
+        assert!(mapping.result.err().unwrap().contains("Base mesh"));
+
+        let mut suppressed = mesh;
+        suppressed["suppressed"] = json!({"kind":"literal","value":true});
+        model = designed(model, vec![suppressed, later], vec![], vec![]);
         assert!(bodies(&model, SolidCraftVersion::default()).is_empty());
     }
 

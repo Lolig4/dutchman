@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# State-chain limits for reading stored design evaluations.
+cadmpeg-core.workspace = true
 cadmpeg-ir.workspace = true
 # The STEP writer an Import keeps its geometry in.
 cadmpeg-registry = { workspace = true, features = ["step"] }
@@ -28,7 +30,7 @@ zip.workspace = true
 onshape = []
 
 [dev-dependencies]
-dutchman-core = { workspace = true, features = ["formats", "freecad", "design-port-tests"] }
+dutchman-core = { workspace = true, features = ["formats", "freecad"] }
 tempfile.workspace = true
 cadmpeg-ir = { workspace = true }
 serde_json.workspace = true

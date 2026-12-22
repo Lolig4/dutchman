@@ -16,14 +16,11 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// The in-tree REST reader alone: the tests below pin what it states, which the fallback keeps.
 fn read(bytes: &[u8]) -> Result<(Model, Report), dutchman_core::Error> {
     let mut report = Report::default();
-    let model = read_bytes(
-        Format::OnshapeBundle,
-        Path::new("test.onshape-bundle"),
-        bytes,
-        &mut report,
-    )?;
+    let model =
+        dutchman_core::read_onshape_in_tree(Path::new("test.onshape-bundle"), bytes, &mut report)?;
     Ok((model, report))
 }
 
@@ -47,6 +44,32 @@ fn changed(bytes: &[u8], mut edit: impl FnMut(&str, &mut Value)) -> Vec<u8> {
         zip.write_all(&data).unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+/// The rows of a model-history arena, as the history mappers read them.
+fn arena(model: &Model, name: &str) -> Vec<Value> {
+    dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"][name]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn rest_history_replaces_the_step_members_snapshot_design() {
+    let (model, _) = read(&fixture("plate-fillet")).unwrap();
+    assert!(model.ir.design.features.is_empty());
+    assert!(model.ir.design.containers.is_empty());
+    assert!(!model.ir.geometry.bodies.is_empty());
+    assert!(model.source_step.is_some());
+    let mut features = arena(&model, "features");
+    features.sort_by_key(|row| row["ordinal"].as_u64());
+    assert_eq!(
+        features
+            .iter()
+            .map(|row| row["definition"]["value"]["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["sketch", "extrude", "fillet"]
+    );
 }
 
 fn timeline(model: &Model) -> Value {
@@ -307,7 +330,7 @@ fn unresolved_edges_never_fall_back_to_final_topology_or_another_rollback() {
         });
         let (model, report) = read(&bytes).unwrap();
         assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-        assert!(model.ir.model.feature_input_topologies.is_empty());
+        assert!(arena(&model, "feature_input_topologies").is_empty());
         assert!(
             report
                 .losses()
@@ -423,8 +446,8 @@ fn unsupported_sketch_constraints_keep_exact_curves_with_a_named_loss() {
     });
     let (model, report) = read(&bytes).unwrap();
     assert_eq!(kinds(&model), ["sketch", "native"]);
-    assert_eq!(model.ir.model.sketch_entities.len(), 4);
-    assert_eq!(model.ir.model.sketch_constraints.len(), 1);
+    assert_eq!(arena(&model, "sketch_entities").len(), 4);
+    assert_eq!(arena(&model, "sketch_constraints").len(), 1);
     assert!(report.losses().iter().any(|loss| loss.code.as_deref()
         == Some("onshape/sketch.constraint-not-supported")
         && loss.detail.contains("FREEZE")));
@@ -799,7 +822,7 @@ fn rest_zero_defaults_and_empty_constraints_can_be_omitted() {
         "{:?}",
         report.losses()
     );
-    assert!(model.ir.model.sketch_constraints.is_empty());
+    assert!(arena(&model, "sketch_constraints").is_empty());
 }
 
 #[test]

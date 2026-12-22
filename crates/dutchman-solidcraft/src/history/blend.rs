@@ -63,6 +63,8 @@ use super::sketch::{cross, dot, number, unit, v3, Mapped, V3};
 use super::{describe, name, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
+mod variable;
+
 const LIMIT: usize = 256;
 /// How far apart, in millimeters, two positions may be and still be the same.
 const TOLERANCE: f64 = crate::tolerances::EDGE_POSITION_MM;
@@ -130,6 +132,9 @@ pub(crate) struct Pending {
     /// Its source feature, as the report names it.
     pub(crate) subject: String,
     pub(super) edges: Vec<Input>,
+    pub(super) named_edges: Vec<NamedEdge>,
+    /// Edges known only by the carrier the source's witness states.
+    pub(super) carriers: Vec<Carrier>,
     /// A 45-degree chamfer, written as an equal-distance one.
     pub(super) angle_chamfer: bool,
     pub(super) curvature: bool,
@@ -148,18 +153,26 @@ pub(crate) struct Pending {
     pub(super) trimmed: bool,
     /// These edges form a sweep path on one actual body.
     pub(super) path: bool,
+    /// The open tangent chain of a variable fillet, in order from its start: SolidCraft is given
+    /// its first edge and runs the radius law along its own tangent chain from it.
+    pub(super) chain: bool,
 }
 
 impl Pending {
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
             || self.edges.iter().any(|edge| !edge.straight)
+            || self
+                .carriers
+                .iter()
+                .any(|carrier| matches!(carrier, Carrier::Circle(_)))
     }
 
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
     /// depends on which faces meet at a full circle, or a 45-degree chamfer on a curved edge.
     pub(super) fn needs_faces(&self) -> bool {
-        self.curvature
+        !self.named_edges.is_empty()
+            || self.curvature
             || (self.angle_chamfer
                 && self.square_faces
                 && self.edges.iter().any(|input| !input.straight))
@@ -623,6 +636,10 @@ fn smooth_continuation(
             .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
             .cloned()
     };
+    // A radius law runs along its own chain: joining two would move every station.
+    if variable::is(earlier) {
+        return None;
+    }
     let (first, mut second) = (selection(earlier)?, selection(later)?);
     let state = |s: &Value| s.pointer("/value/state").cloned();
     if size(earlier) != size(later) || state(&first)? != state(&second)? {
@@ -711,6 +728,10 @@ fn without_taken(
     group: &Value,
     taken: &mut Vec<(Value, BTreeSet<(String, String)>)>,
 ) -> Option<Value> {
+    // Dropping an edge from a variable fillet's chain would move its stations.
+    if variable::is(group) {
+        return Some(group.clone());
+    }
     let size = json!([
         group.get("radius"),
         group.get("spec"),
@@ -782,6 +803,7 @@ fn group(
                 .to_owned(),
         );
     }
+    let mut radius_law = None;
     let mut out = Map::new();
     out.insert("type".to_owned(), json!(kind));
     out.insert("suppressed".to_owned(), json!(false));
@@ -836,12 +858,7 @@ fn group(
                 ));
             }
             Some("variable") => {
-                // A radius law needs a source binding to an ordered, directed
-                // chain. Carrier sample order alone does not supply that binding.
-                return Err(
-                    "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
-                        .to_owned(),
-                );
+                radius_law = Some(variable::radius_law(law, ctx.target_version)?);
             }
             _ => {
                 return Err(
@@ -893,12 +910,14 @@ fn group(
     // A source that resolves tangent propagation itself lists every edge it blends, as does a
     // source set that does not run on along tangent edges ([`source_chains`]). SolidCraft would
     // otherwise blend each listed edge's tangent chain with it.
-    if group.get(LISTED).and_then(Value::as_bool) == Some(true)
+    // A variable fillet's selection is proven to be SolidCraft's whole tangent chain, and its
+    // radius law needs the chain left on.
+    let listed_only = group.get(LISTED).and_then(Value::as_bool) == Some(true)
         || feature
             .pointer("/source_properties/tangent_propagation")
             .and_then(Value::as_str)
-            .is_some()
-    {
+            .is_some();
+    if listed_only && radius_law.is_none() {
         if !crate::VersionGate::BlendListedEdges.supported(ctx.target_version) {
             return Err(format!(
                 "blending only its listed edges needs SolidCraft 0.40 or newer (target {})",
@@ -910,7 +929,30 @@ fn group(
     let selection = group.get("edges").ok_or("its input edges are not given")?;
     let angle_chamfer = setbacks.is_none()
         && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
+    let named_edges = if selection.get("kind").and_then(Value::as_str) == Some("faces_edge") {
+        if curvature || angle_chamfer || setbacks.is_some() {
+            return Err(
+                "generated-face edge picks for this blend treatment are not supported yet"
+                    .to_owned(),
+            );
+        }
+        named_edges(selection, ctx)?
+    } else {
+        Vec::new()
+    };
+    let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
+        if curvature || angle_chamfer || setbacks.is_some() {
+            return Err(
+                "witness-carrier edge picks for this blend treatment are not supported yet"
+                    .to_owned(),
+            );
+        }
+        carrier_edges(selection, ctx)?
+    } else {
+        Vec::new()
+    };
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
+        Some("faces_edge" | "carrier_edge") => (Vec::new(), Vec::new()),
         Some("historical") => historical(feature, selection, ctx).map_err(|why| if two_offsets { format!("{}: {why}", order::UNRESOLVED) } else { why })?,
         Some("generated") => generated(selection, ctx)?,
         _ if two_offsets => return Err(order::UNRESOLVED.to_owned()),
@@ -925,7 +967,7 @@ fn group(
                 });
             };
             let selection = json!({"kind": "historical", "value": {"edges": state.get("edges")}});
-            stored_inputs(&selection, &state, ctx)?
+            stored_inputs(feature, &selection, &state, ctx)?
         }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
@@ -938,6 +980,17 @@ fn group(
         }
         _ => return Err("blends require edges from their own feature input topology; edges of the final body are not supported yet".to_owned()),
     };
+    let (inputs, points) = match radius_law {
+        None => (inputs, points),
+        Some(law) => {
+            let chain = law.along(selection, inputs, ctx)?;
+            out.insert("radius".to_owned(), json!(law.radius));
+            out.insert("style".to_owned(), law.style(chain.start));
+            let first = chain.edges.first().map(|edge| edge.point);
+            (chain.edges, first.into_iter().collect())
+        }
+    };
+    let chain = group.pointer("/radius/kind").and_then(Value::as_str) == Some("variable");
     if curvature && inputs.iter().any(|input| !input.straight) {
         return Err(G2_GEOMETRY.to_owned());
     }
@@ -997,14 +1050,18 @@ fn group(
         outcome: 0,
         subject: String::new(),
         edges: inputs,
+        named_edges,
+        carriers,
         angle_chamfer,
         curvature,
         square_faces,
         unequal,
         face: None,
         extra: None,
-        trimmed,
+        // An edge an earlier group shortened would move the stations: require it whole.
+        trimmed: trimmed && !chain,
         path: false,
+        chain,
     };
     if weighted && !curvature && !two_offsets {
         report.push(
@@ -1014,6 +1071,132 @@ fn group(
         );
     }
     Ok((Value::Object(out), pending))
+}
+
+/// Recovery may fill gaps, but cannot replace evidence already recorded at this step.
+fn sample_agrees(partial: &Value, sample: &Value) -> bool {
+    let same_point = |key| match partial.get(key) {
+        None | Some(Value::Null) => true,
+        Some(value) => match (v3(Some(value)), v3(sample.get(key))) {
+            (Some(a), Some(b)) => near(a, b),
+            _ => false,
+        },
+    };
+    let ends = match (v3(partial.get("start")), v3(partial.get("end"))) {
+        (Some(a), Some(b)) => match (v3(sample.get("start")), v3(sample.get("end"))) {
+            (Some(c), Some(d)) => (near(a, c) && near(b, d)) || (near(a, d) && near(b, c)),
+            _ => false,
+        },
+        _ => same_point("start") && same_point("end"),
+    };
+    let faces = match partial.get("faces").and_then(Value::as_array) {
+        Some(faces) if !faces.is_empty() => sample
+            .get("faces")
+            .and_then(Value::as_array)
+            .is_some_and(|got| {
+                got.len() == faces.len() && faces.iter().all(|face| got.contains(face))
+            }),
+        _ => true,
+    };
+    let kind = partial
+        .get("curve_kind")
+        .filter(|v| !v.is_null())
+        .is_none_or(|kind| sample.get("curve_kind") == Some(kind));
+    ends && faces && kind && same_point("interior")
+}
+
+/// Recover only from an earlier snapshot of the same unchanged body. Historical ids
+/// alone do not identify geometry in the final body or in an unrelated input state.
+fn recover_sample(
+    feature: &Value,
+    state: &Value,
+    edge: &Value,
+    partial: Option<&Value>,
+    ctx: &Context,
+) -> Option<Value> {
+    let writers = state.get("body_writers")?.as_array()?;
+    let writer = writers.first()?;
+    if writers.len() != 1
+        || state.get("bodies")?.as_array()?.len() != 1
+        || state.get("bodies")?.as_array()?.first()? != writer.get("body")?
+    {
+        return None;
+    }
+    let ordinal = feature.get("ordinal")?.as_u64()?;
+    let features = ctx.arena("features");
+    if features.len() > 10_000 {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    let mut exact = Vec::new();
+    let mut budget = 100_000usize;
+    for earlier in ctx.arena("feature_input_topologies") {
+        let mut owners = features
+            .iter()
+            .filter(|f| f.get("id") == earlier.get("input_of"));
+        let Some(owner) = owners.next() else {
+            continue;
+        };
+        if owners.next().is_some() || owner.get("ordinal")?.as_u64()? >= ordinal {
+            continue;
+        }
+        if earlier.get("bodies") != state.get("bodies")
+            || earlier.get("body_writers") != state.get("body_writers")
+        {
+            continue;
+        }
+        let geometry = earlier.get("edge_geometry")?.as_array()?;
+        let members = earlier.get("edges")?.as_array()?;
+        if geometry.len() > 10_000 || members.len() > 10_000 {
+            return None;
+        }
+        for sample in geometry {
+            budget = budget.checked_sub(1)?;
+            let id = sample.get("edge")?;
+            if members.iter().filter(|m| *m == id).count() != 1 {
+                continue;
+            }
+            let identity = id == edge;
+            let ends = partial.is_some_and(|p| {
+                let (Some(a), Some(b), Some(c), Some(d)) = (
+                    v3(p.get("start")),
+                    v3(p.get("end")),
+                    v3(sample.get("start")),
+                    v3(sample.get("end")),
+                ) else {
+                    return false;
+                };
+                (near(a, c) && near(b, d)) || (near(a, d) && near(b, c))
+            });
+            let faces = partial
+                .and_then(|p| p.get("faces"))
+                .and_then(Value::as_array)
+                .filter(|f| f.len() == 2 && f.first() != f.get(1))
+                .is_some_and(|f| {
+                    sample
+                        .get("faces")
+                        .and_then(Value::as_array)
+                        .is_some_and(|g| g.len() == 2 && f.iter().all(|id| g.contains(id)))
+                });
+            if identity {
+                exact.push(sample);
+            } else if ends || faces {
+                // Count candidates before testing completeness: an unsupported second
+                // carrier is still an ambiguity, never permission to choose the first.
+                candidates.push(sample);
+            }
+        }
+    }
+    let candidates = if exact.is_empty() { candidates } else { exact };
+    let [sample] = candidates.as_slice() else {
+        return None;
+    };
+    if partial.is_some_and(|partial| !sample_agrees(partial, sample)) {
+        return None;
+    }
+    let mut sample = (**sample).clone();
+    sample.as_object_mut()?.insert("edge".into(), edge.clone());
+    Some(sample)
 }
 
 /// Input edges selected in the blend's own feature input topology, with their midpoints.
@@ -1037,10 +1220,11 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    stored_inputs(selection, state, ctx)
+    stored_inputs(feature, selection, state, ctx)
 }
 
 fn stored_inputs(
+    feature: &Value,
     selection: &Value,
     state: &Value,
     ctx: &Context,
@@ -1057,8 +1241,8 @@ fn stored_inputs(
     let geometry = state
         .get("edge_geometry")
         .and_then(Value::as_array)
-        .filter(|geometry| !geometry.is_empty())
-        .ok_or("its input edge geometry is missing")?;
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if members.len() > 10_000 || geometry.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
@@ -1085,12 +1269,32 @@ fn stored_inputs(
         let mut samples = geometry
             .iter()
             .filter(|sample| sample.get("edge") == Some(edge));
-        let sample = samples
-            .next()
-            .ok_or("its selected input edge has no geometry")?;
+        let stored = samples.next();
         if samples.next().is_some() {
             return Err("its selected input edge has repeated geometry".to_owned());
         }
+        let recovered;
+        let sample = if stored.is_some_and(|s| {
+            ["interior", "start", "end", "tangent"]
+                .iter()
+                .all(|key| v3(s.get(*key)).is_some())
+        }) {
+            stored.ok_or("its selected input edge has no geometry")?
+        } else {
+            recovered = if selection.get("kind").and_then(Value::as_str) == Some("historical") {
+                recover_sample(feature, state, edge, stored, ctx)
+            } else {
+                None
+            };
+            recovered
+                .as_ref()
+                .or(stored)
+                .ok_or(if geometry.is_empty() {
+                    "its input edge geometry is missing"
+                } else {
+                    "its selected input edge has no geometry"
+                })?
+        };
         let point = v3(sample.get("interior")).ok_or("its input edge midpoint is missing")?;
         let ends = (
             v3(sample.get("start")).ok_or("its input edge start is missing")?,
@@ -1205,6 +1409,368 @@ pub(super) fn connected(inputs: &[Input]) -> Result<(), String> {
     } else {
         Err("its selected input edges do not form a connected path in source order".to_owned())
     }
+}
+
+/// A source face family with a proven producer in the emitted timeline.
+#[derive(Clone, Debug)]
+pub(super) struct NamedFace {
+    name: String,
+    family: bool,
+}
+
+impl NamedFace {
+    fn matches(&self, name: &str) -> bool {
+        if self.family {
+            name.starts_with(&self.name)
+        } else {
+            name == self.name
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct NamedEdge {
+    faces: [NamedFace; 2],
+    ends: Vec<NamedFace>,
+    indexed: bool,
+}
+
+const GENERATED_FACE: &str =
+    "its blend face is not generated by a replayed feature with a supported face role yet";
+const NO_SHARED_EDGE: &str =
+    "its blend selection has no edge between the two generated faces on the input body";
+const MANY_SHARED_EDGES: &str = "its blend selection is ambiguous: more than one edge joins the generated faces and its source discriminator cannot disambiguate them yet";
+
+fn named_face(value: &Value, ctx: &Context) -> Result<NamedFace, String> {
+    if value.get("kind").and_then(Value::as_str) != Some("generated") {
+        return Err(GENERATED_FACE.to_owned());
+    }
+    let value = value.get("value").ok_or(GENERATED_FACE)?;
+    if value.get("kind").and_then(Value::as_str) != Some("face")
+        || value.get("index").is_some_and(|v| !v.is_null())
+    {
+        return Err("its generated blend face has a source generator or index whose replay correspondence is not supported yet".to_owned());
+    }
+    let producer = value
+        .get("feature")
+        .and_then(Value::as_str)
+        .ok_or(GENERATED_FACE)?;
+    let output = ctx.feature_ids.get(producer).ok_or(GENERATED_FACE)?;
+    let feature = ctx
+        .arena("features")
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_str) == Some(producer))
+        .ok_or(GENERATED_FACE)?;
+    if super::operation_kind(feature) != Some("extrude") {
+        return Err("its generated blend face producer is not an extrusion; face provenance for that feature is not supported yet".to_owned());
+    }
+    let (_, sketch, _, _) = sweep(feature, ctx)?;
+    // These are the cap and wall names assigned by SolidCraft's extrusion
+    // builder. A side role without a generator denotes the whole wall family;
+    // only unique adjacency can choose a member of that family.
+    let (suffix, family) = match value.pointer("/role/kind").and_then(Value::as_str) {
+        Some("start") => ("bottom", false),
+        Some("end") => ("top", false),
+        Some("side") => ("side:", true),
+        _ => {
+            return Err(
+                "its generated blend face role has no replay face correspondence yet".to_owned(),
+            )
+        }
+    };
+    if let Some(generator) = value.get("generator").filter(|v| !v.is_null()) {
+        if !family || generator.get("kind").and_then(Value::as_str) != Some("sketch_entity") {
+            return Err("its generated blend face has a generator whose replay correspondence is not supported yet".to_owned());
+        }
+        let entity = generator
+            .get("value")
+            .and_then(Value::as_str)
+            .ok_or(GENERATED_FACE)?;
+        let curve = sketch.curve(entity).ok_or(GENERATED_FACE)?;
+        if !curve.pieces.is_empty() {
+            return Err("its generated blend face comes from a split sketch curve, whose face correspondence is not supported yet".to_owned());
+        }
+        return Ok(NamedFace {
+            name: format!("F{output}:side:{}", curve.id),
+            family: false,
+        });
+    }
+    Ok(NamedFace {
+        name: format!("F{output}:{suffix}"),
+        family,
+    })
+}
+
+fn named_edges(selection: &Value, ctx: &Context) -> Result<Vec<NamedEdge>, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("blend edges named by generated faces need SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
+    let rows = selection
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= LIMIT)
+        .ok_or("its generated-face edge selection is empty or exceeds the blend limit")?;
+    rows.iter()
+        .map(|row| {
+            let faces = row
+                .get("faces")
+                .and_then(Value::as_array)
+                .filter(|faces| faces.len() == 2)
+                .ok_or("its bounded blend edge does not name exactly two faces")?;
+            let first = named_face(faces.first().ok_or(GENERATED_FACE)?, ctx)?;
+            let second = named_face(faces.get(1).ok_or(GENERATED_FACE)?, ctx)?;
+            let ends = row
+                .get("ends")
+                .and_then(Value::as_array)
+                .filter(|ends| ends.len() <= 2)
+                .ok_or("its bounded blend edge end faces are missing or exceed the limit")?;
+            Ok(NamedEdge {
+                faces: [first, second],
+                ends: ends
+                    .iter()
+                    .map(|face| named_face(face, ctx))
+                    .collect::<Result<_, _>>()?,
+                indexed: row.get("index").is_some_and(|value| !value.is_null()),
+            })
+        })
+        .collect()
+}
+
+// SolidCraft numbers repeated edge names after the adjacent face pair. The
+// suffix identifies a replay occurrence, not the source's Bounded index.
+fn named_edge_faces<'a>(
+    edge: &ReplayedEdge,
+    faces: &'a [ReplayedFace],
+) -> Option<[&'a ReplayedFace; 2]> {
+    if let Some(pair) = edge_faces(edge, faces) {
+        return Some(pair);
+    }
+    let (name, occurrence) = edge.name.rsplit_once('#')?;
+    if occurrence.is_empty()
+        || occurrence.len() > 10
+        || !occurrence.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut unnumbered = edge.clone();
+    unnumbered.name = name.to_owned();
+    edge_faces(&unnumbered, faces)
+}
+
+fn prove_named(
+    rows: &[NamedEdge],
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+) -> Result<Vec<Selection>, String> {
+    let mut chosen = BTreeSet::new();
+    let mut selections: Vec<Selection> = Vec::new();
+    for row in rows {
+        for query in row.faces.iter().chain(&row.ends) {
+            if !faces.iter().flatten().any(|face| query.matches(&face.name)) {
+                return Err(
+                    "its generated blend face is missing from the replayed input body".to_owned(),
+                );
+            }
+        }
+        let mut candidates = Vec::new();
+        for (b, (_, edges)) in bodies.iter().enumerate() {
+            let body_faces: &[ReplayedFace] = faces.get(b).map_or(&[], Vec::as_slice);
+            for (e, edge) in edges.iter().enumerate() {
+                let Some([a, z]) = named_edge_faces(edge, body_faces) else {
+                    continue;
+                };
+                let [first, second] = &row.faces;
+                if !((first.matches(&a.name) && second.matches(&z.name))
+                    || (first.matches(&z.name) && second.matches(&a.name)))
+                {
+                    continue;
+                }
+                // End faces must actually meet a vertex of this edge. An
+                // incident edge supplies the topological face identity there.
+                let at_end = |query: &NamedFace, point: V3| {
+                    edges.iter().any(|neighbor| {
+                        (near(point, neighbor.start) || near(point, neighbor.end))
+                            && named_edge_faces(neighbor, body_faces).is_some_and(|pair| {
+                                pair.iter().any(|face| query.matches(&face.name))
+                            })
+                    })
+                };
+                let fits_ends = match row.ends.as_slice() {
+                    [] => true,
+                    [end] => at_end(end, edge.start) || at_end(end, edge.end),
+                    [first, second] => {
+                        (at_end(first, edge.start) && at_end(second, edge.end))
+                            || (at_end(second, edge.start) && at_end(first, edge.end))
+                    }
+                    _ => false,
+                };
+                if !fits_ends {
+                    continue;
+                }
+                candidates.push((b, e));
+                if candidates.len() > LIMIT {
+                    return Err(MANY_SHARED_EDGES.to_owned());
+                }
+            }
+        }
+        let (b, e) = match candidates.as_slice() {
+            [] => return Err(NO_SHARED_EDGE.to_owned()),
+            [one] => *one,
+            _ if row.indexed => {
+                return Err(format!(
+                    "{MANY_SHARED_EDGES}; source indexes are not replay edge indexes"
+                ))
+            }
+            _ => return Err(MANY_SHARED_EDGES.to_owned()),
+        };
+        if !chosen.insert((b, e)) {
+            return Err("its input edge selection repeats a rebuilt edge".to_owned());
+        }
+        let (body, edges) = bodies.get(b).ok_or(NO_SHARED_EDGE)?;
+        let edge = edges.get(e).ok_or(NO_SHARED_EDGE)?;
+        if !select_midpoint(&mut selections, body, edge, edges) {
+            return Err(
+                "its resolved generated-face edge has an ambiguous replay selection point"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(selections)
+}
+
+/// Add `edge`'s midpoint to its body's selection. False when another edge of the body passes
+/// through that point too, so it picks neither.
+fn select_midpoint(
+    selections: &mut Vec<Selection>,
+    body: &str,
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+) -> bool {
+    let hits = edges
+        .iter()
+        .filter(|other| {
+            if straight(other) {
+                on_segment(edge.mid, (other.start, other.end))
+            } else {
+                near(edge.mid, other.mid)
+            }
+        })
+        .count();
+    if hits != 1 {
+        return false;
+    }
+    if let Some(selection) = selections.iter_mut().find(|s| s.body == body) {
+        selection.points.push(edge.mid);
+    } else {
+        selections.push(Selection {
+            body: body.to_owned(),
+            points: vec![edge.mid],
+        });
+    }
+    true
+}
+
+/// The unbounded curve an edge pick's witness states, in model coordinates.
+#[derive(Clone, Debug)]
+pub(super) enum Carrier {
+    Line { origin: V3, direction: V3 },
+    Circle(CutCircle),
+}
+
+impl Carrier {
+    /// Whether the whole rebuilt `edge` lies on this carrier.
+    fn holds(&self, edge: &ReplayedEdge) -> bool {
+        match *self {
+            Self::Line { origin, direction } => {
+                straight(edge)
+                    && [edge.start, edge.end].into_iter().all(|point| {
+                        let along = scale(direction, dot(sub(point, origin), direction));
+                        near(point, add(origin, along))
+                    })
+            }
+            Self::Circle(circle) => {
+                let measured = edge.circle.as_ref().map(|found| {
+                    near(found.center, circle.centre)
+                        && same_length(found.radius, circle.radius)
+                        && parallel(found.axis, circle.axis)
+                });
+                // Two ends and a midpoint fix an open arc's circle. A closed edge gives only
+                // two distinct points, so it needs its own measured carrier.
+                !straight(edge)
+                    && measured.unwrap_or(!closed(edge))
+                    && [edge.start, edge.mid, edge.end].into_iter().all(|point| {
+                        dot(sub(point, circle.centre), circle.axis).abs() <= TOLERANCE
+                            && (distance(point, circle.centre) - circle.radius).abs() <= TOLERANCE
+                    })
+            }
+        }
+    }
+}
+
+fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, String> {
+    const CARRIER: &str = "its edge witness carrier is incomplete";
+    let rows = selection
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= LIMIT)
+        .ok_or("its witness-carrier edge selection is empty or exceeds the blend limit")?;
+    rows.iter()
+        .map(|row| {
+            if let Some(producer) = row.get("feature").and_then(Value::as_str) {
+                if !ctx.feature_ids.contains_key(producer) {
+                    return Err(
+                        "the feature that generated its edge is not replayed before it".to_owned(),
+                    );
+                }
+            }
+            let curve = row.get("curve").ok_or(CARRIER)?;
+            let point = |key: &str| v3(curve.get(key)).ok_or(CARRIER);
+            match curve.get("kind").and_then(Value::as_str) {
+                Some("line") => Ok(Carrier::Line {
+                    origin: point("origin")?,
+                    direction: unit(point("direction")?).ok_or(CARRIER)?,
+                }),
+                Some("circle") => Ok(Carrier::Circle(CutCircle {
+                    centre: point("center")?,
+                    axis: unit(point("axis")?).ok_or(CARRIER)?,
+                    radius: number(curve.get("radius"))
+                        .filter(|radius| *radius > TOLERANCE)
+                        .ok_or(CARRIER)?,
+                })),
+                _ => Err(CARRIER.to_owned()),
+            }
+        })
+        .collect()
+}
+
+/// Each witness carrier must hold exactly one edge of the rebuilt input body.
+fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<Selection>, String> {
+    let mut chosen = BTreeSet::new();
+    let mut selections = Vec::new();
+    for carrier in carriers {
+        let mut on = bodies.iter().enumerate().flat_map(|(b, (body, edges))| {
+            edges
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| carrier.holds(edge))
+                .map(move |(e, edge)| (b, e, body, edge, edges))
+        });
+        let (b, e, body, edge, edges) = on
+            .next()
+            .ok_or("no rebuilt edge lies on its edge witness carrier")?;
+        if on.next().is_some() {
+            return Err("more than one rebuilt edge lies on its edge witness carrier".to_owned());
+        }
+        if !chosen.insert((b, e)) {
+            return Err("its input edge selection repeats a rebuilt edge".to_owned());
+        }
+        if !select_midpoint(&mut selections, body, edge, edges) {
+            return Err(
+                "its witness-carrier edge has an ambiguous replay selection point".to_owned(),
+            );
+        }
+    }
+    Ok(selections)
 }
 
 /// Edges an extrusion or a sheet-metal base flange generated from its sketch, as cadmpeg names
@@ -1382,6 +1948,12 @@ pub(crate) fn prove(
 ) -> Result<Vec<Selection>, String> {
     if let Some(Err(why)) = pending.unequal.as_ref().and_then(|u| u.binding.as_ref()) {
         return Err(why.clone());
+    }
+    if !pending.named_edges.is_empty() {
+        return prove_named(&pending.named_edges, bodies, faces);
+    }
+    if !pending.carriers.is_empty() {
+        return prove_carriers(&pending.carriers, bodies);
     }
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
@@ -1562,6 +2134,11 @@ pub(crate) fn prove(
                 return Err(G2_GEOMETRY.to_owned());
             }
         }
+    }
+    if pending.chain {
+        variable::prove_whole(&chosen, bodies)?;
+        picks.truncate(1);
+        chosen.truncate(1);
     }
     let mut selections: Vec<Selection> = Vec::new();
     for ((body, _), point) in chosen.iter().zip(picks) {
@@ -2556,6 +3133,7 @@ pub(crate) fn candidates(
 ) -> Option<Vec<Vec<Selection>>> {
     if pending.face.is_some()
         || pending.unequal.is_some()
+        || pending.chain
         || pending.edges.is_empty()
         || pending.edges.len() > cap
     {
@@ -2869,7 +3447,7 @@ mod tests {
 
     use serde_json::{json, Value};
 
-    use super::{generated, Context};
+    use super::{generated, historical, recover_sample, Context};
     use crate::history::sketch::Mapped;
 
     fn proof(edges: Vec<super::Input>) -> super::Pending {
@@ -2878,6 +3456,8 @@ mod tests {
             outcome: 0,
             subject: "Treatment".to_owned(),
             edges,
+            named_edges: Vec::new(),
+            carriers: Vec::new(),
             angle_chamfer: false,
             curvature: false,
             square_faces: false,
@@ -2886,6 +3466,7 @@ mod tests {
             extra: None,
             trimmed: false,
             path: false,
+            chain: false,
         }
     }
 
@@ -3906,6 +4487,103 @@ mod tests {
     }
 
     #[test]
+    fn recover_historical_blend_geometry_only_when_unique() {
+        // Synthetic CADIR snapshots: an unchanged body's earlier input edge.
+        for evidence in ["identity", "ends", "faces"] {
+            for ambiguous in [false, true] {
+                let mut model = blend_edges();
+                let mut before = model["feature_input_topologies"][0].clone();
+                before["id"] = json!("before");
+                before["input_of"] = json!("earlier");
+                before["bodies"] = json!(["body"]);
+                before["body_writers"] = json!([{"body":"body","writer":"base"}]);
+                let mut sample = before["edge_geometry"][0].clone();
+                sample["faces"] = json!(["left", "right"]);
+                if evidence != "identity" {
+                    sample["edge"] = json!("renamed");
+                }
+                before["edges"] = json!([sample["edge"].clone()]);
+                before["edge_geometry"] = json!([sample.clone()]);
+                if ambiguous {
+                    let mut second = sample.clone();
+                    second["edge"] = json!("other");
+                    before["edges"].as_array_mut().unwrap().push(json!("other"));
+                    before["edge_geometry"].as_array_mut().unwrap().push(second);
+                }
+                let state = &mut model["feature_input_topologies"][0];
+                state["bodies"] = before["bodies"].clone();
+                state["body_writers"] = before["body_writers"].clone();
+                state["edge_geometry"] = match evidence {
+                    "ends" => json!([{"edge":"a", "interior":{"x":5,"y":0,"z":0},
+                        "start":sample["start"],"end":sample["end"],"faces":[]}]),
+                    "faces" => json!([{"edge":"a", "interior":{"x":5,"y":0,"z":0},
+                        "faces":["right","left"]}]),
+                    _ => json!([]),
+                };
+                model["features"] = json!([{"id":"earlier","ordinal":1}]);
+                model["feature_input_topologies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(before);
+                let feature = json!({"id":"f","ordinal":2});
+                let ctx = Context::testing(&model);
+                let result = historical(&feature, &picks(&["a"]), &ctx);
+                // With identity only, an unrelated edge is not a second match.
+                assert_eq!(
+                    result.is_ok(),
+                    !ambiguous || evidence == "identity",
+                    "{evidence}"
+                );
+                model["feature_input_topologies"][1]["body_writers"][0]["writer"] =
+                    json!("changed");
+                assert!(historical(&feature, &picks(&["a"]), &Context::testing(&model)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn recovered_samples_preserve_partial_evidence() {
+        let mut model = blend_edges();
+        let mut before = model["feature_input_topologies"][0].clone();
+        before["id"] = json!("before");
+        before["input_of"] = json!("earlier");
+        before["bodies"] = json!(["body"]);
+        before["body_writers"] = json!([{"body":"body","writer":"base"}]);
+        let mut sample = before["edge_geometry"][0].clone();
+        sample["faces"] = json!(["left", "right"]);
+        sample["curve_kind"] = json!("line");
+        before["edge_geometry"] = json!([sample.clone()]);
+        let state = &mut model["feature_input_topologies"][0];
+        state["bodies"] = before["bodies"].clone();
+        state["body_writers"] = before["body_writers"].clone();
+        model["features"] = json!([{"id":"earlier","ordinal":1}]);
+        model["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .push(before);
+        let ctx = Context::testing(&model);
+        let feature = json!({"id":"f","ordinal":2});
+        let state = &model["feature_input_topologies"][0];
+        let mut partial = sample.clone();
+        partial.as_object_mut().unwrap().remove("tangent");
+        assert!(recover_sample(&feature, state, &json!("a"), Some(&partial), &ctx).is_some());
+        for (key, value) in [
+            ("start", json!({"x":80,"y":90,"z":70})),
+            ("end", json!({"x":80,"y":90,"z":70})),
+            ("interior", json!({"x":80,"y":90,"z":70})),
+            ("faces", json!(["other", "right"])),
+            ("curve_kind", json!("circle")),
+        ] {
+            let mut contradictory = partial.clone();
+            contradictory[key] = value;
+            assert!(
+                recover_sample(&feature, state, &json!("a"), Some(&contradictory), &ctx).is_none(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn a_closed_angle_chamfer_keeps_short_edges_and_selection_order() {
         // Generic tabbed prism, built here rather than copied from a source design.
         // The two 2 mm shoulders are shorter than the 3 mm chamfer setback.
@@ -4038,6 +4716,39 @@ mod tests {
         let mut notes = dutchman_core::Report::default();
         super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
         notes.losses().first().and_then(|loss| loss.code.clone())
+    }
+
+    #[test]
+    fn witness_carriers_select_exactly_one_rebuilt_edge() {
+        let model = blend_edges();
+        let mut ctx = Context::testing(&model);
+        let selection = json!({"kind": "carrier_edge", "value": {"edges": [{"curve": {
+            "kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}});
+        let mut pending = proof(Vec::new());
+        pending.carriers = super::carrier_edges(&selection, &ctx).unwrap();
+        let edge = |start: f64, end: f64, z: f64| crate::verify::ReplayedEdge {
+            start: [start, 0.0, z],
+            end: [end, 0.0, z],
+            mid: [(start + end) / 2.0, 0.0, z],
+            length: end - start,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let prove = |edges| super::prove(&pending, &vec![("Body".to_owned(), edges)], &[]);
+        let one = prove(vec![edge(0.0, 10.0, 5.0), edge(0.0, 10.0, 0.0)]).unwrap();
+        assert_eq!(one[0].points, vec![[5.0, 0.0, 5.0]]);
+        let two = prove(vec![edge(0.0, 4.0, 5.0), edge(6.0, 10.0, 5.0)]).unwrap_err();
+        assert!(two.contains("more than one rebuilt edge"), "{two}");
+        let none = prove(vec![edge(0.0, 10.0, 0.0)]).unwrap_err();
+        assert!(none.contains("no rebuilt edge"), "{none}");
+
+        let mut produced = selection.clone();
+        produced["value"]["edges"][0]["feature"] = json!("unwritten");
+        ctx.feature_ids.clear();
+        let reason = super::carrier_edges(&produced, &ctx).unwrap_err();
+        assert!(reason.contains("not replayed"), "{reason}");
     }
 
     #[test]
@@ -5551,6 +6262,133 @@ mod tests {
                 [0.6, 0.6, 5.0],
             ),
         ]
+    }
+
+    #[test]
+    fn generated_face_edges_keep_older_targets_as_geometry_with_a_reason() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.18.2".parse().unwrap();
+        let reason = super::named_edges(&json!({"value":{"edges":[]}}), &ctx).unwrap_err();
+        assert!(
+            reason.contains("need SolidCraft 0.60.0 or newer"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn generated_face_queries_require_an_earlier_replayed_producer() {
+        let model = model(json!({"kind":"profile_normal"}));
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert(
+            "s".to_owned(),
+            Mapped {
+                feature: 1,
+                normal: [0.0, 0.0, 1.0],
+                origin: [0.0; 3],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 1.0, 0.0],
+                point_displacement: 0.0,
+                points: Vec::new(),
+                shapes: BTreeMap::new(),
+            },
+        );
+        let face = |role| {
+            json!({"kind":"generated","value":{
+            "kind":"face","feature":"extrude","role":{"kind":role}}})
+        };
+        assert!(super::named_face(&face("end"), &ctx)
+            .unwrap_err()
+            .contains("not generated by a replayed feature"));
+        ctx.feature_ids.insert("extrude".to_owned(), 7);
+        assert!(super::named_face(&face("end"), &ctx)
+            .unwrap()
+            .matches("F7:top"));
+        assert!(super::named_face(&face("start"), &ctx)
+            .unwrap()
+            .matches("F7:bottom"));
+        assert!(super::named_face(&face("side"), &ctx)
+            .unwrap()
+            .matches("F7:side:l1"));
+        assert!(super::named_face(&face("seam"), &ctx).is_err());
+        ctx.sketches.get_mut("s").unwrap().shapes.insert(
+            "side".to_owned(),
+            super::super::sketch::Shape::Curve(super::super::sketch::Curve {
+                pieces: Vec::new(),
+                index: 0,
+                id: "l1".to_owned(),
+                kind: "line",
+                start: Some(0),
+                end: Some(1),
+                center: None,
+            }),
+        );
+        let mut generated = face("side");
+        generated["value"]["generator"] = json!({"kind":"sketch_entity","value":"side"});
+        let query = super::named_face(&generated, &ctx).unwrap();
+        assert!(query.matches("F7:side:l1"));
+        assert!(!query.matches("F7:side:l2"));
+        let mut indexed = face("side");
+        indexed["value"]["index"] = json!(1);
+        assert!(super::named_face(&indexed, &ctx)
+            .unwrap_err()
+            .contains("source generator or index"));
+    }
+
+    #[test]
+    fn bounded_generated_faces_resolve_only_unique_input_adjacency() {
+        let exact = |name: &str| super::NamedFace {
+            name: name.to_owned(),
+            family: false,
+        };
+        let row = super::NamedEdge {
+            faces: [exact("F1:+z"), exact("F2:blend(F1:-x|F1:-y)")],
+            ends: Vec::new(),
+            indexed: false,
+        };
+        let bodies = vec![("Body".to_owned(), vec![arc_edge()])];
+        let faces = vec![arc_faces()];
+        let prove = |row| super::prove_named(&[row], &bodies, &faces);
+        assert_eq!(prove(row.clone()).unwrap()[0].points, vec![arc_edge().mid]);
+        let mut with_end = row.clone();
+        with_end.ends.push(exact("F1:-y"));
+        assert!(prove(with_end).unwrap_err().contains("no edge between"));
+        let mut neighbor = arc_edge();
+        neighbor.name = "F1:-y|F1:+z".to_owned();
+        neighbor.end = super::add(neighbor.start, [4.0, 0.0, 0.0]);
+        neighbor.mid = super::add(neighbor.start, [2.0, 0.0, 0.0]);
+        neighbor.length = 4.0;
+        neighbor.circle = None;
+        let mut other = arc_edge();
+        other.start = other.start.map(|v| v + 100.0);
+        other.end = other.end.map(|v| v + 100.0);
+        other.mid = other.mid.map(|v| v + 100.0);
+        let split = vec![("Body".to_owned(), vec![arc_edge(), other, neighbor])];
+        let mut constrained = row.clone();
+        constrained.ends.push(exact("F1:-y"));
+        assert!(super::prove_named(&[constrained], &split, &faces).is_ok());
+        let mut indexed = row.clone();
+        indexed.indexed = true;
+        assert!(prove(indexed.clone()).is_ok());
+        let mut first = arc_edge();
+        first.name.push_str("#1");
+        let mut second = arc_edge();
+        second.name.push_str("#2");
+        let duplicate = vec![("Body".to_owned(), vec![first, second])];
+        for query in [row.clone(), indexed] {
+            assert!(super::prove_named(&[query], &duplicate, &faces)
+                .unwrap_err()
+                .contains("ambiguous"));
+        }
+        let mut missing = row.clone();
+        missing.faces[0] = exact("F99:top");
+        assert!(prove(missing)
+            .unwrap_err()
+            .contains("missing from the replayed input body"));
+        let empty = vec![("Body".to_owned(), Vec::new())];
+        assert!(super::prove_named(&[row], &empty, &faces)
+            .unwrap_err()
+            .contains("no edge between"));
     }
 
     #[test]

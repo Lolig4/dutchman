@@ -161,3 +161,72 @@ Limit: Feature or sketch history is unavailable in the retained unit; stored geo
 
 Send only anonymous.json, and the small rebuilt file if it reproduces and you are free to share it. Never send the original file. Never send local-key.json.
 ```
+
+When turning a reproduction into an in-code history fixture, assemble its complete sketch
+geometry and profile loops before translating it to design records. A selection translated
+while its boundary curves are missing may become an unresolved operation; adding curves
+afterward does not restore that selection.
+
+A repeated radius or diameter dimension can be represented in a synthetic design fixture
+by one radial constraint per curve, all referring to the original parameter. Keep each
+constraint identity distinct so none of the dimensioned curves disappears during decoding.
+
+Keep an explicit trimmed profile boundary explicit even when its interval covers an entire
+curve. In design-record fixtures, retain that interval instead of replacing the operand
+with a whole-loop selection; tests may depend on its interior-point selection behavior.
+
+For a synthetic angle to a sketch axis, use an ordinary angle relation to a fixed
+construction line along that axis. Bind the angle to its original parameter so the
+fixture checks the same driving dimension through typed design records.
+
+To exercise omission of an unsupported reference sketch, use a resolved design-layer
+curve the target cannot carry, such as a cubic rational spline with unequal weights.
+An unsolved native form states no curve and cannot stand in for an unsupported curve.
+
+Synthetic repeated line-length dimensions use one design-layer length relation per curve,
+each referencing the same source parameter. They do not substitute solved numbers or
+replace driving dimensions with equal-length relations.
+
+When replacing a synthetic feature recipe with a captured base, keep any retained sketch
+owned by that same surviving feature as reference geometry. Do not create a new timeline
+step or assign a sketch whose owner was removed to an unrelated feature.
+
+For an annulus made from a circle and a closed spline, state one design region with the
+circle as its outer boundary and the spline as a hole. Two legacy boundary-loop indices
+are not interchangeable with two design regions; create both curves before selecting them.
+
+Synthetic attached plates use the design-layer `attached_bend` operation for their bend,
+and distinct generated-edge targets for multi-edge attachments. A single repeated producer
+target does not state separate input edges.
+
+To reproduce an unresolved sketch attachment with usable independent curves, state the
+unresolved attachment as a separate planar design record owned by the source feature.
+Retain solved planar/spatial records for consumers; an unused spatial reference also needs
+explicit ownership and bounded geometry. Do not erase a solved frame just to mark the
+feature attachment unresolved.
+
+Reference curves beside an unresolved nonplanar attachment should be separate owned
+spatial design records. Keep their exact bounded geometry and source owner; an ownerless
+model-view row or matching native-reference text does not establish that design relationship.
+
+Synthetic contour-flange travel is a signed design span relative to the solved sketch
+normal. For an opposite-normal source direction, negate the span's literal amount
+endpoints while keeping material side and travel magnitude independent.
+
+To reproduce ambiguous captured bodies, give each candidate its own synthetic body and
+topology identities in a typed tool evaluation, with explicit scope ownership. Repeating
+a wrapper around one body does not state two candidates. Build from an explicit historical
+B-rep rather than using final geometry as an earlier state.
+
+A captured body consumed by a feature belongs in an owned design state immediately before
+that feature. Use its captured topology identity in resolved selections. An ambiguous
+unresolved selection needs two distinct captured bodies in that input state; a consumed-only
+record does not supply a producer for a tool evaluation. Do not substitute final geometry.
+
+Attached-bend reproductions must state their required relief data and use the design
+schema fields `transition_form` and `transition_radius`. The writer retains the same
+transition behavior; tests should keep their geometry and refusal assertions.
+
+Synthetic sweep rails use the ordered selection schema, preserving the source edge order.
+Validate the complete typed sweep operation as well as its rail; an unordered set is a
+different operand and may reject repeated native targets that an ordered path can retain.

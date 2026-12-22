@@ -5,7 +5,7 @@ members = ["crates/dutchman-multicall", "crates/dutchman-telemetry", "crates/dut
 [workspace.package]
 version = "0.6.2"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/dutchman-cad/dutchman"
 
@@ -22,14 +22,15 @@ dutchman-solidworks = { path = "crates/dutchman-solidworks", version = "0.6.2" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cadeeaadf22b343e936c38f9dd4fc007dcfc3" }
 aho-corasick = "1.1"
-# Fork stack tagged dutchman-pin-2026-12-02k2 (see the tag message).
-# The PR list is in docs/releasing.md. Move back to cadmpeg main as those PRs merge.
-cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "ca79146b3a0394d3db1ff1950dc46290d88b9d21" }
-cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "ca79146b3a0394d3db1ff1950dc46290d88b9d21" }
-cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "ca79146b3a0394d3db1ff1950dc46290d88b9d21" }
+# cadmpeg main 8763b86798 plus one validation fix, on our fork. Move back to cadmpeg main when
+# the fix is merged there (dutchman issue 1942).
+cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
+cadmpeg-codec-onshape = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
+cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
+cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
-cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "ca79146b3a0394d3db1ff1950dc46290d88b9d21", default-features = false }
+cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300", default-features = false }
 # The OpenSCAD language reader (clean-room, std and serde only), from SolidCraft's public repository.
 solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", tag = "scad-2026-12-02" }
 getrandom = "0.4"
@@ -40,7 +41,7 @@ roxmltree = "0.21"
 thiserror = "2"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system", "disk"] }
 tempfile = "3"
-# zip 9.8 needs Rust 1.89; the workspace builds with 1.88 (the msrv job), so cap it here.
+# zip 9.8 needed Rust 1.89 while the workspace built with 1.88; the cap stays until a change lifts it on purpose.
 zip = { version = ">=9, <9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Never crash: hostile input must come back as an error, never as a panic.

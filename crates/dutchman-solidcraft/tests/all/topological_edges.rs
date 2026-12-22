@@ -4,6 +4,8 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use crate::common;
+
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -22,8 +24,52 @@ fn feature(id: &str, ordinal: u64, definition: Value) -> Value {
 }
 
 fn model(wire: &Value) -> Model {
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut design = serde_json::to_value(&ir).unwrap();
+    // The old fixture's explicit dependency identifies the sketch that generated
+    // the stored wire. State that provenance in the design-layer edge picks.
+    for feature in wire["model"]["features"].as_array().into_iter().flatten() {
+        let owner = feature["dependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|id| {
+                wire["model"]["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| {
+                        &row["id"] == *id
+                            && row.pointer("/definition/value/kind") == Some(&json!("sketch"))
+                    })
+            });
+        let Some(owner) = owner else { continue };
+        let Some(picks) = design["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == feature["id"])
+            .and_then(|row| row.pointer_mut("/definition/operation/value/path/picks/value"))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for (index, pick) in picks.iter_mut().enumerate() {
+            if pick.pointer("/resolved/0/kind") == Some(&json!("edge")) {
+                let fields = pick.as_object_mut().unwrap();
+                fields.insert(
+                    "target".into(),
+                    json!({"kind":"entity","value":{"kind":"generated","value":{
+                    "kind":"edge","feature":owner,"index":index}}}),
+                );
+                // The explicit sketch producer replaces the native-only name.
+                // Keep the resolved input edge, but do not mix identity forms.
+                fields.remove("native");
+            }
+        }
+    }
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(design).unwrap(),
         fidelity: None,
         name: "Synthetic edge selections".to_owned(),
         source_file: None,
@@ -462,11 +508,11 @@ fn topological_closed_sweep_paths_keep_the_traversal_refusal() {
     let _integration_test = crate::parallel_test();
     let mut wire = path_wire();
     wire["model"]["features"][2]["definition"]["value"]["value"]["path"]["value"]["edges"] =
-        json!(["ring"]);
+        json!(["test:historical:edge#ring"]);
     let state = &mut wire["model"]["feature_input_topologies"][0];
-    state["edges"] = json!(["ring"]);
+    state["edges"] = json!(["test:historical:edge#ring"]);
     state["edge_geometry"] = json!([sample(
-        "ring",
+        "test:historical:edge#ring",
         [5.0, 0.0, 0.0],
         [-5.0, 0.0, 0.0],
         [5.0, 0.0, 0.0],
@@ -544,7 +590,26 @@ fn topological_sketch_wires_resolve_only_to_their_own_exact_curves() {
         let w = SolidCraftWriter::new()
             .target_version(Some("0.44.1".parse().unwrap()))
             .verification(Verification::Off);
-        let (_, document, report) = written(&wire, &w);
+        let source = model(&wire);
+        let projected = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let rows = projected["model"]["features"].as_array().unwrap();
+        let rail = rows
+            .iter()
+            .find(|row| row["id"] == "test:model:feature#4")
+            .unwrap();
+        assert!(rail["outputs"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("test:wire:body#1")));
+        let consumer = rows
+            .iter()
+            .find(|row| row["id"] == "test:model:feature#3")
+            .unwrap();
+        assert!(consumer["dependencies"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("test:model:feature#4")));
+        let (_, document, report) = written_model(&source, &w);
         let features = document["features"].as_array().unwrap();
         let sweep = features
             .iter()
@@ -833,7 +898,7 @@ fn topological_closed_chains_refuse_unproven_traversal_with_twist_and_scale() {
             [-1.0, 0.0, 0.0],
         ),
         sample(
-            "second",
+            "test:historical:edge#second",
             [-5.0, 0.0, 0.0],
             [0.0, -5.0, 0.0],
             [5.0, 0.0, 0.0],
@@ -849,7 +914,7 @@ fn topological_closed_chains_refuse_unproven_traversal_with_twist_and_scale() {
             [1.0, 0.0, 0.0],
         ),
         sample(
-            "second",
+            "test:historical:edge#second",
             [10.0, 0.0, 0.0],
             [10.0, 5.0, 0.0],
             [10.0, 10.0, 0.0],

@@ -193,7 +193,7 @@ conversion, history mapping, and component extraction.
   (`warning: Patch ... was not used`, `[[patch.unused]]` in `Cargo.lock`). Run
   `cargo update -p cadmpeg-core -p cadmpeg-ir -p cadmpeg-registry` to take it, and restore
   `Cargo.lock` along with `Cargo.toml` afterwards.
-- Minimum Rust follows cadmpeg's (1.88 today).
+- Minimum Rust follows cadmpeg's (1.89 today).
 
 ## Writing SolidCraft designs
 

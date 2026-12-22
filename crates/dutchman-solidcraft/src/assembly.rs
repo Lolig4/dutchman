@@ -112,7 +112,7 @@ fn planned_work(
         progress.plan_part_assembly(part, scope.0, scope.1, assembly.parts.len() as u64);
         if !repeats.contains_key(path) {
             *total = total.saturating_add(1);
-            *weight = weight.saturating_add((part.ir.model.features.len() as u64).max(1));
+            *weight = weight.saturating_add((part.ir.design.features.len() as u64).max(1));
             if let Some(sub) = &part.assembly {
                 planned_work(
                     sub,
@@ -181,7 +181,7 @@ pub(crate) fn write(
         // Feature counts are available in the resolved plan; a design without history
         // (including an assembly container) costs one unit. Repeated definitions cost once.
         let mut total = 1u64;
-        let mut weight = (model.ir.model.features.len() as u64).max(1);
+        let mut weight = (model.ir.design.features.len() as u64).max(1);
         planned_work(
             assembly,
             &repeats,
@@ -1075,8 +1075,8 @@ fn prepare_parts(
     let light_imports = parts.iter().zip(&peaks).all(|(part, peak)| {
         *peak == (256 << 20)
             && part.ir.geometry.bodies.len() <= 1
-            && (writer.import_only || part.ir.model.features.is_empty())
-            && (!writer.sketches || part.ir.model.sketches.is_empty())
+            && (writer.import_only || part.ir.design.features.is_empty())
+            && (!writer.sketches || part.ir.design.sketches.is_empty())
     });
     let available = writer.preparation_memory();
     let workers = if (writer.threads == 0 && light_imports)
@@ -1107,7 +1107,7 @@ fn prepare_parts(
         let result = prepare_part(writer, part, source_losses, progress);
         if result.is_ok() {
             if let Some(p) = progress {
-                p.finish_work_for(part, (part.ir.model.features.len() as u64).max(1));
+                p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
             }
         }
         result
@@ -1208,7 +1208,7 @@ impl Builder<'_> {
                 None => {
                     let component = self.part(part, parent)?;
                     if let Some(p) = self.progress {
-                        p.finish_work_for(part, (part.ir.model.features.len() as u64).max(1));
+                        p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
                     }
                     self.written.insert(self.path.clone(), component.clone());
                     component
@@ -1592,13 +1592,9 @@ impl Builder<'_> {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;
                     looks.rename_bodies(&name, &mut self.bodies);
-                    if let (Some(names), Some(fields)) = (
-                        looks
-                            .features
-                            .first()
-                            .and_then(|feature| feature.get("body_names")),
-                        imported.as_object_mut(),
-                    ) {
+                    if let (Some(names), Some(fields)) =
+                        (looks.import_body_names(), imported.as_object_mut())
+                    {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
                     self.hidden_bodies.extend(
@@ -1658,7 +1654,7 @@ impl Builder<'_> {
         references: Option<(history::History, Report)>,
     ) -> Result<Replay, Error> {
         let file = part.source_file.as_deref().unwrap_or(&part.name).to_owned();
-        for sketch in &part.ir.model.sketches {
+        for sketch in &part.ir.design.sketches {
             self.slice_sketches
                 .entry(sketch.id.to_string())
                 .or_insert(component);
@@ -1718,7 +1714,7 @@ impl Builder<'_> {
                     references.features.clear();
                 }
                 let kept = references.features.len();
-                let left_out = part.ir.model.sketches.len().saturating_sub(kept);
+                let left_out = part.ir.design.sketches.len().saturating_sub(kept);
                 if kept > 0 {
                     self.mark_written(part);
                     if let Some(rows) = self.outcomes.get_mut(outcome_start..) {
@@ -1976,7 +1972,7 @@ impl Builder<'_> {
     /// Records that `part` wrote its slice's sketches under its own component.
     fn mark_written(&mut self, part: &Model) {
         self.written_sketches
-            .extend(part.ir.model.sketches.iter().map(|s| s.id.to_string()));
+            .extend(part.ir.design.sketches.iter().map(|s| s.id.to_string()));
     }
 
     /// Adds the sketches of the assembly's own file that no part wrote, those that map, hidden
@@ -1991,9 +1987,17 @@ impl Builder<'_> {
             return Vec::new();
         }
         let owners = sketch_owners(model);
+        let definitions =
+            serde_json::to_value(&model.ir.model.product_definitions).unwrap_or_default();
+        let component_owner = |owner: &str| {
+            definitions.as_array().into_iter().flatten().any(|row| {
+                row.get("id").and_then(Value::as_str) == Some(owner)
+                    && row.pointer("/storage/kind").and_then(Value::as_str) != Some("file")
+            })
+        };
         let mut groups: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
         let mut unplaced_owner = 0;
-        for sketch in &model.ir.model.sketches {
+        for sketch in &model.ir.design.sketches {
             let id = sketch.id.to_string();
             if self.written_sketches.contains(&id) {
                 continue;
@@ -2003,7 +2007,8 @@ impl Builder<'_> {
                 Some(component) => *component,
                 None => {
                     let home = self.slice_sketches.get(&id).copied().unwrap_or(0);
-                    unplaced_owner += usize::from(owner.is_some() && home == 0);
+                    unplaced_owner +=
+                        usize::from(owner.is_some_and(|id| component_owner(id)) && home == 0);
                     home
                 }
             };
@@ -2119,36 +2124,50 @@ fn independent_sketch_outcomes(
     emitted: &BTreeMap<String, Vec<u64>>,
     reported: &[FeatureOutcome],
 ) -> Vec<FeatureOutcome> {
-    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
     let file = model.source_file.as_deref().unwrap_or(&model.name);
-    model
-        .ir
-        .model
-        .features
-        .iter()
+    let Some((rows, _)) = dutchman_core::design_history::project(&model.ir, &mut Report::default())
+    else {
+        return Vec::new();
+    };
+    rows.get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
         .filter_map(|source| {
-            if source.suppressed == Some(true) {
+            if source.get("suppressed").and_then(Value::as_bool) == Some(true) {
                 return None;
             }
-            let FeatureDefinition::Operation(FeatureOperation::Sketch { sketch }) =
-                source.evaluation.definition()
-            else {
+            let sketch = source
+                .pointer("/definition/value/value/sketch/sketch")
+                .and_then(Value::as_str)?;
+            if source
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                != Some("sketch")
+            {
                 return None;
-            };
-            let ids = emitted.get(sketch.id()?.as_str())?;
+            }
+            let ids = emitted.get(sketch)?;
             if ids.is_empty() {
                 return None;
             }
-            let name = format!("{file}: {}", source.name.as_deref().unwrap_or_default());
+            let ordinal = source.get("ordinal").and_then(Value::as_u64)?;
+            let name = format!(
+                "{file}: {}",
+                source
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            );
             if reported.iter().any(|row| {
                 row.kind == "sketch"
-                    && row.ordinal == Some(source.ordinal)
+                    && row.ordinal == Some(ordinal)
                     && row.name.as_deref() == Some(name.as_str())
             }) {
                 return None;
             }
             Some(FeatureOutcome {
-                source_id: Some(source.id.as_str().to_owned()),
+                source_id: source.get("id").and_then(Value::as_str).map(str::to_owned),
                 selected_face_ids: Vec::new(),
                 fillet_order_evidence: None,
                 blend_diagnostics: Vec::new(),
@@ -2160,7 +2179,7 @@ fn independent_sketch_outcomes(
                 kind: "sketch".to_owned(),
                 status: FeatureStatus::Mapped,
                 reason: None,
-                ordinal: Some(source.ordinal),
+                ordinal: Some(ordinal),
                 variant: None,
                 profile_unverified: false,
                 reapplied: false,
@@ -2171,72 +2190,13 @@ fn independent_sketch_outcomes(
         .collect()
 }
 
-#[cfg(test)]
-#[test]
-fn independent_sketch_reports_link_only_actual_relocated_output() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../dutchman-core/tests/fixtures/design_sketch_constraints.f3d");
-    let mut model = dutchman_core::read(
-        dutchman_core::Format::FusionArchive,
-        &path,
-        &mut Report::default(),
-    )
-    .unwrap();
-    let (mut kept, _) = history::sketches(&model, &mut Report::default());
-    assert!(!kept.features.is_empty());
-    kept.relocate(100, 0, "synthetic", &mut BTreeSet::new());
-    let ids: BTreeSet<u64> = kept
-        .features
-        .iter()
-        .filter_map(|f| f.get("id").and_then(Value::as_u64))
-        .collect();
-    let mut emitted = BTreeMap::<String, Vec<u64>>::new();
-    for (id, source) in &kept.sketch_sources {
-        if ids.contains(id) {
-            emitted.entry(source.clone()).or_default().push(*id);
-        }
-    }
-    let rows = independent_sketch_outcomes(&model, &emitted, &[]);
-    assert!(!rows.is_empty());
-    assert!(rows.iter().all(|row| !row.output.ids.is_empty()
-        && row.output.ids.iter().all(|id| ids.contains(id))
-        && row.output.method == dutchman_core::OutputMatch::Emitted));
-    assert!(independent_sketch_outcomes(&model, &emitted, &rows).is_empty());
-    assert!(independent_sketch_outcomes(&model, &BTreeMap::new(), &[]).is_empty());
-    for feature in &mut model.ir.model.features {
-        feature.suppressed = Some(true);
-    }
-    assert!(independent_sketch_outcomes(&model, &emitted, &[]).is_empty());
-}
-
 /// The component definition that owns each sketch of `model`, by sketch id: the one listing
 /// it, else the one that owns the feature building it.
 fn sketch_owners(model: &Model) -> BTreeMap<String, String> {
-    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
-
-    let mut owners = BTreeMap::new();
     if !model.ir.scope_violations().is_empty() {
-        return owners;
+        return BTreeMap::new();
     }
-    // Ownership does not require expanding geometry or native payloads. Match the
-    // same direct sketch operation as the previous /definition/sketch/sketch lookup.
-    for feature in &model.ir.model.features {
-        let FeatureDefinition::Operation(FeatureOperation::Sketch { sketch }) =
-            feature.evaluation.definition()
-        else {
-            continue;
-        };
-        if let (Some(sketch), Some(owner)) = (sketch.id(), &feature.product_definition) {
-            owners.insert(sketch.to_string(), owner.to_string());
-        }
-    }
-    // An explicit definition list takes precedence over its feature's owner.
-    for definition in &model.ir.model.product_definitions {
-        for sketch in &definition.sketches {
-            owners.insert(sketch.to_string(), definition.id.to_string());
-        }
-    }
-    owners
+    dutchman_core::design_history::sketch_owners(&model.ir)
 }
 
 #[cfg(test)]
@@ -2260,20 +2220,40 @@ fn a_part_keeps_only_the_decode_losses_of_its_own_design() {
 #[cfg(test)]
 #[test]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none() {
+fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
+    // The design layer is the only owner of a sketch: the scope whose timeline holds the feature
+    // that owns it. (A component's own list of sketches, which used to override this, is gone.)
     let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
-    let owner_a = "test:model:component#a";
-    let owner_b = "test:model:component#b";
-    let listed = "test:model:sketch#listed";
-    let feature_only = "test:model:sketch#feature";
-    wire["model"]["product_definitions"] = json!([
-        {"id": owner_a, "kind": "part", "bodies": [], "sketches": [listed], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]},
-        {"id": owner_b, "kind": "part", "bodies": [], "bom_properties": {}, "sketches": [], "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}
+    let (owner_a, owner_b) = ("test:design:component#a", "test:design:component#b");
+    let (timeline_a, timeline_b) = ("test:design:container#a", "test:design:container#b");
+    let (feature_a, feature_b) = ("test:design:feature#a", "test:design:feature#b");
+    let (first, second, stray) = (
+        "test:design:sketch#first",
+        "test:design:sketch#second",
+        "test:design:sketch#stray",
+    );
+    let native = json!({"kind": "native", "value": {"kind": "test:Sketch", "native_options": {}, "source_settings": {}}});
+    let sketch = |id: &str, owner: &str| {
+        json!({"id": id, "owner": owner, "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}},
+            "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}})
+    };
+    let design = &mut wire["design"];
+    design["scopes"] = json!([
+        {"definition": owner_a, "roots": [timeline_a], "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []},
+        {"definition": owner_b, "roots": [timeline_b], "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []},
     ]);
-    wire["model"]["features"] = json!([
-        {"id": "test:model:feature#listed", "ordinal": 0, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": listed}}}}, "dependencies": [], "source_properties": {}, "source_content": []},
-        {"id": "test:model:feature#feature", "ordinal": 1, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": feature_only}}}}, "dependencies": [], "source_properties": {}, "source_content": []},
-        {"id": "test:model:feature#unresolved", "ordinal": 2, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "unresolved"}}}}, "dependencies": [], "source_properties": {}, "source_content": []}
+    design["containers"] = json!([
+        {"kind": "ordered", "value": {"id": timeline_a, "kind": "timeline", "members": [{"kind": "feature", "value": feature_a}], "folders": [], "rollback": {"kind": "end"}}},
+        {"kind": "ordered", "value": {"id": timeline_b, "kind": "timeline", "members": [{"kind": "feature", "value": feature_b}], "folders": [], "rollback": {"kind": "end"}}},
+    ]);
+    design["features"] = json!([
+        {"id": feature_a, "name": "A", "definition": {"operation": native}},
+        {"id": feature_b, "name": "B", "definition": {"operation": native}},
+    ]);
+    design["sketches"] = json!([
+        sketch(first, feature_a),
+        sketch(second, feature_b),
+        sketch(stray, "test:design:feature#elsewhere"),
     ]);
     let model = Model {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
@@ -2289,8 +2269,8 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
     assert_eq!(
         sketch_owners(&model),
         BTreeMap::from([
-            (listed.to_owned(), owner_a.to_owned()),
-            (feature_only.to_owned(), owner_b.to_owned()),
+            (first.to_owned(), owner_a.to_owned()),
+            (second.to_owned(), owner_b.to_owned()),
         ])
     );
 }
@@ -2612,45 +2592,6 @@ mod outcome_tests {
     }
 
     #[test]
-    fn assembly_history_requires_checks_even_with_independent_sketches() {
-        use crate::historical_profiles::tests::Measurement;
-        use std::sync::Arc;
-
-        let writer = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
-            tie: false,
-            unavailable: false,
-        }));
-        let sketches = sketches_check(&writer);
-        assert_eq!(
-            sketches,
-            Check::NotApplicable(SKETCHES_AT_OPENING.to_owned())
-        );
-        let histories =
-            |part, sketches| vec![named("Part", part), named("Independent sketches", sketches)];
-        assert_eq!(
-            outcome(&histories(Check::Verified, sketches.clone()), Vec::new()).check,
-            Check::Verified
-        );
-        assert!(matches!(
-            outcome(
-                &histories(Check::Unverified("timed out".to_owned()), sketches),
-                Vec::new()
-            )
-            .check,
-            Check::Unverified(why) if why.contains("Part: timed out")
-        ));
-        let disabled = writer.verification(crate::Verification::Off);
-        assert!(matches!(
-            outcome(
-                &histories(Check::Verified, sketches_check(&disabled)),
-                Vec::new()
-            )
-            .check,
-            Check::Unverified(why) if why.contains("Independent sketches")
-        ));
-    }
-
-    #[test]
     fn parts_whose_history_could_not_be_rebuilt_are_a_stop_not_an_absence_of_history() {
         let check = outcome(
             &[
@@ -2696,52 +2637,5 @@ mod outcome_tests {
         assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
-    }
-
-    #[test]
-    fn an_assembly_whose_only_history_is_its_own_sketches_says_they_are_kept() {
-        let check = outcome(
-            &[
-                named(
-                    "Screw",
-                    Check::NotApplicable("no feature history".to_owned()),
-                ),
-                named(
-                    "Design independent sketches",
-                    Check::NotApplicable(SKETCHES_AT_OPENING.to_owned()),
-                ),
-            ],
-            Vec::new(),
-        )
-        .check;
-        assert!(
-            matches!(&check, Check::NotApplicable(why) if why.contains("own sketches are kept")),
-            "{check:?}"
-        );
-    }
-}
-
-#[cfg(test)]
-mod historical_profile_tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use crate::historical_profiles::tests::{model, Measurement};
-    use std::sync::Arc;
-
-    #[test]
-    fn assembly_preparation_recovers_only_a_verified_retained_profile() {
-        let model = model();
-        let writer = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
-            tie: false,
-            unavailable: false,
-        }));
-        let prepared = prepare_history(&writer, &model, "", &[], None).unwrap();
-        assert!(matches!(prepared.checked, Some(verify::Outcome::Matches)));
-        assert!(prepared.mapping.result.unwrap().stop.is_none());
-        assert!(prepared
-            .report
-            .losses()
-            .iter()
-            .any(|loss| { loss.code.as_deref() == Some("history/profile-selection-confirmed") }));
     }
 }

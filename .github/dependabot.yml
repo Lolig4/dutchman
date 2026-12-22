@@ -14,7 +14,7 @@ updates:
       # The SolidCraft plugin's bindings stay on the wit-bindgen SolidCraft's host is built
       # with; they move with a SolidCraft release, by hand (#982).
       - dependency-name: "wit-bindgen*"
-      # zip 9.8 needs Rust 1.89; the workspace builds with 1.88 (the msrv job).
+      # zip 9.8 needed Rust 1.89 while the workspace built with 1.88; lift this on purpose.
       - dependency-name: "zip"
         versions: [">=9.8.0"]
       # notify-rust 4.18 needs Rust 1.89 too.
@@ -48,7 +48,7 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 2
-    # Its refs are toolchain names (1.88 is the MSRV), not action versions.
+    # Its refs are toolchain names (1.89 is the MSRV), not action versions.
     ignore:
       - dependency-name: "dtolnay/rust-toolchain"
     groups:

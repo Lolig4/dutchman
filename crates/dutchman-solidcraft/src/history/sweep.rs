@@ -171,6 +171,22 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         operation(shape.get("op"))?
     };
+    if let Some(selection) = definition.get("targets") {
+        if surface {
+            return Err("its surface sweep targets are not supported yet".into());
+        }
+        if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+            return Err("its sweep targets need SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".into());
+        }
+        extra.insert(
+            "targets".into(),
+            json!(
+                super::modify::body_names(feature, selection, ctx).map_err(|reason| {
+                    format!("its sweep target bodies could not be mapped: {reason}")
+                })?
+            ),
+        );
+    }
     let body_names = body_names(feature, ctx, operation);
 
     ctx.topological_replay_required |= topological;
@@ -196,6 +212,8 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 outcome: 0,
                 subject: String::new(),
                 edges: inputs,
+                named_edges: Vec::new(),
+                carriers: Vec::new(),
                 angle_chamfer: false,
                 curvature: false,
                 square_faces: false,
@@ -204,6 +222,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 extra: None,
                 trimmed: false,
                 path: true,
+                chain: false,
             });
         } else {
             fields.insert("path_sketch".to_owned(), json!(path_sketch));
@@ -324,6 +343,26 @@ fn spatial_curves(
         .spatial
         .get(sketch)
         .ok_or_else(|| format!("its {what} sketch is not an earlier mapped 3D sketch"))?;
+    let selected = value
+        .get("curves")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("its {what} is malformed"))?;
+    let unstated = ctx
+        .row("spatial_sketches", sketch)
+        .and_then(|row| row.get("construction_stated"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    let mut rows = Vec::new();
+    for entity in selected {
+        let row = entity
+            .as_str()
+            .and_then(|id| ctx.row("spatial_sketch_entities", id))
+            .ok_or_else(|| format!("its {what} uses a missing 3D sketch curve"))?;
+        rows.push(row);
+    }
+    if unstated {
+        unstated_chain(&rows, what)?;
+    }
     let mut ids = Vec::new();
     for entity in value
         .get("curves")
@@ -338,6 +377,72 @@ fn spatial_curves(
         ids.extend(wires.iter().cloned());
     }
     Ok((mapped.feature, ids))
+}
+
+/// Without construction provenance, never choose a branch or omit extra curves.
+/// Multi-curve carriers other than lines need a proven traversal before admission.
+fn unstated_chain(rows: &[&Value], what: &str) -> Result<(), String> {
+    if rows.len() <= 1 {
+        return Ok(());
+    }
+    let reason =
+        || format!("its {what} is not proven to be one chain with construction geometry unstated");
+    if rows.len() > 2048 {
+        return Err(reason());
+    }
+    let mut ends = Vec::new();
+    for row in rows {
+        let geometry = row.get("geometry").ok_or_else(reason)?;
+        if geometry.get("kind").and_then(Value::as_str) != Some("line") {
+            return Err(reason());
+        }
+        let a = geometry.get("start").ok_or_else(reason)?;
+        let b = geometry.get("end").ok_or_else(reason)?;
+        if a == b {
+            return Err(reason());
+        }
+        if ends
+            .iter()
+            .any(|(x, y)| (x == &a && y == &b) || (x == &b && y == &a))
+        {
+            return Err(reason());
+        }
+        ends.push((a, b));
+    }
+    // Exact solved endpoints only; no snapping or inferred traversal.
+    for (a, b) in &ends {
+        for point in [a, b] {
+            if ends
+                .iter()
+                .filter(|(x, y)| x == point || y == point)
+                .count()
+                > 2
+            {
+                return Err(reason());
+            }
+        }
+    }
+    for reverse in [false, true] {
+        let Some((a, b)) = ends.first() else {
+            return Err(reason());
+        };
+        let mut previous = if reverse { a } else { b };
+        let mut connected = true;
+        for (a, b) in ends.iter().skip(1) {
+            if previous == a {
+                previous = b;
+            } else if previous == b {
+                previous = a;
+            } else {
+                connected = false;
+                break;
+            }
+        }
+        if connected {
+            return Ok(());
+        }
+    }
+    Err(reason())
 }
 
 /// Refuses an extent that is not the whole of a path or rail.
@@ -356,166 +461,43 @@ fn whole(extent: Option<&Value>, what: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod design_port_tests {
+mod construction_tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
-    use crate::history::sketch::{Curve, Mapped, Shape};
-    use dutchman_core::design_history::design_port::{read_sweeps, ReadView, Source};
-    use std::collections::BTreeMap;
 
-    fn selection() -> Value {
-        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-            {"target":{"kind":"sketch","value":"test:model:sketch#s"}}]}})
-    }
-
-    fn context(model: &Value) -> Context<'_> {
-        let mut ctx = Context::testing(model);
-        ctx.sketches.insert(
-            "test:model:sketch#s".into(),
-            Mapped {
-                feature: 1,
-                normal: [0.0, 0.0, 1.0],
-                origin: [0.0; 3],
-                x_dir: [1.0, 0.0, 0.0],
-                y_dir: [0.0, 1.0, 0.0],
-                points: vec![("center".into(), [0.0, 0.0])],
-                point_displacement: 0.0,
-                shapes: BTreeMap::from([(
-                    "e".into(),
-                    Shape::Curve(Curve {
-                        pieces: vec![],
-                        index: 0,
-                        id: "circle".into(),
-                        kind: "circle",
-                        start: None,
-                        end: None,
-                        center: Some(0),
-                    }),
-                )]),
-            },
-        );
-        ctx
+    #[test]
+    fn spatial_unknown_extra_curves_cannot_choose_a_path() {
+        let line = |a, b| json!({"geometry":{"kind":"line","start":a,"end":b}});
+        let a = line(0, 1);
+        let b = line(1, 2);
+        let branch = line(1, 3);
+        let extra = line(4, 5);
+        assert!(unstated_chain(&[&a], "path").is_ok());
+        assert!(unstated_chain(&[&a, &b], "path").is_ok());
+        for rows in [vec![&a, &b, &branch], vec![&a, &b, &extra], vec![&a, &a]] {
+            assert!(unstated_chain(&rows, "path")
+                .unwrap_err()
+                .contains("one chain"));
+            assert!(unstated_chain(&rows, "guide rail").is_err());
+        }
     }
 
     #[test]
-    fn design_sweep_operands_keep_complete_mapped_rows_and_named_refusals() {
-        let model = json!({"sketches":[{"id":"test:model:sketch#s","profiles":[]}],"sketch_entities":[{
-            "id":"e","sketch":"test:model:sketch#s","construction":false,"geometry":{"kind":"circle",
-                "center":{"x":0.0,"y":0.0},"radius":2.0}}]});
-        for variant in [
-            "solid",
-            "surface",
-            "fixed",
-            "minimum_twist",
-            "binormal",
-            "scale",
-            "twist",
-            "partial",
-            "taper",
-            "rail",
-            "generated",
-            "transition",
-        ] {
-            let feature = json!({"id":"sw","name":"Sweep","suppressed":false});
-            let mut section = selection();
-            section["kind"] = json!("profile");
-            let mut op = json!({"section":section,"path":selection(),"controls":{},"guides":[],
-                "limits":{},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
-                "native_options":{},"source_settings":{}});
-            let mut legacy = json!({"kind":"sweep","shape":{"kind":"solid","section":{
-                "kind":"profile","value":{"kind":"planar","value":{"kind":"sketch","value":"test:model:sketch#s"}}},
-                "op":"new_body"},"path":{"kind":"sketch","value":"test:model:sketch#s"}});
-            match variant {
-                "surface" => {
-                    op["output"]["body"]["kind"] = json!("sheet");
-                    legacy["shape"]["kind"] = json!("surface");
-                }
-                "fixed" => {
-                    op["controls"]["orientation"] = json!({"kind":"fixed"});
-                    legacy["orientation"] = json!({"kind":"fixed"});
-                }
-                "twist" => {
-                    op["controls"]["twist"] =
-                        json!({"kind":"angle","value":{"kind":"literal","value":0.25}});
-                    legacy["twist"] = json!(0.25);
-                }
-                "minimum_twist" => {
-                    op["controls"]["orientation"] = json!({"kind":"minimum_twist"});
-                    legacy["orientation"] = json!({"kind":"corrected_frenet"});
-                }
-                "binormal" => {
-                    op["controls"]["orientation"] = json!({"kind":"direction","value":{
-                        "inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}}});
-                    legacy["orientation"] =
-                        json!({"kind":"binormal","direction":{"x":0.0,"y":0.0,"z":1.0}});
-                }
-                "scale" => {
-                    op["controls"]["scaling"] = json!({"kind":"law","value":{"kind":"linear","value":{
-                        "start":{"kind":"literal","value":1.0},"end":{"kind":"literal","value":2.0}}}});
-                    legacy["scale"] = json!(2.0);
-                }
-                "taper" => {
-                    op["controls"]["scaling"] =
-                        json!({"kind":"taper","value":{"kind":"literal","value":0.25}});
-                    legacy["taper"] = json!(0.25);
-                }
-                "partial" => {
-                    op["extent"] = json!({"along":{"kind":"literal","value":0.5}});
-                    legacy["path_extent"] = json!({"along_fraction":0.5});
-                }
-                "rail" => {
-                    op["guides"] = json!([{"path":selection()}]);
-                    legacy["guide_rail"] =
-                        json!({"path":{"kind":"sketch","value":"test:model:sketch#s"}});
-                }
-                "generated" => {
-                    op["section"] = json!({"kind":"generated","shape":{"kind":"circle","value":{"diameter":{"kind":"literal","value":4.0}}}});
-                    legacy["shape"]["section"] = json!({"kind":"generated"});
-                }
-                "transition" => {
-                    op["transition"] = json!({"kind":"round"});
-                    legacy["transition"] = json!("round_corner");
-                }
-                _ => {}
-            }
-            let position = |side| json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":"sw"}}});
-            let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
-            let mut source = feature.clone();
-            source["definition"] = json!({"operation":{"kind":"sweep","value":op}});
-            let design = json!({"scopes":[{"definition":"part","roots":["t"]}],
-                "containers":[{"kind":"ordered","value":{"id":"t","members":[
-                    {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
-                "features":[source,{"id":"sk"}],"sketches":[{"id":"test:model:sketch#s","owner":"sk"}],
-                "evaluations":[
-                    {"id":"in","scope":"part","status":"current","of":position("before"),"content":{"base":{"kind":"empty"},"delta":delta}},
-                    {"id":"out","scope":"part","status":"current","of":position("after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]});
-            for has_legacy in [true, false] {
-                let mut doc = json!({"design":design});
-                if has_legacy {
-                    doc["model"] = model.clone();
-                }
-                let rows = read_sweeps(&ReadView::from_test_document(doc), "part", |_| vec![]);
-                assert_eq!(
-                    rows.source,
-                    Source::Design,
-                    "{variant}: {:?}",
-                    rows.fallback
-                );
-                let mut before = context(&model);
-                let mut after = context(&model);
-                let expected = map(&feature, &legacy, &mut before);
-                if matches!(variant, "partial" | "taper" | "generated" | "transition") {
-                    assert!(expected.is_err(), "{variant}");
-                } else {
-                    assert!(expected.is_ok(), "{variant}: {expected:?}");
-                }
-                let actual = map(&rows.rows[0].feature, &rows.rows[0].operation, &mut after);
-                assert_eq!(actual, expected, "{variant}");
-                assert_eq!(after.builds, before.builds);
-                assert_eq!(
-                    after.topological_replay_required,
-                    before.topological_replay_required
-                );
-            }
+    fn a_picked_construction_line_still_serves_as_a_path() {
+        for construction in [false, true] {
+            let source = json!({"spatial_sketches":[{"id":"s"}],
+                "spatial_sketch_entities":[{"id":"e","sketch":"s","construction":construction}]});
+            let mut ctx = Context::testing(&source);
+            ctx.spatial.insert(
+                "s".into(),
+                super::super::spatial::Mapped {
+                    feature: 1,
+                    wires: std::collections::BTreeMap::from([("e".into(), vec!["w1".into()])]),
+                },
+            );
+            let selection = json!({"sketch":"s","curves":["e"]});
+            let result = spatial_curves(Some(&selection), &ctx, "path");
+            assert_eq!(result.unwrap().1, vec!["w1"]);
         }
     }
 }

@@ -93,6 +93,8 @@ Other uses keep the history flattened with a specific placement reason.
 A simple binder over a resolved construction plane can likewise be carried in its attached
 sketches. A binder used by a later feature remains a blocker when its source geometry
 reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
+A linked copy in another modeling root keeps the earlier primary history as a partial
+history; the other root retains its original geometry.
 
 MultiTransforms containing resolved mirrors require a target of SolidCraft 0.25 patch 1 or newer
 when a stage patterns or mirrors an earlier stage. Older targets report
@@ -159,6 +161,8 @@ existing verification behavior.
 FreeCAD signed horizontal and vertical sketch distances convert to positive dimension
 magnitudes at their solved positions. Their signed parameters and expressions remain
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
+Unnamed positional sketch parameters keep stable one-based `ConstraintN` labels, so
+expressions and signed-distance bindings remain editable.
 
 ## Spreadsheet parameters and expressions
 
@@ -353,15 +357,13 @@ page returns a clear error. Pages without a 3D body can be exported.
 | Source IR | DXF and report |
 |---|---|
 | Page sheet | Millimeter page limits; page coordinates are written at 1:1. |
-| Page `Views`, collection `Group`, and template links | Determine page membership. |
-| View curves | Exact lines, circles, and arcs, scaled and rotated about the view origin. Each view has a layer; hidden curves use a HIDDEN line type, and center lines use CENTER. Cosmetic curves have separate layers. |
+| Page, projection group, and clip listings, and template links | Determine page membership and place each view and annotation through the listings it sits in. |
+| View curves | Exact lines, circles, and arcs, scaled and rotated about the view origin; polylines are written as polylines, ellipses as sampled polylines, and non-periodic NURBS curves as splines. Each view has a layer; hidden curves use a HIDDEN line type, and center lines use CENTER. Cosmetic curves have separate layers. |
 | Dimension measurement, kind, replacement text, tolerances, and reference anchors | Labels on DIMENSIONS, with verified measurements in mm or degrees. Linear and radial anchor pairs generate conventional lines and open arrows; these are not the saved source layout. Angular dimensions and missing anchors keep text only, with a loss; dimensions are not associative DXF DIMENSION entities. |
 | Template primitives and resolved text | FRAME geometry and TITLE_BLOCK text, directly in page coordinates. Unpositioned editable fields are reported. |
 | Annotation text, position, and text style | One TEXT or MTEXT entity per nonempty line on ANNOTATIONS; blank line spacing is preserved. Neutral physical height is kept, with 2.5 mm as fallback and line spacing at 1.4 times height. Font family, alignment, and rich styling are reported as losses. |
 | Drawing visibility, with agreed `ViewPresentation.visible` as fallback | Hidden objects are left out with Info notes; conflicting flags are Degraded; page UI visibility does not filter selected pages. Curve display visibility is separate from its hidden-line class. |
 | Unsupported objects, resources, parameters, and relationships | Specific losses; unassigned drawing objects are reported at conversion level when exporting every page. |
-
-Dimension text positions from TechDraw are not read yet (cadmpeg#2701), so those dimensions are listed as omitted in DXF output.
 
 The encoder supports LINE, ARC, CIRCLE, LWPOLYLINE, exact polynomial/rational
 SPLINE (degree 1–10 with explicit knots/control points/weights), and TEXT/MTEXT.

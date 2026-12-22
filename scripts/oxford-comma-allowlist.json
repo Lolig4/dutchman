@@ -220,11 +220,6 @@
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {
-    "path": "docs/releasing.md",
-    "text": ", Solid Edge assembly occurrences and ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
     "path": "docs/report-anon.md",
     "text": ", uniform face colors or ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."

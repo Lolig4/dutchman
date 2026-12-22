@@ -300,7 +300,7 @@ plugin is also written to SolidCraft's log by a panic hook before the trap. CI b
 `fusion_designs_do_not_trap` in `tests/all/component.rs`, which imports every Fusion fixture through it.
 
 The host tests are opt-in so the Wasmtime test compiler does not raise the normal
-workspace's Rust 1.88 requirement. `tests/all/solidcraft_host.rs` runs the package on a real
+workspace's Rust 1.89 requirement. `tests/all/solidcraft_host.rs` runs the package on a real
 SolidCraft instead of this crate's stand-in host: `plugin check` (registration), `plugin test`
 cases (a file handed over directly, an assembly with and without the `input_folder` approval,
 a folder named by a script) and `exec file.import` with a settings folder (settings saved by

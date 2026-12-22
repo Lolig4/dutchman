@@ -1,5 +1,6 @@
 //! Closed boundaries for complete-profile extent proofs. Containment uses the
 //! Jordan boundary theorem after analytic nonintersection, never enclosed area.
+use super::Row;
 use super::*;
 
 type Segment = ([f64; 2], [f64; 2]);
@@ -9,7 +10,7 @@ pub(crate) struct ClosedProfile {
     rings: Vec<Ring>,
 }
 impl ClosedProfile {
-    pub(crate) fn read(profile: &Value, model: &Model) -> Mapping<Self> {
+    pub(crate) fn read(profile: &Value, model: &History) -> Mapping<Self> {
         let sketch = match text(profile, "kind")? {
             "sketch" => text(profile, "value")?,
             "sketch_regions" => profile
@@ -59,8 +60,7 @@ impl ClosedProfile {
                                 Some(e.id().as_str()) == usage.get("entity").and_then(Value::as_str)
                             })
                             .ok_or("a complete profile curve is missing")?;
-                        let wire = serde_json::to_value(entity)
-                            .map_err(|_| "a complete profile curve is unreadable")?;
+                        let wire = entity.clone();
                         let mut edge = Edge::new(entity.id().as_str().into(), &wire)?;
                         let [a, b] = rows(usage, "parameter_range")? else {
                             return Err("the complete profile curve interval is missing".into());

@@ -1,250 +1,266 @@
 //! A document's full contents as JSON, and back.
 //!
-//! cadmpeg's CADIR wire leaves out the design arenas (`ArenaName::WIRE_OMITTED`: features,
-//! parameters, configurations, sketches and their entities and constraints, spreadsheets,
-//! assembly joints, history bodies, the feature input and result topologies), the
-//! regeneration parent of each feature, and the sketches each product definition owns.
-//! `serde_json::to_value(&ir)` therefore drops a Fusion design's whole feature history, and
-//! `CadIr::from_json` refuses a document that states those arenas. Everything here that works
-//! on a document as JSON (slicing a design into parts, reading rows by pointer, cutting a
-//! reproduction) goes through these two functions instead, which carry the omitted arenas
-//! the way cadmpeg states them: `Model::omitted_arenas_value` out, typed records back in.
+//! cadmpeg's CADIR wire states every arena, so a document is its own JSON: `to_value` and
+//! `to_string` write it as the wire does, and `from_value` reads it back after putting
+//! the rows of each arena in id order.
+//!
+//! The history mappers read model-history rows (`model.features`, `model.sketches`,
+//! `model.sketch_entities`). The document keeps none: `to_value` adds them to the JSON view
+//! from the design layer (`design_history::project`), and `from_value` leaves them out again.
 
-use cadmpeg_ir::document::{ArenaName, Model};
-use cadmpeg_ir::features::evaluation::{FeatureInputTopology, FeatureResultTopology};
-use cadmpeg_ir::features::parameters::{DesignConfiguration, DesignParameter};
-use cadmpeg_ir::features::{Feature, FeatureId};
-use cadmpeg_ir::history_body::HistoryBody;
-use cadmpeg_ir::products::AssemblyJoint;
-use cadmpeg_ir::sketches::{
-    Sketch, SketchConstraint, SketchEntity, SketchId, SpatialSketch, SpatialSketchConstraint,
-    SpatialSketchEntity,
-};
-use cadmpeg_ir::spreadsheets::Spreadsheet;
 use cadmpeg_ir::CadIr;
-use serde::ser::{SerializeMap, Serializer};
-use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
-use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use serde_json::Value;
 
-/// Each product definition's `sketches`, which the wire omits, stated on the rows of
-/// `product_definitions`.
-fn state_definition_sketches(ir: &CadIr, rows: &mut [Value]) -> Result<(), serde_json::Error> {
-    for row in rows {
-        let id = row.get("id").and_then(Value::as_str);
-        let sketches = ir
-            .model
-            .product_definitions
-            .iter()
-            .find(|definition| Some(definition.id.as_str()) == id)
-            .map_or(&[][..], |definition| definition.sketches.as_slice());
-        if let Some(row) = row.as_object_mut() {
-            row.insert("sketches".to_owned(), serde_json::to_value(sketches)?);
-        }
-    }
-    Ok(())
-}
-
-/// `ir` as a JSON document that also states what the CADIR wire omits: the omitted arenas under
-/// `model`, each feature's `regeneration_parent`, and each product definition's `sketches`.
+/// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
-    let omitted = ir.model.omitted_arenas_value()?;
-    let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) else {
-        return Ok(document);
-    };
-    if let Value::Object(arenas) = omitted {
-        for (name, rows) in arenas {
-            model.insert(name, rows);
+    if let Some((rows, _)) = crate::design_history::project(ir, &mut crate::Report::default()) {
+        if let (Some(model), Value::Object(rows)) = (
+            document.get_mut("model").and_then(Value::as_object_mut),
+            rows,
+        ) {
+            model.extend(rows);
         }
     }
-    if let Some(definitions) = model
-        .get_mut("product_definitions")
-        .and_then(Value::as_array_mut)
-    {
-        state_definition_sketches(ir, definitions)?;
+    parameter_history(ir, &mut document);
+    onshape_history(&mut document);
+    let joints = design_joints(&document);
+    if let (Some(model), false) = (
+        document.get_mut("model").and_then(Value::as_object_mut),
+        joints.is_empty(),
+    ) {
+        model.insert("assembly_joints".to_owned(), Value::Array(joints));
     }
     Ok(document)
 }
 
-/// A JSON object written member by member: the members of `kept` as they stand, except those
-/// `stated` replaces, then `stated`.
-struct Merged<'a> {
-    kept: &'a BTreeMap<&'a str, &'a RawValue>,
-    stated: &'a [(String, Box<RawValue>)],
-}
+/// Parameter rows use the same complete scope read as the parameter list and binder.
+/// Angles in the model-history view are radians; the public list uses degrees.
+fn parameter_history(ir: &CadIr, document: &mut Value) {
+    use crate::contents::ParameterAmount;
+    use serde_json::json;
 
-impl Serialize for Merged<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let replaced = |name: &str| self.stated.iter().any(|(stated, _)| stated == name);
-        let mut map = serializer.serialize_map(None)?;
-        for (name, rows) in self.kept.iter().filter(|(name, _)| !replaced(name)) {
-            map.serialize_entry(name, rows)?;
-        }
-        for (name, rows) in self.stated {
-            map.serialize_entry(name, rows)?;
-        }
-        map.end()
+    if ir.design.parameters.is_empty() {
+        return;
     }
-}
-
-/// [`to_value`], as text. The document is written once as the CADIR wire states it and the
-/// members the wire omits are spliced into its `model`, so a design with a large geometry never
-/// stands as a JSON tree beside its text.
-pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
-    let bare = serde_json::to_string(ir)?;
-    let mut top: BTreeMap<&str, &RawValue> = serde_json::from_str(&bare)?;
-    let Some(model_text) = top.get("model").copied() else {
-        return Ok(bare);
-    };
-    let model: BTreeMap<&str, &RawValue> = serde_json::from_str(model_text.get())?;
-    let mut stated: Vec<(String, Box<RawValue>)> = Vec::new();
-    if let Value::Object(arenas) = ir.model.omitted_arenas_value()? {
-        for (name, rows) in arenas {
-            stated.push((name, serde_json::value::to_raw_value(&rows)?));
-        }
-    }
-    if let Some(rows) = model.get("product_definitions") {
-        let mut definitions: Vec<Value> = serde_json::from_str(rows.get())?;
-        state_definition_sketches(ir, &mut definitions)?;
-        stated.push((
-            "product_definitions".to_owned(),
-            serde_json::value::to_raw_value(&definitions)?,
-        ));
-    }
-    top.remove("model");
-    serde_json::to_string(&Document {
-        top: &top,
-        model: Merged {
-            kept: &model,
-            stated: &stated,
-        },
-    })
-}
-
-/// The document of [`to_string`]: its members as the wire wrote them, and the `model` merged.
-struct Document<'a> {
-    top: &'a BTreeMap<&'a str, &'a RawValue>,
-    model: Merged<'a>,
-}
-
-impl Serialize for Document<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        for (name, member) in self.top {
-            map.serialize_entry(name, member)?;
-        }
-        map.serialize_entry("model", &self.model)?;
-        map.end()
-    }
-}
-
-/// The arenas the wire omits, as a document states them.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Omitted {
-    features: Vec<Feature>,
-    feature_input_topologies: Vec<FeatureInputTopology>,
-    feature_result_topologies: Vec<FeatureResultTopology>,
-    configurations: Vec<DesignConfiguration>,
-    parameters: Vec<DesignParameter>,
-    sketches: Vec<Sketch>,
-    sketch_entities: Vec<SketchEntity>,
-    sketch_constraints: Vec<SketchConstraint>,
-    spatial_sketches: Vec<SpatialSketch>,
-    spatial_sketch_entities: Vec<SpatialSketchEntity>,
-    spatial_sketch_constraints: Vec<SpatialSketchConstraint>,
-    spreadsheets: Vec<Spreadsheet>,
-    assembly_joints: Vec<AssemblyJoint>,
-    history_bodies: Vec<HistoryBody>,
-}
-
-/// The document `value` states, with the arenas [`to_value`] adds read back as typed records.
-/// A document that holds none of them reads as `CadIr::from_json` reads it.
-pub fn from_value(mut value: Value) -> Result<CadIr, String> {
-    sort_arenas(&mut value);
-    let mut taken = Map::new();
-    let mut parents = Vec::new();
-    let mut sketches_of: Vec<(String, Vec<SketchId>)> = Vec::new();
-    if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
-        for arena in ArenaName::WIRE_OMITTED {
-            if let Some(rows) = model.remove(arena.key()) {
-                taken.insert(arena.key().to_owned(), rows);
+    let positions: std::collections::BTreeMap<String, u64> = ir
+        .design
+        .parameters
+        .iter()
+        .filter_map(|parameter| {
+            let row = serde_json::to_value(parameter).ok()?;
+            Some((
+                row.get("id")?.as_str()?.to_owned(),
+                row.get("position").and_then(Value::as_u64).unwrap_or(0),
+            ))
+        })
+        .collect();
+    // Read from the document built so far: ReadView::new would call to_value again.
+    let view = crate::ir_read::ReadView::from_document(document.clone());
+    let mut parameters = crate::design_history::parameters_in(&view);
+    parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
+    let mut ordinals = std::collections::BTreeMap::new();
+    let rows: Vec<Value> = parameters
+        .into_iter()
+        .map(|parameter| {
+            let next = ordinals.entry(parameter.owner.clone()).or_insert(0_u64);
+            let ordinal = *next;
+            *next = next.saturating_add(1);
+            let (kind, value) = match parameter.entry.value {
+                Some(ParameterAmount::Number(value)) => match parameter.entry.unit {
+                    Some("mm") => ("length", json!(value)),
+                    Some("deg") => ("angle", json!(value.to_radians())),
+                    _ => ("real", json!(value)),
+                },
+                Some(ParameterAmount::Integer(value)) => ("integer", json!(value)),
+                Some(ParameterAmount::Boolean(value)) => ("boolean", json!(value)),
+                Some(ParameterAmount::Text(value)) => ("text", json!(value)),
+                None => ("unresolved", Value::Null),
+            };
+            let mut row = json!({
+                "id": parameter.id, "ordinal": ordinal,
+                "name": parameter.entry.name, "expression": parameter.entry.expression,
+                "value": {"kind": kind, "value": value},
+                "dependencies": parameter.dependencies, "properties": {},
+            });
+            if let (Some(owner), Some(object)) = (parameter.owner, row.as_object_mut()) {
+                object.insert("owner".to_owned(), json!(owner));
             }
+            row
+        })
+        .collect();
+    if let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) {
+        model.insert("parameters".to_owned(), Value::Array(rows));
+    }
+}
+
+/// The history arenas of the Onshape bundle reader. It builds its own model-history rows from
+/// the REST records, and the document keeps them in its `onshape` native namespace; the JSON
+/// view states them as model rows, where the history mappers read them.
+fn onshape_history(document: &mut Value) {
+    let Some(namespace) = document
+        .pointer("/native/onshape")
+        .and_then(Value::as_object)
+        .cloned()
+    else {
+        return;
+    };
+    let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for name in HISTORY_ARENAS {
+        if let Some(rows) = namespace.get(name) {
+            let mut rows = rows.clone();
+            for row in rows.as_array_mut().into_iter().flatten() {
+                if let Some(fields) = row.as_object_mut() {
+                    if let Some(id) = fields.remove("dutchman_history_id") {
+                        fields.insert("id".into(), id);
+                    }
+                }
+            }
+            // Storage identities have a suffix; their ordering need not match the
+            // logical IDs (a whole curve must still precede its named arcs).
+            if let Some(rows) = rows.as_array_mut() {
+                rows.sort_by(|a, b| {
+                    a.get("id")
+                        .and_then(Value::as_str)
+                        .cmp(&b.get("id").and_then(Value::as_str))
+                });
+            }
+            model.insert(name.to_owned(), rows);
         }
-        if let Some(Value::Array(features)) = taken.get_mut("features") {
-            for feature in features {
-                let Some(row) = feature.as_object_mut() else {
-                    continue;
-                };
-                let parent = row.remove("regeneration_parent");
-                if let (Some(id), Some(parent)) = (
-                    row.get("id").and_then(Value::as_str),
-                    parent.as_ref().and_then(Value::as_str),
-                ) {
-                    parents.push((id.to_owned(), parent.to_owned()));
+    }
+}
+
+/// The names of the model-history arenas the Onshape reader keeps in its native namespace.
+pub(crate) const HISTORY_ARENAS: [&str; 7] = [
+    "features",
+    "sketches",
+    "sketch_entities",
+    "sketch_constraints",
+    "parameters",
+    "feature_input_topologies",
+    "feature_result_topologies",
+];
+
+/// The joint rows the assembly mappers read, from each scope of the design layer. A joint that
+/// can't be read is a row that says why, so the report names every joint that isn't written.
+fn design_joints(document: &Value) -> Vec<Value> {
+    let scopes: Vec<String> = document
+        .pointer("/design/scopes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|scope| scope.get("definition").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    if scopes.is_empty() {
+        return Vec::new();
+    }
+    // Each definition is read once: a reading already covers all of its scopes.
+    let mut read_already = std::collections::BTreeSet::new();
+    use crate::ir_read::Fallback;
+    let view = crate::ir_read::ReadView::from_document(document.clone());
+    scopes
+        .iter()
+        .filter(|definition| read_already.insert(definition.as_str()))
+        .flat_map(|definition| {
+            let read = crate::joints::read_for_export(&view, definition);
+            let reason = match read.fallback {
+                None => return read.rows,
+                Some(Fallback::MissingScope | Fallback::EmptyDesign) => return Vec::new(),
+                Some(Fallback::AmbiguousScope) => {
+                    "the design states this component's steps more than once".to_owned()
+                }
+                Some(Fallback::Incomplete(reason)) => reason,
+            };
+            crate::joints::unread(document, definition, &reason)
+        })
+        .collect()
+}
+
+/// [`to_value`], as text.
+pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&to_value(ir)?)
+}
+
+/// The document `value` states, read as `CadIr::from_json` reads it.
+pub fn from_value(mut value: Value) -> Result<CadIr, String> {
+    // Preserve recovery annotations edited through the history view in the design record.
+    let recovery: Vec<_> = value
+        .pointer("/model/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row.get("id")?.as_str()?.to_owned(),
+                row.get("source_properties")?.clone(),
+            ))
+        })
+        .collect();
+    if let Some(features) = value
+        .pointer_mut("/design/features")
+        .and_then(Value::as_array_mut)
+    {
+        for feature in features {
+            let Some((_, properties)) = recovery
+                .iter()
+                .find(|(id, _)| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            else {
+                continue;
+            };
+            let Some(settings) = feature
+                .pointer_mut("/definition/operation/value/source_settings")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            for key in ["historical_face_sketch", "historical_face_profiles"] {
+                if let Some(text) = properties
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty() && text.len() <= 100_000)
+                {
+                    settings.insert(
+                        format!("dutchman:{key}"),
+                        serde_json::json!({"kind":"text","value":{"kind":"literal","value":text}}),
+                    );
                 }
             }
         }
-        if let Some(definitions) = model
-            .get_mut("product_definitions")
-            .and_then(Value::as_array_mut)
-        {
-            for row in definitions {
-                let Some(row) = row.as_object_mut() else {
-                    continue;
-                };
-                let Some(Value::Array(rows)) = row.remove("sketches") else {
-                    continue;
-                };
-                let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
-                let ids = rows
-                    .into_iter()
-                    .map(serde_json::from_value::<SketchId>)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| error.to_string())?;
-                sketches_of.push((id.to_owned(), ids));
+    }
+    if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
+        for projected in HISTORY_ARENAS.into_iter().chain([
+            "assembly_joints",
+            "spatial_sketches",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
+        ]) {
+            model.remove(projected);
+        }
+    }
+    // Older documents omit empty design collections. Keep that input compatible
+    // with the current wire, which explicitly states these collections.
+    if let Some(design) = value.get_mut("design").and_then(Value::as_object_mut) {
+        design
+            .entry("sketches")
+            .or_insert_with(|| serde_json::json!([]));
+        if let Some(containers) = design.get_mut("containers").and_then(Value::as_array_mut) {
+            for container in containers {
+                if container.get("kind").and_then(Value::as_str) == Some("ordered") {
+                    if let Some(fields) = container.get_mut("value").and_then(Value::as_object_mut)
+                    {
+                        fields
+                            .entry("folders")
+                            .or_insert_with(|| serde_json::json!([]));
+                    }
+                }
             }
         }
     }
-    let mut ir = CadIr::from_json(&value.to_string()).map_err(|error| error.to_string())?;
-    let omitted: Omitted = serde_json::from_value(Value::Object(taken))
-        .map_err(|error| format!("a design arena of the document is malformed: {error}"))?;
-    let model: &mut Model = &mut ir.model;
-    model.features = omitted.features;
-    model.feature_input_topologies = omitted.feature_input_topologies;
-    model.feature_result_topologies = omitted.feature_result_topologies;
-    model.configurations = omitted.configurations;
-    model.parameters = omitted.parameters;
-    model.sketches = omitted.sketches;
-    model.sketch_entities = omitted.sketch_entities;
-    model.sketch_constraints = omitted.sketch_constraints;
-    model.spatial_sketches = omitted.spatial_sketches;
-    model.spatial_sketch_entities = omitted.spatial_sketch_entities;
-    model.spatial_sketch_constraints = omitted.spatial_sketch_constraints;
-    model.spreadsheets = omitted.spreadsheets;
-    model.assembly_joints = omitted.assembly_joints;
-    model.history_bodies = omitted.history_bodies;
-    for (child, parent) in parents {
-        let (child, parent) = (
-            FeatureId::mint(&child).map_err(|error| error.to_string())?,
-            FeatureId::mint(&parent).map_err(|error| error.to_string())?,
-        );
-        model
-            .set_feature_regeneration_parent(&child, &parent)
-            .map_err(|error| error.to_string())?;
-    }
-    for (id, sketches) in sketches_of {
-        if let Some(definition) = model
-            .product_definitions
-            .iter_mut()
-            .find(|definition| definition.id.as_str() == id)
-        {
-            definition.sketches = sketches;
-        }
-    }
-    Ok(ir)
+    sort_arenas(&mut value);
+    CadIr::from_json(&value.to_string()).map_err(|error| error.to_string())
 }
 
 /// CADIR states each arena in id order and the reader refuses a document that does not. A
@@ -255,15 +271,26 @@ fn sort_arenas(value: &mut Value) {
         let Some(arenas) = value.get_mut(home).and_then(Value::as_object_mut) else {
             continue;
         };
-        for rows in arenas.values_mut() {
+        for (arena, rows) in arenas.iter_mut() {
+            let key = if home == "design" && arena == "containers" {
+                "/value/id"
+            } else if home == "design" && arena == "scopes" {
+                "/definition"
+            } else {
+                "/id"
+            };
             let Some(rows) = rows.as_array_mut() else {
                 continue;
             };
             if rows
                 .iter()
-                .all(|row| row.get("id").is_some_and(Value::is_string))
+                .all(|row| row.pointer(key).is_some_and(Value::is_string))
             {
-                rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                rows.sort_by(|a, b| {
+                    a.pointer(key)
+                        .and_then(Value::as_str)
+                        .cmp(&b.pointer(key).and_then(Value::as_str))
+                });
             }
         }
     }
@@ -279,7 +306,11 @@ fn sort_arenas(value: &mut Value) {
                 .iter()
                 .all(|row| row.get("id").is_some_and(Value::is_string))
             {
-                rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                rows.sort_by(|a, b| {
+                    a.get("id")
+                        .and_then(Value::as_str)
+                        .cmp(&b.get("id").and_then(Value::as_str))
+                });
             }
         }
     }
@@ -293,131 +324,109 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Format, Report};
-    use std::path::Path;
 
-    /// Every arena the CADIR wire omits, as `(name, rows as JSON)`.
-    fn arenas(ir: &CadIr) -> Vec<(&'static str, Value)> {
-        let m = &ir.model;
-        fn rows<T: serde::Serialize>(value: &T) -> Value {
-            serde_json::to_value(value).unwrap()
-        }
-        vec![
-            ("features", rows(&m.features)),
-            (
-                "feature_input_topologies",
-                rows(&m.feature_input_topologies),
-            ),
-            (
-                "feature_result_topologies",
-                rows(&m.feature_result_topologies),
-            ),
-            ("configurations", rows(&m.configurations)),
-            ("parameters", rows(&m.parameters)),
-            ("sketches", rows(&m.sketches)),
-            ("sketch_entities", rows(&m.sketch_entities)),
-            ("sketch_constraints", rows(&m.sketch_constraints)),
-            ("spatial_sketches", rows(&m.spatial_sketches)),
-            ("spatial_sketch_entities", rows(&m.spatial_sketch_entities)),
-            (
-                "spatial_sketch_constraints",
-                rows(&m.spatial_sketch_constraints),
-            ),
-            ("spreadsheets", rows(&m.spreadsheets)),
-            ("assembly_joints", rows(&m.assembly_joints)),
-            ("history_bodies", rows(&m.history_bodies)),
-        ]
-    }
-
-    fn fixture(name: &str) -> crate::Model {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name);
-        let format = Format::from_path(&path).expect("a known format");
-        crate::read(format, &path, &mut Report::default()).unwrap()
-    }
-
-    /// The JSON document and back keeps all fourteen omitted arenas, each feature's regeneration
-    /// parent and the sketches of each product definition. The bare CADIR wire keeps none.
     #[test]
-    fn a_designs_history_survives_the_json_document() {
-        let mut populated = std::collections::BTreeSet::new();
-        for name in [
-            "design_sketch_constraints.f3d",
-            "design_copy_paste.f3d",
-            "generated_unit_cube.f3d",
-        ] {
-            let model = fixture(name);
-            let ir = &model.ir;
-            let again = from_value(to_value(ir).unwrap()).unwrap();
-            assert_eq!(arenas(&again), arenas(ir), "{name}");
-            for (arena, rows) in arenas(ir) {
-                if rows.as_array().is_some_and(|rows| !rows.is_empty()) {
-                    populated.insert(arena);
-                }
-            }
-            for feature in &ir.model.features {
-                assert_eq!(
-                    again.model.feature_regeneration_parent(&feature.id),
-                    ir.model.feature_regeneration_parent(&feature.id),
-                    "{name}: {}",
-                    feature.id
-                );
-            }
-            let owned = |ir: &CadIr| {
-                ir.model
-                    .product_definitions
-                    .iter()
-                    .map(|definition| (definition.id.clone(), definition.sketches.clone()))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(owned(&again), owned(ir), "{name}");
-            // The same through text.
-            assert_eq!(
-                arenas(&from_str(&to_string(ir).unwrap()).unwrap()),
-                arenas(ir),
-                "{name}"
-            );
-            // The text is the same document, written without a JSON tree beside it.
-            assert_eq!(
-                serde_json::from_str::<Value>(&to_string(ir).unwrap()).unwrap(),
-                to_value(ir).unwrap(),
-                "{name}"
-            );
-            // The bare wire is what loses them.
-            if !ir.model.features.is_empty() {
-                let bare = CadIr::from_json(&serde_json::to_string(ir).unwrap()).unwrap();
-                assert!(bare.model.features.is_empty(), "{name}");
-            }
+    fn onshape_rest_history_takes_precedence_over_step_snapshot_rows() {
+        let mut document = serde_json::json!({
+            "model": {"features": [{"id": "step-snapshot"}], "sketches": [], "feature_input_topologies": [{"id":"projected-input"}]},
+            "native": {"onshape": {
+                "features": [{"id": "studio-sketch", "ordinal": 0}],
+                "sketches": [{"id": "studio-profile"}],
+                "feature_input_topologies": []
+            }}
+        });
+        onshape_history(&mut document);
+        assert_eq!(
+            document["model"]["feature_input_topologies"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            document["model"]["features"],
+            document["native"]["onshape"]["features"]
+        );
+        assert_eq!(
+            document["model"]["sketches"],
+            document["native"]["onshape"]["sketches"]
+        );
+    }
+
+    #[test]
+    fn native_storage_order_does_not_reorder_logical_history() {
+        for arena in HISTORY_ARENAS {
+            let mut document = serde_json::json!({"model": {}, "native":{"onshape":{}}});
+            document["native"]["onshape"][arena] = serde_json::json!([
+                {"id":"curve-arc-native-history", "dutchman_history_id":"curve-arc"},
+                {"id":"curve-native-history", "dutchman_history_id":"curve"}
+            ]);
+            onshape_history(&mut document);
+            assert_eq!(document["model"][arena][0]["id"], "curve");
+            assert_eq!(document["model"][arena][1]["id"], "curve-arc");
         }
+    }
+
+    #[test]
+    fn scopes_sort_by_definition_without_reordering_timeline_members() {
+        let mut wire = serde_json::json!({"design": {
+            "scopes": [{"definition": "z"}, {"definition": "a"}],
+            "containers": [{"id": "timeline", "members": ["z", "a"]}]
+        }});
+        sort_arenas(&mut wire);
+        assert_eq!(
+            wire["design"]["scopes"],
+            serde_json::json!([
+                {"definition": "a"}, {"definition": "z"}
+            ])
+        );
+        assert_eq!(
+            wire["design"]["containers"][0]["members"],
+            serde_json::json!(["z", "a"])
+        );
+    }
+
+    #[test]
+    fn spatial_projection_rows_are_not_document_arenas() {
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = serde_json::to_value(&ir).unwrap();
         for arena in [
-            "features",
-            "parameters",
-            "sketches",
-            "sketch_entities",
-            "sketch_constraints",
+            "spatial_sketches",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
         ] {
-            assert!(populated.contains(arena), "no fixture holds {arena}");
+            wire["model"][arena] = serde_json::json!([]);
         }
+        let again = from_value(wire).unwrap();
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(&ir).unwrap()
+        );
     }
 
-    /// Assembly joints, which the wire omits and placements depend on, survive any number of
-    /// passes through the document.
     #[test]
-    fn assembly_joints_survive_repeated_passes() {
-        let root = serde_json::json!({"operand": {"container": {"kind": "root"},
-            "object": "root:origin", "subelements": []},
-            "frame": crate::placement::IDENTITY, "detached": false});
-        let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
-        ir.model.assembly_joints = serde_json::from_value(serde_json::json!([
-            {"id": "f3d:model:joint#1", "operands": {"kind": "pair", "value":
-                {"kind": {"kind": "fixed"}, "connectors": [root, root]}},
-             "suppressed": false, "drives": []}]))
-        .unwrap();
-        assert_eq!(ir.model.assembly_joints.len(), 1);
-        let once = from_value(to_value(&ir).unwrap()).unwrap();
-        let twice = from_str(&to_string(&once).unwrap()).unwrap();
-        assert_eq!(arenas(&once), arenas(&ir));
-        assert_eq!(arenas(&twice), arenas(&ir));
+    fn containers_sort_by_their_payload_identity() {
+        let mut wire = serde_json::json!({"design": {"containers": [
+            {"kind": "ordered", "value": {"id": "test:design:container#z"}},
+            {"kind": "unordered", "value": {"id": "test:design:container#a"}}
+        ]}});
+        sort_arenas(&mut wire);
+        assert_eq!(
+            wire["design"]["containers"][0]["value"]["id"],
+            "test:design:container#a"
+        );
+    }
+
+    /// The document and its text agree, and reading either gives the document back.
+    #[test]
+    fn a_document_survives_the_json_document() {
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let again = from_value(to_value(&ir).unwrap()).unwrap();
+        assert_eq!(to_value(&again).unwrap(), to_value(&ir).unwrap());
+        assert_eq!(
+            serde_json::from_str::<Value>(&to_string(&ir).unwrap()).unwrap(),
+            to_value(&ir).unwrap()
+        );
+        assert_eq!(
+            to_value(&from_str(&to_string(&ir).unwrap()).unwrap()).unwrap(),
+            to_value(&ir).unwrap()
+        );
     }
 }

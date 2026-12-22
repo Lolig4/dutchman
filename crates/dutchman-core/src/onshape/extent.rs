@@ -7,7 +7,7 @@ use super::{
     topology::{self, State},
     Mapping,
 };
-use cadmpeg_ir::document::Model;
+use super::{History, Row};
 use serde_json::{json, Value};
 
 type Segment = ([f64; 2], [f64; 2]);
@@ -41,11 +41,11 @@ pub(super) fn next(
     state: &State,
     feature: &Value,
     profile: &Value,
-    model: &Model,
+    model: &History,
 ) -> Mapping<Value> {
     next_proof(state,feature,profile,model).map_err(|reason| format!("UP_TO_NEXT needs exact coverage and first intersection over the complete profile: {reason}"))
 }
-fn next_proof(state: &State, feature: &Value, profile: &Value, model: &Model) -> Mapping<Value> {
+fn next_proof(state: &State, feature: &Value, profile: &Value, model: &History) -> Mapping<Value> {
     if !matches!(
         features::value(feature, "operationType"),
         Some("ADD" | "REMOVE" | "INTERSECT")
@@ -63,9 +63,8 @@ fn next_proof(state: &State, feature: &Value, profile: &Value, model: &Model) ->
     let sketch = model
         .sketches
         .iter()
-        .find(|s| s.id.as_str() == sketch_id)
+        .find(|s| s.id().as_str() == sketch_id)
         .ok_or("the profile sketch is missing")?;
-    let sketch = serde_json::to_value(sketch).map_err(|_| "the profile frame is unreadable")?;
     let frame = sketch
         .pointer("/placement/frame")
         .ok_or("the profile frame is missing")?;

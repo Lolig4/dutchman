@@ -140,7 +140,7 @@ fn decodes_a_solidworks_unit_cube() {
     assert_eq!(model.ir.geometry.bodies.len(), 1);
     assert_eq!(model.ir.geometry.faces.len(), 6);
     assert!(
-        model.ir.model.features.is_empty(),
+        model.ir.design.features.is_empty(),
         "the cube has no history"
     );
     assert!(model.fidelity.is_some(), "the native envelope is retained");
@@ -255,6 +255,11 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
             "x.AD_SMP",
             b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
             Format::AlibrePart,
+        ),
+        (
+            "x.AD_ASM",
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+            Format::AlibreAssembly,
         ),
         ("x.3dm", b"3D Geometry File Format       80", Format::Rhino),
         ("x.sat", b"700 0 0 0\n", Format::Acis),

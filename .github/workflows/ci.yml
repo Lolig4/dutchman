@@ -99,7 +99,7 @@ jobs:
       # small placement sets, so a part that moves shows on the pull request, not first in the queue.
       pin: ${{ steps.diff.outputs.pin }}
       placements: ${{ steps.diff.outputs.placements }}
-      # A change to Cargo.toml or Cargo.lock (Dependabot's included) runs the Rust 1.88 build too,
+      # A change to Cargo.toml or Cargo.lock (Dependabot's included) runs the Rust 1.89 build too,
       # so a dependency that moves past the minimum Rust version is caught before it merges.
       lockfile: ${{ steps.diff.outputs.lockfile }}
       # A pull request that touches the plugin, its packaging or the cadmpeg pin also builds the
@@ -1155,7 +1155,7 @@ jobs:
   msrv:
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
-    # 'flyer-wasm' runners carry 1.88 beside their default stable; the job selects it with
+    # 'flyer-wasm' runners carry 1.89 beside their default stable; the job selects it with
     # RUSTUP_TOOLCHAIN and never changes the box's default. GitHub-hosted otherwise.
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'msrv') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
@@ -1181,14 +1181,14 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.89
         if: runner.environment == 'github-hosted'
-      - name: Use the runner's 1.88 toolchain
+      - name: Use the runner's 1.89 toolchain
         if: runner.environment == 'self-hosted'
         run: |
-          echo "RUSTUP_TOOLCHAIN=1.88" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=1.89" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-msrv" >> "$GITHUB_ENV"
-          RUSTUP_TOOLCHAIN=1.88 bash scripts/ci-runner-toolchain.sh
+          RUSTUP_TOOLCHAIN=1.89 bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:

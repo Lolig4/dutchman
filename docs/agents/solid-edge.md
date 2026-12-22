@@ -50,3 +50,9 @@ the pull request a draft. Never read Solid Edge bytes in Dutchman: that belongs 
 Work on <URL>
 Read AGENTS.md and docs/agents/solid-edge.md, then follow the issue brief.
 ```
+
+When a synthetic sheet fixture changes its attachment edge, update both the
+sampled vertices/tangent and the captured curve carrier and parameter range.
+Projected design input states retain those carriers: moving only the samples
+leaves contradictory geometry and should fail the writer's edge proof. Keep
+that proof and the older-target refusals enabled.

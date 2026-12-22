@@ -697,7 +697,7 @@ everything else Dutchman sends or fetches.
 On macOS it comes as **Dutchman Convert.app** in a disk image: open it and drag it onto Applications in the window that appears (see
 [opening it the first time](install.md#opening-the-app-the-first-time): approve it once
 and the commands inside it run too). It ships in the
-release archives beside `dutchman`, or build it from source with Rust 1.88 or newer:
+release archives beside `dutchman`, or build it from source with Rust 1.89 or newer:
 
 ```sh
 cargo install --git https://github.com/dutchman-cad/dutchman dutchman-gui

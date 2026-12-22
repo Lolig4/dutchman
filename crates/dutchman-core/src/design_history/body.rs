@@ -1,0 +1,953 @@
+//! Design body and face operands adapted to the history mapper rows.
+use super::json::{kind, number, payload, text, vector, xyz};
+use super::{parameters::Binder, sketch::Sketches, Plan};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+type Projection = Result<(Value, Vec<String>), String>;
+
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    _binder: &Binder<'_>,
+) -> Projection {
+    let label = kind(operation).ok_or("its body operation is missing")?;
+    let value = payload(operation);
+    let mut dependencies = Vec::new();
+    let row = match label {
+        "combine" | "split" => {
+            let normalized = normalize(operation)?;
+            let label = kind(&normalized).ok_or("its split kind is missing")?;
+            let mut row = payload(&normalized).clone();
+            if label == "combine" {
+                let (target, target_dependencies) =
+                    combine_selection(row.pointer("/operands/target"), feature, plan)?;
+                let (tools, tool_dependencies) =
+                    combine_selection(row.pointer("/operands/tools"), feature, plan)?;
+                dependencies.extend(target_dependencies);
+                dependencies.extend(tool_dependencies);
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("operands".into(), json!({"target":target,"tools":tools}));
+                }
+            } else {
+                // Splitting input faces only partitions them, so a selection the mapper
+                // cannot use is handed on: the mapper leaves the step out with its reason.
+                let targets = if label == "split_face" {
+                    historical(row.get("targets"), feature, plan)
+                        .unwrap_or_else(|_| json!({"kind":"unresolved"}))
+                } else if row
+                    .pointer("/targets/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| {
+                        matches!(picks.as_slice(), [pick]
+                        if kind(pick.get("target").unwrap_or(&Value::Null)) == Some("native")
+                            && pick.get("resolved").is_none())
+                    })
+                {
+                    // Keep the unresolved target for the mapper's unique consumed
+                    // body proof. It must not be guessed from the final geometry.
+                    json!({"kind":"native"})
+                } else {
+                    let bodies = selection(row.get("targets"))?;
+                    if let Some(state) = plan.input_topologies.iter().find(|state| {
+                        state.get("input_of").and_then(Value::as_str) == Some(feature)
+                            && bodies.iter().all(|id| {
+                                state
+                                    .get("bodies")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+                            })
+                    }) {
+                        json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
+                    } else {
+                        json!({"kind":"bodies","value":bodies})
+                    }
+                };
+                let tool = row
+                    .get("tool")
+                    .ok_or("its splitting tool is not resolved")?;
+                let tool = match kind(tool) {
+                    Some("plane") => {
+                        let id = tool
+                            .pointer("/value/plane")
+                            .and_then(Value::as_str)
+                            .ok_or("its splitting datum identity is missing")?;
+                        let datum = plan
+                            .features
+                            .get(id)
+                            .ok_or("its splitting datum is missing")?;
+                        if datum
+                            .pointer("/definition/operation/kind")
+                            .and_then(Value::as_str)
+                            != Some("datum")
+                        {
+                            return Err("its splitting feature is not a datum plane".into());
+                        }
+                        tool.clone()
+                    }
+                    Some("body") => {
+                        json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
+                    }
+                    Some("faces") if label == "split_face" => {
+                        match historical(Some(payload(tool)), feature, plan) {
+                            Ok(faces) => json!({"kind":"faces","value":faces}),
+                            Err(reason) if reason == "its input topology is missing" => {
+                                json!({"kind":"faces","value":{"kind":"unresolved"}})
+                            }
+                            Err(_) => {
+                                json!({"kind":"faces","value":{"kind":"historical_partial"}})
+                            }
+                        }
+                    }
+                    Some("faces")
+                        if tool.pointer("/value/at/kind").and_then(Value::as_str)
+                            == Some("current") =>
+                    {
+                        return Err(
+                            "a splitting face selection in this form is not supported yet".into(),
+                        );
+                    }
+                    Some("faces") => {
+                        json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
+                            if reason == "its input topology is missing" {
+                                "a splitting face selection in this form is not supported yet".to_owned()
+                            } else { reason }
+                        })?})
+                    }
+                    Some("sketch") if label == "split_face" => {
+                        json!({"kind":"path","value":tool})
+                    }
+                    Some("path") if label == "split_face" => {
+                        let selection = payload(tool);
+                        let picks = selection
+                            .pointer("/picks/value")
+                            .and_then(Value::as_array)
+                            .filter(|picks| {
+                                picks.len() <= 1000
+                                    && selection.pointer("/at/kind").and_then(Value::as_str)
+                                        == Some("input")
+                                    && selection.pointer("/picks/kind").and_then(Value::as_str)
+                                        == Some("named")
+                            });
+                        let path = picks.and_then(|picks| picks.first()).and_then(|pick| {
+                            let target = pick.get("target")?;
+                            match kind(target)? {
+                                "sketch_entity" => {
+                                    let sketch = sketches.sketch_of(payload(target).as_str()?)?;
+                                    let curves: Option<Vec<_>> = picks?.iter().map(|pick| {
+                                        let target = pick.get("target")?;
+                                        let id = payload(target).as_str()?;
+                                        (kind(target) == Some("sketch_entity")
+                                            && pick.as_object().is_some_and(|fields| fields.len() == 1)).then_some(id)
+                                    }).collect();
+                                    Some(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}}))
+                                }
+                                "native" => Some(json!({"kind":"native"})),
+                                _ => None,
+                            }
+                        }).unwrap_or_else(|| json!({"kind":"unresolved"}));
+                        json!({"kind":"path","value":path})
+                    }
+                    Some("sketch") => {
+                        let sketch = payload(tool)
+                            .as_str()
+                            .ok_or("its splitting sketch is not resolved")?;
+                        let carrier = super::ops::carrier(sketch, feature, plan, sketches)?;
+                        return Ok((
+                            json!({"kind":label,"value":{"targets":targets,"tool":tool,"method":row.get("method")}}),
+                            vec![carrier.to_owned()],
+                        ));
+                    }
+                    _ if label == "split_face" => json!({"kind":"unresolved"}),
+                    _ => return Err("its splitting tool is not resolved".into()),
+                };
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("targets".into(), targets);
+                    fields.insert("tool".into(), tool);
+                }
+            }
+            json!({"kind":label,"value":row})
+        }
+        "transform_bodies" => {
+            super::ops::refuse_stated(
+                value,
+                &[
+                    "bodies",
+                    "transformation",
+                    "mode",
+                    "native_options",
+                    "source_settings",
+                ],
+                &[],
+            )?;
+            let bodies = moved_bodies(value.get("bodies"))?;
+            let mode = value
+                .get("mode")
+                .ok_or("its move or copy mode is not resolved")?;
+            let copies = match kind(mode) {
+                Some("move") => 0.0,
+                Some("copy") => {
+                    if number(
+                        mode.get("divisions")
+                            .ok_or("its copy divisions are not resolved")?,
+                    )? != 1.0
+                    {
+                        return Err("divided body copies are not supported yet".into());
+                    }
+                    let n = number(mode.get("count").ok_or("its copy count is not resolved")?)?;
+                    if n.fract() != 0.0 || !(1.0..=100_000.0).contains(&n) {
+                        return Err("its copy count is not supported yet".into());
+                    }
+                    n
+                }
+                _ => return Err("its move or copy mode is not resolved".into()),
+            };
+            let (translation, rotation) = motion(
+                value
+                    .get("transformation")
+                    .ok_or("its body transform is absent")?,
+            )?;
+            let mut selection = json!({"kind":"bodies","value":bodies});
+            // A sole captured input can carry a local identity distinct from its
+            // producer's result. Keep that state binding for the body mapper.
+            if let Some(state) = plan.input_topologies.iter().find(|state| {
+                text(state, "input_of") == Some(feature)
+                    && state
+                        .get("bodies")
+                        .and_then(Value::as_array)
+                        .is_some_and(|held| {
+                            held.len() == 1
+                                && bodies.len() == 1
+                                && held.first().and_then(Value::as_str)
+                                    == bodies.first().map(String::as_str)
+                        })
+            }) {
+                selection =
+                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
+            }
+            let mut row =
+                json!({"bodies":selection,"copies":copies as u64,"translation":xyz(translation)});
+            if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
+                fields.insert("rotation".into(), rotation);
+            }
+            json!({"kind":"move_body","value":row})
+        }
+        "move_faces" => {
+            super::ops::refuse_stated(
+                value,
+                &[
+                    "faces",
+                    "transformation",
+                    "native_options",
+                    "source_settings",
+                ],
+                &[],
+            )?;
+            let (translation, rotation) = motion(
+                value
+                    .get("transformation")
+                    .ok_or("the motion of its faces is not given")?,
+            )?;
+            let motion = if let Some(rotation) = rotation {
+                if translation.iter().any(|n| *n != 0.0) {
+                    return Err("the motion of its faces is not resolved".into());
+                }
+                json!({"kind":"rotate","axis_origin":rotation.get("origin"),"axis_dir":rotation.get("direction"),"angle":rotation.get("angle")})
+            } else {
+                let [x, y, z] = translation;
+                let distance = x.hypot(y).hypot(z);
+                if distance == 0.0 {
+                    return Err("the motion of its faces is not resolved".into());
+                }
+                json!({"kind":"translate","direction":xyz(translation.map(|n| n / distance)),"distance":distance})
+            };
+            json!({"kind":"move_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"motion":motion}})
+        }
+        "delete_faces" => {
+            super::ops::refuse_stated(
+                value,
+                &["faces", "heal", "native_options", "source_settings"],
+                &[],
+            )?;
+            let heal = match value.get("heal").and_then(kind) {
+                Some("open") => false,
+                Some("extend") => true,
+                _ => return Err("whether it heals the gap is not given".into()),
+            };
+            json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
+        }
+        "replace_faces" => {
+            super::ops::refuse_stated(
+                value,
+                &["faces", "replacement", "native_options", "source_settings"],
+                &[],
+            )?;
+            json!({"kind":"replace_face","value":{
+                "faces":historical(value.get("faces"), feature, plan)?,
+                "replacement":historical(value.get("replacement"), feature, plan)?}})
+        }
+        _ => return Err(format!("a {label} is not projected yet")),
+    };
+    dependencies.sort();
+    dependencies.dedup();
+    Ok((row, dependencies))
+}
+pub(super) fn historical(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| text(s, "input_of") == Some(feature));
+    let state = states.next().ok_or("its input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    let faces = named_with_resolved_native(
+        selection,
+        "face",
+        false,
+        super::json::state_input_after(state),
+    )?;
+    let held = state
+        .get("faces")
+        .and_then(Value::as_array)
+        .ok_or("its input faces are missing")?;
+    if faces
+        .iter()
+        .any(|id| !held.iter().any(|v| v.as_str() == Some(id)))
+    {
+        return Err("some of its faces are not resolved in its input topology".into());
+    }
+    Ok(
+        json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
+    )
+}
+fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
+    let value = value.ok_or("its moved bodies are not given")?;
+    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || value.get("native").is_some()
+    {
+        return Err("its moved bodies are not selected at input".into());
+    }
+    let picks = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|v| !v.is_empty() && v.len() <= 10_000)
+        .ok_or("its moved bodies are not given")?;
+    let mut bodies = Vec::new();
+    for pick in picks {
+        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
+            return Err("a native body reference is not supported yet".into());
+        }
+        if pick.get("context").is_some()
+            || pick.get("domain").is_some()
+            || pick.get("native").is_some()
+        {
+            return Err("moved body instances are not supported yet".into());
+        }
+        let resolved = pick
+            .get("resolved")
+            .and_then(Value::as_array)
+            .filter(|v| !v.is_empty())
+            .ok_or("its moved body identities are not resolved")?;
+        for body in resolved {
+            if kind(body) != Some("body") {
+                return Err("its selection does not resolve only to bodies".into());
+            }
+            bodies.push(
+                payload(body)
+                    .as_str()
+                    .ok_or("its moved body identity is absent")?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(bodies)
+}
+/// Resolve operands against the consumer's exact stored evaluation. Native text is
+/// provenance; only resolved topology or an edge/face witness can prove ownership.
+pub(super) fn input_bodies(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Vec<String>, String> {
+    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| text(s, "input_of") == Some(feature));
+    let state = states.next().ok_or("its input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    if !value
+        .get("at")
+        .is_some_and(|at| super::json::at_input(at, super::json::state_input_after(state)))
+    {
+        return Err("its body selection is not at its input state".into());
+    }
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .filter(|v| v.len() <= 10_000)
+        .ok_or("its input bodies are missing")?;
+    let picks = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 10_000
+                && value.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        })
+        .ok_or("its body picks are missing or exceed the limit")?;
+    let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
+    let mut bodies = BTreeSet::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        let resolved = pick.get("resolved").and_then(Value::as_array);
+        let entity = match resolved.map(Vec::as_slice) {
+            Some([entity]) => Some(entity),
+            Some(_) => return Err("its body pick must resolve to one identity".into()),
+            None => pick.get("target"),
+        }
+        .ok_or(refusal)?;
+        let mut body = (kind(entity) == Some("body"))
+            .then(|| payload(entity).as_str())
+            .flatten()
+            .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
+        if body.is_none() && kind(entity) == Some("face") {
+            body = state
+                .get("face_owners")
+                .and_then(Value::as_array)
+                .and_then(|owners| {
+                    owners
+                        .iter()
+                        .find(|row| row.get("face") == Some(payload(entity)))
+                })
+                .and_then(|row| text(row, "body"));
+        }
+        if body.is_none() {
+            let face_selection =
+                json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+            if let Ok(faces) =
+                super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
+            {
+                let face = faces.pointer("/value/faces/0");
+                body = state
+                    .get("face_owners")
+                    .and_then(Value::as_array)
+                    .and_then(|owners| owners.iter().find(|row| row.get("face") == face))
+                    .and_then(|row| text(row, "body"));
+            }
+        }
+        if body.is_none() {
+            let edges = state
+                .get("edges")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if let Ok(edge) = super::ops::resolve_blend_edge(pick, state, edges) {
+                let faces = state
+                    .get("edge_geometry")
+                    .and_then(Value::as_array)
+                    .and_then(|rows| rows.iter().find(|r| text(r, "edge") == Some(edge)))
+                    .and_then(|r| r.get("faces"))
+                    .and_then(Value::as_array);
+                let owners: BTreeSet<_> = state
+                    .get("face_owners")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| {
+                        faces
+                            .is_some_and(|faces| row.get("face").is_some_and(|f| faces.contains(f)))
+                    })
+                    .filter_map(|row| text(row, "body"))
+                    .collect();
+                if owners.len() == 1 {
+                    body = owners.into_iter().next();
+                }
+            }
+        }
+        let body = body
+            .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
+            .ok_or(refusal)?;
+        if !bodies.insert(body.to_owned()) {
+            return Err("its body selection repeats a body".into());
+        }
+    }
+    Ok(bodies.into_iter().collect())
+}
+
+pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
+    named(value, "body")
+}
+fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
+    named_with_resolved_native(value, expected, false, None)
+}
+fn named_with_resolved_native(
+    value: Option<&Value>,
+    expected: &str,
+    allow_native: bool,
+    input_after: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let value = value.ok_or("its body selection is missing")?;
+    if value.as_object().is_none_or(|fields| {
+        fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "at" | "picks"))
+    }) {
+        return Err("body selection options are not supported yet".into());
+    }
+    if !value
+        .get("at")
+        .is_some_and(|at| super::json::at_input(at, input_after))
+        || value.get("native").is_some()
+    {
+        return Err("its body selection is not at its input state".into());
+    }
+    // Preserve a plain-language duplicate reason even when the typed selection
+    // reader rejects repeated resolved identities before projection can inspect them.
+    if let Some(picks) = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| picks.len() <= 10_000)
+    {
+        let mut seen = BTreeSet::new();
+        for pick in picks {
+            if let Some(resolved) = pick
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() == 1)
+            {
+                for target in resolved
+                    .iter()
+                    .filter(|target| kind(target) == Some(expected))
+                {
+                    if let Some(id) = payload(target).as_str() {
+                        if !seen.insert(id) {
+                            return Err("its body selection repeats a body".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
+        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
+    let picks = value.get("picks").ok_or("its body picks are missing")?;
+    if value
+        .get("at")
+        .and_then(Value::as_object)
+        .is_none_or(|v| v.len() != 1)
+        || picks.as_object().is_none_or(|v| v.len() != 2)
+        || kind(picks) != Some("named")
+    {
+        return Err("its body picks are not resolved".into());
+    }
+    let picks = payload(picks)
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 10_000)
+        .ok_or("its body picks are empty or exceed the selection limit")?;
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for pick in picks {
+        let target = pick.get("target").ok_or("its body target is missing")?;
+        // A native target's source name sits beside it. It is provenance: the resolved
+        // identity alone binds the body.
+        let known: &[&str] = if allow_native && kind(target) == Some("native") {
+            &["target", "resolved", "native"]
+        } else {
+            &["target", "resolved"]
+        };
+        super::ops::refuse_stated(pick, known, &[])?;
+        if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
+            return Err(format!(
+                "a native {expected} reference is not supported yet"
+            ));
+        }
+        let id = if let Some(resolved) = pick.get("resolved") {
+            let [resolved] = resolved
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or("its selection identities are malformed")?
+            else {
+                return Err("its selection must resolve to one identity per pick".into());
+            };
+            if kind(resolved) != Some(expected) {
+                return Err("its selection resolves to another topology kind".into());
+            }
+            payload(resolved).as_str()
+        } else {
+            if target.as_object().is_none_or(|v| v.len() != 2) || kind(target) != Some(expected) {
+                return Err("its selection does not name bodies".into());
+            }
+            payload(target).as_str()
+        }
+        .filter(|id| !id.is_empty())
+        .ok_or("its body identity is missing")?;
+        if !seen.insert(id) {
+            return Err("its body selection repeats a body".into());
+        }
+        out.push(id.to_owned());
+    }
+    Ok(out)
+}
+
+/// A producer target with a resolved topology identity. The caller still proves
+/// that identity belongs to the selected state.
+pub(super) fn topology_target(target: &Value, expected: &str) -> bool {
+    kind(target) == Some("feature_result")
+        || (kind(target) == Some("entity")
+            && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
+            && target.pointer("/value/value/kind").and_then(Value::as_str) == Some(expected))
+}
+
+// Resolved topology identifies the operand; the target may name its producer.
+fn selection_kind(pick: &Value) -> Option<&Value> {
+    match pick.get("resolved") {
+        Some(value) => {
+            let [entity] = value.as_array()?.as_slice() else {
+                return None;
+            };
+            entity.get("kind")
+        }
+        None => pick.pointer("/target/kind"),
+    }
+}
+
+fn normalize(operation: &Value) -> Result<Value, String> {
+    let value = payload(operation);
+    // Split replay does not prove kept-side semantics. The writer uses stored
+    // vertices only to name both pieces; that is not a rebuilt-result check.
+    // Keep opaque options refused even when their values look like typed facts.
+    for key in ["native_options", "source_settings"] {
+        if value
+            .get(key)
+            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
+        {
+            return Err(format!("split {key} is not supported yet"));
+        }
+    }
+    if kind(operation) == Some("combine") {
+        if value.get("new_component").is_some() {
+            return Err("a Boolean destination is not supported yet".into());
+        }
+        let keep = match text(value, "tools_after") {
+            Some("kept") => true,
+            Some("consumed") => false,
+            _ => return Err("its Boolean tool disposition is not supported yet".into()),
+        };
+        return Ok(
+            json!({"kind":"combine","value":{"operands":{"target":value.get("target"),"tools":value.get("tools")},"op":value.get("op").and_then(kind),"keep_tools":keep}}),
+        );
+    }
+    let mode = value.get("mode").ok_or("its split mode is missing")?;
+    if kind(mode) != Some("by_tools") || mode.get("kept").is_some() {
+        return Err("its split mode or kept pieces are not supported yet".into());
+    }
+    let targets = mode.get("targets").ok_or("its split targets are missing")?;
+    let picks = targets
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its split targets are not named")?;
+    let target_kind = picks
+        .first()
+        .and_then(selection_kind)
+        .and_then(Value::as_str)
+        .ok_or("its split target kind is missing")?;
+    let label = match target_kind {
+        "body" | "native" => "split_body",
+        "face" => "split_face",
+        _ => return Err("its split targets are not supported yet".into()),
+    };
+    let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
+    if kind(tools) != Some("geometry") {
+        return Err("its splitting tool is not supported yet".into());
+    }
+    let selection = tools
+        .get("tools")
+        .ok_or("its splitting selection is missing")?;
+    let tool_picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its splitting tools are not named")?;
+    let tool_kind = tool_picks
+        .first()
+        .and_then(selection_kind)
+        .and_then(Value::as_str)
+        .ok_or("its splitting tool kind is missing")?;
+    let tool = match tool_kind {
+        "body" => json!({"kind":"body","value":selection}),
+        // An unresolved native tool may be faces: keep it, so the writer names the native
+        // reference it cannot resolve instead of an opaque unsupported tool.
+        "face" => json!({"kind":"faces","value":selection}),
+        "native" if label != "split_face" => json!({"kind":"faces","value":selection}),
+        "feature_result" => {
+            let planes = named(Some(selection), "feature_result")?;
+            if planes.len() != 1 {
+                return Err("multiple splitting datum planes are not supported yet".into());
+            }
+            json!({"kind":"plane","value":{"plane":planes.first()}})
+        }
+        "sketch_entity" | "edge" if label == "split_face" => {
+            json!({"kind":"path","value":selection})
+        }
+        "native" if label == "split_face" => json!({"kind":"path","value":selection}),
+        "sketch" => {
+            let sketches = named(Some(selection), "sketch")?;
+            if sketches.len() != 1 {
+                return Err("multiple splitting sketches are not supported yet".into());
+            }
+            json!({"kind":"sketch","value":sketches.first()})
+        }
+        _ if label == "split_face" => json!({"kind":"unsupported"}),
+        _ => return Err("its splitting tool is not supported yet".into()),
+    };
+    let extend = match tools.get("extend") {
+        Some(v) if v == &json!({"kind":"extended"}) => true,
+        Some(v) if v == &json!({"kind":"off"}) => false,
+        _ => return Err("its splitting tool extension is not supported yet".into()),
+    };
+    if mode.get("method") != Some(&json!({"kind":"intersect"})) {
+        return Err("its split method is not supported yet".into());
+    }
+    let mut mapped = json!({"targets":targets,"tool":tool});
+    if label == "split_face" {
+        if let Some(fields) = mapped.as_object_mut() {
+            fields.insert(
+                "method".into(),
+                json!({"kind":"surface_intersection","extend":extend}),
+            );
+        }
+    } else if extend {
+        return Err("body split extension is not supported yet".into());
+    }
+    Ok(json!({"kind":label,"value":mapped}))
+}
+
+fn resolved(value: Option<&Value>) -> Result<&Value, String> {
+    let value = value.ok_or("its transform construction is absent")?;
+    if value
+        .get("resolved_in")
+        .and_then(Value::as_object)
+        .is_some_and(|v| !v.is_empty())
+    {
+        return Err("configured body transforms are not supported yet".into());
+    }
+    value
+        .get("resolved")
+        .ok_or_else(|| "its transform construction is not resolved".into())
+}
+fn point(value: &Value) -> Result<[f64; 3], String> {
+    vector(value)
+        .filter(|v| v.iter().all(|n| n.is_finite()))
+        .ok_or_else(|| "its body transform has no finite coordinates".into())
+}
+fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
+    if value.get("resolved").is_some() {
+        return Err("composed body transform caches are not supported yet".into());
+    }
+    let steps = value
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or("its transform steps are absent")?;
+    if steps.is_empty() {
+        return Err("its body transform is not resolved".into());
+    }
+    let mut translation = [0.0; 3];
+    let mut rotation = None;
+    for step in steps {
+        let v = payload(step);
+        let delta = match kind(step) {
+            Some("translate") => {
+                let direction = point(resolved(v.get("direction"))?)?;
+                let [x, y, z] = direction;
+                let norm = x.hypot(y).hypot(z);
+                if norm == 0.0 || !norm.is_finite() {
+                    return Err("its body direction is not resolved".into());
+                }
+                let distance = number(
+                    v.get("distance")
+                        .ok_or("its body distance is not resolved")?,
+                )?;
+                // The typed construction already requires a unit direction. Preserve
+                // its stored coefficients rather than normalizing them a second time.
+                direction.map(|n| n * distance)
+            }
+            Some("components") => {
+                let frame = resolved(v.get("frame"))?;
+                let axes = ["x_axis", "y_axis", "z_axis"]
+                    .map(|key| point(frame.get(key).unwrap_or(&Value::Null)));
+                let [x_axis, y_axis, z_axis] = axes;
+                let axes = [x_axis?, y_axis?, z_axis?];
+                let mut basis = axes.iter();
+                while let Some(axis) = basis.next() {
+                    let norm = axis.iter().map(|n| n * n).sum::<f64>();
+                    if (norm - 1.0).abs() > 1e-9
+                        || basis.clone().any(|other| {
+                            axis.iter()
+                                .zip(other)
+                                .map(|(a, b)| a * b)
+                                .sum::<f64>()
+                                .abs()
+                                > 1e-9
+                        })
+                    {
+                        return Err("its body component frame is not orthonormal".into());
+                    }
+                }
+                let values = v
+                    .get("delta")
+                    .and_then(Value::as_array)
+                    .ok_or("its body components are absent")?;
+                let [x, y, z] = values.as_slice() else {
+                    return Err("its body components are absent".into());
+                };
+                let mut delta = [0.0; 3];
+                for (axis, length) in axes.iter().zip([number(x)?, number(y)?, number(z)?]) {
+                    for (d, a) in delta.iter_mut().zip(axis) {
+                        *d += a * length;
+                    }
+                }
+                delta
+            }
+            Some("point_to_point") => {
+                let from = point(resolved(v.get("from"))?)?;
+                let to = point(resolved(v.get("to"))?)?;
+                let mut delta = [0.0; 3];
+                for ((d, t), f) in delta.iter_mut().zip(to).zip(from) {
+                    *d = t - f;
+                }
+                delta
+            }
+            Some("rotate") if rotation.is_none() && translation.iter().all(|n| *n == 0.0) => {
+                let axis = resolved(v.get("axis"))?;
+                let origin = point(
+                    axis.get("origin")
+                        .ok_or("its rotation pivot is not resolved")?,
+                )?;
+                let direction = point(
+                    axis.get("direction")
+                        .ok_or("its rotation axis is not resolved")?,
+                )?;
+                let angle = number(v.get("angle").ok_or("its rotation angle is not resolved")?)?;
+                rotation =
+                    Some(json!({"origin":xyz(origin),"direction":xyz(direction),"angle":angle}));
+                [0.0; 3]
+            }
+            Some(other) => return Err(format!("a {other} body transform is not supported yet")),
+            None => return Err("its body transform kind is absent".into()),
+        };
+        for (t, d) in translation.iter_mut().zip(delta) {
+            *t += d;
+        }
+    }
+    if translation.iter().any(|n| !n.is_finite()) {
+        return Err("its body transform exceeds finite coordinates".into());
+    }
+    Ok((translation, rotation))
+}
+
+#[cfg(test)]
+mod topology_target_tests {
+    use super::*;
+
+    #[test]
+    fn generated_targets_keep_their_topology_kind() {
+        let face = json!({"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"face","feature":"test:design:feature#1","index":0}}});
+        let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(json!({
+            "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":face,"resolved":[{"kind":"face","value":"test:geometry:face#1"}]}]}
+        }))
+        .unwrap();
+        assert!(topology_target(&face, "face"));
+        assert!(!topology_target(&face, "body"));
+        assert!(!topology_target(&face, "edge"));
+        assert!(!topology_target(
+            &json!({"kind":"native","value":{}}),
+            "face"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Bind combine operands to stored result identities, never to display names or
+/// a guessed single output. The downstream mapper proves the producer replayed.
+fn combine_selection(
+    value: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    let refusal = "a named combine body has no unique earlier stored result";
+    let value = value.ok_or(refusal)?;
+    if value.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
+        return super::pattern::generated_seeds(value, feature, plan)
+            .map(|(selection, _)| (selection, Vec::new()));
+    }
+    // Preserve every operand accepted before named-body support was added.
+    // In particular, final IDs and pinned producer selections keep their original
+    // tool naming, retention and version gates in the SolidCraft mapper.
+    if let Ok(bodies) = selection(Some(value)) {
+        return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
+    }
+    // Read the neutral resolved identities without replacing a native target with
+    // a topology reference (topology references are not typed selection targets).
+    if let Ok(bodies) = input_bodies(value, feature, plan) {
+        let state = plan
+            .input_topologies
+            .iter()
+            .find(|s| text(s, "input_of") == Some(feature))
+            .ok_or("its input topology is missing")?;
+        return Ok((
+            json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
+            Vec::new(),
+        ));
+    }
+    let bodies = named_with_resolved_native(Some(value), "body", true, None)
+        .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
+    let consumer = plan.positions.get(feature).ok_or(refusal)?;
+    let mut references = Vec::new();
+    let mut dependencies = Vec::new();
+    for body in bodies {
+        let mut producers = BTreeSet::new();
+        for state in &plan.result_topologies {
+            let Some(producer) = state.get("output_of").and_then(Value::as_str) else {
+                continue;
+            };
+            if plan
+                .positions
+                .get(producer)
+                .is_some_and(|position| position < consumer)
+                && state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .is_some_and(|members| {
+                        members.iter().any(|member| {
+                            member.get("kind").and_then(Value::as_str) == Some("body")
+                                && member.get("id").and_then(Value::as_str) == Some(body.as_str())
+                        })
+                    })
+            {
+                producers.insert(producer);
+            }
+        }
+        if producers.len() != 1 {
+            return Err(refusal.into());
+        }
+        let producer = producers.into_iter().next().ok_or(refusal)?;
+        references.push(json!({"feature":producer,"local_id":body}));
+        dependencies.push(producer.to_owned());
+    }
+    Ok((
+        json!({"kind":"generated","value":{"bodies":references}}),
+        dependencies,
+    ))
+}

@@ -140,7 +140,6 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
     let Some(Plan {
         concealed,
         hidden_ids,
-        edges,
         unreached,
     }) = plan(model, fusion)?
     else {
@@ -155,7 +154,6 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
                 occurrence.visible = Some(false);
             }
         }
-        crate::input_edges::apply(&mut ir, edges)?;
         ir.geometry
             .bodies
             .retain(|body| !hidden_ids.contains(body.id.as_str()));
@@ -187,7 +185,6 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
 struct Plan {
     concealed: BTreeSet<String>,
     hidden_ids: BTreeSet<String>,
-    edges: Vec<crate::input_edges::Change>,
     unreached: BTreeSet<String>,
 }
 
@@ -229,7 +226,6 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     if (hidden == 0 && !visibility_changed) || (!fusion && hidden == bodies.len()) {
         return Ok(None);
     }
-    let edges = crate::input_edges::plan(&document, &model.ir);
     let wire = document
         .get("geometry")
         .and_then(Value::as_object)
@@ -312,14 +308,13 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     Ok(Some(Plan {
         concealed,
         hidden_ids,
-        edges,
         unreached,
     }))
 }
 
 /// A definition used in any shown occurrence remains available. A hidden occurrence hides
 /// its descendants, even when their own visibility is explicitly true.
-fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
+pub(crate) fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
     let mut hidden: BTreeSet<String> = listed(document.pointer("/geometry/bodies"))
         .iter()
         .filter(|body| body.get("visible").and_then(Value::as_bool) == Some(false))
@@ -400,7 +395,7 @@ fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
     hidden
 }
 
-fn concealed_occurrences<'a>(
+pub(crate) fn concealed_occurrences<'a>(
     model: &'a Value,
     concealed_objects: &BTreeSet<&str>,
 ) -> BTreeSet<&'a str> {
@@ -712,7 +707,7 @@ mod tests {
             .push(json!({"id": id("body", 0), "kind": "solid", "visible": false}));
         let target = m["bodies"][0]["id"].clone();
         let m = &mut wire["model"];
-        m["product_definitions"] = json!([{"id": "test:model:component#box", "kind": "part", "bodies": [target], "bom_properties": {}, "sketches": []}]);
+        m["product_definitions"] = json!([{"id": "test:model:component#box", "kind": "part", "bodies": [target], "bom_properties": {}}]);
         m["features"] = json!([{"id": "test:model:feature#cut", "ordinal": 0, "suppressed": false, "outputs": [target], "definition": {"kind": "operation", "value": {"kind": "combine", "value": {"op": "cut", "keep_tools": false, "operands": {"target": {"kind": "bodies", "value": [target]},
                     "tools": {"kind": "bodies", "value": [id("body", 0)]}}, "destination": "target_component"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
         model.ir = crate::test_products::read(&wire);
@@ -730,23 +725,6 @@ mod tests {
         assert_eq!(crate::ir_wire::to_value(&kept.ir).unwrap(), expected);
         assert_eq!(kept.source_step.as_deref(), Some("stored source"));
         assert!(report.losses().is_empty());
-    }
-
-    #[test]
-    fn fusion_consumed_tools_leave_one_body_and_one_info_note() {
-        let model = fusion_cut();
-        let mut report = Report::default();
-        let kept = fusion(model, &mut report);
-        assert_eq!(kept.ir.geometry.bodies.len(), 1);
-        assert_eq!(kept.ir.geometry.faces.len(), 6);
-        assert_eq!(kept.ir.model.features.len(), 1);
-        assert_eq!(report.losses().len(), 1);
-        assert_eq!(report.losses()[0].severity, Severity::Info);
-        assert_eq!(
-            report.losses()[0].detail,
-            "1 bodies Fusion keeps only as consumed tools or removed bodies were not converted"
-        );
-        assert!(kept.source_step.is_none());
     }
 
     #[test]
@@ -776,7 +754,7 @@ mod tests {
         wire["model"]["product_definitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": "test:model:component#tool", "kind": "part", "bodies": [tool], "bom_properties": {}, "sketches": []}));
+            .push(json!({"id": "test:model:component#tool", "kind": "part", "bodies": [tool], "bom_properties": {}}));
         wire["model"]["occurrences"] = json!([{
             "id": "test:model:occurrence#tool", "ordinal": 0,
             "prototype": {"kind": "local", "definition": "test:model:component#tool"},
@@ -852,7 +830,7 @@ mod tests {
     fn a_shown_link_keeps_geometry_hidden_in_the_source_container() {
         let document = json!({"geometry": {"bodies": [{"id": "b", "visible": true}]}, "model": {
             "features": [{"native_ref": "Body", "outputs": ["b"]}],
-            "product_definitions": [{"id": "part", "kind": "part", "bodies": ["b"], "bom_properties": {}, "sketches": []}],
+            "product_definitions": [{"id": "part", "kind": "part", "bodies": ["b"], "bom_properties": {}}],
             "occurrences": [
                 {"id": "source", "prototype": {"kind": "local", "definition": "part"}, "native_ref": "Body", "ordinal": 0, "scale": [1, 1, 1]},
                 {"id": "link", "prototype": {"kind": "local", "definition": "part"}, "native_ref": "Link", "ordinal": 0, "scale": [1, 1, 1]}]
@@ -965,9 +943,9 @@ mod tests {
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let second = wire["geometry"]["bodies"][1]["id"].clone();
         wire["model"]["product_definitions"] = json!([
-            {"id": "test:model:component#container", "kind": "group", "bom_properties": {}, "bodies": [], "sketches": []},
-            {"id": "test:model:component#nested", "kind": "group", "bom_properties": {}, "bodies": [], "sketches": []},
-            {"id": "test:model:component#part", "kind": "part", "bodies": [second], "bom_properties": {}, "sketches": []},
+            {"id": "test:model:component#container", "kind": "group", "bom_properties": {}, "bodies": []},
+            {"id": "test:model:component#nested", "kind": "group", "bom_properties": {}, "bodies": []},
+            {"id": "test:model:component#part", "kind": "part", "bodies": [second], "bom_properties": {}},
         ]);
         let occurrence = |id: &str, definition: &str, parent: Value, visible: bool| {
             json!({
@@ -1090,68 +1068,72 @@ mod tests {
     }
 
     #[test]
-    fn blends_keep_their_stored_base_edges_when_hidden_geometry_is_removed() {
-        for kind in ["fillet", "chamfer"] {
-            let mut model = two_cubes(Some(false));
-            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            // The stored base is elsewhere: its sample cannot come from the visible cube.
-            for (arena, path) in [
-                ("points", "/position/x"),
-                ("curves", "/geometry/value/origin/x"),
-                ("surfaces", "/geometry/value/origin/x"),
-            ] {
-                for row in wire["geometry"][arena].as_array_mut().unwrap() {
-                    if row["id"].as_str().unwrap().ends_with("~copy") {
-                        let x = row.pointer_mut(path).unwrap();
-                        *x = json!(x.as_f64().unwrap() + 30.0);
-                    }
+    fn stored_states_keep_their_base_edges_when_hidden_geometry_is_removed() {
+        use crate::design_history::tests::{
+            blind, cut, design_only, extrude, feature, feature_id, new_body, square_sketch,
+        };
+        // The design stores the state before its second feature elsewhere (30 mm along x): the
+        // edges a later pick names come from that state, not from the visible geometry.
+        let scope = "test:design:product-definition#1";
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut earlier = serde_json::to_value(&cube.geometry).unwrap();
+        for (arena, path) in [
+            ("points", "/position/x"),
+            ("curves", "/geometry/value/origin/x"),
+            ("surfaces", "/geometry/value/origin/x"),
+        ] {
+            for row in earlier[arena].as_array_mut().unwrap() {
+                if let Some(x) = row.pointer_mut(path) {
+                    *x = json!(x.as_f64().unwrap() + 30.0);
                 }
             }
-            let body = wire["geometry"]["bodies"][1]["id"].clone();
-            let edge = wire["geometry"]["edges"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|edge| edge["id"].as_str().unwrap().ends_with("~copy"))
-                .unwrap()["id"]
-                .clone();
-            let dimension = if kind == "fillet" {
-                json!({"radius": {"kind": "constant", "radius": 0.5}})
-            } else {
-                json!({"spec": {"kind": "distance", "distance": 0.5}})
-            };
-            let mut group = dimension;
-            group["edges"] = json!({"kind": "resolved", "value": {
-                "edges": [edge], "native": "synthetic base selection"}});
-            wire["model"]["features"] = json!([
-                {"id": "test:model:feature#base", "ordinal": 0, "outputs": [body], "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "synthetic", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": []},
-                {"id": "test:model:feature#blend", "ordinal": 1, "dependencies": ["test:model:feature#base"], "suppressed": false, "definition": {"kind": "operation", "value": {"kind": kind, "value": {"groups": [group]}}}, "source_properties": {}, "source_content": [], "outputs": []}
-            ]);
-            if kind == "chamfer" {
-                wire["model"]["features"][1]["definition"]["value"]["value"]["flip_direction"] =
-                    json!(false);
-            }
-            model.ir = crate::test_products::read(&wire);
-            let (shown, _) = shown(&model).unwrap().unwrap();
-            assert_eq!(shown.ir.geometry.bodies.len(), 1);
-            assert!(shown
-                .ir
-                .geometry
-                .edges
-                .iter()
-                .all(|e| e.id.as_str() != edge.as_str().unwrap()));
-            let kept = crate::ir_wire::to_value(&shown.ir).unwrap();
-            let selection =
-                &kept["model"]["features"][1]["definition"]["value"]["value"]["groups"][0]["edges"];
-            assert_eq!(selection["kind"], "historical");
-            let state = &kept["model"]["feature_input_topologies"][0];
-            assert_eq!(state["input_of"], "test:model:feature#blend");
-            assert_eq!(state["edges"], json!([edge]));
-            assert_eq!(state["edge_geometry"].as_array().unwrap().len(), 1);
-            assert!(state["edge_geometry"][0]["interior"].is_object());
-            assert!(state["edge_geometry"][0]["interior"]["x"].as_f64().unwrap() >= 30.0);
-            assert!(state["edge_geometry"][0]["tangent"].is_object());
         }
+        let earlier: Value = serde_json::from_str(
+            &earlier
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:earlier:"),
+        )
+        .unwrap();
+        let mut nothing = earlier.clone();
+        for arena in nothing.as_object_mut().unwrap().values_mut() {
+            *arena = json!([]);
+        }
+        let state = |n: u32, feature: u32, records: &Value| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": feature_id(feature)}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        let history = design_only(
+            vec![
+                feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Blend", extrude(2, Some(blind(2.0)), cut())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let mut document = crate::ir_wire::to_value(&history).unwrap();
+        let mut design = document["design"].take();
+        design["evaluations"] = json!([state(1, 1, &earlier), state(2, 2, &nothing)]);
+        let mut model = two_cubes(Some(false));
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"] = design;
+        model.ir = crate::ir_wire::from_value(wire).unwrap();
+        let before = crate::design_history::states::input_topology(&model.ir, &feature_id(2))
+            .expect("the state before the second feature");
+        let (shown, _) = shown(&model).unwrap().unwrap();
+        assert_eq!(shown.ir.geometry.bodies.len(), 1);
+        let kept = crate::design_history::states::input_topology(&shown.ir, &feature_id(2))
+            .expect("the stored state survives the removal");
+        assert_eq!(kept, before);
+        assert_eq!(kept["input_of"], feature_id(2));
+        assert_eq!(kept["edges"].as_array().unwrap().len(), 12);
+        let samples = kept["edge_geometry"].as_array().unwrap();
+        assert_eq!(samples.len(), 12);
+        assert!(samples
+            .iter()
+            .all(|sample| sample["interior"]["x"].as_f64().is_some_and(|x| x >= 29.0)));
     }
 
     #[test]
@@ -1162,30 +1144,10 @@ mod tests {
             .iter()
             .map(|body| body["id"].clone())
             .collect();
-        wire["model"]["product_definitions"] = json!([{"id": "fcstd:model:component#body", "kind": "part", "label": "Body", "bodies": ids, "bom_properties": {}, "sketches": []}]);
+        wire["model"]["product_definitions"] = json!([{"id": "fcstd:model:component#body", "kind": "part", "label": "Body", "bodies": ids, "bom_properties": {}}]);
         model.ir = crate::test_products::read(&wire);
         let (shown, _) = shown(&model).unwrap().unwrap();
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
-    }
-
-    #[test]
-    fn sketches_and_their_curves_are_kept_with_the_history() {
-        // A FreeCAD sketch's own wire body is hidden; the sketch is still the history's.
-        let mut model = two_cubes(Some(false));
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let sketch = "fcstd:model:sketch#Sketch";
-        wire["model"]["sketches"] = json!([{"id": sketch, "name": "Sketch", "placement": {"kind": "resolved", "frame": {
-                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
-                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
-                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}, "profiles": []}]);
-        wire["model"]["sketch_entities"] = json!([{"id": "fcstd:model:sketch-entity#1", "sketch": sketch, "geometry": {"kind": "line",
-            "start": {"u": 0.0, "v": 0.0}, "end": {"u": 10.0, "v": 0.0}}, "endpoint_refs": [], "construction": false}]);
-        model.ir = crate::test_products::read(&wire);
-        let (shown, _) = shown(&model).unwrap().unwrap();
-        assert_eq!(shown.ir.geometry.bodies.len(), 1);
-        assert_eq!(shown.ir.geometry.faces.len(), 6);
-        assert_eq!(shown.ir.model.sketches.len(), 1);
-        assert_eq!(shown.ir.model.sketch_entities.len(), 1);
     }
 
     #[test]

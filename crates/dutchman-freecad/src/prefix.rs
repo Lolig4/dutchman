@@ -29,17 +29,33 @@ pub(crate) fn recover(
     let rows = if let Some(rows) = rows {
         rows
     } else {
-        // Keep the original arenas and topology. Only evaluation of the suffix is disabled;
-        // references, ownership and feature ids still resolve through the normal mapper.
-        let mut prefix = model.clone();
-        prefix
-            .ir
-            .model
-            .features
-            .sort_by_key(|feature| feature.ordinal);
-        for feature in prefix.ir.model.features.iter_mut().skip(boundary) {
-            feature.suppressed = Some(true);
+        // Outcomes are in timeline order, unlike the identity-sorted design arena.
+        // Suppress by identity so nested timelines and already suppressed members
+        // keep their order and all stored geometry and references stay available.
+        let suffix: BTreeSet<&str> = outcomes
+            .iter()
+            .skip(boundary)
+            .filter_map(|feature| feature.source_id.as_deref())
+            .collect();
+        let mut wire = serde_json::to_value(&model.ir).ok()?;
+        let features = wire.pointer_mut("/design/features")?.as_array_mut()?;
+        if features.len() > 100_000 {
+            return None;
         }
+        for feature in features {
+            if feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| suffix.contains(id))
+            {
+                feature.as_object_mut()?.insert(
+                    "suppressed".to_owned(),
+                    serde_json::json!({"kind": "literal", "value": true}),
+                );
+            }
+        }
+        let mut prefix = model.clone();
+        prefix.ir = dutchman_core::ir_wire::from_value(wire).ok()?;
         let mapping = dutchman_solidcraft::mapped_history(&prefix, &mut Report::default());
         mapping.features.unwrap_or(mapping.sketches)
     };

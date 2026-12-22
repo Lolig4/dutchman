@@ -5,7 +5,7 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`ca79146b3a`, `dutchman-pin-2026-12-09` with two Fusion commits reverted, and the thin-wall extrude decode and Solid Edge geometry and FreeCAD edge fixes added):
+State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork):
 tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
@@ -41,7 +41,8 @@ their editable history on the unpartitioned faces.
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the
 assembly as `.f3z`, or put the linked designs' `.f3d` files beside it. Breaking a link
-before export stores the component locally and does not report it as missing.
+before export stores the component locally and does not report it as missing. Each missing
+occurrence is counted as left out for this reason, whether or not the design states where it sits.
 
 Revolve profiles and axes now follow their stored curve and region selections, including
 resolved unions of subdivided regions. Unresolved stored selections remain native and
@@ -59,6 +60,8 @@ reported with a reason.
 Bodies now follow the component that stored them, and component placements read from saved
 local occurrence paths, so more designs open as placed parts with their own history. A local
 occurrence whose placement no stored path proves stays unplaced and is reported.
+When a joint supplies a missing holder pose from a placed descendant, the descendant keeps
+its world position while the holder is placed. Holders with stored poses keep those poses.
 The reader also retains Combine operations, partial Sweeps, path patterns, face-group edits,
 spheres, Emboss, and mesh conversions in neutral history. Features that still need an operand
 or form Dutchman does not map stay blocked, with the final shape preserved.
@@ -356,6 +359,9 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle or revolved profile line that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
 | Body Mirror and Remove steps. | A Mirror of bodies maps when its bodies are named by earlier features, are a body the final model leaves out that cadmpeg names by the extrude that made it, or are the only body in the Mirror's own input; it joins its copy to the body when Fusion did. A Remove of such bodies maps as a SolidCraft Remove on SolidCraft 0.40 and newer. |
 | Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
+
+Typed fillets accept an explicit rolling-ball corner style or no corner style. Setback
+fillet corners and native corner styles are not supported yet and receive named refusals.
 
 Fusion fillet and chamfer option defaults audited at cadmpeg
 `ca79146b3a0394d3db1ff1950dc46290d88b9d21`:
@@ -769,6 +775,10 @@ stored pose and no joint, or with a later pose that was not used, is named in a 
 those positions are usually right: when one looks misplaced, it's the place to look. The full list is
 `part_positions.assumed` in the [JSON report](json.md).
 
+An occurrence with no displayed pose uses its own stored transform. A component with neither
+is left out, with what it holds, and the report says that the design states no placement for
+it. **As first placed** reads no displayed poses, so it needs the stored transform.
+
 **As Fusion last showed them** prefers the displayed-pose source, then uses current poses
 where available without Smart's checks, and first placements otherwise. Until displayed
 poses are bound by the decoder, this option relies on current poses, which can be stale.
@@ -1172,7 +1182,8 @@ issue in the gate matrix's `unplaced_allowances` map; unmatched legacy loss
 explanations also need an explicit allowance key. There are no default exceptions.
 
 SolidCraft 0.52 and newer can retain symmetric and two-sided extrude drafts.
-Symmetric distance is the total thickness. Two-sided extrudes keep each side's
+Symmetric distance is the total thickness: a distance the Fusion file states per side is
+doubled, and one it states as the total is kept. Two-sided extrudes keep each side's
 draft angle, including an undrafted side and travel against the sketch normal.
 Older targets keep the original geometry with the named draft refusal.
 Drafted extents with both ends on the same side of the sketch, and inner wires
@@ -1201,6 +1212,73 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Component history keeps the design parameters its features reference, including their
+parameter dependencies, even when the complete parameter table cannot be projected.
+Bindings use the full parameter identity, including member-document qualifiers and source
+paths; similarly named parameters in other components are not substitutes. A binding still
+needs a resolved numeric value.
+
+Design-layer fillet and chamfer selections use cached resolved edges only when they
+belong to the feature's input state. Native picks and resolved rule-chain members
+can also identify a unique input edge by their historical witness: endpoints and
+interior point, with direction and curve kind checked when supplied. Final-body
+edge identities alone do not establish input geometry; missing or mismatched
+witnesses leave the feature blocked with a reason.
+
+Extrude face origins and face limits use resolved face identities only when they
+belong to the feature's stored input topology (the evaluation after its preceding
+feature). Native picks whose identities changed, and witness-only picks, can instead
+name a unique input face with exactly matching stored surface geometry. Ambiguous
+or differing witnesses and picks with neither an input identity nor a witness stay
+as geometry with a named reason; bare picks still need cadmpeg#3611. This proof
+applies to both `origin.faces` and the start and end of a span. It never searches
+the final body for a replacement face. Witnesses with additional constraints are
+not supported yet.
+
+Design-history sketch projection preserves unique entity references when an assembly
+member qualifier is omitted. Stored stream paths remain part of the identity, and
+ambiguous references remain unsupported. Native region text on named sketch picks
+is retained for the profile mapper. Sketch points do not partition trimmed regions.
+
+Design-history extrusions with explicit Boolean body targets can use the complete input
+body set when a unique stored input topology proves that set. A selection of only some
+input bodies is not supported yet. Symmetric amounts still require a stated total or
+per-side measure; an unstated measure is not guessed.
+
+Design-history projection indexes stored evaluations once per projection and resolves states
+only when needed for input topology or body bindings. Tool evaluations whose result is not
+used are no longer resolved in a discarded preliminary pass. These performance changes keep
+the same projected history and final-body bindings.
+
+Unnamed opaque Fusion operations with no stored result and no later input consumers
+are reported as left out: “an unidentified Fusion operation with no stored result was
+skipped”. Later history continues to map. Final geometry verification still decides
+whether the history can be retained; a mismatch keeps the imported final shape.
+
+Sketch-region fragment picks that resolve to equivalent bounded carriers share one
+selection when their resolved spans agree. Duplicate lines may run in either direction;
+round curves must state the same geometry and parameter bounds. Duplicate carriers do
+not create intersection cuts. Collinear carriers with different extents, inconsistent
+fragment counts, and boundaries that do not close uniquely remain named refusals.
+
+For design-layer picks, the implicit input is the nearest evaluated state before
+the feature in the design's global timeline order, including evaluations stored
+in another stream or scope. An unevaluated intervening feature does not hide that
+state. A pinned `at` anchor uses exactly its stated position; it does not fall back
+to a nearby evaluation. Missing input geometry remains a refusal.
+
+Typed design combines retain their existing body and pinned-producer selection
+paths, including tool naming, retention, and target-version checks. A previously
+refused native pick can additionally resolve through its explicit neutral body
+identity when exactly one earlier stored feature result holds that identity.
+Missing, ambiguous, and forward identities remain refused; native expressions
+are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
+
+Whole selected design-layer profile boundaries read only their named carriers.
+An unrelated curve does not block that boundary's projection. Fragment selections
+still require the sketch's complete nonconstruction arrangement to prove their
+cut counts; unsupported intersections and ambiguous chains remain unsupported.
 
 Sketch mapping now refuses duplicate resolved entity identities and arcs with zero or
 multiple-turn sweeps (including full turns that need a circle). Nonpositive circle and

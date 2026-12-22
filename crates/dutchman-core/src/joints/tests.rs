@@ -31,9 +31,7 @@ pub(crate) fn document(features: Vec<Value>) -> Value {
         "features":features}})
 }
 fn read_document(document: Value) -> ScopeRead<Value, String> {
-    read(&ReadView::from_test_document(document), "assembly", || {
-        vec![json!({"legacy":true})]
-    })
+    read(&ReadView::from_test_document(document), "assembly")
 }
 pub(crate) fn expected(id: &str, kind: &str) -> Value {
     let connector = |id| {
@@ -83,8 +81,8 @@ fn incomplete_second_joint_discards_the_complete_prefix_and_keeps_the_reason() {
         feature("first", joint(json!({"kind":"rigid"}))),
         feature("second", unread),
     ]));
-    assert_eq!(result.source, Source::Legacy);
-    assert_eq!(result.rows, vec![json!({"legacy":true})]);
+    assert_eq!(result.source, Source::Declined);
+    assert!(result.rows.is_empty(), "{:?}", result.rows);
     assert!(
         matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("resolved"))
     );
@@ -127,7 +125,7 @@ fn duplicate_scope_feature_and_cyclic_path_are_declined() {
         .as_array_mut()
         .unwrap()
         .push(base["design"]["features"][0].clone());
-    assert_eq!(read_document(wire).source, Source::Legacy);
+    assert_eq!(read_document(wire).source, Source::Declined);
     let mut wire = base;
     let path = wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]
         ["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"]
@@ -147,7 +145,7 @@ fn configuration_and_arrangement_overrides_fall_back_by_scope() {
     ] {
         let mut wire = document(vec![feature("f", joint(json!({"kind":"rigid"})))]);
         wire["design"]["scopes"][0]["occurrences"] = json!({"a":{key:value}});
-        assert_eq!(read_document(wire).source, Source::Legacy);
+        assert_eq!(read_document(wire).source, Source::Declined);
     }
 }
 #[test]
@@ -174,7 +172,7 @@ fn limits_keep_their_signed_literal_values() {
 fn missing_design_does_not_claim_that_no_joints_existed() {
     let result = read_document(json!({"model":{"assembly_joints":[{"id":"old"}]}}));
     assert_eq!(result.fallback, Some(Fallback::MissingScope));
-    assert_eq!(result.rows, vec![json!({"legacy":true})]);
+    assert!(result.rows.is_empty(), "{:?}", result.rows);
 }
 #[test]
 fn depth_and_record_caps_keep_the_complete_legacy_reading() {
@@ -222,4 +220,472 @@ fn stale_connector_dependencies_and_occurrence_placements_keep_legacy_scope() {
     let result = read_document(wire);
     assert!(matches!(result.fallback, Some(Fallback::Incomplete(reason))
         if reason.contains("placement")));
+}
+#[test]
+fn ball_cylindrical_and_planar_motions_read_as_their_own_families() {
+    for (motion, family) in [
+        (json!({"kind":"ball"}), "ball"),
+        (
+            json!({"kind":"cylindrical","value":{"axis":"z"}}),
+            "cylindrical",
+        ),
+        (json!({"kind":"planar","value":{"axis":"z"}}), "planar"),
+    ] {
+        let result = read_document(document(vec![feature("f", joint(motion))]));
+        assert_eq!(result.source, Source::Design, "{family}");
+        assert_eq!(result.rows[0]["operands"]["value"]["kind"]["kind"], family);
+    }
+}
+fn second_pick(value: &mut Value) -> &mut Value {
+    &mut value["connectors"][1]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]
+        ["value"][0]["occurrence"]
+}
+#[test]
+fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
+    let mut absent = joint(json!({"kind":"rigid"}));
+    *second_pick(&mut absent) = json!({"kind":"occurrence","value":"gone"});
+    let mut foreign = joint(json!({"kind":"rigid"}));
+    *second_pick(&mut foreign) = json!({"kind":"native","value":"elsewhere"});
+    let result = read_document(document(vec![
+        feature("first", joint(json!({"kind":"rigid"}))),
+        feature("absent", absent),
+        feature("foreign", foreign),
+    ]));
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 3);
+    assert_eq!(result.rows[0], expected("first", "fixed"));
+    assert_eq!(
+        result.rows[1]["frame_projection_error"],
+        "it joins a component the design does not place"
+    );
+    assert_eq!(
+        result.rows[2]["frame_projection_error"],
+        "it joins a component of another design"
+    );
+}
+
+#[test]
+fn an_empty_occurrence_path_names_the_design_root() {
+    let mut value = frame("a");
+    value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"] = json!([]);
+    let row = connector(&value, &BTreeMap::new()).unwrap();
+    assert_eq!(row["operand"]["container"], json!({"kind": "root"}));
+    assert_eq!(row["frame"], json!(IDENTITY));
+}
+
+#[test]
+fn an_unqualified_connector_keeps_its_root_frame() {
+    let mut root = frame("a");
+    root["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    root["resolved"]["origin"]["x"] = json!(12.0);
+    let mapped = connector(&root, &BTreeMap::new()).unwrap();
+    assert_eq!(mapped["operand"]["container"], json!({"kind":"root"}));
+    assert_eq!(mapped["frame"][0][3], json!(12.0));
+}
+
+#[test]
+fn export_keeps_independent_bounds_and_relation_values() {
+    let mut cylinder = joint(json!({"kind":"cylindrical","value":{"axis":"z"}}));
+    cylinder["kind"]["value"]["offset"] = json!({"z":{"kind":"literal","value":2.0}});
+    cylinder["kind"]["value"]["limits"] = json!([
+        {"kind":"rotation","axis":"z","limits":{"min":{"kind":"literal","value":-0.5}}},
+        {"kind":"translation","axis":"z","limits":{"max":{"kind":"literal","value":8.0}}}
+    ]);
+    let mut distance = joint(json!({"kind":"rigid"}));
+    distance["kind"] =
+        json!({"kind":"distance","value":{"distance":{"kind":"literal","value":3.0}}});
+    let view = ReadView::from_test_document(document(vec![
+        feature("cylinder", cylinder),
+        feature("distance", distance),
+    ]));
+    let result = read_for_export(&view, "assembly");
+    assert_eq!(result.source, Source::Design);
+    let kind = &result.rows[0]["operands"]["value"]["kind"];
+    assert_eq!(kind["distance"], 2.0);
+    assert_eq!(kind["angular_limits"], json!({"minimum":-0.5}));
+    assert_eq!(kind["linear_limits"], json!({"maximum":8.0}));
+    assert_eq!(result.rows[1]["operands"]["value"]["kind"]["distance"], 3.0);
+}
+
+#[test]
+fn export_reads_joints_in_a_mixed_body_timeline_and_holds_rigid_group_members() {
+    let mut body = feature("body", joint(json!({"kind":"rigid"})));
+    body["definition"]["operation"] = json!({"kind":"stored","value":{}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    let member = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+        "members":[member("a"),member("b")]}});
+    let wire = document(vec![
+        body.clone(),
+        feature("joint", joint(json!({"kind":"rigid"}))),
+        group,
+        body,
+    ]);
+    // Use a distinct identity for the later body feature.
+    let mut wire = wire;
+    wire["design"]["features"][3]["id"] = json!("later-body");
+    wire["design"]["containers"][0]["value"]["members"][3]["value"] = json!("later-body");
+    let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    wire["model"]["occurrences"] =
+        json!([{"id":"a","transform":at(10.)},{"id":"b","transform":at(25.)}]);
+    let result = read_for_export(&ReadView::from_test_document(wire.clone()), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 2);
+    assert_eq!(result.rows[0], expected("joint", "fixed"));
+    // Each frame undoes its member's stored placement, so the joint closes where they are.
+    assert_eq!(result.rows[1]["id"], "group:member:0");
+    let connectors = &result.rows[1]["operands"]["value"]["connectors"];
+    assert_eq!(connectors[0]["frame"][0][3], -10.0);
+    assert_eq!(connectors[1]["frame"][0][3], -25.0);
+    assert_eq!(connectors[1]["operand"]["container"]["occurrence"], "b");
+
+    // A member the design does not place is reported, not guessed.
+    wire["model"]["occurrences"] = json!([{"id":"a","transform":at(10.)}]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 2);
+    assert!(result.rows[1]["frame_projection_error"]
+        .as_str()
+        .unwrap()
+        .contains("not placed"));
+}
+
+#[test]
+fn exporting_an_unsuppressed_placement_keeps_the_scopes_grounding() {
+    let mut placed = feature("place", joint(json!({"kind":"rigid"})));
+    placed.as_object_mut().unwrap().remove("suppressed");
+    placed["definition"]["operation"] = json!({"kind":"place","value":{
+        "occurrence":"a","constraints":[],"base":"parent",
+        "placement":{"inputs":[],"after":[{"kind":"fixed","value":IDENTITY}],"resolved_in":{}}}});
+    let mut wire = document(vec![placed]);
+    wire["design"]["scopes"][0]["occurrences"] = json!({"a":{"grounded":true}});
+    let view = ReadView::from_test_document(wire);
+    let result = read_for_export(&view, "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0]["id"], "a:ground");
+    // The strict rollout reader still requires explicit suppression evidence.
+    assert_eq!(read(&view, "assembly").source, Source::Declined);
+}
+
+#[test]
+fn rigid_group_keeps_a_stated_nested_member_pose() {
+    let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+        "members":[[step("anchor")],[step("link"),step("holder"),step("child")]]}});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"anchor","transform":at(7.)},
+        {"id":"link","transform":at(40.)},
+        {"id":"holder","transform":at(13.)},
+        {"id":"child","transform":at(9.)}
+    ]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1);
+    let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+    assert_eq!(connectors[0]["frame"], at(-7.));
+    assert_eq!(connectors[1]["frame"], at(-62.));
+    assert_eq!(
+        connectors[1]["operand"]["container"]["occurrence_path"],
+        json!(["holder", "child"])
+    );
+}
+
+#[test]
+fn rigid_group_preserves_explicit_nested_as_built_frames() {
+    let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+    "members":[[step("holder"),step("child")],[step("anchor")]],
+    "native_options":{
+        "f3d:locator.0":{"kind":"text","value":{"kind":"literal","value":"holder/child: 1 0 0 17 0 1 0 0 0 0 1 0"}},
+        "f3d:locator.1":{"kind":"text","value":{"kind":"literal","value":"anchor: 1 0 0 0 0 1 0 0 0 0 1 0"}}
+    }}});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"holder","transform":at(0.)},
+        {"id":"child","transform":at(0.)},
+        {"id":"anchor","transform":at(0.)}
+    ]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+    assert_eq!(connectors[0]["frame"], at(17.));
+    assert_eq!(connectors[1]["frame"], at(0.));
+    // Closing the fixed joint moves the nested member to its as-built pose.
+    let frame: [[f64; 4]; 3] = serde_json::from_value(connectors[0]["frame"].clone()).unwrap();
+    assert_eq!(
+        crate::placement::inverse(&frame),
+        serde_json::from_value::<[[f64; 4]; 3]>(at(-17.)).unwrap()
+    );
+}
+
+#[test]
+fn rigid_group_uses_locator_order_instead_of_sorted_members() {
+    let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+        "members":[[step("left")],[step("right")],[step("z-carrier")]],
+        "native_options":{
+            "f3d:locator.0":{"kind":"text","value":{"kind":"literal","value":"z-carrier: 1 0 0 7 0 1 0 0 0 0 1 0"}},
+            "f3d:locator.2":{"kind":"text","value":{"kind":"literal","value":"left: 1 0 0 3 0 1 0 0 0 0 1 0"}},
+            "f3d:locator.10":{"kind":"text","value":{"kind":"literal","value":"right: 1 0 0 3 0 1 0 0 0 0 1 0"}}
+        }
+    }});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"z-carrier","transform":IDENTITY},
+        {"id":"left","transform":IDENTITY},
+        {"id":"right","transform":IDENTITY}
+    ]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 2);
+    assert!(result.rows.iter().all(|row| row["as_built_group"] == true));
+    for (row, target) in result.rows.iter().zip(["left", "right"]) {
+        let connectors = &row["operands"]["value"]["connectors"];
+        assert_eq!(
+            connectors[0]["operand"]["container"]["occurrence"],
+            "z-carrier"
+        );
+        assert_eq!(connectors[1]["operand"]["container"]["occurrence"], target);
+        assert_eq!(connectors[0]["frame"][0][3], 7.0);
+        assert_eq!(connectors[1]["frame"][0][3], 3.0);
+        let anchor: [[f64; 4]; 3] = serde_json::from_value(connectors[0]["frame"].clone()).unwrap();
+        let target: [[f64; 4]; 3] = serde_json::from_value(connectors[1]["frame"].clone()).unwrap();
+        let resolved = crate::placement::compose(&anchor, &crate::placement::inverse(&target));
+        assert_eq!(resolved[0][3], 4.0);
+    }
+}
+
+fn located(path: &str, x: f64) -> Value {
+    json!({"kind":"text","value":{"kind":"literal","value":format!("{path}: 1 0 0 {x} 0 1 0 0 0 0 1 0")}})
+}
+
+/// A rigid group of `left` and `right`, anchored as `anchor` says, in a definition that the
+/// occurrence `host` places.
+fn anchored_group(anchor: &str) -> Value {
+    let member = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+    "members":[member("left"),member("right")],
+    "native_options":{
+        "f3d:locator.0":located(anchor, 7.),
+        "f3d:locator.1":located("left", 3.),
+        "f3d:locator.2":located("right", 5.),
+    }}});
+    let mut wire = document(vec![
+        group,
+        feature("joint", joint(json!({"kind":"rigid"}))),
+    ]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"a","transform":IDENTITY},
+        {"id":"b","transform":IDENTITY},
+        {"id":"host","prototype":"assembly","transform":IDENTITY},
+        {"id":"stranger","prototype":"other","transform":IDENTITY},
+        {"id":"left","transform":IDENTITY},
+        {"id":"right","transform":IDENTITY}
+    ]);
+    wire
+}
+
+fn reasons(rows: &[Value]) -> Vec<&str> {
+    rows.iter()
+        .filter_map(|row| row.get("frame_projection_error").and_then(Value::as_str))
+        .collect()
+}
+
+#[test]
+fn a_rigid_group_anchored_to_its_own_design_holds_every_member_to_it() {
+    for anchor in [
+        "host/00000000-0000-0000-0000-000000000000",
+        "00000000-0000-0000-0000-000000000000",
+    ] {
+        let wire = anchored_group(anchor);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+        assert!(reasons(&result.rows).is_empty());
+        for (row, (target, x)) in result.rows.iter().zip([("left", 3.), ("right", 5.)]) {
+            let connectors = &row["operands"]["value"]["connectors"];
+            assert_eq!(connectors[0]["operand"]["container"]["occurrence"], "host");
+            assert_eq!(connectors[0]["frame"][0][3], 7.0);
+            assert_eq!(connectors[1]["operand"]["container"]["occurrence"], target);
+            assert_eq!(connectors[1]["frame"][0][3], x);
+        }
+    }
+}
+
+#[test]
+fn a_rigid_group_member_no_part_matches_is_reported_and_the_others_stay_held() {
+    // The root of another design, and an identity nothing carries.
+    for anchor in ["stranger/00000000-0000-0000-0000-000000000000", "nothing"] {
+        let wire = anchored_group(anchor);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        // One member reported, `left` held to `right`, and the other joint.
+        assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+        assert_eq!(
+            reasons(&result.rows),
+            ["the design does not say which part this member of the rigid group is"]
+        );
+        let held = &result.rows[1]["operands"]["value"]["connectors"];
+        assert_eq!(held[0]["operand"]["container"]["occurrence"], "left");
+        assert_eq!(held[1]["operand"]["container"]["occurrence"], "right");
+        assert_eq!(result.rows[2]["id"], "joint");
+    }
+}
+
+#[test]
+fn a_joint_that_cannot_be_read_leaves_the_others_in_place_and_says_why() {
+    let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["native_options"]
+        ["f3d:locator.1"] = located("left", f64::NAN);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 2, "{:?}", result.rows);
+    assert_eq!(
+        reasons(&result.rows),
+        ["a rigid group connector frame is not finite"]
+    );
+    assert_eq!(result.rows[1], expected("joint", "fixed"));
+}
+
+#[test]
+fn a_step_that_holds_no_parts_does_not_drop_the_joints() {
+    for kind in [
+        "patch",
+        "knit",
+        "thicken",
+        "rib",
+        "component_pattern",
+        "place_set",
+    ] {
+        let mut step = feature("step", joint(json!({"kind":"rigid"})));
+        step["definition"]["operation"] = json!({"kind":kind,"value":{}});
+        let wire = document(vec![step, feature("joint", joint(json!({"kind":"rigid"})))]);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(result.rows, [expected("joint", "fixed")], "{kind}");
+    }
+}
+
+#[test]
+fn every_joint_of_a_design_that_cannot_be_read_is_reported() {
+    let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+    wire["design"]["scopes"][0]["active_arrangements"] = json!(["open"]);
+    let view = ReadView::from_test_document(wire.clone());
+    let result = read_for_export(&view, "assembly");
+    assert_eq!(result.source, Source::Declined);
+    let rows = unread(&wire, "assembly", "a reason");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(reasons(&rows), ["a reason", "a reason"]);
+    let mut ids: Vec<_> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["group:unread:0", "joint:unread:0"]);
+}
+
+#[test]
+fn a_root_stated_by_locator_and_by_an_empty_member_path_is_held_once() {
+    let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!([]));
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+    let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+    assert_eq!(connectors[0]["operand"]["container"]["occurrence"], "host");
+    assert_eq!(connectors[0]["frame"][0][3], 7.0);
+}
+
+#[test]
+fn a_rigid_group_member_inside_a_linked_design_keeps_its_whole_path_and_frame() {
+    let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+    let value = &mut wire["design"]["features"][0]["definition"]["operation"]["value"];
+    value["members"][1] = json!([
+        {"occurrence":{"kind":"occurrence","value":"left"}},
+        {"occurrence":{"kind":"occurrence","value":"right"}}
+    ]);
+    value["native_options"]["f3d:locator.2"] = located("left/right", 5.);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+    let inner = &result.rows[1]["operands"]["value"]["connectors"][1];
+    assert_eq!(inner["operand"]["container"]["occurrence"], "left");
+    assert_eq!(
+        inner["operand"]["container"]["occurrence_path"],
+        json!(["right"])
+    );
+    assert_eq!(inner["frame"][0][3], 5.0);
+}
+
+#[test]
+fn a_root_with_an_empty_path_keeps_its_stated_frame() {
+    for stated in [true, false] {
+        let mut wire = anchored_group("");
+        if stated {
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["members"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!([]));
+        }
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+        assert!(reasons(&result.rows).is_empty());
+        let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+        assert_eq!(connectors[0]["operand"]["container"]["occurrence"], "host");
+        assert_eq!(connectors[0]["frame"][0][3], 7.0);
+    }
+}
+
+#[test]
+fn a_joint_the_decoder_could_not_build_is_reported() {
+    for (family, reported) in [("joint", 1), ("rigid_group", 1), ("extrude", 0)] {
+        let mut step = feature("step", joint(json!({"kind":"rigid"})));
+        step["definition"]["operation"] = json!({"kind":"unresolved","value":{"family":family}});
+        let wire = document(vec![step, feature("joint", joint(json!({"kind":"rigid"})))]);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(reasons(&result.rows).len(), reported, "{family}");
+        assert_eq!(result.rows.len(), reported + 1, "{family}");
+        assert_eq!(result.rows.last(), Some(&expected("joint", "fixed")));
+    }
+}
+
+#[test]
+fn an_unresolved_member_is_counted_once_with_or_without_its_locator() {
+    for (number, reported) in [("2", 0), ("3", 1)] {
+        let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["native_options"]
+            [format!("f3d:unresolved_member.{number}")] =
+            json!({"kind":"text","value":{"kind":"literal","value":"unknown"}});
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(reasons(&result.rows).len(), reported, "{number}");
+        assert_eq!(result.rows.len(), reported + 3, "{number}");
+    }
+}
+
+#[test]
+fn a_root_named_by_two_locators_is_held_once() {
+    let mut wire = anchored_group("");
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["native_options"]
+        ["f3d:locator.3"] = located("host/00000000-0000-0000-0000-000000000000", 7.);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+}
+
+#[test]
+fn a_grounded_part_of_a_design_that_cannot_be_read_is_reported() {
+    let mut wire = document(vec![feature("joint", joint(json!({"kind":"rigid"})))]);
+    wire["design"]["scopes"][0]["occurrences"] =
+        json!({"a":{"grounded":true},"b":{"grounded":false}});
+    let rows = unread(&wire, "assembly", "a reason");
+    assert_eq!(
+        reasons(&rows),
+        ["a part held in place: a reason", "a reason"]
+    );
 }

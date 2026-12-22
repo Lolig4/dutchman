@@ -1,5 +1,13 @@
 # Machine-readable reports
 
+Blend history can retain an input edge named by two generated extrusion faces.
+The SolidCraft writer checks adjacency on the replayed input body. Missing
+producer faces, no shared edge, and ambiguous shared edges have distinct
+refusal reasons. This selection form requires SolidCraft 0.46.0 or newer; older
+targets retain the original geometry with a named reason. Source face generators, including split curves, and source indexes without a proven
+replay correspondence remain unsupported; native selection annotations do not
+block an otherwise resolved selection. Report schemas are unchanged.
+
 Embedded STEP PRODUCT ids use neutral identifiers, and partial-history imports
 are labeled "Rest of the design". These output labels do not change `source.name`
 or source hashes in `dutchman.json`, parameter names, or the report schema.
@@ -23,6 +31,10 @@ time estimates; hover over the summary for each file’s sentence. Folder paths 
 the full path on hover. The path and estimate share one paragraph that wraps as needed,
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. Estimate values in commands, tools, and JSON reports are unchanged.
+
+When Onshape history falls back to the established reader, the report keeps
+`onshape/history.rollback-unread` where the file states no rollback position. Every other
+finding comes from the reader that was used. Report schemas are unchanged.
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
@@ -58,6 +70,9 @@ rows and `verification` describe CADIR mapping and comparison with the bundle's
 STEP export; see [Onshape](onshape.md). Compressed default-plane and sketch-region
 queries use these existing rows and codes too. Unresolved source boundaries report
 a specific reason under `onshape/history.not-supported`; no report field changes.
+A source boundary that the bundle states only in part reports
+`onshape/history.evaluation-boundary-partial`; the features that depend on it keep their
+refusals, and later records still convert.
 Derived inserts add the history kind `design_reference`. A target below SolidCraft
 0.44 reports the Degraded map-stage loss `design/reference.frozen`: its derived bodies
 remain as a frozen import and following supported booleans stay editable. Unresolved or
@@ -299,15 +314,20 @@ completed documents with an unknown total. A heartbeat says the worker is runnin
 claiming that the decoder completed more work. Final report schemas remain unchanged.
 MCP and the web app return their final reports without a progress stream.
 
+Sketch ownership is read from the design layer; the current CADIR product definition
+does not carry a legacy `sketches` field.
+
 A CADIR v11 history stated only in the design layer is projected into model history
 before the history is written: sketches and extrudes and revolves of whole sketches
 become history features, each marked with the source property `projected_from=design`.
-The reader adds five loss codes, all at stage `map` and subject `design history` or the
+The reader adds loss codes, all at stage `map` and subject `design history` or the
 feature's name: `design-history/projected` (Info) says the history was read from the design
 layer; `design-history/feature-not-projected` (Degraded) names a feature, or an operand of
 one, that is not projected yet, and the history stops there; `design-history/not-projected`
 (Degraded) says the whole history is not projected yet (several scopes, a configuration, or
 a root that is not one timeline), so conversion keeps the final geometry.
+`design-history/parts-unbound` (Degraded) says how many final bodies have no
+producer binding; timeline rows remain, but part identities and colors are unbound.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the
 rolled-back features are written as active features.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
@@ -441,7 +461,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `history_check_skipped` | Optional object when a requested SolidCraft check was skipped for memory: `needed_bytes`, `available_bytes`, and `reason` (`History check skipped: needs about N GB, M GB free`). The built file is kept with `ok: true`; verification is incomplete. Time and memory limits never remove written features. Applies to batch result objects and MCP as well. |
 | `source_errors` | Present only when a FreeCAD file already had features that failed in FreeCAD itself before Dutchman read it: FreeCAD saves a failed feature as `Invalid` with its error message. Object with `program` (`FreeCAD`), `count` (all such features), `features` (up to 200 of `{name, label, error}`: the internal name, the label FreeCAD shows, and FreeCAD's own message or null) and `message`, the sentence shown to people: `This file already had errors in FreeCAD before converting: Pad001, Fillet (fix them in FreeCAD for a full conversion).` These are not Dutchman's own `losses`, are never counted in them, and a feature only pending a recompute (`Touched`) is not listed. In an assembly, labels start with the part's file name. The [anonymous report](report-anon.md) leaves this out. |
 | `verification.status` | `verified`: the history was replayed in SolidCraft, or the FreeCAD output was measured, and matches the original. `differs`: a FreeCAD rebuild differs or restored STEP (`reason` names the part). `unverified`: the history was written without that check (`reason` says why: no `solidcraft-cli`, a timeout, `--no-verify`). `partial`: only partial history is retained; `reason` names the blocker, gives kept/total source feature counts, and states whether retained features replayed or remain unverified. This never claims the full history matches the original. `flattened`: the source has a feature history and no body-building prefix of it was retained (`reason`: the blocker or replay failure, including a history cadmpeg keeps entirely in native form or holds only in its design layer, a history left out because the full model failed cadmpeg's checks and the geometry was written alone (loss code `history/left-out-for-checks`), and, for an assembly, each part named with its blocker). `not_applicable`: there was no history to write (none in the source), or `--import-only` (the SolidCraft plugin's report says `Keep editable history is turned off` instead). A source with a feature history never reports `not_applicable`: when nothing of it is rebuilt, the status is `flattened` and the reason says why. For an assembly, `unverified` names each part whose history was not checked, and why. |
-| `history.features` | Every source feature in timeline order. `status`: `mapped`, `not_needed` (the target needs no feature, e.g. a principal datum plane or an unused construction helper), `left_out` (suppressed in the source, changes no geometry in the source, a reference sketch omitted by choice, or a sketch whose plane or 3D curves the source does not state), `blocked` (does not map; `reason` says why). Each feature also has `ordinal` (its position number in the design's timeline, as the source model numbers it; null when it has none) and `variant` (a short form such as `extrude, to a plane`, or null for kinds without one). `profile_unverified: true` appears on a `mapped` extrude whose profile region could not be checked by the source end-cap area proof: it is kept, but that proof did not establish the region it swept. An extrude whose profile region does not match the source is `blocked` with a `reason` of `its profile region doesn't match the source (swept A mm², the source B mm²)` and a loss with code `history/profile-region-mismatch`. `inferred` appears on a `mapped` feature whose profile region or blend edges the source does not record and Dutchman inferred by measuring candidates in SolidCraft; it is never an exact reading of the source: `selection` (`profile_region` or `edges`), `candidates` (how many were measured), `matches` (how many matched the source's measures; above 1 when the face count alone chose one), `measured_against` (`original_shape`: the source's final solid; `stored_bodies`: the centers of the bodies the source stores right after the feature) and `deviation_mm` (the largest distance between the kept candidate's surface and the source's, when the two solids were compared directly, else null). Absent on every other feature. |
+| `history.features` | Every source feature in timeline order. `status`: `mapped`, `not_needed` (the target needs no feature, e.g. a principal datum plane, a structural tree node such as equations or a folder, or an unused construction helper), `left_out` (suppressed in the source, changes no geometry in the source, a reference sketch omitted by choice, a sketch whose plane or 3D curves the source does not state, or an unnamed opaque Fusion operation with no stored result or later input consumers), `blocked` (does not map; `reason` says why). Every non-mapped history row has a nonempty `reason`, including `not_needed` rows. Each feature also has `ordinal` (its position number in the design's timeline, as the source model numbers it; null when it has none) and `variant` (a short form such as `extrude, to a plane`, or null for kinds without one). `profile_unverified: true` appears on a `mapped` extrude whose profile region could not be checked by the source end-cap area proof: it is kept, but that proof did not establish the region it swept. An extrude whose profile region does not match the source is `blocked` with a `reason` of `its profile region doesn't match the source (swept A mm², the source B mm²)` and a loss with code `history/profile-region-mismatch`. `inferred` appears on a `mapped` feature whose profile region or blend edges the source does not record and Dutchman inferred by measuring candidates in SolidCraft; it is never an exact reading of the source: `selection` (`profile_region` or `edges`), `candidates` (how many were measured), `matches` (how many matched the source's measures; above 1 when the face count alone chose one), `measured_against` (`original_shape`: the source's final solid; `stored_bodies`: the centers of the bodies the source stores right after the feature) and `deviation_mm` (the largest distance between the kept candidate's surface and the source's, when the two solids were compared directly, else null). Absent on every other feature. |
 | `history.rebuilt`, `history.needing` | Features that became SolidCraft features, out of those that need one: all but left-out and not-needed ones. These are the counts to quote. |
 | `history.reapplied` | Kept features that re-apply to a base body Fusion stores only as the design ends (a join, cut or intersection after it), so editing them may not change the shape. They are mapped, but not counted in `history.rebuilt`. |
 | `history.rest_imported_from` | With `mode: partial_history`: the name of the first source feature that is not converted. The converted features before it are live in the part's timeline; from it on, the part is one imported body. Absent otherwise. |
@@ -767,6 +787,10 @@ For FreeCAD fillets and chamfers, `history.features[].reason` reports missing st
 edge geometry or a failed replay proof. Resolved edges without proven membership in an
 earlier stored feature result are refused. This uses the existing feature status and reason
 fields; no report fields change.
+
+Explicit sweep targets can name input bodies or all bodies. Named input bodies use the same
+body-name resolution as extrudes on supported targets. Other selections keep a reason
+that names the unsupported form, such as `its sweep target selection rule is not supported yet`. No report fields change.
 
 For a blocked sweep, `history.features[].reason` names the unsupported option, such as
 `sweeps with round corner transitions are not mapped yet` or
@@ -2707,10 +2731,9 @@ editable prefix alone. Its reason names the failed feature, the omitted dependen
 and the rebuild error. The remaining design is checked again before writing.
 
 Variable-radius fillets retain `variable fillets need a proven chain direction: their
-radius stations are not bound to a source start vertex, which is not supported yet` until
-the decoded selection binds their radius positions to an ordered, directed input chain.
-Carrier sample order alone does not supply that binding. The refusal retains the editable
-prefix and original final geometry; no report fields or schemas change.
+radius stations are not bound to a source start vertex, which is not supported yet` when
+the source states no chain start: carrier sample order alone does not supply a direction. The
+refusal retains the editable prefix and original final geometry.
 
 Extrudes and resolved revolves accept a profile that explicitly names an earlier active
 planar sketch feature with a resolved sketch binding. This selects the whole bound sketch
@@ -2784,7 +2807,9 @@ Successful board reports may include `board_summary`, a plain description of the
 
 When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say
-`body differs from the source after this feature`, followed by the measured difference.
+the recorded step name and `body differs from the source after this feature`, followed by the measured difference.
+When no step can be identified, the reason says the difference is in the whole history.
+The conservative removal boundary does not identify the step that caused the difference.
 Earlier edits remain only when their source checkpoints pass: each stored body center has a
 measured replayed body within tolerance. A checkpoint that is missing, whose replay fails, or
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
@@ -2895,6 +2920,12 @@ request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
 
+Design-history projection refusals retain their specific reason in feature status
+and conversion diagnostics, including unsupported sheet-metal rule field names.
+
+Design history projection retains final body output identities proven by stored states and
+reads stored input topology for extrusions and revolves. No report fields change.
+
 Progress events (`dutchman.progress/1`, on stderr) also include `message`, the current
 human-readable step with elapsed time. During SolidCraft checking this names the check
 and explains that `--no-verify` skips it. This does not change the stdout report.
@@ -2926,6 +2957,30 @@ SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk 
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
 
+
+Design-history blend radii, chamfer distances, chamfer angles, and tangency weights use the
+same parameter binding projection as extrusion and revolution dimensions, for every
+input format. A binding uses the parameter's resolved IR value (including a negated
+binding) and retains its source name in the projected row's existing
+`source_properties.bound_parameter` property. An expression without a resolved value
+is refused with the parameter's name; Dutchman does not evaluate it or guess a value.
+A binding finds its parameter in whichever design scope states it (the root or a component),
+by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
+`f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the
+bound parameter names from `source_properties.bound_parameter`, for every feature kind.
+
+Datum history projection reports provenance keys retained as notes with Info code
+`design-history/native-options-kept`; the subject names the datum and the detail lists
+its native option keys. This uses the existing loss fields.
+
+A helical sweep that states native options is projected with them unread, and reports
+the Info code `design-history/native-options-unread`; the subject names the feature and
+the detail lists the option keys.
+
+Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
+the bundle dialect or capability, and the legacy Part Studio reader was attempted.
+The detail includes the codec’s refusal reason, even if the fallback also fails.
+
 STEP restatement diagnostics use existing `losses` entries, with stage `write` and
 subject `geometry`; no report fields are added. A Degraded entry counts closed shells
 whose edges are not used exactly twice and the affected edges. An Info entry counts
@@ -2942,6 +2997,97 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+Stored design input topology edge samples may additionally include `curve_kind`
+(`line` or `circle`) beside their endpoints, interior point, and tangent. Blend
+witness resolution uses this additive field to check a supplied curve category
+against the feature's input geometry.
+
+Design input topologies for pinned blend selections may include `selection_at`,
+the original pinned anchor (`kind: "pinned"`, with its position in `value`). These
+rows have an evaluation-specific id so they remain distinct from the feature's
+implicit input topology. The implicit input uses the nearest preceding evaluated
+boundary in global design timeline order, across streams and scopes.
+
+Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
+`value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
+where the source names it, the producing `feature`.
+
+Neutral design validation emits `history/validation-issue` informational losses
+before attempting feature-local recovery. Their `message` is a JSON object with
+`phase` (`initial` or `candidate`), `kind` (the check), `code` (the validator rule),
+`names_entity`, `related_count`,
+`names_feature_or_pick` (whether an explicit identity or path locates a consumer),
+and `owner_ordinals` (zero-based source timeline positions). No source identities
+or finding text occur in this diagnostic message. An owner may be inferred from a
+missing selection anchor even when `names_feature_or_pick` is false.
+`history/validation-recovery` distinguishes unavailable ownership, a failed
+candidate recheck, and accepted feature-local recovery.
+Recovery also distinguishes unavailable recipe definitions and failures to
+serialize or encode refusal recipes from missing ownership. These failures no
+longer report that feature ownership is unavailable. Diagnostic ownership and
+recovery use the same attributed issue records.
+
+Extrusion direction refusal text distinguishes an oblique `along` vector by its
+angle in degrees from the oriented profile normal, and unsupported direction kinds
+by their kind and direction/payload field names. Operand values are omitted from
+the kind diagnostic. These reasons use existing history and loss fields; report
+schemas are unchanged.
+
+When a through-all hole's target is unread but one rebuilt entry face contains
+all resolved positions with the required inward direction, an `info` loss entry
+says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
+No match or several matches remain feature refusals.
+An unread hole body target recovered from a unique input body instead adds an
+`info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
+
+The Info code `design-history/option-ignored`, with the feature name as subject,
+records a typed option ignored because it has no effect on geometry: an
+extrude's false outside flag or zero draft, or an extrude's or revolution's
+zero profile fit. The report fields are unchanged.
+
+The `design-history/native-options-unread` diagnostic also reports unread native option
+maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
+Those rebuilt features require a successful geometry comparison with the original;
+an unavailable or differing replay keeps the original geometry visible.
+
+Loft native-option maps also emit `design-history/native-options-unread` at info severity.
+The subject names the loft, and the detail lists the option keys and states that rebuilt
+geometry requires verification. This note does not assert that verification succeeded;
+consult the conversion outcome. Without verification, the original remains visible.
+
+The `design-history/construction-unstated` informational note also applies to 3D
+sketches. Its detail is "the source did not state which sketch entities are
+construction geometry; they were read as profile geometry". The projected
+feature's `source_properties.construction_stated` is `"false"` for these sketches,
+as for flat sketches. Internal projected spatial sketch rows also retain a
+boolean `construction_stated: false` so path readers can require a proven chain.
+
+The `design-history/no-solid-geometry` informational note identifies a native
+feature omitted because its unique, complete, current stored states before and
+after are exactly equal and it has no consumers. Its detail is "the feature was
+left out because it makes no solid geometry; its complete stored states before
+and after are equal". The subject is the feature name.
+
+Sheet-metal source settings on walls, contour flanges, and edge flanges use the
+Info loss `design-history/native-options-unread`. Its detail counts unread keys
+on the feature and its rule without listing their values. The rebuilt geometry
+must match the original before the feature is kept live.
+
+Unsupported design-history operations include their stated native kind or family in the
+refusal reason when it is a short label (at most 64 ASCII letters, digits, underscores,
+hyphens, colons, periods, or spaces). Other labels keep the original reason.
+Feature names and native entity names are not used as kind labels. These diagnostics
+do not enable additional rebuilding or change replay, verification, or version checks.
+
+
+In the projected history, a variable radius is `{"kind": "variable", "stations": ...}` with
+evaluated station fractions and radii, the source's interpolation, and, where stated,
+`chain_start` as `{"vertex": <id>}` (empty when the source's pick does not resolve to one
+vertex). Each sampled input edge gains `ends_vertices`, the vertex ids at its `start` and
+`end`. See [history](history.md) for what is converted. Refusals start with
+`variable fillets` and carry `history/fillet-construction-unresolved`. No report schema
+version changes.
 
 `history.features[].fillet_order_evidence` is optional for two-offset fillets:
 `schema convention` identifies order established by CADIR's forward-loop or first-face-set

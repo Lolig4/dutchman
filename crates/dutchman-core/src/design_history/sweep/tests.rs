@@ -1,0 +1,252 @@
+use super::*;
+
+fn selection(target: impl Into<Value>) -> Value {
+    let target: Value = target.into();
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":target}]}})
+}
+fn position(id: &str, side: &str) -> Value {
+    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
+}
+fn document() -> Value {
+    let mut section = selection(json!({"kind":"sketch","value":"test:model:sketch#s"}));
+    section["kind"] = json!("profile");
+    let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
+    json!({"design":{
+        "scopes":[{"definition":"part","roots":["t"]}],
+        "containers":[{"kind":"ordered","value":{"id":"t","members":[
+            {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
+        "features":[{"id":"sw","name":"Sweep","suppressed":false,
+            "definition":{"operation":{"kind":"sweep","value":{
+                "section":section,"path":selection(json!({"kind":"sketch","value":"test:model:sketch#s"})),"controls":{},"guides":[],
+                "limits":{},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+                "native_options":{},"source_settings":{}}}}}, {"id":"sk"}],
+        "sketches":[{"id":"test:model:sketch#s","owner":"sk"}],
+        "evaluations":[
+            {"id":"in","scope":"part","status":"current","of":position("sw","before"),"content":{"base":{"kind":"empty"},"delta":delta}},
+            {"id":"out","scope":"part","status":"current","of":position("sw","after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]
+    }})
+}
+
+fn operand(doc: &Value) -> Result<Value, String> {
+    let design = &doc["design"];
+    let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
+        .cloned()
+        .collect();
+    let sketches = index(&sketches_rows)?;
+    let entities = BTreeMap::new();
+    let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
+    let selections = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sw",
+        topologies: &[],
+    };
+    let op = &design["features"][0]["definition"]["operation"]["value"];
+    normalize(op, &selections)
+}
+#[test]
+fn projects_source_operands_and_refuses_unknown_options() {
+    let doc = document();
+    let row = operand(&doc).unwrap();
+    assert!(row.is_object());
+    let mut doc = doc;
+    doc["design"]["features"][0]["definition"]["operation"]["value"]["path"] =
+        json!({"at":{"kind":"input"},"picks":{"kind":"unresolved"}});
+    assert!(operand(&doc).is_err());
+}
+
+#[test]
+fn native_edge_picks_require_unique_members_of_the_captured_input() {
+    let sketches = BTreeMap::new();
+    let entities = BTreeMap::new();
+    let positions = BTreeMap::new();
+    let states = vec![
+        json!({"id":"test:design:evaluation#input","input_of":"sweep",
+        "edges":["test:brep:edge#rail"]}),
+    ];
+    let reader = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sweep",
+        topologies: &states,
+    };
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"edge","value":"test:brep:edge#rail"}]
+    }]}});
+    let _: cadmpeg_ir::design::selection::SetSelection =
+        serde_json::from_value(selection.clone()).unwrap();
+    let path = reader.read(&selection, "path").unwrap();
+    assert_eq!(path["kind"], "historical_edges");
+    assert_eq!(path["value"]["edges"], json!(["test:brep:edge#rail"]));
+    selection["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:edge#other");
+    assert!(reader
+        .read(&selection, "path")
+        .unwrap_err()
+        .contains("not in its historical input topology"));
+    selection["picks"]["value"][0]["resolved"] = json!([]);
+    assert!(reader.read(&selection, "path").is_err());
+}
+
+#[test]
+fn native_path_picks_name_the_unresolved_selection() {
+    let mut doc = document();
+    doc["design"]["features"][0]["definition"]["operation"]["value"]["path"] =
+        selection(json!({"kind":"native","value":{}}));
+    let reason = operand(&doc).unwrap_err();
+    assert!(reason.contains("native selection records"), "{reason}");
+    assert!(reason.contains("select resolved sketch curves"), "{reason}");
+}
+
+#[test]
+fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
+    for arena in ["native_options", "source_settings"] {
+        for (key, value) in [
+            ("dutchman:path_tangent", json!(false)),
+            ("dutchman:linearize", json!(false)),
+            ("dutchman:extra_sections", json!(false)),
+            ("dutchman:transformation", json!("constant")),
+        ] {
+            let mut operation = json!({"native_options":{},"source_settings":{}});
+            operation
+                .get_mut(arena)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    key.to_owned(),
+                    json!({"kind":if value.is_boolean() {"bool"} else {"text"},
+                    "value":{"kind":"literal","value":value}}),
+                );
+            native_options(&operation).unwrap();
+        }
+        let mut operation = json!({"native_options":{},"source_settings":{}});
+        operation
+            .get_mut(arena)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "synthetic:unknown".to_owned(),
+                json!({"kind":"bool","value":{"kind":"literal","value":false}}),
+            );
+        assert!(native_options(&operation)
+            .unwrap_err()
+            .contains("not supported yet"));
+    }
+}
+
+#[test]
+fn explicit_sweep_targets_are_preserved_or_refused() {
+    for operation in ["join", "cut", "intersect"] {
+        let mut doc = document();
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":operation},"targets":{
+                "kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"body","value":"body-a"}},
+                    {"target":{"kind":"body","value":"body-a"}}]}}});
+        assert_eq!(
+            operand(&doc).unwrap()["targets"],
+            json!({"kind":"bodies","value":["body-a"]})
+        );
+        let targets = &mut doc["design"]["features"][0]["definition"]["operation"]["value"]
+            ["output"]["boolean"]["targets"];
+        *targets = json!({"kind":"all"});
+        assert!(operand(&doc).unwrap().get("targets").is_none());
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"]
+            ["targets"] =
+            json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        assert_eq!(
+            operand(&doc).unwrap_err(),
+            "its sweep target members are not read yet"
+        );
+    }
+}
+
+#[test]
+fn sweep_target_refusals_identify_the_typed_form() {
+    for (anchor, reason) in [
+        (
+            json!({"kind":"pinned","value":{"kind":"start","value":"container"}}),
+            "its sweep targets at a pinned position are not supported yet",
+        ),
+        (
+            json!({"kind":"current"}),
+            "its sweep targets at the current state are not supported yet",
+        ),
+        (
+            json!({"kind":"native","value":"state"}),
+            "its sweep targets at a native state are not supported yet",
+        ),
+    ] {
+        let mut value = selection(json!({"kind":"body","value":"body-a"}));
+        value["kind"] = json!("selected");
+        value["at"] = anchor;
+        assert_eq!(targets(&value).unwrap_err(), reason);
+    }
+    let mut value = selection(json!({"kind":"body","value":"body-a"}));
+    value["kind"] = json!("selected");
+    value["picks"] = json!({"kind":"rule","terms":[],"excluded":[]});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep target selection rule is not supported yet"
+    );
+    value["picks"] = json!({"kind":"named","value":[{"target":{"kind":"native"}}]});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep target pick is not an explicit body"
+    );
+    value["picks"] = json!({"kind":"named","value":[{"target":{"kind":"body","value":"body-a"},"resolved":[{"kind":"body","value":"body-b"}]}]});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep target pick qualifiers are not supported yet"
+    );
+    value["native"] = json!({});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep targets with a native selection record are not supported yet"
+    );
+}
+
+#[test]
+fn explicit_sweep_targets_keep_source_order() {
+    let picks: Vec<_> = (0..1024)
+        .rev()
+        .map(|i| {
+            json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"body","feature":format!("synthetic:design:feature#{:04}", 1023 - i)}}},
+            "resolved":[{"kind":"body","value":format!("synthetic:design:body#{i:04}")}]})
+        })
+        .collect();
+    let selection = json!({"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"named","value":picks}});
+    let mut typed_selection = selection.clone();
+    typed_selection.as_object_mut().unwrap().remove("kind");
+    let typed: cadmpeg_ir::design::selection::SetSelection = {
+        typed_selection["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|pick| pick["target"].to_string());
+        serde_json::from_value(typed_selection).unwrap()
+    };
+    // Read the serialized CADIR form, as production does after decoding a file.
+    let mut selection = serde_json::to_value(typed).unwrap();
+    let body_selection = selection.clone();
+    selection["kind"] = json!("selected");
+    let projected = targets(&selection).unwrap().unwrap();
+    let expected: Vec<_> = (0..1024)
+        .rev()
+        .map(|i| format!("synthetic:design:body#{i:04}"))
+        .collect();
+    assert_eq!(projected["value"], json!(expected));
+    assert_eq!(
+        super::super::body::selection(Some(&body_selection)).unwrap(),
+        expected
+    );
+    let pick = &mut selection["picks"]["value"][0];
+    pick["resolved"] = json!([]);
+    assert!(targets(&selection).is_err());
+    selection["picks"]["value"][0]["resolved"] = json!([
+        {"kind":"face","value":"synthetic:design:face#0"}]);
+    assert!(targets(&selection).is_err());
+}

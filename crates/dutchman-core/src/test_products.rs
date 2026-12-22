@@ -1,5 +1,7 @@
 //! Synthetic product fixtures described as placed trees, emitted as definition-owned CADIR.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod joints;
+
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,12 +114,18 @@ pub(crate) fn read(wire: &Value) -> cadmpeg_ir::CadIr {
             .entry("storage")
             .or_insert(json!({"kind":"embedded"}));
         fields.entry("bom_properties").or_insert(json!({}));
-        for field in ["bodies", "sketches", "occurrences", "instance_bodies"] {
+        for field in ["bodies", "occurrences", "instance_bodies"] {
             fields.entry(field).or_insert(json!([]));
         }
     }
     model["product_definitions"] = json!(definitions);
     model["occurrences"] = json!(rows);
-    crate::ir_wire::from_str(&wire.to_string())
+    joints::legacy_joints_to_design(
+        &mut wire,
+        "synthetic:design:product-definition#fixture",
+        "synthetic:design:container#fixture",
+    );
+    // This helper is also included by integration tests in other crates.
+    dutchman_core::ir_wire::from_str(&wire.to_string())
         .unwrap_or_else(|error| panic!("fixture IR: {error}"))
 }

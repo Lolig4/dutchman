@@ -13,7 +13,6 @@ cadmpeg-ir.workspace = true
 
 [features]
 # Internal cross-crate parity proofs; converters never enable this.
-design-port-tests = ["dutchman-core/design-port-tests"]
 
 [dev-dependencies]
 serde_json.workspace = true
