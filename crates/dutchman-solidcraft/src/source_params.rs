@@ -1,7 +1,7 @@
 //! The design parameters of a model as the parameter mapper reads them: one record each, with
 //! the source's expression text and evaluated value, taken from the design layer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dutchman_core::contents::ParameterAmount;
 use dutchman_core::Model;
@@ -43,6 +43,9 @@ pub(crate) enum ParameterValue {
     String(String),
 }
 
+/// The property of a length or angle that states neither a unit nor a value.
+pub(crate) const UNIT_MISSING: &str = "unit_missing";
+
 /// One design parameter.
 #[derive(Clone, Debug)]
 pub(crate) struct DesignParameter {
@@ -65,9 +68,16 @@ pub(crate) struct DesignParameter {
 
 /// The model's design parameters, in the order the design layer states them.
 pub(crate) fn of(model: &Model) -> Vec<DesignParameter> {
-    let mut parameters = design(model);
-    parameters.extend(onshape(model));
-    parameters
+    joined(design(model), onshape(model))
+}
+
+/// The parameters of both sources. The features the Onshape reader mapped name its rows, so a
+/// row replaces the design's record of the same parameter.
+fn joined(mut design: Vec<DesignParameter>, rows: Vec<DesignParameter>) -> Vec<DesignParameter> {
+    let stated: BTreeSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    design.retain(|parameter| !stated.contains(parameter.id.as_str()));
+    design.extend(rows);
+    design
 }
 
 /// The parameters an Onshape bundle's variables and sketch dimensions state, which the reader
@@ -145,6 +155,7 @@ fn design(model: &Model) -> Vec<DesignParameter> {
             });
             let retain_without_sketches =
                 parameter.owner.is_none() && parameter.retain_without_sketches;
+            let unit_missing = parameter.unit_missing;
             DesignParameter {
                 id: Id(parameter.id),
                 owner: parameter.owner.map(Id),
@@ -162,6 +173,9 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                     }
                     if retain_without_sketches {
                         properties.insert("retain_without_sketches".to_owned(), "true".to_owned());
+                    }
+                    if unit_missing {
+                        properties.insert(UNIT_MISSING.to_owned(), "true".to_owned());
                     }
                     properties
                 },
@@ -194,5 +208,24 @@ mod tests {
                 .map(String::as_str),
             Some("rad")
         );
+    }
+
+    #[test]
+    fn a_parameter_both_sources_state_is_listed_once() {
+        let of = |rows: Vec<(u32, &str)>| {
+            let rows = rows
+                .into_iter()
+                .map(|(key, text)| {
+                    design_parameter(key, Some(text), text, Amount::Length(1.0), None)
+                })
+                .collect();
+            design(&designed(cube(), vec![], rows, vec![]))
+        };
+        let joined = joined(
+            of(vec![(1, "count"), (2, "len")]),
+            of(vec![(2, "len"), (3, "wid")]),
+        );
+        let names: Vec<&str> = joined.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["count", "len", "wid"]);
     }
 }
