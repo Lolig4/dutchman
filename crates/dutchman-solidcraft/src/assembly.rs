@@ -2071,7 +2071,13 @@ impl Builder<'_> {
             &mut part_report,
             version,
             self.writer.sketches,
-            &mut history::infer::Unmeasured,
+            &mut crate::MeasuringStored(crate::Measuring {
+                writer: self.writer,
+                model: part,
+                // Replayed without the source's solid: this part has none.
+                step: "",
+                progress: self.progress,
+            }),
             self.progress,
             &own_losses(&part.name, &self.source_losses),
         );
@@ -2128,8 +2134,10 @@ impl Builder<'_> {
             self.histories.push((part.name.clone(), check));
             return Ok(false);
         }
+        // Renaming follows the cleanup names too, so it runs while the history holds them.
+        let remeasure = history.rename_bodies(name, &mut self.bodies);
         let mut names = history.replayed_bodies.take();
-        if history.rename_bodies(name, &mut self.bodies) {
+        if remeasure {
             let design = self
                 .writer
                 .history_design(part, &history, "", Live::History, false)?;

@@ -451,7 +451,8 @@ fn stored_body_volumes(
     // A feature that works on several bodies pairs its recorded bodies with the stored ones
     // by slot.
     let edit = edits_a_recorded_body(operation_kind(feature));
-    if produced.len() > 1 || edit {
+    let several = ids.split(';').filter(|entry| !entry.is_empty()).count() > 1;
+    if produced.len() > 1 || edit || several {
         for (entry, center) in ids
             .split(';')
             .filter(|entry| !entry.is_empty())
@@ -479,6 +480,37 @@ fn stored_body_volumes(
             .pointer("/topology/faces")
             .and_then(Value::as_array)
             .and_then(|faces| u64::try_from(faces.len()).ok());
+    }
+}
+
+/// The recorded result bodies of an inferred feature, set on the stored bodies by slot: each
+/// slot with a recorded result carries its volume and face count. A slot without one (its
+/// result body was not decoded) keeps its recorded center in the comparison: the body is
+/// still there after the feature. Bodies a combine consumed are trimmed before this.
+pub(super) fn attach_recorded_result(
+    feature: &Value,
+    ctx: &Context,
+    centers: &mut [crate::verify::StoredBody],
+) {
+    let property = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str);
+    let (Some(id), Some(ids)) = (feature.get("id").and_then(Value::as_str), property) else {
+        return;
+    };
+    let keys: Vec<&str> = ids
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| entry.rsplit_once(':').map(|(key, _)| key.trim()))
+        .collect();
+    if keys.len() != centers.len() {
+        return;
+    }
+    for (key, center) in keys.iter().zip(centers) {
+        if let Some((volume, faces)) = recovered_pool::measures(ctx, id, key) {
+            center.volume = volume;
+            center.faces = faces;
+        }
     }
 }
 
@@ -582,6 +614,27 @@ impl History {
         self.stored_bodies
             .get(&last.get("id").and_then(Value::as_u64)?)
             .map(Vec::as_slice)
+    }
+
+    /// The source row of the first feature after the last one the source states bodies after.
+    /// Nothing can confirm a history that ends in such features. `None` when it ends where the
+    /// source states its bodies, or the source states them after none of its features.
+    pub(crate) fn uncompared_tail(&self) -> Option<usize> {
+        let rows: Vec<(usize, bool)> = self
+            .features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            .filter_map(|feature| {
+                let id = feature.get("id").and_then(Value::as_u64)?;
+                Some((*self.sources.get(&id)?, self.stored_bodies.contains_key(&id)))
+            })
+            .collect();
+        let last = rows.iter().rposition(|(_, stored)| *stored)?;
+        let (compared, _) = *rows.get(last)?;
+        rows.iter()
+            .skip(last + 1)
+            .map(|(source, _)| *source)
+            .find(|source| *source != compared)
     }
 
     /// The source row of the first kept feature whose selection needs confirmation,
@@ -2463,6 +2516,8 @@ fn map_into(
                         stored_body_faces(feature, &ctx, &mut centers);
                         if matches!(measured, Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)) {
                             stored_body_volumes(feature, &ctx, &mut centers);
+                        } else if out.last().is_some_and(|outcome| outcome.inferred.is_some()) {
+                            attach_recorded_result(feature, &ctx, &mut centers);
                         }
                         history.stored_bodies.insert(id, centers);
                     }
@@ -3566,7 +3621,22 @@ fn map_feature(
             spatial::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("extrude") => {
-            let mapped = extrude::map(feature, definition, ctx, preceding)?;
+            let targets = infer::stated_targets(feature, ctx);
+            let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
+            if let Some(targets) = targets {
+                for written in std::iter::once(&mut mapped).chain(ctx.extra.iter_mut()) {
+                    if written.get("type").and_then(Value::as_str) == Some("extrude")
+                        && matches!(
+                            written.get("operation").and_then(Value::as_str),
+                            Some("join")
+                        )
+                    {
+                        if let Some(fields) = written.as_object_mut() {
+                            fields.entry("targets").or_insert_with(|| json!(targets));
+                        }
+                    }
+                }
+            }
             if ctx.measured == Some(recovered_profile::KIND) {
                 report.push_coded(
                     Severity::Degraded,
@@ -5141,6 +5211,25 @@ mod tests {
     }
 
     #[test]
+    fn a_history_that_ends_past_the_last_stated_bodies_names_the_tail() {
+        let mut history = History {
+            features: vec![
+                json!({"id": 1, "type": "extrude"}),
+                json!({"id": 2, "type": "extrude"}),
+                json!({"id": 3, "type": "sketch"}),
+                json!({"id": 4, "type": "extrude"}),
+            ],
+            sources: [(1, 10), (2, 11), (3, 12), (4, 13)].into_iter().collect(),
+            ..History::default()
+        };
+        assert_eq!(history.uncompared_tail(), None);
+        history.stored_bodies.insert(1, Vec::new());
+        assert_eq!(history.uncompared_tail(), Some(11));
+        history.stored_bodies.insert(4, Vec::new());
+        assert_eq!(history.uncompared_tail(), None);
+    }
+
+    #[test]
     fn a_whole_sketch_of_several_profiles_waits_for_confirmation() {
         let model = json!({"sketches": [
             {"id": "two", "profiles": [[{"entity": "a", "reversed": false}], [{"entity": "b", "reversed": false}]]},
@@ -5411,6 +5500,47 @@ mod consumed_slot_tests {
         consumed.sort();
         assert_eq!(consumed, ["2", "3", "4"]);
         assert_eq!(stored_body_slots(&rows[3]), ["1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn an_inferred_features_result_body_is_attached_by_slot() {
+        use super::{attach_recorded_result, Context};
+        use crate::verify::{profile_bodies_differ, Placed, StoredBody};
+        let body = |by: &str, id: &str, faces: usize| {
+            json!({"id": format!("nest-{id}"), by: "f:ext",
+                "topology": {"body": {"id": format!("h#s-{id}")},
+                    "faces": (0..faces).map(|n| json!({"id": format!("f{n}")})).collect::<Vec<_>>()}})
+        };
+        let model = json!({"history_bodies": [body("consumed_by", "2", 6), body("produced_by", "3", 7)]});
+        let ctx = Context::testing(&model);
+        let feature = json!({"id": "f:ext", "source_properties": {
+            "body_centers": "2:0,0,0;3:5,0,0;4:9,9,9", "body_centers_exact": "2,3,4"}});
+        let stored = |center: f64| StoredBody {
+            center: [center, 0.0, 0.0], exact: true, volume: None, faces: None,
+        };
+        let mut centers = vec![stored(0.0), stored(5.0), stored(9.0)];
+        attach_recorded_result(&feature, &ctx, &mut centers);
+        // Slot 3 has a recorded result; slots 2 and 4 have none, keep their centers and
+        // carry no measures.
+        assert_eq!(centers.len(), 3);
+        assert_eq!(centers[0].faces, None);
+        assert_eq!(centers[1].faces, Some(7));
+        assert_eq!(centers[2].faces, None);
+        let replayed = |faces: u64| {
+            [(0.0, 1), (5.0, faces), (9.0, 1)]
+                .map(|(x, faces)| Placed {
+                    center: Some([x, 0.0, 0.0]),
+                    size: Some(1.0),
+                    volume: Some(1.0),
+                    faces: Some(faces),
+                })
+                .to_vec()
+        };
+        assert_eq!(profile_bodies_differ(Some(&centers), Some(&replayed(7))), None);
+        assert!(profile_bodies_differ(Some(&centers), Some(&replayed(8)))
+            .is_some_and(|why| why.contains("face")));
+        // The slot without a result body is still compared: a replay that lost it differs.
+        assert!(profile_bodies_differ(Some(&centers), Some(&replayed(7)[1..])).is_some());
     }
 
     #[test]

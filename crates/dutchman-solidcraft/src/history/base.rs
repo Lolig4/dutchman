@@ -681,8 +681,15 @@ pub(super) fn import_recorded_slot(
 fn other_history_origin(feature: &Value, slot: u64, ctx: &Context) -> String {
     let own = feature.get("product_definition").and_then(Value::as_str);
     let tail = format!("-{slot}");
-    let maker = ctx
-        .arena("features")
+    // The mapped part's rows hold only its own features: the producing feature of another
+    // component is read from the source model.
+    let rows: Vec<Value> = ctx
+        .source
+        .into_iter()
+        .flat_map(|model| &model.ir.model.features)
+        .filter_map(|row| serde_json::to_value(row).ok())
+        .collect();
+    let maker = rows
         .iter()
         .filter(|row| row.get("product_definition").and_then(Value::as_str) != own)
         .filter(|row| {
@@ -701,8 +708,16 @@ fn other_history_origin(feature: &Value, slot: u64, ctx: &Context) -> String {
     let component = maker
         .get("product_definition")
         .and_then(Value::as_str)
-        .and_then(|id| ctx.row("product_definitions", id))
-        .and_then(|row| row.get("name").and_then(Value::as_str))
+        .and_then(|id| {
+            ctx.source?
+                .ir
+                .model
+                .product_definitions
+                .iter()
+                .filter_map(|row| serde_json::to_value(row).ok())
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_owned))
         .filter(|name| !name.trim().is_empty());
     match (name(maker), component) {
         (Some(by), Some(component)) => {
