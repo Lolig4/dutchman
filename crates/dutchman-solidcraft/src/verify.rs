@@ -1686,6 +1686,13 @@ pub(crate) fn replay_named(
                             .and_then(|rows| rows.get(index))
                             .and_then(|row| row.get("faces"))
                             .and_then(Value::as_u64),
+                        kernel_faces: eval
+                            .raw
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.pointer("/kernel/faces"))
+                            .and_then(Value::as_u64),
                     })
                     .collect();
                 let names = eval
@@ -1808,6 +1815,13 @@ pub(crate) fn source_checkpoint(
                 .and_then(Value::as_array)
                 .and_then(|rows| rows.get(index))
                 .and_then(|row| row.get("faces"))
+                .and_then(Value::as_u64),
+            kernel_faces: eval
+                .raw
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.get(index))
+                .and_then(|row| row.pointer("/kernel/faces"))
                 .and_then(Value::as_u64),
         })
         .collect();
@@ -2392,7 +2406,10 @@ pub(crate) struct Placed {
     pub center: Option<[f64; 3]>,
     pub size: Option<f64>,
     pub volume: Option<f64>,
+    /// The faces SolidCraft shows, with those of one surface counted once.
     pub faces: Option<u64>,
+    /// The faces of the body as its kernel holds them.
+    pub kernel_faces: Option<u64>,
 }
 
 /// A body the source stores in a history state: the center of its box, and whether that box
@@ -2405,6 +2422,9 @@ pub(crate) struct StoredBody {
     /// How far `volume` may be from the stored body's, counted as part of any difference.
     pub volume_bound: f64,
     pub faces: Option<u64>,
+    /// The source records a body gone at this point, so a replay holding more bodies than it
+    /// lists still has one that should be gone.
+    pub complete: bool,
 }
 
 // (Minimum millimeters, share of the replayed box diagonal). A box over the body's own
@@ -2427,6 +2447,55 @@ pub(crate) fn bodies_differ(
     stored_bodies_differ(stored, replayed, false)
 }
 
+/// Whether `body` has the face count the source records. The source records faces as a kernel
+/// holds them: two on one surface may be apart there and one in what SolidCraft shows, or the
+/// other way about.
+fn has_face_count(body: &Placed, recorded: u64) -> bool {
+    body.faces == Some(recorded) || (body.faces.is_some() && body.kernel_faces == Some(recorded))
+}
+
+/// Why the replayed bodies `after` a removal are not the ones `before` it without one body of
+/// `volume` mm³, known within `bound`, and `faces` faces.
+pub(crate) fn not_only_removed(
+    before: &[Placed],
+    after: &[Placed],
+    volume: f64,
+    bound: f64,
+    faces: u64,
+) -> Option<String> {
+    if after.len().checked_add(1) != Some(before.len()) {
+        return Some(format!(
+            "it leaves {} bodies of {}, not one fewer",
+            after.len(),
+            before.len()
+        ));
+    }
+    // The error bound of a recorded volume counts as part of the difference.
+    let same = |a: f64, b: f64, bound: f64| (a - b).abs() + bound <= 1e-4 * a.abs().max(1.0);
+    let mut left: Vec<&Placed> = before.iter().collect();
+    for body in after {
+        let kept = left.iter().position(|was| {
+            matches!((was.volume, body.volume), (Some(a), Some(b)) if same(a, b, 0.0))
+                && was.faces.is_some()
+                && was.faces == body.faces
+                && was.center == body.center
+        });
+        let Some(kept) = kept else {
+            return Some("it changes a body the source leaves as it was".to_owned());
+        };
+        left.swap_remove(kept);
+    }
+    match left.as_slice() {
+        [gone]
+            if has_face_count(gone, faces)
+                && gone.volume.is_some_and(|found| same(volume, found, bound)) =>
+        {
+            None
+        }
+        _ => Some("the body it removes is not the one the source records".to_owned()),
+    }
+}
+
 /// Profile inference also checks each paired body's available shape measures.
 pub(crate) fn profile_bodies_differ(
     stored: Option<&[StoredBody]>,
@@ -2445,6 +2514,13 @@ fn stored_bodies_differ(
     if stored.len() > replayed.len() {
         return Some(format!(
             "the retained features give {} where the source has {} at the same point",
+            bodies(replayed.len()),
+            bodies(stored.len())
+        ));
+    }
+    if replayed.len() > stored.len() && stored.iter().any(|body| body.complete) {
+        return Some(format!(
+            "the retained features give {} where the source, having removed one, has {}",
             bodies(replayed.len()),
             bodies(stored.len())
         ));
@@ -2493,9 +2569,14 @@ fn stored_bodies_differ(
                     return Some(format!("a retained body's volume is {got:.6} mm³, the source's {want:.6} mm³ at the same point"));
                 }
             }
-            if let (Some(want), Some(got)) = (body.faces, got.faces) {
-                if want != got {
-                    return Some(format!("a retained body's face count is {got}, the source's {want} at the same point"));
+            // The source records faces as a kernel holds them: two on one surface may be
+            // apart there and one in what SolidCraft shows, or the other way about.
+            let kernel = free.get(nearest.0).and_then(|(_, _, body)| body.kernel_faces);
+            if let (Some(want), Some(shown)) = (body.faces, got.faces) {
+                if !has_face_count(got, want) {
+                    let got = shown;
+                    let held = kernel.map_or_else(String::new, |n| format!(" ({n} in its kernel)"));
+                    return Some(format!("a retained body's face count is {got}{held}, the source's {want} at the same point"));
                 }
             }
         }
@@ -3853,6 +3934,7 @@ mod tests {
             size: Some(size),
             volume: None,
             faces: None,
+            kernel_faces: None,
         };
         let approximate = |center: [f64; 3]| StoredBody {
             center,
@@ -3860,6 +3942,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
         assert_eq!(
@@ -3886,6 +3969,7 @@ mod tests {
             size: Some(6.6),
             volume: None,
             faces: None,
+            kernel_faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[piece])).as_deref(),
@@ -3897,6 +3981,7 @@ mod tests {
             size: Some(30.0),
             volume: None,
             faces: None,
+            kernel_faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[near])).as_deref(),
@@ -3910,6 +3995,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         }];
         assert_eq!(
             bodies_differ(Some(&exact), Some(&[near])).as_deref(),
@@ -3920,6 +4006,7 @@ mod tests {
             size: Some(30.0),
             volume: None,
             faces: None,
+            kernel_faces: None,
         };
         assert_eq!(bodies_differ(Some(&exact), Some(&[close])), None);
         // Bodies in another order still match.
@@ -3937,6 +4024,7 @@ mod tests {
             size: None,
             volume: None,
             faces: None,
+            kernel_faces: None,
         };
         assert_eq!(bodies_differ(Some(&one), Some(&[unknown])), None);
         // Unmeasured or extra bodies are no difference, but they are no match either.
@@ -3945,6 +4033,7 @@ mod tests {
             size: Some(30.0),
             volume: None,
             faces: None,
+            kernel_faces: None,
         };
         assert!(bodies_match(Some(&one), Some(&[there])));
         assert!(!bodies_match(Some(&one), Some(&[unknown])));
@@ -3956,6 +4045,38 @@ mod tests {
     }
 
     #[test]
+    fn a_face_count_agrees_with_what_the_kernel_holds_or_what_is_shown() {
+        let stored = [StoredBody {
+            center: [0.0; 3],
+            exact: true,
+            volume: Some(1000.0),
+            volume_bound: 0.0,
+            faces: Some(29),
+            complete: false,
+        }];
+        let differs = |shown, kernel| {
+            let replayed = [Placed {
+                center: Some([0.0; 3]),
+                size: Some(10.0),
+                volume: Some(1000.0),
+                faces: Some(shown),
+                kernel_faces: kernel,
+            }];
+            profile_bodies_differ(Some(&stored), Some(&replayed)).is_some()
+        };
+        // Faces of one surface that the source keeps apart are shown as one.
+        assert!(!differs(26, Some(29)));
+        // Faces a boolean left split in the kernel are shown as the source counts them.
+        assert!(!differs(29, Some(30)));
+        // Neither count is the recorded one, though it lies between them or beside them.
+        for (shown, kernel) in [(26, Some(30)), (28, Some(30)), (26, Some(28)), (26, None)] {
+            assert!(differs(shown, kernel), "{shown} {kernel:?}");
+        }
+        // A SolidCraft that states no kernel count is held to what it shows.
+        assert!(!differs(29, None));
+    }
+
+    #[test]
     fn the_bound_of_a_stored_volume_counts_as_part_of_the_difference() {
         let stored = |volume_bound| {
             [StoredBody {
@@ -3964,6 +4085,7 @@ mod tests {
                 volume: Some(1000.0),
                 volume_bound,
                 faces: None,
+                complete: false,
             }]
         };
         let replayed = [Placed {
@@ -3971,6 +4093,7 @@ mod tests {
             size: Some(10.0),
             volume: Some(1000.06),
             faces: None,
+            kernel_faces: None,
         }];
         assert_eq!(profile_bodies_differ(Some(&stored(0.0)), Some(&replayed)), None);
         assert!(profile_bodies_differ(Some(&stored(0.05)), Some(&replayed)).is_some());
@@ -3984,6 +4107,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         }];
         let replayed = |offset: f64| {
             [Placed {
@@ -3991,6 +4115,7 @@ mod tests {
                 size: Some(56.0),
                 volume: None,
                 faces: None,
+                kernel_faces: None,
             }]
         };
         assert_eq!(
@@ -6786,4 +6911,76 @@ pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
     let _restore = Restore(constructing());
     CONSTRUCTING.with(|slot| slot.set(true));
     run()
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::{not_only_removed, profile_bodies_differ, Placed, StoredBody};
+
+    fn body(at: f64, volume: f64) -> Placed {
+        Placed {
+            center: Some([at, 0.0, 0.0]),
+            size: Some(1.0),
+            volume: Some(volume),
+            faces: Some(6),
+            kernel_faces: None,
+        }
+    }
+
+    #[test]
+    fn a_removal_has_to_take_away_the_recorded_body_and_nothing_else() {
+        let before = [body(0.0, 500.0), body(9.0, 25.0)];
+        let check = |after: &[Placed]| not_only_removed(&before, after, 25.0, 0.0, 6);
+        assert_eq!(check(&[body(0.0, 500.0)]), None);
+        // Nothing removed, the wrong body removed, and the kept body changed.
+        assert!(check(&before).is_some());
+        assert!(check(&[body(9.0, 25.0)]).is_some());
+        assert!(check(&[body(0.0, 499.0)]).is_some());
+        // The recorded face count may be the kernel's rather than the shown one.
+        let mut merged = body(9.0, 25.0);
+        (merged.faces, merged.kernel_faces) = (Some(5), Some(6));
+        let before = [body(0.0, 500.0), merged];
+        assert_eq!(
+            not_only_removed(&before, &[body(0.0, 500.0)], 25.0, 0.0, 6),
+            None
+        );
+    }
+
+    #[test]
+    fn a_kept_body_the_replay_never_built_is_a_mismatch() {
+        let stored = [0.0, 9.0].map(|at| StoredBody {
+            center: [at, 0.0, 0.0],
+            exact: true,
+            volume: None,
+            volume_bound: 0.0,
+            faces: None,
+            complete: false,
+        });
+        assert!(profile_bodies_differ(Some(&stored), Some(&[body(0.0, 500.0)])).is_some());
+        // Nor does another body in its place stand for it.
+        let elsewhere = [body(0.0, 500.0), body(40.0, 25.0)];
+        assert!(profile_bodies_differ(Some(&stored), Some(&elsewhere)).is_some());
+    }
+
+    #[test]
+    fn a_body_the_source_removed_may_not_be_left_over() {
+        let listed = |complete| {
+            [StoredBody {
+                center: [0.0; 3],
+                exact: true,
+                volume: None,
+                volume_bound: 0.0,
+                faces: None,
+                complete,
+            }]
+        };
+        let replayed = [body(0.0, 500.0), body(9.0, 25.0)];
+        // A list may leave bodies out, unless it is the one that shows a body gone.
+        assert_eq!(profile_bodies_differ(Some(&listed(false)), Some(&replayed)), None);
+        assert!(profile_bodies_differ(Some(&listed(true)), Some(&replayed)).is_some());
+        assert_eq!(
+            profile_bodies_differ(Some(&listed(true)), Some(&replayed[..1])),
+            None
+        );
+    }
 }

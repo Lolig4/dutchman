@@ -64,6 +64,7 @@ pub(crate) fn replay(
                     size: Some(body.size?),
                     volume: None,
                     faces: None,
+                    kernel_faces: None,
                 })
             })
             .collect::<Option<Vec<_>>>()?;

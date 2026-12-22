@@ -508,6 +508,56 @@ mod foreign_slot_tests {
     }
 
     #[test]
+    fn a_feature_keeps_the_foreign_slot_it_affects_itself() {
+        let key = |text: &str| cadmpeg_core::text::NonBlankString::new(text).unwrap();
+        let mut properties: std::collections::BTreeMap<_, _> = [
+            ("affected_bodies", "2"),
+            ("body_centers", "1:0,0,0;2:5,5,5;3:7,7,7"),
+            ("body_centers_exact", "1,2,3"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (key(name), value.to_owned()))
+        .collect();
+        let foreign = ["2".to_owned(), "3".to_owned()].into_iter().collect();
+        crate::assembly::drop_foreign_slots(&mut properties, &foreign);
+        assert_eq!(
+            properties.get(&key("body_centers")).map(String::as_str),
+            Some("1:0,0,0;2:5,5,5")
+        );
+        assert_eq!(
+            properties.get(&key("body_centers_exact")).map(String::as_str),
+            Some("1,2")
+        );
+    }
+
+    #[test]
+    fn a_body_made_in_one_definition_and_edited_by_another_stays_in_the_edit() {
+        let document = json!({"model": {"features": [
+            feature("a", 0, "1", "1:0,0,0"),
+            feature("b", 1, "1", "1:0,0,0;2:5,5,5"),
+            feature("b", 2, "2", "1:2,0,0;2:6,6,6"),
+        ]}});
+        let foreign = foreign_slots(&document);
+        let key = |text: &str| cadmpeg_core::text::NonBlankString::new(text).unwrap();
+        // The slot is the first definition's, so the other loses it only where it leaves it be.
+        for (affected, centers, kept) in [
+            ("1", "1:2,0,0;2:5,5,5", "1:2,0,0;2:5,5,5"),
+            ("2", "1:2,0,0;2:6,6,6", "2:6,6,6"),
+        ] {
+            let mut properties: std::collections::BTreeMap<_, _> =
+                [("affected_bodies", affected), ("body_centers", centers)]
+                    .into_iter()
+                    .map(|(name, value)| (key(name), value.to_owned()))
+                    .collect();
+            crate::assembly::drop_foreign_slots(&mut properties, &foreign["b"]);
+            assert_eq!(
+                properties.get(&key("body_centers")).map(String::as_str),
+                Some(kept)
+            );
+        }
+    }
+
+    #[test]
     fn definitions_that_share_no_slot_place_keep_their_own_numbering() {
         let document = json!({"model": {"features": [
             feature("a", 0, "1", "1:0,0,0"),

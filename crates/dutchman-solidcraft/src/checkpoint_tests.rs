@@ -141,6 +141,7 @@ fn fixture() -> (Model, String, history::History) {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    complete: false,
                 }],
             );
         }
@@ -390,6 +391,7 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         });
     let host = Host {
         batch: false,
@@ -453,6 +455,7 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
                 volume: None,
                 volume_bound: 0.0,
                 faces: None,
+                complete: false,
             });
         }
         let host = Host {
@@ -679,6 +682,62 @@ fn an_extrude_whose_selection_lost_curves_stays_only_when_every_body_it_made_is_
         history.stale.insert(3, made);
         let (_, why) = check(&history, Some((1000.0, 6))).unwrap();
         assert!(why.contains("could not be checked"), "{why}");
+    }
+}
+
+#[test]
+fn an_ordinary_extrude_is_held_to_the_volume_and_faces_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unmatched_measures(&model, history, &step).differs
+    };
+    // Nothing recorded but the place: kept.
+    assert_eq!(check(&history, Some((990.0, 7))), None);
+    // The right place with another volume is refused; so is another face count alone.
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    assert_eq!(check(&history, Some((1000.0, 7))), None);
+    let (source, why) = check(&history, Some((990.0, 6))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("volume"), "{why}");
+    // A record with a face count and no readable volume is compared on the faces.
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = None;
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((990.0, 6))), None);
+    assert!(check(&history, Some((990.0, 7))).unwrap().1.contains("face count"));
+    // Without an answer from SolidCraft nothing is shown to differ.
+    assert_eq!(check(&history, None), None);
+}
+
+#[test]
+fn a_replay_that_cannot_be_measured_keeps_the_history_and_counts_nothing_as_compared() {
+    let (model, step, mut history) = fixture();
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    let walk = |replay, budget: Option<Duration>| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        if let Some(budget) = budget {
+            writer.timeout = budget;
+        }
+        writer.unmatched_measures(&model, &history, &step)
+    };
+    let measured = walk(Some((1000.0, 6)), None);
+    assert_eq!(measured.differs, None);
+    assert!(measured.compared.contains(&3));
+    // No answer, and no budget to ask: neither ends the history, neither counts.
+    for measured in [walk(None, None), walk(Some((990.0, 7)), Some(Duration::ZERO))] {
+        assert_eq!(measured.differs, None);
+        assert!(!measured.compared.contains(&3));
+        let mut kept = history.clone();
+        kept.compared = measured.compared;
+        assert!(kept.uncompared() > 0);
     }
 }
 

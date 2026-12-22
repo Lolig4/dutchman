@@ -796,6 +796,7 @@ mod history_tests {
     fn history() -> History {
         History {
             sketch_sources: Default::default(),
+            removals: Default::default(),
             default_bodies: Default::default(),
             param_ids: Default::default(),
             stored_bodies: Default::default(),
@@ -821,6 +822,8 @@ mod history_tests {
             hidden_bodies: Vec::new(),
             unconfirmed: Default::default(),
             stale: Default::default(),
+            measures_walked: false,
+            compared: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             stop: None,
