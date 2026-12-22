@@ -2022,7 +2022,9 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
     let tables = Tables::new(body, "").ok()?;
     let (mut flux, mut open, mut area) = (0.0, [0.0; 3], 0.0);
     // Near the body, so that its distance from the origin costs no precision.
-    let base = v3(tables.points.values().next()?.get("position"))?;
+    // Always the same point: another one changes the last digits of the result.
+    let (_, base) = tables.points.iter().min_by_key(|(id, _)| **id)?;
+    let base = v3(base.get("position"))?;
     for face in body.pointer("/topology/faces")?.as_array()? {
         let surface = tables
             .surfaces
