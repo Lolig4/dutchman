@@ -30,6 +30,13 @@ pub(crate) fn map(
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
     }
+    if super::new_piece::faceless(feature, ctx) {
+        return Err(
+            "the source records a result without faces for it, and does not show which body \
+             it removed alone, so it cannot be rebuilt"
+                .to_owned(),
+        );
+    }
     // Starting on the very face used as the profile is exactly the profile plane.
     // Keep the boundary/outward-normal replay proof; no independent object pick is needed.
     let mut normalized = definition.clone();

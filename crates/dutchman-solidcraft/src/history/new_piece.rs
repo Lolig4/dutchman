@@ -198,6 +198,19 @@ pub(crate) struct Emptied {
     pub faces: u64,
 }
 
+/// Whether the source records a result without faces for `feature`. Unless [`emptied`] shows
+/// that a body was removed, such a record is a change that cannot be rebuilt or a failed read.
+pub(super) fn faceless(feature: &Value, ctx: &Context) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    recovered_pool::bodies(ctx, id, false).iter().any(|body| {
+        body.pointer("/topology/faces")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    })
+}
+
 /// The slot of the body a cut or intersect removed entirely, and what that body was. A result
 /// without faces alone may as well be a failed read, so three records have to agree: the
 /// feature's body before it has faces, the feature only takes material away, and the body
@@ -245,7 +258,7 @@ pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(i64, Emptied)> 
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{changed, emptied, separate, Context};
+    use super::{changed, emptied, faceless, separate, Context};
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
@@ -378,5 +391,8 @@ mod tests {
         assert_eq!(removed_by(&removal("cut", "1:5,5,5", false)), None);
         assert_eq!(removed_by(&removal("join", "1:5,5,5", true)), None);
         assert_eq!(removed_by(&removal("cut", "1:5,5,5;2:1,1,1", true)), None);
+        // The result is still on record, so the history stops at the feature.
+        let model = removal("cut", "1:5,5,5", false);
+        assert!(faceless(&model["features"][0], &Context::new(&model)));
     }
 }

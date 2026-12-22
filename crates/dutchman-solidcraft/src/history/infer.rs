@@ -112,7 +112,8 @@ pub(super) fn map(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     // A cut that empties a body is written as its removal, which needs no profile.
-    if super::new_piece::emptied(feature, ctx).is_some() {
+    // Any other result without faces is refused where the extrude is mapped.
+    if super::new_piece::faceless(feature, ctx) {
         return None;
     }
     if final_state {
