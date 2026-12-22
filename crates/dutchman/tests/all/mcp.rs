@@ -669,7 +669,6 @@ fn diagnostic_tools_use_guarded_workers_and_do_not_return_local_paths() {
 
 #[test]
 #[cfg(feature = "freecad")]
-#[ignore = "0.7-blocker #1933: cutting a FreeCAD history in the middle is refused"]
 fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
