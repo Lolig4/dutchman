@@ -111,6 +111,10 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    // A cut that empties a body is written as its removal, which needs no profile.
+    if super::new_piece::emptied(feature, ctx).is_some() {
+        return None;
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);

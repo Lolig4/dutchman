@@ -2425,6 +2425,9 @@ pub(crate) struct StoredBody {
     /// The faces left when those of the recorded body that share an edge and lie in one plane
     /// are one face, as SolidCraft shows them; `None` when the body has no such faces.
     pub merged: Option<u64>,
+    /// The source records a body gone at this point, so a replay holding more bodies than it
+    /// lists still has one that should be gone.
+    pub complete: bool,
 }
 
 // (Minimum millimeters, share of the replayed box diagonal). A box over the body's own
@@ -2445,6 +2448,55 @@ pub(crate) fn bodies_differ(
     replayed: Option<&[Placed]>,
 ) -> Option<String> {
     stored_bodies_differ(stored, replayed, false).err()
+}
+
+/// Whether `body` has the face count the source records. The source records faces as a kernel
+/// holds them: two on one surface may be apart there and one in what SolidCraft shows, or the
+/// other way about.
+fn has_face_count(body: &Placed, recorded: u64) -> bool {
+    body.faces == Some(recorded) || (body.faces.is_some() && body.kernel_faces == Some(recorded))
+}
+
+/// Why the replayed bodies `after` a removal are not the ones `before` it without one body of
+/// `volume` mm³, known within `bound`, and `faces` faces.
+pub(crate) fn not_only_removed(
+    before: &[Placed],
+    after: &[Placed],
+    volume: f64,
+    bound: f64,
+    faces: u64,
+) -> Option<String> {
+    if after.len().checked_add(1) != Some(before.len()) {
+        return Some(format!(
+            "it leaves {} bodies of {}, not one fewer",
+            after.len(),
+            before.len()
+        ));
+    }
+    // The error bound of a recorded volume counts as part of the difference.
+    let same = |a: f64, b: f64, bound: f64| (a - b).abs() + bound <= 1e-4 * a.abs().max(1.0);
+    let mut left: Vec<&Placed> = before.iter().collect();
+    for body in after {
+        let kept = left.iter().position(|was| {
+            matches!((was.volume, body.volume), (Some(a), Some(b)) if same(a, b, 0.0))
+                && was.faces.is_some()
+                && was.faces == body.faces
+                && was.center == body.center
+        });
+        let Some(kept) = kept else {
+            return Some("it changes a body the source leaves as it was".to_owned());
+        };
+        left.swap_remove(kept);
+    }
+    match left.as_slice() {
+        [gone]
+            if has_face_count(gone, faces)
+                && gone.volume.is_some_and(|found| same(volume, found, bound)) =>
+        {
+            None
+        }
+        _ => Some("the body it removes is not the one the source records".to_owned()),
+    }
 }
 
 /// Profile inference also checks each paired body's available shape measures.
@@ -2474,6 +2526,13 @@ fn stored_bodies_differ(
     if stored.len() > replayed.len() {
         return Err(format!(
             "the retained features give {} where the source has {} at the same point",
+            bodies(replayed.len()),
+            bodies(stored.len())
+        ));
+    }
+    if replayed.len() > stored.len() && stored.iter().any(|body| body.complete) {
+        return Err(format!(
+            "the retained features give {} where the source, having removed one, has {}",
             bodies(replayed.len()),
             bodies(stored.len())
         ));
@@ -2536,13 +2595,14 @@ fn stored_bodies_differ(
             // The record with its coplanar faces joined is the fully joined form, which only
             // the shown count can be, and stands only beside a volume that agreed.
             let measured = body.volume.is_some() && got.volume.is_some();
-            if let (Some(want), Some(got)) = (body.faces, got.faces) {
-                if want != got && Some(want) != kernel {
-                    if measured && body.merged == Some(got) {
-                        joints = joints.saturating_add(want.saturating_sub(got));
+            if let (Some(want), Some(shown)) = (body.faces, got.faces) {
+                if !has_face_count(got, want) {
+                    if measured && body.merged == Some(shown) {
+                        joints = joints.saturating_add(want.saturating_sub(shown));
                         free.remove(nearest.0);
                         continue;
                     }
+                    let got = shown;
                     let held = kernel.map_or_else(String::new, |n| format!(" ({n} in its kernel)"));
                     return Err(format!("a retained body's face count is {got}{held}, the source's {want} at the same point"));
                 }
@@ -3911,6 +3971,7 @@ mod tests {
             volume_bound: 0.0,
             faces: None,
             merged: None,
+            complete: false,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
         assert_eq!(
@@ -3964,6 +4025,7 @@ mod tests {
             volume_bound: 0.0,
             faces: None,
             merged: None,
+            complete: false,
         }];
         assert_eq!(
             bodies_differ(Some(&exact), Some(&[near])).as_deref(),
@@ -4021,6 +4083,7 @@ mod tests {
             volume_bound: 0.0,
             faces: Some(29),
             merged: None,
+            complete: false,
         }];
         let differs = |shown, kernel| {
             let replayed = [Placed {
@@ -4054,6 +4117,7 @@ mod tests {
                 volume_bound: 0.0,
                 faces: Some(94),
                 merged: Some(93),
+                complete: false,
             }];
             let replayed = [Placed {
                 center: Some([0.0; 3]),
@@ -4087,6 +4151,7 @@ mod tests {
                 volume_bound,
                 faces: None,
                 merged: None,
+                complete: false,
             }]
         };
         let replayed = [Placed {
@@ -4109,6 +4174,7 @@ mod tests {
             volume_bound: 0.0,
             faces: None,
             merged: None,
+            complete: false,
         }];
         let replayed = |offset: f64| {
             [Placed {
@@ -6912,4 +6978,78 @@ pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
     let _restore = Restore(constructing());
     CONSTRUCTING.with(|slot| slot.set(true));
     run()
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::{not_only_removed, profile_bodies_differ, Placed, StoredBody};
+
+    fn body(at: f64, volume: f64) -> Placed {
+        Placed {
+            center: Some([at, 0.0, 0.0]),
+            size: Some(1.0),
+            volume: Some(volume),
+            faces: Some(6),
+            kernel_faces: None,
+        }
+    }
+
+    #[test]
+    fn a_removal_has_to_take_away_the_recorded_body_and_nothing_else() {
+        let before = [body(0.0, 500.0), body(9.0, 25.0)];
+        let check = |after: &[Placed]| not_only_removed(&before, after, 25.0, 0.0, 6);
+        assert_eq!(check(&[body(0.0, 500.0)]), None);
+        // Nothing removed, the wrong body removed, and the kept body changed.
+        assert!(check(&before).is_some());
+        assert!(check(&[body(9.0, 25.0)]).is_some());
+        assert!(check(&[body(0.0, 499.0)]).is_some());
+        // The recorded face count may be the kernel's rather than the shown one.
+        let mut merged = body(9.0, 25.0);
+        (merged.faces, merged.kernel_faces) = (Some(5), Some(6));
+        let before = [body(0.0, 500.0), merged];
+        assert_eq!(
+            not_only_removed(&before, &[body(0.0, 500.0)], 25.0, 0.0, 6),
+            None
+        );
+    }
+
+    #[test]
+    fn a_kept_body_the_replay_never_built_is_a_mismatch() {
+        let stored = [0.0, 9.0].map(|at| StoredBody {
+            center: [at, 0.0, 0.0],
+            exact: true,
+            volume: None,
+            volume_bound: 0.0,
+            faces: None,
+            merged: None,
+            complete: false,
+        });
+        assert!(profile_bodies_differ(Some(&stored), Some(&[body(0.0, 500.0)])).is_some());
+        // Nor does another body in its place stand for it.
+        let elsewhere = [body(0.0, 500.0), body(40.0, 25.0)];
+        assert!(profile_bodies_differ(Some(&stored), Some(&elsewhere)).is_some());
+    }
+
+    #[test]
+    fn a_body_the_source_removed_may_not_be_left_over() {
+        let listed = |complete| {
+            [StoredBody {
+                center: [0.0; 3],
+                exact: true,
+                volume: None,
+                volume_bound: 0.0,
+                faces: None,
+                merged: None,
+                complete,
+            }]
+        };
+        let replayed = [body(0.0, 500.0), body(9.0, 25.0)];
+        // A list may leave bodies out, unless it is the one that shows a body gone.
+        assert_eq!(profile_bodies_differ(Some(&listed(false)), Some(&replayed)), None);
+        assert!(profile_bodies_differ(Some(&listed(true)), Some(&replayed)).is_some());
+        assert_eq!(
+            profile_bodies_differ(Some(&listed(true)), Some(&replayed[..1])),
+            None
+        );
+    }
 }

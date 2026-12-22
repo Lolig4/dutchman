@@ -796,6 +796,7 @@ mod history_tests {
     fn history() -> History {
         History {
             sketch_sources: Default::default(),
+            removals: Default::default(),
             default_bodies: Default::default(),
             param_ids: Default::default(),
             stored_bodies: Default::default(),

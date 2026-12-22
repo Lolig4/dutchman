@@ -30,6 +30,23 @@ pub(crate) fn map(
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
     }
+    // A gone body has to be shown gone by the replay, against the bodies listed after it.
+    match super::new_piece::gone(feature, ctx) {
+        None => {
+            return Err(
+                "the source records a result without faces for it and still lists that body"
+                    .to_owned(),
+            )
+        }
+        Some(true) if super::stored_body_centers(feature).is_none() => {
+            return Err(
+                "the source records a body it removed, and no body list after it to show that \
+                 against"
+                    .to_owned(),
+            )
+        }
+        _ => {}
+    }
     // Starting on the very face used as the profile is exactly the profile plane.
     // Keep the boundary/outward-normal replay proof; no independent object pick is needed.
     let mut normalized = definition.clone();
