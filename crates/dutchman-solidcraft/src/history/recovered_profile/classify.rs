@@ -12,6 +12,10 @@
 use super::*;
 use std::f64::consts::TAU;
 
+/// Why a rim is refused when its regions are the same in both bodies.
+pub(super) const NOTHING_DIFFERS: &str =
+    "no region of this slab differs between the bodies before and after the extrude";
+
 /// What the regions give.
 pub(super) enum Outcome {
     /// The edges that bound the regions the extrude took or added.
@@ -309,7 +313,7 @@ fn read(
         any_in |= first;
     }
     if !any_in {
-        return Err("no region of this slab differs between the bodies before and after the extrude".to_owned());
+        return Err(NOTHING_DIFFERS.to_owned());
     }
     let mut edges: Vec<Edge> = Vec::new();
     for (k, kept) in keep.iter().enumerate() {
