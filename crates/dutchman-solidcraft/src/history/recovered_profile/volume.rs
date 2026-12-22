@@ -31,7 +31,7 @@ pub(super) struct Term {
 }
 
 /// The nodes and weights of the `n`-point Gauss-Legendre rule on [-1, 1].
-fn gauss(n: usize) -> Vec<(f64, f64)> {
+pub(in crate::history) fn gauss(n: usize) -> Vec<(f64, f64)> {
     (0..n)
         .map(|i| {
             let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
@@ -416,6 +416,37 @@ impl Curve {
     }
 }
 
+/// The length of the NURBS curve `curve` over the parameters `range`, and the curve's points at
+/// the two ends of the range: the integral of its speed, span by span, at the coarse and the fine
+/// Gauss-Legendre rule. `None` when the curve is not read or the two rules differ by more than
+/// [`AGREE`] of the length.
+pub(in crate::history) fn nurbs_length(curve: &Value, range: (f64, f64)) -> Option<(f64, V3, V3)> {
+    let read = Curve::read(curve)?;
+    let (low, high) = (range.0.min(range.1), range.0.max(range.1));
+    let spans = spans(&read.knots, read.degree, low, high)?;
+    let integrate = |points: usize| -> Option<f64> {
+        let nodes = gauss(points);
+        let mut sum = 0.0;
+        for (s, a, b) in &spans {
+            let half = 0.5 * (b - a);
+            for (x, w) in &nodes {
+                let (_, derivative) = read.at(*s, a + half * (x + 1.0))?;
+                sum += w * half * norm(derivative);
+            }
+        }
+        Some(sum)
+    };
+    let (coarse, fine) = (integrate(COARSE)?, integrate(FINE)?);
+    if !(fine.is_finite() && fine > 0.0 && (coarse - fine).abs() <= AGREE * fine) {
+        return None;
+    }
+    let end = |t: f64| {
+        let (s, _, _) = spans.iter().find(|(_, a, b)| *a <= t && t <= *b).copied()?;
+        Some(read.at(s, t)?.0)
+    };
+    Some((fine, end(range.0)?, end(range.1)?))
+}
+
 /// A circle or an ellipse as `center + a cos t U + b sin t V`, drawn from `from` to `to`.
 struct Conic {
     center: V3,
@@ -741,6 +772,29 @@ mod tests {
         // The area vector of a quarter of a tube: r h along (1, 1) / sqrt 2 times sqrt 2.
         assert!((vector[0].abs() - r * h).abs() < 1e-9 && (vector[1].abs() - r * h).abs() < 1e-9);
         assert!(vector[2].abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_nurbs_quarter_circle_has_the_length_of_a_quarter_circle() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let r = 3.0;
+        let curve = json!({
+            "periodic": false, "degree": 2,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            "poles": {"points": [
+                {"point": {"x": r, "y": 0.0, "z": 0.0}, "weight": 1.0},
+                {"point": {"x": r, "y": r, "z": 0.0}, "weight": w},
+                {"point": {"x": 0.0, "y": r, "z": 0.0}, "weight": 1.0}]}
+        });
+        let (length, start, end) = nurbs_length(&curve, (0.0, 1.0)).expect("length");
+        assert!(
+            (length - std::f64::consts::FRAC_PI_2 * r).abs() < 1e-9,
+            "{length}"
+        );
+        assert!((start[0] - r).abs() < 1e-12 && (end[1] - r).abs() < 1e-12);
+        let mut bad = curve.clone();
+        bad["knots"] = json!([0.0, 0.0, 1.0, 1.0]);
+        assert!(nurbs_length(&bad, (0.0, 1.0)).is_none());
     }
 
     #[test]
