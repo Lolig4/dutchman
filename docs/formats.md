@@ -55,6 +55,10 @@ Resolved Creo datum planes can be projected into feature history. The provenance
 the keys. Datum links and other native options stop projection with a named reason;
 unresolved datum geometry is not supported yet.
 
+An extrude of a whole Creo sketch is rebuilt when the sketch's solved lines and arcs form a
+closed outline. Helper entities, such as the ends of reference axes, don't count as part of
+the outline. An outline with unsolved curves, or a sketch with text, stops that feature.
+
 ## How formats are recognized
 
 - Formats with geometry readers convert through STEP; Fusion, Inventor, and FreeCAD also

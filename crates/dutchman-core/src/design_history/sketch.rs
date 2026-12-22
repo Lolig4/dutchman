@@ -12,6 +12,9 @@ mod loci;
 
 use super::json::{kind, payload, rows, text, vector, xyz};
 
+/// Two rings closer than this, in millimeters, may be joined into one when they are built.
+const RING_GAP: f64 = 1e-3;
+
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
     planes: BTreeMap<&'a str, Value>,
@@ -152,6 +155,14 @@ impl<'a> Sketches<'a> {
         let edges = boundary
             .as_array()
             .ok_or("the selected boundary is not stated")?;
+        if edges.iter().any(|edge| {
+            text(edge, "entity")
+                .and_then(|id| self.entity(id))
+                .and_then(|entity| entity.get("definition"))
+                .is_some_and(|definition| form_name(definition) == "sldprt:text")
+        }) {
+            return Err("the sketch contains text, which is not projected yet".into());
+        }
         let is_point = |edge: &Value| {
             text(edge, "entity")
                 .and_then(|id| self.entity(id))
@@ -245,9 +256,25 @@ impl<'a> Sketches<'a> {
                 self.clean_region(sketch, region)?;
             } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
                 let boundary = self.solid_boundary(sketch);
-                let filtered = self.curve_boundary(sketch, &boundary)?;
+                // Only exact native helper forms may be omitted from a whole-sketch
+                // pick. An explicit entity pick must retain its stated operand.
+                let curves = self.without_helpers(sketch, &boundary);
+                let filtered = self.curve_boundary(sketch, &curves)?;
+                if filtered.as_array().into_iter().flatten().any(|edge| {
+                    text(edge, "entity")
+                        .and_then(|id| self.entity(id))
+                        .is_some_and(unsolved)
+                }) {
+                    return Err("a boundary curve has no solved geometry".into());
+                }
                 if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
-                    self.prove_curve_boundary(sketch, &filtered)?;
+                    if let Err(reason) = self.prove_curve_boundary(sketch, &filtered) {
+                        // Before point filtering, whole-sketch picks reached the writer
+                        // unchanged. That stays right for a divided outline and for
+                        // separate rings, whose whole area the sketch shows.
+                        self.require_rings_or_dividers(sketch, &filtered, reason)?;
+                        continue;
+                    }
                     *pick = json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,
                         "region":{"outer":filtered,"holes":[]}}}});
                 }
@@ -272,7 +299,161 @@ impl<'a> Sketches<'a> {
                     .ok_or("a boundary curve has no geometry")?,
             );
         }
+        fragments::meets_only_at_ends(&geometries)?;
         fragments::whole_ring(boundary, &geometries, false)
+    }
+
+    /// Remove only native helpers whose identity and roles prove they bound no area.
+    fn without_helpers(&self, sketch: &str, boundary: &Value) -> Value {
+        let keep = |edge: &&Value| {
+            let Some(entity) = text(edge, "entity").and_then(|id| self.entity(id)) else {
+                return true;
+            };
+            let Some(definition) = entity.get("definition") else {
+                return true;
+            };
+            if !unsolved(entity) {
+                return true;
+            }
+            match form_name(definition) {
+                "creo:saved_dummy" => false,
+                "creo:point" => {
+                    let harmless = match entity.get("roles") {
+                        None => true,
+                        Some(Value::Array(roles)) => roles.iter().all(|role| {
+                            matches!(role.get("role").and_then(kind), Some("start" | "end"))
+                                && text(role, "of").and_then(|id| self.entity(id)).is_some_and(
+                                    |owner| {
+                                        text(owner, "sketch") == Some(sketch)
+                                            && owner.get("construction").and_then(Value::as_bool)
+                                                == Some(true)
+                                    },
+                                )
+                        }),
+                        _ => false,
+                    };
+                    !harmless
+                }
+                _ => true,
+            }
+        };
+        json!(boundary
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(keep)
+            .collect::<Vec<_>>())
+    }
+
+    /// Whether whole lines and circles that are not one ring still enclose exactly what the
+    /// whole sketch shows: separate rings, each proved alone and clear of the others, where a
+    /// ring may also be a convex outline divided by lines between its own corners. Any other
+    /// arrangement (crossed, doubled, touching, nested) keeps the `reason` of its refusal.
+    fn require_rings_or_dividers(
+        &self,
+        sketch: &str,
+        filtered: &Value,
+        reason: String,
+    ) -> Result<(), String> {
+        let edges = filtered
+            .as_array()
+            .filter(|edges| (1..=1024).contains(&edges.len()));
+        let Some(edges) = edges else {
+            return Err(reason);
+        };
+        let uv = |point: Option<&Value>| -> Option<[f64; 2]> {
+            Some([
+                point?.get("u").and_then(Value::as_f64)?,
+                point?.get("v").and_then(Value::as_f64)?,
+            ])
+        };
+        // Lines that share an end point belong to one part. A circle is a part of its own.
+        let mut corners: BTreeMap<[u64; 2], usize> = BTreeMap::new();
+        let mut points: Vec<[f64; 2]> = Vec::new();
+        let mut lines: Vec<(&Value, usize, usize)> = Vec::new();
+        let mut boxes: Vec<[f64; 4]> = Vec::new();
+        for edge in edges {
+            let row = text(edge, "entity")
+                .and_then(|id| self.entity(id))
+                .ok_or("a boundary curve is missing")?;
+            let row = entity_row(row, sketch)?.ok_or("a boundary curve has no solved geometry")?;
+            let geometry = row.get("geometry").unwrap_or(&Value::Null);
+            match text(geometry, "kind") {
+                Some("circle") => {
+                    let center = uv(geometry.get("center"));
+                    let radius = geometry.get("radius").and_then(Value::as_f64);
+                    let (Some([u, v]), Some(radius)) = (center, radius.filter(|r| *r > 0.0)) else {
+                        return Err(reason);
+                    };
+                    boxes.push([u - radius, v - radius, u + radius, v + radius]);
+                }
+                Some("line") => {
+                    let mut ends = [0; 2];
+                    for (end, key) in ends.iter_mut().zip(["start", "end"]) {
+                        let Some(point) = uv(geometry.get(key)) else {
+                            return Err(reason);
+                        };
+                        // Adding zero makes both signs of zero the same corner.
+                        let corner = point.map(|value| (value + 0.0).to_bits());
+                        *end = *corners.entry(corner).or_insert_with(|| {
+                            points.push(point);
+                            points.len() - 1
+                        });
+                    }
+                    lines.push((edge, ends[0].min(ends[1]), ends[0].max(ends[1])));
+                }
+                _ => return Err(reason),
+            }
+        }
+        let mut stated = std::collections::BTreeSet::new();
+        if lines
+            .iter()
+            .any(|(_, low, high)| low == high || !stated.insert((*low, *high)))
+        {
+            return Err(reason);
+        }
+        for part in connected_parts(points.len(), &lines) {
+            let ring: Vec<&Value> = part.iter().map(|(edge, ..)| *edge).collect();
+            if !divided_convex_outline(&points, &part)
+                && self.prove_curve_boundary(sketch, &json!(ring)).is_err()
+            {
+                return Err(reason);
+            }
+            let mut bounds = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for point in part
+                .iter()
+                .flat_map(|(_, low, high)| [low, high])
+                .filter_map(|corner| points.get(*corner))
+            {
+                bounds = [
+                    bounds[0].min(point[0]),
+                    bounds[1].min(point[1]),
+                    bounds[2].max(point[0]),
+                    bounds[3].max(point[1]),
+                ];
+            }
+            boxes.push(bounds);
+        }
+        let clear = |a: &[f64; 4], b: &[f64; 4]| {
+            b[0] - a[2] > RING_GAP
+                || a[0] - b[2] > RING_GAP
+                || b[1] - a[3] > RING_GAP
+                || a[1] - b[3] > RING_GAP
+        };
+        let apart = boxes.iter().enumerate().all(|(index, a)| {
+            a.iter().all(|value| value.is_finite())
+                && boxes.iter().skip(index + 1).all(|b| clear(a, b))
+        });
+        if apart {
+            Ok(())
+        } else {
+            Err(reason)
+        }
     }
 
     fn solid_boundary(&self, sketch: &str) -> Value {
@@ -331,6 +512,77 @@ impl<'a> Sketches<'a> {
         }
         Ok((row, rows, unstated))
     }
+}
+
+/// The lines grouped by shared corners, each group in the order its lines are stored.
+fn connected_parts<'e>(
+    corners: usize,
+    lines: &[(&'e Value, usize, usize)],
+) -> Vec<Vec<(&'e Value, usize, usize)>> {
+    let mut neighbors = vec![Vec::new(); corners];
+    for (_, low, high) in lines {
+        for (from, to) in [(low, high), (high, low)] {
+            if let Some(row) = neighbors.get_mut(*from) {
+                row.push(*to);
+            }
+        }
+    }
+    let mut part_of = vec![usize::MAX; corners];
+    let mut parts = 0;
+    for start in 0..corners {
+        let mut open = vec![start];
+        let mut grew = false;
+        while let Some(corner) = open.pop() {
+            let Some(part) = part_of.get_mut(corner).filter(|part| **part == usize::MAX) else {
+                continue;
+            };
+            *part = parts;
+            grew = true;
+            open.extend(neighbors.get(corner).into_iter().flatten());
+        }
+        parts += usize::from(grew);
+    }
+    let mut grouped = vec![Vec::new(); parts];
+    for line in lines {
+        if let Some(group) = part_of.get(line.1).and_then(|part| grouped.get_mut(*part)) {
+            group.push(*line);
+        }
+    }
+    grouped
+}
+
+/// Whether the lines of one part are a strictly convex outline, every side of it one whole
+/// line, plus lines between its corners. Those run inside it, so the areas they divide it into
+/// make up the outline. Two crossed sides leave the outline without two of its sides.
+fn divided_convex_outline(points: &[[f64; 2]], part: &[(&Value, usize, usize)]) -> bool {
+    let corners: std::collections::BTreeSet<usize> = part
+        .iter()
+        .flat_map(|(_, low, high)| [*low, *high])
+        .collect();
+    let mut around: Vec<(usize, [f64; 2])> = corners
+        .iter()
+        .filter_map(|corner| Some((*corner, *points.get(*corner)?)))
+        .collect();
+    if around.len() < 4 {
+        return false;
+    }
+    let count = around.len() as f64;
+    let center = around.iter().fold([0.0, 0.0], |sum, (_, point)| {
+        [sum[0] + point[0] / count, sum[1] + point[1] / count]
+    });
+    let angle = |point: &[f64; 2]| (point[1] - center[1]).atan2(point[0] - center[0]);
+    around.sort_by(|a, b| angle(&a.1).total_cmp(&angle(&b.1)));
+    let stated: std::collections::BTreeSet<(usize, usize)> =
+        part.iter().map(|(_, low, high)| (*low, *high)).collect();
+    let next = around.iter().cycle().skip(1);
+    let after = around.iter().cycle().skip(2);
+    around.iter().zip(next).zip(after).all(|((a, b), c)| {
+        let first = [b.1[0] - a.1[0], b.1[1] - a.1[1]];
+        let second = [c.1[0] - b.1[0], c.1[1] - b.1[1]];
+        let turn = first[0] * second[1] - first[1] * second[0];
+        let scale = first[0].hypot(first[1]) * second[0].hypot(second[1]);
+        turn > scale * 1e-9 && stated.contains(&(a.0.min(b.0), a.0.max(b.0)))
+    })
 }
 
 /// The resolved frame of a placed sketch. A plane the design does not resolve stays
@@ -819,23 +1071,20 @@ impl Sketches<'_> {
                 }
             }
         }
-        if boundaries.is_empty()
-            && self.entities.get(sketch).into_iter().flatten().any(|e| {
-                e.get("construction").and_then(Value::as_bool) != Some(true)
-                    && entity_row(e, sketch).ok().flatten().is_some_and(|row| {
-                        row.pointer("/geometry/kind").and_then(Value::as_str) == Some("point")
-                    })
-            })
-        {
+        if boundaries.is_empty() {
             let boundary = self.solid_boundary(sketch);
-            if let Ok(filtered) = self.curve_boundary(sketch, &boundary) {
+            let helpers_removed = self.without_helpers(sketch, &boundary);
+            let Ok(filtered) = self.curve_boundary(sketch, &helpers_removed) else {
+                return boundaries;
+            };
+            if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
                 if self.prove_curve_boundary(sketch, &filtered).is_ok() {
                     if let Some(ring) = self.whole_boundary(sketch, &filtered, false) {
                         boundaries.push(ring);
                     }
                 }
+                return boundaries;
             }
-            return boundaries;
         }
         // A closed curve supplies its own whole boundary even when no consumer
         // has a resolved region. The writer still proves nesting and uniqueness
@@ -2007,6 +2256,211 @@ mod curve_kind_audit_tests {
                 sketches.retraced_outline("s", &boundary).is_some(),
                 accepted
             );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod native_helper_tests {
+    use super::*;
+
+    fn selected(mut entities: Vec<Value>, form: &str) -> Result<Value, String> {
+        entities.push(
+            json!({"id":"helper", "sketch":super::super::tests::sketch_id(1),
+            "construction":false,"roles":[],"definition":{"kind":"defined","value":{
+                "form":{"kind":"native","value":form},"solved":null}}}),
+        );
+        let design = json!({"sketch_entities":entities});
+        Sketches::new(&design).profile_selection(
+            &json!({"picks":{"kind":"named","value":[{"target":{"kind":"sketch",
+                "value":super::super::tests::sketch_id(1)}}]}}),
+            &super::super::tests::sketch_id(1),
+        )
+    }
+
+    #[test]
+    fn whole_sketch_helpers_require_a_closed_solved_outline() {
+        let (_, rectangle) = super::super::tests::square_sketch(1, 1);
+        let mut circle = rectangle[0].clone();
+        circle["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":0.,"v":0.},"radius":3.}}});
+        for helper in ["creo:saved_dummy", "creo:point"] {
+            for outline in [rectangle.clone(), vec![circle.clone()]] {
+                let selection = selected(outline, helper).unwrap();
+                assert_eq!(
+                    selection["picks"]["value"][0]["target"]["kind"],
+                    "sketch_region"
+                );
+            }
+            let mut unsolved = rectangle.clone();
+            unsolved[0]["definition"] = json!({"kind":"defined","value":{
+                "form":{"kind":"native","value":"creo:line"},"solved":null}});
+            assert!(selected(unsolved, helper)
+                .unwrap_err()
+                .contains("no solved geometry"));
+            assert!(selected(rectangle.iter().skip(1).cloned().collect(), helper).is_err());
+        }
+        assert!(selected(rectangle.clone(), "creo:unknown").is_err());
+        // A point forces proof of the remaining unknown operand too.
+        let mut with_point = rectangle.clone();
+        let mut point = rectangle[0].clone();
+        point["id"] = json!("point");
+        point["definition"] = json!({"kind":"free","value":{
+            "kind":"point","value":{"u":0.,"v":0.}}});
+        with_point.push(point);
+        assert!(selected(with_point.clone(), "creo:unknown")
+            .unwrap_err()
+            .contains("no solved geometry"));
+        assert_eq!(
+            selected(with_point, "sldprt:text").unwrap_err(),
+            "the sketch contains text, which is not projected yet"
+        );
+    }
+    #[test]
+    fn dividing_lines_and_separate_rings_keep_whole_sketch_selection() {
+        let (_, rectangle) = super::super::tests::square_sketch(1, 1);
+        let mut divided = rectangle.clone();
+        for (id, start, end) in [("d1", (0., 0.), (10., 10.)), ("d2", (10., 0.), (0., 10.))] {
+            let mut line = rectangle[0].clone();
+            line["id"] = json!(id);
+            line["construction"] = json!(false);
+            line["definition"]["value"]["value"] = json!({
+                "start":{"u":start.0,"v":start.1},"end":{"u":end.0,"v":end.1}});
+            divided.push(line);
+        }
+        let original = super::super::tests::whole_sketch(1)["picks"].clone();
+        assert_eq!(
+            selected(divided.clone(), "creo:point").unwrap()["picks"],
+            original
+        );
+        divided[0]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"},"solved":null}});
+        assert!(selected(divided, "creo:point").is_err());
+        let mut separate = rectangle.clone();
+        for (i, mut line) in rectangle.into_iter().enumerate() {
+            line["id"] = json!(format!("other{i}"));
+            for endpoint in ["start", "end"] {
+                let u = line["definition"]["value"]["value"][endpoint]["u"]
+                    .as_f64()
+                    .unwrap();
+                line["definition"]["value"]["value"][endpoint]["u"] = json!(u + 30.);
+            }
+            separate.push(line);
+        }
+        assert_eq!(selected(separate, "creo:point").unwrap()["picks"], original);
+    }
+
+    #[test]
+    fn arrangements_that_enclose_something_else_keep_their_refusal() {
+        let (_, square) = super::super::tests::square_sketch(1, 1);
+        let line = |id: &str, start: (f64, f64), end: (f64, f64)| {
+            let mut line = square[0].clone();
+            line["id"] = json!(id);
+            line["construction"] = json!(false);
+            line["definition"]["value"]["value"] = json!({
+                "start":{"u":start.0,"v":start.1},"end":{"u":end.0,"v":end.1}});
+            line
+        };
+        let ring = |name: &str, corners: &[(f64, f64)]| -> Vec<Value> {
+            corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .enumerate()
+                .map(|(index, (start, end))| line(&format!("{name}{index}"), *start, *end))
+                .collect()
+        };
+        let box_of = |name: &str, low: f64, high: f64| {
+            ring(name, &[(low, low), (high, low), (high, high), (low, high)])
+        };
+        // Every end point of these is shared by two lines.
+        let bow_tie = ring("t", &[(0., 0.), (10., 10.), (0., 10.), (10., 0.)]);
+        let twice = vec![
+            line("a", (0., 0.), (10., 0.)),
+            line("b", (10., 0.), (0., 0.)),
+        ];
+        let point = vec![line("a", (1., 1.), (1., 1.))];
+        let nested = [
+            box_of("a", 0., 30.),
+            box_of("b", 5., 25.),
+            box_of("c", 10., 20.),
+        ]
+        .concat();
+        let touching = [box_of("a", 0., 10.), box_of("b", 10., 20.)].concat();
+        let mut doubled_side = box_of("a", 0., 10.);
+        doubled_side.push(line("again", (10., 0.), (0., 0.)));
+        let nearly_touching = [box_of("a", 0., 10.), box_of("b", 10. + 1e-9, 20.)].concat();
+        // Its box would be inside out, and so clear of everything.
+        let mut negative = square[0].clone();
+        negative["id"] = json!("circle");
+        negative["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":5.,"v":5.},"radius":-40.}}});
+        let negative_circle = [box_of("a", 0., 10.), vec![negative]].concat();
+        // Two dividers, but one side of the outline is missing.
+        let mut open = box_of("a", 0., 10.);
+        open.pop();
+        open.push(line("d1", (0., 0.), (10., 10.)));
+        open.push(line("d2", (10., 0.), (0., 10.)));
+        for (outline, name) in [
+            (bow_tie, "bow tie"),
+            (twice, "one line twice"),
+            (point, "no length"),
+            (nested, "nested rings"),
+            (touching, "touching rings"),
+            (nearly_touching, "rings with no real gap"),
+            (negative_circle, "negative radius"),
+            (doubled_side, "doubled side"),
+            (open, "missing side"),
+        ] {
+            assert!(selected(outline, "creo:point").is_err(), "{name}");
+        }
+        // A divided box beside a plain one: both are whole.
+        let mut kept = [box_of("a", 0., 10.), box_of("b", 20., 30.)].concat();
+        kept.push(line("d", (0., 0.), (10., 10.)));
+        assert!(selected(kept, "creo:point").is_ok());
+    }
+
+    #[test]
+    fn native_points_must_only_reference_construction_endpoints() {
+        let (_, mut entities) = super::super::tests::square_sketch(1, 1);
+        let mut point = json!({"id":"point", "sketch":super::super::tests::sketch_id(1),
+            "definition":{"kind":"defined","value":{"form":{"kind":"native",
+                "value":"creo:point"},"solved":null}},
+            "roles":[{"of":entities[0]["id"],"role":{"kind":"start"}}]});
+        entities.push(point.clone());
+        assert!(selected(entities.clone(), "creo:saved_dummy").is_err());
+        let _ = entities.pop();
+        let mut axis = entities[0].clone();
+        axis["id"] = json!("axis");
+        axis["construction"] = json!(true);
+        axis["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"},"solved":null}});
+        point["roles"][0]["of"] = json!("axis");
+        entities.extend([axis, point]);
+        assert!(selected(entities, "creo:saved_dummy").is_ok());
+    }
+    #[test]
+    fn projected_loop_table_uses_the_same_helper_filter_as_selection() {
+        let (sketch, rectangle) = super::super::tests::square_sketch(1, 1);
+        let mut circle = rectangle[0].clone();
+        circle["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":0.,"v":0.},"radius":3.}}});
+        for mut entities in [rectangle, vec![circle]] {
+            entities.push(
+                json!({"id":"helper", "sketch":super::super::tests::sketch_id(1),
+                "definition":{"kind":"defined","value":{
+                    "form":{"kind":"native","value":"creo:point"}}},"roles":[]}),
+            );
+            let design = json!({"sketches":[sketch],"sketch_entities":entities});
+            let sketches = Sketches::new(&design);
+            assert_eq!(
+                sketches
+                    .boundaries(&super::super::tests::sketch_id(1))
+                    .len(),
+                1
+            );
+            let (row, _, _) = sketches.build(&super::super::tests::sketch_id(1)).unwrap();
+            assert_eq!(row["profiles"].as_array().unwrap().len(), 1);
         }
     }
 }
