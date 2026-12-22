@@ -360,6 +360,7 @@ pub(super) fn map(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
         ctx.recovered_among = 0;
+        ctx.redrawn = None;
         // The bodies the source says a join merged into its target were material before it.
         let consumed = super::infer::consumed_slots(feature);
         let joined = if op == "join" && !consumed.is_empty() {
@@ -401,7 +402,7 @@ pub(super) fn map(
                 found
             }
             Err(first) => {
-                let (candidates, readings) = from_changes(&given)
+                let (candidates, redrawn) = from_changes(&given)
                     .map_err(|second| format!("{first}; read from the faces it changed instead: {second}"))?;
                 ctx.recovered_among = candidates.len();
                 // Every candidate is one the faces fit; the replay's comparison with the
@@ -409,7 +410,7 @@ pub(super) fn map(
                 let index = match (candidates.len(), feature.get("recovered_choice").and_then(Value::as_u64)) {
                     (1, _) => 0,
                     (_, Some(choice)) => usize::try_from(choice).unwrap_or(usize::MAX),
-                    (_, None) if readings == 1 => 0,
+                    (_, None) if redrawn.iter().filter(|how| how.is_none()).count() == 1 => 0,
                     (many, None) => {
                         return Err(format!(
                             "{first}; read from the faces it changed instead, {many} profiles fit them, and only the replay's comparison with the source can tell them apart"
@@ -417,6 +418,7 @@ pub(super) fn map(
                     }
                 };
                 let candidate = candidates.get(index).ok_or("it has no such profile candidate")?;
+                ctx.redrawn = redrawn.get(index).copied().flatten();
                 place(&given, candidate)?
             }
         }
@@ -1037,7 +1039,7 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
 /// it and within the slab the extrude sweeps, are the profile when they close into loops. The
 /// slab lies from the new end face the feature adds, or from a face of the body before it
 /// that the feature consumed (the extrude starts where it dug in), by the extrude length.
-fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String> {
+fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Redrawn>>), String> {
     let Given { op, span, tables, faces, before, before_faces, change, .. } = *given;
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
@@ -1353,11 +1355,17 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
             seated(edges, *axis, before_faces).map(|edges| (*axis, *start, *end, edges))
         })
         .collect();
-    // How many different profiles were read: the rest only draw one of them another way.
-    let readings = found.len();
-    let mut others = seated.into_iter().chain(wider);
+    // The profiles past the ones as read only draw one of them another way.
+    let mut redrawn = vec![None; found.len()];
+    let mut others = seated
+        .into_iter()
+        .map(|c| (c, Redrawn::Seated))
+        .chain(wider.into_iter().map(|c| (c, Redrawn::Widened)));
     if found.is_empty() {
-        found.extend(others.next());
+        if let Some((candidate, how)) = others.next() {
+            found.push(candidate);
+            redrawn.push(Some(how));
+        }
     }
     if found.is_empty() {
         failures.dedup();
@@ -1367,14 +1375,17 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
         )));
     }
     let room = CANDIDATES.saturating_sub(found.len());
-    found.extend(others.take(room));
+    for (candidate, how) in others.take(room) {
+        found.push(candidate);
+        redrawn.push(Some(how));
+    }
     if found.len() > CANDIDATES {
         return Err(own(&format!(
             "the faces it changed fit {} profiles (axis, slab and region), more than the {CANDIDATES} the replay measures",
             found.len()
         )));
     }
-    Ok((found, readings))
+    Ok((found, redrawn))
 }
 
 /// The profile with each straight side that runs along a flat face of the body before, within
@@ -1439,6 +1450,15 @@ const CANDIDATES: usize = super::infer::MAX_CANDIDATES;
 /// One profile read from the changed faces: its axis, the slab it sweeps (where it starts and
 /// where it ends along the axis) and its loops in the plane the slab ends in.
 type Candidate = (V3, f64, f64, Vec<Edge>);
+
+/// How a candidate that draws a profile as read another way does so.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Redrawn {
+    /// Straight sides set into the planes of the faces they run along.
+    Seated,
+    /// The outline drawn past the body, round the material the cut leaves.
+    Widened,
+}
 
 /// A candidate as the extrude it is: the profile, its plane's origin, the way it travels.
 fn place(given: &Given<'_, '_>, candidate: &Candidate) -> Result<(Vec<Edge>, V3, V3, V3), String> {
@@ -3634,6 +3654,7 @@ pub(in crate::history) mod tests {
         let mut feature = json!({"id": "cut", "recovered_choice": 1});
         map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
         assert!(ctx.recovered_among > 1);
+        assert_eq!(ctx.redrawn, Some(Redrawn::Widened));
         // It reaches 1 past both bodies, whose widths are 10 and 6.
         let points = ctx.extra.remove(0)["sketch"]["points"].clone();
         let spans: Vec<f64> = (0..2)
@@ -3651,6 +3672,7 @@ pub(in crate::history) mod tests {
         // Without a choice the profile as read is the one taken.
         feature = json!({"id": "cut"});
         map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
+        assert_eq!(ctx.redrawn, None);
         assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
     }
 

@@ -1301,6 +1301,8 @@ pub(crate) struct Context<'a> {
     assumed: bool,
     /// How many profiles a recovered extrude's recorded bodies fit; set by the recovery.
     recovered_among: usize,
+    /// Set by the recovery when the profile it wrote draws the one it read another way.
+    redrawn: Option<recovered_profile::Redrawn>,
 }
 
 impl<'a> Context<'a> {
@@ -1364,6 +1366,7 @@ impl<'a> Context<'a> {
             measured: None,
             assumed: false,
             recovered_among: 0,
+            redrawn: None,
         }
     }
 
@@ -3735,6 +3738,19 @@ fn map_feature(
                         "history/profile-candidate-measured",
                         "The faces this extrude changed fit several profiles (axis, slab and region); the one reported rebuilt the source's recorded body in SolidCraft's replay, and where several would, the simplest was taken.",
                     );
+                }
+                if let Some(how) = ctx.redrawn.take() {
+                    let (code, note) = match how {
+                        recovered_profile::Redrawn::Seated => (
+                            "history/profile-seated",
+                            "Straight sides of the recovered profile were set into the planes of the flat faces they run along: the recorded vertices they were read from lay off those planes by less than the tolerance.",
+                        ),
+                        recovered_profile::Redrawn::Widened => (
+                            "history/profile-widened",
+                            "The sketch of this cut is not the original one: its outline was redrawn past the body, round the material the cut leaves standing, which removes the same solid.",
+                        ),
+                    };
+                    report.push_coded(Severity::Degraded, describe(feature), code, note);
                 }
                 if std::mem::take(&mut ctx.assumed) {
                     report.push_coded(
