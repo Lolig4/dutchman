@@ -2071,7 +2071,13 @@ impl Builder<'_> {
             &mut part_report,
             version,
             self.writer.sketches,
-            &mut history::infer::Unmeasured,
+            &mut crate::MeasuringStored(crate::Measuring {
+                writer: self.writer,
+                model: part,
+                // Replayed without the source's solid: this part has none.
+                step: "",
+                progress: self.progress,
+            }),
             self.progress,
             &own_losses(&part.name, &self.source_losses),
         );
