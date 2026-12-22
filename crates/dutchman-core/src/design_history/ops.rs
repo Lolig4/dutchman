@@ -1402,6 +1402,17 @@ fn refuse_blend_stated(
             ("fillet", Some("setback")) => {
                 return Err("setback fillet corners are not supported yet".into());
             }
+            // The source's default chamfer corner is what SolidCraft's ordinary chamfer does.
+            ("chamfer", Some("native")) => match style.get("value").and_then(Value::as_str) {
+                Some("f3d:chamfer") => {}
+                Some("f3d:miter") => {
+                    return Err("mitered chamfer corners are not supported yet".into());
+                }
+                Some("f3d:blend") => {
+                    return Err("blended chamfer corners are not supported yet".into());
+                }
+                _ => return Err("its corner style is not supported yet".into()),
+            },
             _ => return Err("its corner style is not supported yet".into()),
         }
     }

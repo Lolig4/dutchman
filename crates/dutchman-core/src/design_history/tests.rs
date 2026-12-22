@@ -2973,6 +2973,30 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                     json!({"kind":"native","value":"synthetic"}),
                     "its corner style is not supported yet",
                 ),
+                (
+                    json!({"kind":"native","value":"f3d:chamfer"}),
+                    if family == "chamfer" {
+                        "its resolved historical input topology is missing"
+                    } else {
+                        "its corner style is not supported yet"
+                    },
+                ),
+                (
+                    json!({"kind":"native","value":"f3d:miter"}),
+                    if family == "chamfer" {
+                        "mitered chamfer corners are not supported yet"
+                    } else {
+                        "its corner style is not supported yet"
+                    },
+                ),
+                (
+                    json!({"kind":"native","value":"f3d:blend"}),
+                    if family == "chamfer" {
+                        "blended chamfer corners are not supported yet"
+                    } else {
+                        "its corner style is not supported yet"
+                    },
+                ),
             ] {
                 let mut operands = operands.clone();
                 operands.pointer_mut(location).unwrap()["corner_style"] = style;
