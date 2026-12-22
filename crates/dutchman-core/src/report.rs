@@ -623,6 +623,8 @@ pub struct PartHistory {
     pub needing: usize,
     /// Kept features that re-apply to a base body as the design ends, not counted as rebuilt.
     pub reapplied: usize,
+    /// Of the rebuilt features, those whose body was not confirmed against the source's.
+    pub unchecked: usize,
 }
 
 /// The features a source row produced in the saved design.
@@ -673,6 +675,9 @@ pub struct FeatureOutcome {
     pub variant: Option<String>,
     /// It mapped, but its profile region was not checked against the source.
     pub profile_unverified: bool,
+    /// It mapped and builds or edits a body, but the history stops later and nothing confirmed
+    /// the kept bodies against the source's at that point: it could sit in the wrong place.
+    pub body_unchecked: bool,
     /// It mapped, but re-applies to a base body that already holds its result (the body as
     /// the design ends), so editing it may not change the shape: kept, not rebuilt.
     pub reapplied: bool,

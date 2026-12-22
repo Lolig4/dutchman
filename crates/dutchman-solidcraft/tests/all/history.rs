@@ -33262,3 +33262,58 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// A box from an extrude that starts 3 mm along its reversed direction, then a step whose
+/// source states only its own kind, so the history stops there.
+fn reversed_offset_then_unread() -> Model {
+    let mut operation = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+        json!({"kind":"new_body"}),
+    );
+    operation["value"]["direction"]["reversed"] = json!({"kind":"literal","value":true});
+    operation["value"]["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":3.0}});
+    design_cube(
+        vec![
+            design_feature(1, "Offset box", operation),
+            design_feature(
+                2,
+                "Vendor step",
+                json!({"kind": "native", "value": {"kind": "test:vendor", "native_options": {}, "source_settings": {}}}),
+            ),
+        ],
+        &[(1, 1)],
+        None,
+    )
+}
+
+#[test]
+fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
+    let _integration_test = crate::parallel_test();
+    let model = reversed_offset_then_unread();
+    let writer = match solidcraft() {
+        Some(cli) => SolidCraftWriter::new().verification(Verification::With(cli)),
+        None => SolidCraftWriter::new().verification(Verification::Off),
+    };
+    let (document, report) = convert(&model, &writer);
+    let extent = &document["features"][1]["extent"];
+    assert_eq!(extent["direction"], "negative");
+    assert_eq!(extent["start_offset"], "-3 mm");
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    let unchecked: Vec<_> = outcome
+        .features
+        .iter()
+        .filter(|feature| feature.body_unchecked)
+        .map(|feature| feature.name.clone().unwrap())
+        .collect();
+    assert_eq!(unchecked, ["Offset box"]);
+    assert!(
+        history_line(&report).ends_with(
+            "the position and shape of 1 rebuilt feature could not be confirmed against the \
+             original"
+        ),
+        "{}",
+        history_line(&report)
+    );
+}

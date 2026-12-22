@@ -868,6 +868,10 @@ pub fn outcome(report: &Value) -> String {
             text.push_str(" Retained history unverified.");
         }
     }
+    if let Some(note) = unchecked_note(report) {
+        text.push(' ');
+        text.push_str(&note);
+    }
     if let Some(note) = region_note(report) {
         text.push(' ');
         text.push_str(&note);
@@ -916,6 +920,75 @@ fn final_body_note(report: &Value) -> Option<String> {
             all.len()
         )),
     }
+}
+
+/// The rebuilt features of a partial history whose bodies nothing confirmed against the
+/// source's: they may be in the wrong place, so the card counts them apart from the others,
+/// names up to five of them, and says what to do.
+fn unchecked_note(report: &Value) -> Option<String> {
+    const SHOWN: usize = 5;
+    let count = report.pointer("/history/unchecked")?.as_u64()?;
+    if count == 0 {
+        return None;
+    }
+    let names: Vec<String> = report
+        .pointer("/history/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|feature| {
+            feature.get("body_unchecked") == Some(&Value::Bool(true))
+                && feature.get("status").and_then(Value::as_str) == Some("mapped")
+                && feature.get("reapplied") != Some(&Value::Bool(true))
+        })
+        .filter_map(|feature| feature.get("name").and_then(Value::as_str))
+        .map(|name| name.rsplit(": ").next().unwrap_or(name).to_owned())
+        .collect();
+    let named = if names.len() <= SHOWN && u64::try_from(names.len()) == Ok(count) {
+        format!(
+            " ({})",
+            dutchman_core::join_list(&names, dutchman_core::Conjunction::And)
+        )
+    } else {
+        String::new()
+    };
+    let (subject, those, them) = if count == 1 {
+        ("1 rebuilt feature".to_owned(), "that feature", "it")
+    } else {
+        (
+            format!("{count} rebuilt features"),
+            "those features",
+            "them",
+        )
+    };
+    let what = if final_shape_is_the_original(report) {
+        format!(
+            "The finished shape is the original; compare {those} with it before you edit {them}."
+        )
+    } else {
+        format!("Compare {those} with the original before you edit {them}.")
+    };
+    Some(format!(
+        "The position and shape of {subject}{named} couldn't be checked against the original. \
+         {what}"
+    ))
+}
+
+/// Whether what a partial history ends in is the source's own geometry, whole and in place:
+/// nothing is missing, no position was assumed, and no feature was re-applied to it.
+fn final_shape_is_the_original(report: &Value) -> bool {
+    report.get("ok") == Some(&Value::Bool(true))
+        && report.get("mode").and_then(Value::as_str) == Some("partial_history")
+        && report
+            .pointer("/history/reapplied")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            == 0
+        && report.pointer("/source_errors/message").is_none()
+        && json::missing_links_message(report).is_none()
+        && json::incomplete_message(report).is_none()
+        && json::missing_parts_message(report).is_none()
+        && identity_note(report).is_none()
 }
 
 /// The rebuilt extrudes whose sketch region nothing checked against the source. They replay,
@@ -1306,6 +1379,44 @@ mod tests {
             .ends_with("1 rebuilt extrude may use the wrong sketch region; it couldn't be checked against the source."));
         assert!(outcome(&report(&[true, true]))
             .ends_with("2 rebuilt extrudes may use the wrong sketch region; it couldn't be checked against the source."));
+    }
+
+    #[test]
+    fn the_card_counts_rebuilt_features_not_confirmed_against_the_original() {
+        let report = |unchecked: u64, named: usize| {
+            let features: Vec<Value> = (1..=named)
+                .map(|i| {
+                    json!({"name": format!("Part: Extrude {i}"), "kind": "extrude",
+                        "status": "mapped", "body_unchecked": true})
+                })
+                .collect();
+            json!({"ok": true, "mode": "partial_history",
+                "verification": {"status": "partial", "reason": "x"},
+                "history": {"rebuilt": 8, "needing": 9, "unchecked": unchecked,
+                    "features": features}})
+        };
+        let none = outcome(&report(0, 0));
+        assert!(!none.contains("checked against"), "{none}");
+        let one = outcome(&report(1, 1));
+        assert!(one.contains("The position and shape of 1 rebuilt feature (Extrude 1) couldn't be checked against the original. The finished shape is the original; compare that feature with it before you edit it."), "{one}");
+        let two = outcome(&report(2, 2));
+        assert!(two.contains("The position and shape of 2 rebuilt features (Extrude 1 and Extrude 2) couldn't be checked against the original. The finished shape is the original; compare those features with it before you edit them."), "{two}");
+        // More than five, or names that don't add up to the count, stay a count.
+        for text in [outcome(&report(6, 6)), outcome(&report(3, 2))] {
+            assert!(text.contains("rebuilt features couldn't be"), "{text}");
+        }
+        // Where the end shape is not the source's own, the card doesn't say it is.
+        let mut reapplied = report(1, 1);
+        reapplied["history"]["reapplied"] = json!(1);
+        let mut broken = report(1, 1);
+        broken["source_errors"] = json!({"message": "The source has errors."});
+        for text in [outcome(&reapplied), outcome(&broken)] {
+            assert!(!text.contains("finished shape"), "{text}");
+            assert!(
+                text.contains("Compare that feature with the original before you edit it."),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@
       "rebuilt": 1,
       "needing": 1,
       "reapplied": 0,
+      "unchecked": 0,
       "features": [
         {
           "name": "Feature",
@@ -45,6 +46,7 @@
       "rebuilt": 1,
       "needing": 1,
       "reapplied": 0,
+      "unchecked": 0,
       "features": [
         {
           "name": "Feature",
@@ -77,6 +79,7 @@
       "rebuilt": 0,
       "needing": 1,
       "reapplied": 0,
+      "unchecked": 0,
       "features": [
         {
           "name": "Feature",
@@ -106,6 +109,7 @@
       "rebuilt": 1,
       "needing": 1,
       "reapplied": 0,
+      "unchecked": 0,
       "features": [
         {
           "name": "Feature",

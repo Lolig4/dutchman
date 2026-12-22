@@ -2271,6 +2271,7 @@ fn map_into(
             ordinal: feature.get("ordinal").and_then(Value::as_u64),
             variant: variant(feature),
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -3656,6 +3657,38 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
         Value::Object(fields) => fields.values().for_each(|item| collect_strings(item, out)),
         _ => {}
     }
+}
+
+/// The source rows whose bodies a check confirmed against the source's, each on its own: a check
+/// of one step adds only that step.
+pub(crate) type Confirmed = BTreeSet<usize>;
+
+/// Marks each kept source row that builds or edits a body and isn't `confirmed` as unchecked,
+/// and counts them. Sketches make no body, and an import is the source's own geometry.
+pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    let Ok(history) = &mapping.result else {
+        return 0;
+    };
+    let rows: BTreeSet<usize> = history
+        .features
+        .iter()
+        .filter(|feature| {
+            !matches!(
+                feature.get("type").and_then(Value::as_str),
+                Some("sketch" | "import")
+            )
+        })
+        .filter_map(|feature| history.sources.get(&feature.get("id")?.as_u64()?).copied())
+        .collect();
+    let mut count = 0;
+    for (index, feature) in mapping.features.iter_mut().enumerate() {
+        feature.body_unchecked = feature.status == FeatureStatus::Mapped
+            && !feature.reapplied
+            && rows.contains(&index)
+            && !confirmed.contains(&index);
+        count += usize::from(feature.body_unchecked);
+    }
+    count
 }
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
@@ -5194,6 +5227,7 @@ mod tests {
                 ordinal: None,
                 variant: None,
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -5220,6 +5254,55 @@ mod tests {
         assert!(split_blend(&mut over_limit, 1, 1, selections)
             .unwrap_err()
             .contains("10000 seeds"));
+    }
+
+    #[test]
+    fn a_check_of_one_step_clears_only_that_step() {
+        let row = |kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        let kinds = ["sketch", "extrude", "fillet", "extrude"];
+        let mut mapping = Mapping {
+            notes: Report::default(),
+            result: Ok(History {
+                features: (1..)
+                    .zip(kinds)
+                    .map(|(id, kind)| json!({"id": id, "type": kind}))
+                    .collect(),
+                sources: [(1, 0), (2, 1), (3, 2), (4, 3)].into(),
+                ..History::default()
+            }),
+            features: kinds.map(row).into(),
+            references: History::default(),
+            keep_sketches: true,
+        };
+        for (confirmed, marked) in [
+            (vec![], vec![1, 2, 3]),
+            (vec![1], vec![2, 3]),
+            (vec![1, 3], vec![2]),
+            (vec![0, 1, 2, 3], vec![]),
+        ] {
+            let count = mark_unchecked(&mut mapping, &confirmed.into_iter().collect());
+            let found: Vec<usize> = (0..4)
+                .filter(|index| mapping.features[*index].body_unchecked)
+                .collect();
+            assert_eq!((count, found), (marked.len(), marked));
+        }
     }
 
     /// The reference sketches map the same from the arenas they read as from the whole
@@ -6628,6 +6711,7 @@ mod tests {
             ordinal: Some(0),
             variant: None,
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body,
             inferred: None,

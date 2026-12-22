@@ -749,6 +749,10 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
             .clone()
             .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
             .count(),
+        unchecked: counted
+            .clone()
+            .filter(|f| f.status == FeatureStatus::Mapped && f.body_unchecked && !f.reapplied)
+            .count(),
         needing: counted
             .clone()
             .filter(|f| f.status != FeatureStatus::NotNeeded)
@@ -2182,6 +2186,7 @@ fn independent_sketch_outcomes(
                 ordinal: Some(ordinal),
                 variant: None,
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,

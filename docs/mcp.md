@@ -934,10 +934,12 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.rebuilt` | Rebuilt feature count. |
 | `history.needing` | Features needing mapping. |
 | `history.reapplied` | Reapplied feature count. |
+| `history.unchecked` | Rebuilt features whose body was not confirmed against the original. |
 | `history.rest_imported_from` | Optional first feature retained as imported geometry. |
 | `history.features` | Source feature outcomes. |
 | `history.features[].selected_face_ids` | Optional selected source face identifiers. |
 | `history.features[].profile_unverified` | Whether the selected profile lacks independent verification. |
+| `history.features[].body_unchecked` | Whether the body this feature leaves was not confirmed against the original. |
 | `history.features[].reapplied` | Whether this feature was reapplied. |
 | `history.features[].final_body` | Whether this feature represents the final body. |
 | `history.features[].source` | Project that refused the feature. |
