@@ -73,11 +73,47 @@ pub(super) fn profile(
     before: Solid<'_, '_>,
     after: Solid<'_, '_>,
 ) -> Outcome {
-    match read(rims, axis, slab, op, before, after) {
+    match read(rims, axis, slab, op, false, before, after) {
         Ok(Some(edges)) => Outcome::Profile(edges),
         Ok(None) => Outcome::Unsupported,
         Err(why) => Outcome::Refused(why),
     }
+}
+
+/// How far a widened profile reaches past both bodies.
+const MARGIN: f64 = 1.0;
+
+/// The cut within `slab` with its profile taken out into the air round the bodies: everything
+/// inside a rectangle past both of them but what stays material. It sweeps the same solid, and
+/// its sides do not run along the body's outer faces, where a kernel may not close the result.
+pub(super) fn widened(axis: V3, slab: (f64, f64), before: Solid<'_, '_>, after: Solid<'_, '_>) -> Option<Vec<Edge>> {
+    let end = slab.1;
+    let mut rims = traces(before.edges.iter().chain(after.edges).flatten(), axis, end)?;
+    let away = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        .into_iter()
+        .min_by(|p, q| dot(*p, axis).abs().total_cmp(&dot(*q, axis).abs()))?;
+    let u = unit(sub(away, scale(axis, dot(away, axis))))?;
+    let v = cross(axis, u);
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for edge in &rims {
+        let (points, reach) = match edge {
+            Edge::Line { start, end } => ([*start, *end], 0.0),
+            Edge::Circle { center, radius, .. } | Edge::Arc { center, radius, .. } => ([*center, *center], *radius),
+        };
+        for p in points {
+            for ((low, high), along) in low.iter_mut().zip(&mut high).zip([u, v]) {
+                *low = low.min(dot(p, along) - reach - MARGIN);
+                *high = high.max(dot(p, along) + reach + MARGIN);
+            }
+        }
+    }
+    let ([x0, y0], [x1, y1]) = (low, high);
+    let corner = |x: f64, y: f64| add(add(scale(u, x), scale(v, y)), scale(axis, end));
+    let corners = [corner(x0, y0), corner(x1, y0), corner(x1, y1), corner(x0, y1)];
+    for (start, end) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        rims.push(Edge::Line { start: *start, end: *end });
+    }
+    read(&rims, axis, slab, "cut", true, before, after).ok().flatten()
 }
 
 fn read(
@@ -85,6 +121,7 @@ fn read(
     axis: V3,
     slab: (f64, f64),
     op: &str,
+    widen: bool,
     before: Solid<'_, '_>,
     after: Solid<'_, '_>,
 ) -> Result<Option<Vec<Edge>>, String> {
@@ -240,6 +277,11 @@ fn read(
     }
     if has_in.iter().zip(&has_out).any(|(i, o)| *i && *o) {
         return Err("a region of the profile is part of the extrude at some of its points and not at others, so it is not a straight blind prism".to_owned());
+    }
+    if widen {
+        for (inside, outside) in has_in.iter_mut().zip(&has_out) {
+            *inside = !*outside;
+        }
     }
     let strips: Vec<(Vec<usize>, Vec<Class>)> = strips
         .into_iter()
@@ -427,7 +469,11 @@ pub(super) fn traces<'a>(boundaries: impl Iterator<Item = &'a Edge>, axis: V3, h
                 Edge::Arc { center: lift(*center), radius: *radius, axis: *a, from: lift(*from), to: lift(*to), sweep: *sweep }
             }
         };
-        if !out.iter().any(|known| same_edge(known, &flat)) {
+        // Two arcs of one circle share their ends: they are one only on the same side.
+        let again = |known: &Edge| {
+            same_edge(known, &flat) && arc_middle(known).zip(arc_middle(&flat)).is_none_or(|(p, q)| norm(sub(p, q)) <= NEAR)
+        };
+        if !out.iter().any(again) {
             out.push(flat);
             if out.len() > MOST {
                 return None;

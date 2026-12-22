@@ -393,7 +393,7 @@ pub(super) fn map(
                 found
             }
             Err(first) => {
-                let candidates = from_changes(&given)
+                let (candidates, readings) = from_changes(&given)
                     .map_err(|second| format!("{first}; read from the faces it changed instead: {second}"))?;
                 ctx.recovered_among = candidates.len();
                 // Every candidate is one the faces fit; the replay's comparison with the
@@ -401,6 +401,7 @@ pub(super) fn map(
                 let index = match (candidates.len(), feature.get("recovered_choice").and_then(Value::as_u64)) {
                     (1, _) => 0,
                     (_, Some(choice)) => usize::try_from(choice).unwrap_or(usize::MAX),
+                    (_, None) if readings == 1 => 0,
                     (many, None) => {
                         return Err(format!(
                             "{first}; read from the faces it changed instead, {many} profiles fit them, and only the replay's comparison with the source can tell them apart"
@@ -1028,7 +1029,7 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
 /// it and within the slab the extrude sweeps, are the profile when they close into loops. The
 /// slab lies from the new end face the feature adds, or from a face of the body before it
 /// that the feature consumed (the extrude starts where it dug in), by the extrude length.
-fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
+fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String> {
     let Given { op, span, tables, faces, before, before_faces, change, .. } = *given;
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
@@ -1107,6 +1108,8 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
     let pool: Vec<&Edge> = before_edges.iter().flatten().collect();
     let left: Vec<&Edge> = after_edges.iter().flatten().collect();
     let mut found: Vec<(V3, f64, f64, Vec<Edge>)> = Vec::new();
+    // Other readings of a cut that sweep the same solid, offered after the profiles as read.
+    let mut wider: Vec<Candidate> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for axis in fitting {
         // The rims of the walls the feature made or consumed, and the new rims of those it
@@ -1328,6 +1331,25 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
             ));
         }
         found.extend(solved.into_iter().map(|(start, end, rim)| (axis, start, end, rim)));
+        if op == "cut" {
+            let then = classify::Solid { faces: before_faces, edges: &before_edges };
+            let now = classify::Solid { faces, edges: &after_edges };
+            wider.extend(slabs.iter().filter_map(|&(start, end)| {
+                classify::widened(axis, (start, end), then, now).map(|edges| (axis, start, end, edges))
+            }));
+        }
+    }
+    let seated: Vec<Candidate> = found
+        .iter()
+        .filter_map(|(axis, start, end, edges)| {
+            seated(edges, *axis, before_faces).map(|edges| (*axis, *start, *end, edges))
+        })
+        .collect();
+    // How many different profiles were read: the rest only draw one of them another way.
+    let readings = found.len();
+    let mut others = seated.into_iter().chain(wider);
+    if found.is_empty() {
+        found.extend(others.next());
     }
     if found.is_empty() {
         failures.dedup();
@@ -1336,13 +1358,70 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
             failures.join("; ")
         )));
     }
+    let room = CANDIDATES.saturating_sub(found.len());
+    found.extend(others.take(room));
     if found.len() > CANDIDATES {
         return Err(own(&format!(
             "the faces it changed fit {} profiles (axis, slab and region), more than the {CANDIDATES} the replay measures",
             found.len()
         )));
     }
-    Ok(found)
+    Ok((found, readings))
+}
+
+/// The profile with each straight side that runs along a flat face of the body before, within
+/// the tolerance, set in that face's own plane, or `None` when every side is there already. Two
+/// recorded vertices of one face can differ by nearly the tolerance, and a side drawn through
+/// such a pair leaves a sliver against the face that a kernel may not close.
+fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
+    let mut held: Vec<(V3, V3, V3)> = Vec::new();
+    for edge in edges {
+        let Edge::Line { start, end } = edge else { continue };
+        let along = unit(sub(*end, *start))?;
+        let off = |(normal, origin): (V3, V3)| {
+            dot(normal, sub(*start, origin)).abs().max(dot(normal, sub(*end, origin)).abs())
+        };
+        let best = faces
+            .iter()
+            .filter_map(|face| face.plane)
+            .filter(|(normal, _)| dot(*normal, axis).abs() <= ANGLE && dot(*normal, along).abs() <= ANGLE)
+            .filter(|plane| off(*plane) <= NEAR)
+            .min_by(|p, q| off(*p).total_cmp(&off(*q)));
+        if let Some((normal, origin)) = best {
+            held.push((*start, normal, origin));
+            held.push((*end, normal, origin));
+        }
+    }
+    let mut moved = false;
+    let mut seat = |point: V3| {
+        let mut at = point;
+        // A corner lies in two planes: projecting onto each in turn settles on both.
+        for _ in 0..8 {
+            for (vertex, normal, origin) in &held {
+                if norm(sub(*vertex, point)) <= NEAR {
+                    at = sub(at, scale(*normal, dot(*normal, sub(at, *origin))));
+                }
+            }
+        }
+        moved |= norm(sub(at, point)) > NEAR / 100.0;
+        at
+    };
+    let out = edges
+        .iter()
+        .map(|edge| match edge {
+            Edge::Line { start, end } => Edge::Line { start: seat(*start), end: seat(*end) },
+            Edge::Arc { center, radius, axis, from, to, sweep } => Edge::Arc {
+                center: *center,
+                radius: *radius,
+                axis: *axis,
+                from: seat(*from),
+                to: seat(*to),
+                sweep: *sweep,
+            },
+            circle @ Edge::Circle { .. } => circle.clone(),
+        })
+        .collect();
+    moved.then_some(out)
 }
 
 /// The most profiles read from the changed faces that are offered to the replay's comparison,
@@ -1846,6 +1925,15 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
         }
         _ => false,
     }
+}
+
+/// The point halfway along an arc.
+fn arc_middle(edge: &Edge) -> Option<V3> {
+    let Edge::Arc { center, axis, from, sweep, .. } = edge else { return None };
+    let (axis, spoke) = (unit(*axis)?, sub(*from, *center));
+    let (sin, cos) = (sweep / 2.0).sin_cos();
+    let turned = add(scale(spoke, cos), scale(cross(axis, spoke), sin));
+    Some(add(*center, add(turned, scale(axis, dot(axis, spoke) * (1.0 - cos)))))
 }
 
 /// The ASM slot of a face, the number after the last `-` of its identity.
@@ -3396,6 +3484,76 @@ mod tests {
         let mut ctx = Context::testing(&model);
         map(&json!({"id": "cut"}), &blind(depth, "cut"), &mut ctx)?;
         Ok(ctx.extra.remove(0))
+    }
+
+    #[test]
+    fn both_arcs_of_a_circle_between_the_same_ends_are_traced() {
+        let arc = |sweep: f64, from: V3, to: V3| Edge::Arc {
+            center: [0.0; 3],
+            radius: 1.0,
+            axis: [0.0, 0.0, 1.0],
+            from,
+            to,
+            sweep,
+        };
+        let (east, north) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let both = [arc(TAU / 4.0, east, north), arc(0.75 * TAU, north, east), arc(TAU / 4.0, east, north)];
+        let traced = classify::traces(both.iter(), [0.0, 0.0, 1.0], 0.0).unwrap();
+        assert_eq!(traced.len(), 2);
+    }
+
+    #[test]
+    fn a_side_drawn_slightly_off_a_face_is_set_in_its_plane() {
+        let row = json!(null);
+        let wall = Face { row: &row, plane: Some(([0.0, -1.0, 0.0], [0.0; 3])), cylinder: None, round: None };
+        let rectangle = |low: (f64, f64)| {
+            vec![
+                line((0.0, low.0), (4.0, low.1)),
+                line((4.0, low.1), (4.0, 2.0)),
+                line((4.0, 2.0), (0.0, 2.0)),
+                line((0.0, 2.0), (0.0, low.0)),
+            ]
+        };
+        let found = seated(&rectangle((0.0, NEAR / 2.0)), [0.0, 0.0, 1.0], std::slice::from_ref(&wall)).unwrap();
+        assert!(found.iter().all(|edge| {
+            let (a, b) = edge.ends();
+            [a, b].iter().all(|p| p[1].abs() < NEAR / 100.0 || (p[1] - 2.0).abs() < 1e-12)
+        }));
+        // Already in the plane, or too far from it: nothing to set.
+        for low in [(0.0, 0.0), (0.5, 0.5)] {
+            assert!(seated(&rectangle(low), [0.0, 0.0, 1.0], std::slice::from_ref(&wall)).is_none());
+        }
+    }
+
+    #[test]
+    fn a_cut_is_also_offered_with_its_profile_drawn_out_into_the_air() {
+        let mut before = chamfered(Some([2.0, 2.0]), 3);
+        let mut after = chamfered(None, 3);
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        let mut feature = json!({"id": "cut", "recovered_choice": 1});
+        map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
+        assert!(ctx.recovered_among > 1);
+        // It reaches 1 past both bodies, whose widths are 10 and 6.
+        let points = ctx.extra.remove(0)["sketch"]["points"].clone();
+        let spans: Vec<f64> = (0..2)
+            .map(|k| {
+                let at: Vec<f64> = points.as_array().unwrap().iter()
+                    .filter(|p| p["id"] != "origin")
+                    .map(|p| p["pos"][k].as_f64().unwrap())
+                    .collect();
+                at.iter().copied().fold(f64::NEG_INFINITY, f64::max) - at.iter().copied().fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        let mut spans = spans;
+        spans.sort_by(f64::total_cmp);
+        assert!((spans[0] - 8.0).abs() < 1e-9 && (spans[1] - 12.0).abs() < 1e-9, "{spans:?}");
+        // Without a choice the profile as read is the one taken.
+        feature = json!({"id": "cut"});
+        map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
+        assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
     }
 
     #[test]
