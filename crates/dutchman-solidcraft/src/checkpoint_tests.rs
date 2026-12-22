@@ -689,15 +689,13 @@ fn an_ordinary_extrude_is_held_to_the_volume_and_faces_recorded_after_it() {
         let mut writer =
             SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
         writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
-        writer.unmatched_measures(&model, history, &step)
+        writer.unmatched_measures(&model, history, &step).differs
     };
-    // Nothing recorded but the place: kept, and counted as not compared.
+    // Nothing recorded but the place: kept.
     assert_eq!(check(&history, Some((990.0, 7))), None);
-    let uncompared = history.uncompared();
     // The right place with another volume is refused; so is another face count alone.
     let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
     stored.volume = Some(1000.0);
-    assert_eq!(history.uncompared() + 1, uncompared);
     assert_eq!(check(&history, Some((1000.0, 7))), None);
     let (source, why) = check(&history, Some((990.0, 6))).unwrap();
     assert_eq!(source, 1);
@@ -710,6 +708,34 @@ fn an_ordinary_extrude_is_held_to_the_volume_and_faces_recorded_after_it() {
     assert!(check(&history, Some((990.0, 7))).unwrap().1.contains("face count"));
     // Without an answer from SolidCraft nothing is shown to differ.
     assert_eq!(check(&history, None), None);
+}
+
+#[test]
+fn a_replay_that_cannot_be_measured_keeps_the_history_and_counts_nothing_as_compared() {
+    let (model, step, mut history) = fixture();
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    let walk = |replay, budget: Option<Duration>| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        if let Some(budget) = budget {
+            writer.timeout = budget;
+        }
+        writer.unmatched_measures(&model, &history, &step)
+    };
+    let measured = walk(Some((1000.0, 6)), None);
+    assert_eq!(measured.differs, None);
+    assert!(measured.compared.contains(&3));
+    // No answer, and no budget to ask: neither ends the history, neither counts.
+    for measured in [walk(None, None), walk(Some((990.0, 7)), Some(Duration::ZERO))] {
+        assert_eq!(measured.differs, None);
+        assert!(!measured.compared.contains(&3));
+        let mut kept = history.clone();
+        kept.compared = measured.compared;
+        assert!(kept.uncompared() > 0);
+    }
 }
 
 #[test]
