@@ -944,7 +944,9 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
     let mut fitting: Vec<V3> = Vec::new();
     for axis in axes {
         let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
-        let fits = changed.iter().all(|(face, ..)| {
+        // A face the feature only reshaped need not run along the axis: a cut bounds it
+        // wherever it passes, whatever its surface is.
+        let fits = changed.iter().filter(|(.., change)| *change != Change::Reshaped).all(|(face, ..)| {
             face.parallel_to(axis)
                 || face.plane.is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
         });
@@ -959,6 +961,7 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
         )));
     }
     let pool: Vec<&Edge> = before_edges.iter().flatten().collect();
+    let left: Vec<&Edge> = after_edges.iter().flatten().collect();
     let mut found: Vec<(V3, f64, f64, Vec<Edge>)> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for axis in fitting {
@@ -976,6 +979,12 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
                         }
                     }
                     Ok(Some(h)) => sure.push((h, edge.clone())),
+                    // An edge a reshaped face had before is no rim of this feature, whichever
+                    // way it runs, and neither is one both bodies have: the feature did not
+                    // make or take it, though the faces around it may be new.
+                    Err(_)
+                        if pool.iter().any(|old| same_edge(old, edge))
+                            && (*change == Change::Reshaped || left.iter().any(|new| same_edge(new, edge))) => {}
                     Err(why) => slanted = Some(why),
                 }
             }
