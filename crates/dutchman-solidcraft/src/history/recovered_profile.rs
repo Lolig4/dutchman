@@ -2551,6 +2551,110 @@ mod tests {
         assert_eq!(volume(&spindle), None);
     }
 
+    /// The ellipse of `oblique` as a rational NURBS curve of four quadratic arcs.
+    fn nurbs_ellipse(curve: &Value) -> Value {
+        let at = |key: &str| v3(curve.get(key)).unwrap();
+        let (center, axis, u) = (at("center"), at("axis"), at("major_direction"));
+        let a = scale(u, curve["major_radius"].as_f64().unwrap());
+        let b = scale(cross(axis, u), curve["minor_radius"].as_f64().unwrap());
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let (p, m) = (|k: f64| k, |k: f64| -k);
+        let corners = [
+            (p(1.0), p(0.0), 1.0),
+            (p(1.0), p(1.0), w),
+            (p(0.0), p(1.0), 1.0),
+            (m(1.0), p(1.0), w),
+            (m(1.0), p(0.0), 1.0),
+            (m(1.0), m(1.0), w),
+            (p(0.0), m(1.0), 1.0),
+            (p(1.0), m(1.0), w),
+            (p(1.0), p(0.0), 1.0),
+        ];
+        let points: Vec<Value> = corners
+            .iter()
+            .map(|(x, y, weight)| {
+                let point = add(center, add(scale(a, *x), scale(b, *y)));
+                json!({"point": xyz(point), "weight": weight})
+            })
+            .collect();
+        json!({"kind": "nurbs", "degree": 2, "periodic": false,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            "poles": {"kind": "rational", "points": points}})
+    }
+
+    #[test]
+    fn a_cylinder_cut_along_a_nurbs_curve_is_integrated_and_checked() {
+        let want = std::f64::consts::PI * 4.0 * 5.0;
+        let mut body = oblique(0.3);
+        let curve = nurbs_ellipse(&body["topology"]["curves"][1]["geometry"]["value"]);
+        body["topology"]["curves"][1]["geometry"]["value"] = curve;
+        body["topology"]["edges"][1]["carrier"]["param_range"] = json!([0.0, 4.0]);
+        let found = volume(&body);
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+        // A curve that does not run from its vertex to itself is refused.
+        let mut off = body.clone();
+        off["topology"]["points"][2]["position"]["z"] = json!(7.0);
+        assert_eq!(volume(&off), None);
+        // So is one that stays on the cylinder and leaves the plane it cuts.
+        let mut bent = body.clone();
+        bent["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][2]["point"]["z"] =
+            json!(9.0);
+        assert_eq!(volume(&bent), None);
+        // So is one that leaves the cylinder.
+        let mut loose = body;
+        loose["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][2]["point"]["y"] =
+            json!(5.0);
+        assert_eq!(volume(&loose), None);
+    }
+
+    #[test]
+    fn a_nurbs_wall_takes_the_stretch_of_its_parameter_edges_that_the_face_uses() {
+        let want = TAU / 8.0 * 4.0 * 5.0;
+        let mut body = nurbs_quarter(false);
+        // The first parameter edge of the wall drawn twice as long, with the use keeping the
+        // half that the face has.
+        let points = &mut body["topology"]["pcurves"][0]["geometry"]["poles"]["points"];
+        let at = |p: &Value| (p["u"].as_f64().unwrap(), p["v"].as_f64().unwrap());
+        let (from, to) = (at(&points[0]), at(&points[1]));
+        points[1] = json!({"u": 2.0 * to.0 - from.0, "v": 2.0 * to.1 - from.1});
+        body["topology"]["pcurves"][0]["geometry"]["knots"] = json!([0.0, 0.0, 2.0, 2.0]);
+        let id = body["topology"]["pcurves"][0]["id"].clone();
+        for coedge in body["topology"]["coedges"].as_array_mut().unwrap() {
+            if coedge["pcurves"][0]["pcurve"] == id {
+                coedge["pcurves"][0]["parameter_range"] = json!([0.0, 1.0]);
+            }
+        }
+        let found = volume(&body);
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+    }
+
+    #[test]
+    fn a_negative_radius_of_a_sphere_or_a_tube_is_the_same_surface() {
+        let mut body = cap([1.0, 0.0, 0.0]);
+        body["topology"]["surfaces"][0]["geometry"]["value"]["radius"] = json!(-5.0);
+        assert_eq!(volume(&body), volume(&cap([1.0, 0.0, 0.0])));
+        let mut body = ring_top();
+        body["topology"]["surfaces"][0]["geometry"]["value"]["minor_radius"] = json!(-2.0);
+        assert_eq!(volume(&body), volume(&ring_top()));
+    }
+
+    #[test]
+    fn a_nurbs_wall_without_parameter_edges_is_found_by_its_boundary() {
+        let want = TAU / 8.0 * 4.0 * 5.0;
+        let mut body = nurbs_quarter(false);
+        for coedge in body["topology"]["coedges"].as_array_mut().unwrap() {
+            coedge.as_object_mut().unwrap().remove("pcurves");
+        }
+        let found = volume(&body);
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+        // A boundary that is not four sides of a rectangle of parameters is refused: the
+        // wall's top arc replaced by one that does not stay on a line of constant `v`.
+        let mut bent = body;
+        bent["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][1]["point"]["z"] =
+            json!(3.0);
+        assert_eq!(volume(&bent), None);
+    }
+
     #[test]
     fn the_volume_of_a_cylinder_cut_by_an_oblique_plane_is_integrated() {
         // The mean height is the height at the middle of the cut.
