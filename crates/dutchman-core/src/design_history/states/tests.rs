@@ -962,3 +962,74 @@ fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
     assert!(super::bodies(&index, place.scope, &place.before).is_some());
 }
+
+/// The cube, then a second extrusion that `op` combines with the bodies `picks` name.
+fn combined(op: &str, picks: &Value, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
+    let ir = history(|earlier, _| evaluations(earlier));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+        "kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"named","value":picks}}});
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn twin(records: &Value) -> Value {
+    serde_json::from_str(
+        &records
+            .to_string()
+            .replace("synthetic:earlier:", "synthetic:twin:"),
+    )
+    .unwrap()
+}
+
+fn both(records: &Value) -> Value {
+    let mut all = records.clone();
+    for (arena, rows) in twin(records).as_object().unwrap() {
+        let rows = rows.as_array().unwrap().clone();
+        all[arena].as_array_mut().unwrap().extend(rows);
+    }
+    all
+}
+
+#[test]
+fn a_boolean_target_named_by_its_feature_is_the_body_that_feature_made() {
+    for op in ["join", "cut"] {
+        let rows = |pick: Value| {
+            let ir = combined(op, &json!([pick]), |earlier| vec![state(1, 1, earlier)]);
+            crate::design_history::project(&ir, &mut crate::Report::default())
+                .unwrap()
+                .0
+        };
+        let by_feature = rows(
+            json!({"target":{"kind":"feature_result","value":feature_id(1)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}}),
+        );
+        let by_body = rows(json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"body","value":"synthetic:earlier:body#0"}]}));
+        assert_eq!(by_feature["features"], by_body["features"]);
+        let made = by_feature["features"].as_array().unwrap();
+        assert!(
+            made.iter()
+                .any(|row| row.pointer("/definition/value/value/op") == Some(&json!(op))),
+            "{by_feature}"
+        );
+    }
+}
+
+#[test]
+fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
+    let first = json!([{"target":{"kind":"feature_result","value":feature_id(1)}}]);
+    let itself = json!([{"target":{"kind":"feature_result","value":feature_id(2)}}]);
+    let refusal = |picks: &Value, records: fn(&Value) -> Value| {
+        let ir = combined("join", picks, |earlier| {
+            vec![state(1, 1, &records(earlier))]
+        });
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        format!("{rows}{report:?}")
+    };
+    let several = refusal(&first, both);
+    assert!(several.contains("made 2 bodies"), "{several}");
+    let own = refusal(&itself, Value::clone);
+    assert!(own.contains("does not come earlier"), "{own}");
+}

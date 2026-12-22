@@ -368,6 +368,47 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     }
     Ok(bodies)
 }
+/// The feature a body pick names by its result, when the pick states no identity of its own.
+pub(super) fn named_feature(pick: &Value) -> Option<&str> {
+    let target = pick.get("target")?;
+    (kind(target) == Some("feature_result") && pick.get("resolved").is_none())
+        .then(|| payload(target).as_str())
+        .flatten()
+}
+
+/// The one body an earlier feature made, while the consumer's input still holds it.
+fn feature_body<'a>(
+    producer: &str,
+    feature: &str,
+    held: &[Value],
+    plan: &'a Plan,
+) -> Result<&'a str, String> {
+    let earlier = matches!(
+        (plan.positions.get(producer), plan.positions.get(feature)),
+        (Some(producer), Some(feature)) if producer < feature
+    );
+    if !earlier {
+        return Err("its target body is named by a feature that does not come earlier".into());
+    }
+    let made = plan
+        .target_producers
+        .get(producer)
+        .ok_or("its target body is named by a feature without a stored result")?;
+    let [body] = made.as_slice() else {
+        return Err(format!(
+            "its target body is named by a feature that made {} bodies; exactly one is supported",
+            made.len()
+        ));
+    };
+    if !held.iter().any(|v| v.as_str() == Some(body)) {
+        return Err(
+            "its target body no longer exists before this feature: an earlier feature consumed it"
+                .into(),
+        );
+    }
+    Ok(body)
+}
+
 /// Resolve operands against the consumer's exact stored evaluation. Native text is
 /// provenance; only resolved topology or an edge/face witness can prove ownership.
 pub(super) fn input_bodies(
@@ -408,6 +449,13 @@ pub(super) fn input_bodies(
     let mut bodies = BTreeSet::new();
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        if let Some(producer) = named_feature(pick).filter(|_| pick.get("witness").is_none()) {
+            let body = feature_body(producer, feature, held, plan)?;
+            if !bodies.insert(body.to_owned()) {
+                return Err("its body selection repeats a body".into());
+            }
+            continue;
+        }
         let resolved = pick.get("resolved").and_then(Value::as_array);
         let entity = match resolved.map(Vec::as_slice) {
             Some([entity]) => Some(entity),

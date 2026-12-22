@@ -335,3 +335,9 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+An extrusion that joins or cuts, and a hole, can name the target body by the feature that made it. The
+stored state after that feature must hold exactly one new body, and the input of the later feature
+must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
+and a feature that comes later are refused with separate reasons. When the input holds other
+bodies as well, a Boolean on only some of them stays refused.

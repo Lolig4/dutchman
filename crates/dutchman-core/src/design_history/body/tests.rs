@@ -300,3 +300,48 @@ fn split_face_normalization_preserves_sketch_tools() {
         }
     }
 }
+
+#[test]
+fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions = [("maker", 0), ("consumer", 1), ("later", 2)]
+        .map(|(id, at)| (id.to_owned(), at))
+        .into();
+    plan.target_producers = [("maker", vec!["body"]), ("later", vec!["body"])]
+        .map(|(id, made)| (id.to_owned(), made.into_iter().map(str::to_owned).collect()))
+        .into();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":["body"]})];
+    let named = |feature: &str| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":feature}}]}})
+    };
+    let maker = named("maker");
+    assert_eq!(input_bodies(&maker, "consumer", &plan).unwrap(), ["body"]);
+    let later = input_bodies(&named("later"), "consumer", &plan).unwrap_err();
+    assert!(later.contains("does not come earlier"), "{later}");
+
+    // The pick's own resolution decides, not the feature.
+    let mut resolved = maker.clone();
+    resolved["picks"]["value"][0]["resolved"] = json!([{"kind":"body","value":"absent"}]);
+    assert!(input_bodies(&resolved, "consumer", &plan).is_err());
+
+    // A body the pick does not name stays outside the Boolean, so the Boolean is refused.
+    plan.input_topologies[0]["bodies"] = json!(["body", "other"]);
+    assert_eq!(input_bodies(&maker, "consumer", &plan).unwrap(), ["body"]);
+    let some = crate::design_history::ops::all_input_bodies(&maker, "consumer", &plan).unwrap_err();
+    assert!(some.contains("only some input bodies"), "{some}");
+
+    plan.input_topologies[0]["bodies"] = json!(["other"]);
+    let consumed = input_bodies(&maker, "consumer", &plan).unwrap_err();
+    assert!(consumed.contains("consumed"), "{consumed}");
+
+    plan.target_producers
+        .insert("maker".into(), vec!["body".into(), "other".into()]);
+    let several = input_bodies(&maker, "consumer", &plan).unwrap_err();
+    assert!(several.contains("made 2 bodies"), "{several}");
+    plan.target_producers.clear();
+    let unstored = input_bodies(&maker, "consumer", &plan).unwrap_err();
+    assert!(unstored.contains("without a stored result"), "{unstored}");
+}
