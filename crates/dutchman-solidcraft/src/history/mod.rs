@@ -482,6 +482,59 @@ fn stored_body_volumes(
     }
 }
 
+/// The recorded result bodies of an inferred feature, set on the stored bodies by slot: each
+/// slot the feature made carries its recorded volume and face count. A slot the source records
+/// only as a body the feature consumed (an input body, with no result body) is not in the state
+/// after it, so it is taken out of the comparison. Nothing changes when no result body is
+/// recorded at all.
+pub(super) fn attach_recorded_result(
+    feature: &Value,
+    ctx: &Context,
+    centers: &mut Vec<crate::verify::StoredBody>,
+) {
+    let property = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str);
+    let (Some(id), Some(ids)) = (feature.get("id").and_then(Value::as_str), property) else {
+        return;
+    };
+    let keys: Vec<&str> = ids
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| entry.rsplit_once(':').map(|(key, _)| key.trim()))
+        .collect();
+    if keys.len() != centers.len() {
+        return;
+    }
+    let consumed = recovered_pool::bodies(ctx, id, true);
+    let consumed_only = |key: &str| {
+        let Ok(key) = key.parse::<i64>() else {
+            return false;
+        };
+        recovered_pool::measures(ctx, id, &key.to_string()).is_none()
+            && consumed
+                .iter()
+                .any(|body| recovered_pool::slot(body) == Some(key))
+    };
+    let measured: Vec<Option<(Option<f64>, Option<u64>)>> = keys
+        .iter()
+        .map(|key| recovered_pool::measures(ctx, id, key))
+        .collect();
+    if measured.iter().all(Option::is_none) {
+        return;
+    }
+    let mut keep = Vec::new();
+    for ((key, measures), center) in keys.iter().zip(&measured).zip(centers.iter_mut()) {
+        if let Some((volume, faces)) = measures {
+            center.volume = *volume;
+            center.faces = *faces;
+        }
+        keep.push(!(measures.is_none() && consumed_only(key)));
+    }
+    let mut flags = keep.into_iter();
+    centers.retain(|_| flags.next().unwrap_or(true));
+}
+
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
 fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
     let Some(source) = ctx.source else { return };
@@ -2463,6 +2516,8 @@ fn map_into(
                         stored_body_faces(feature, &ctx, &mut centers);
                         if matches!(measured, Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)) {
                             stored_body_volumes(feature, &ctx, &mut centers);
+                        } else if out.last().is_some_and(|outcome| outcome.inferred.is_some()) {
+                            attach_recorded_result(feature, &ctx, &mut centers);
                         }
                         history.stored_bodies.insert(id, centers);
                     }
@@ -5411,6 +5466,46 @@ mod consumed_slot_tests {
         consumed.sort();
         assert_eq!(consumed, ["2", "3", "4"]);
         assert_eq!(stored_body_slots(&rows[3]), ["1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn an_inferred_features_result_body_is_attached_by_slot_and_a_consumed_slot_is_left_out() {
+        use super::{attach_recorded_result, Context};
+        use crate::verify::{profile_bodies_differ, Placed, StoredBody};
+        let body = |by: &str, id: &str, faces: usize| {
+            json!({"id": format!("nest-{id}"), by: "f:ext",
+                "topology": {"body": {"id": format!("h#s-{id}")},
+                    "faces": (0..faces).map(|n| json!({"id": format!("f{n}")})).collect::<Vec<_>>()}})
+        };
+        let model = json!({"history_bodies": [body("consumed_by", "2", 6), body("produced_by", "3", 7)]});
+        let ctx = Context::testing(&model);
+        let feature = json!({"id": "f:ext", "source_properties": {
+            "body_centers": "2:0,0,0;3:5,0,0;4:9,9,9", "body_centers_exact": "2,3,4"}});
+        let stored = |center: f64| StoredBody {
+            center: [center, 0.0, 0.0], exact: true, volume: None, faces: None,
+        };
+        let mut centers = vec![stored(0.0), stored(5.0), stored(9.0)];
+        attach_recorded_result(&feature, &ctx, &mut centers);
+        // Slot 2 was only an input body: out of the comparison. Slot 4 has no recorded body
+        // at all and stays, as does slot 3 with its recorded faces.
+        assert_eq!(centers.len(), 2);
+        assert_eq!(centers[0].faces, Some(7));
+        assert_eq!(centers[1].faces, None);
+        let replayed = |faces: u64| {
+            vec![
+                Placed { center: Some([5.0, 0.0, 0.0]), size: Some(1.0), volume: Some(1.0), faces: Some(faces) },
+                Placed { center: Some([9.0, 0.0, 0.0]), size: Some(1.0), volume: Some(1.0), faces: Some(1) },
+            ]
+        };
+        assert_eq!(profile_bodies_differ(Some(&centers), Some(&replayed(7))), None);
+        assert!(profile_bodies_differ(Some(&centers), Some(&replayed(8)))
+            .is_some_and(|why| why.contains("face")));
+        // With no recorded result body the stored bodies are left as they were.
+        let none = json!({"history_bodies": [body("consumed_by", "2", 6)]});
+        let ctx = Context::testing(&none);
+        let mut centers = vec![stored(0.0), stored(5.0), stored(9.0)];
+        attach_recorded_result(&feature, &ctx, &mut centers);
+        assert_eq!(centers.len(), 3);
     }
 
     #[test]
