@@ -2209,6 +2209,39 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) progress: Option<&'a dutchman_core::Progress<'p>>,
 }
 
+/// [`Measuring`] for a part with no geometry of its own: an inferred selection is measured
+/// against the bodies the source stored after the feature. There is no final solid to compare
+/// with, so a selection that only the final solid could confirm stays unknown.
+pub(crate) struct MeasuringStored<H>(pub(crate) H);
+
+impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
+    fn fit(
+        &mut self,
+        prefix: &history::History,
+        stored: Option<&[verify::StoredBody]>,
+        final_state: bool,
+        compare: bool,
+    ) -> history::infer::Fit {
+        if final_state {
+            return history::infer::Fit::Unknown;
+        }
+        self.0.fit(prefix, stored, false, compare)
+    }
+
+    fn fit_bounded(
+        &mut self,
+        prefix: &history::History,
+        stored: Option<&[verify::StoredBody]>,
+        final_state: bool,
+        budget: Duration,
+    ) -> history::infer::Fit {
+        if final_state {
+            return history::infer::Fit::Unknown;
+        }
+        self.0.fit_bounded(prefix, stored, false, budget)
+    }
+}
+
 impl history::infer::Host for Measuring<'_, '_> {
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
@@ -3586,3 +3619,45 @@ mod checkpoint_tests;
 
 #[cfg(test)]
 mod determinism_tests;
+
+#[cfg(test)]
+mod measuring_stored_tests {
+    use super::{history, verify, MeasuringStored};
+    use history::infer::{Fit, Host, Measure};
+
+    struct Always(usize);
+
+    impl Host for Always {
+        fn fit(
+            &mut self,
+            _: &history::History,
+            _: Option<&[verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.0 += 1;
+            Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            })
+        }
+    }
+
+    #[test]
+    fn a_part_without_geometry_confirms_only_against_stored_bodies() {
+        let mut host = MeasuringStored(Always(0));
+        let history = history::History::default();
+        assert!(matches!(
+            host.fit(&history, None, false, false),
+            Fit::Matches(_)
+        ));
+        // No final solid exists to compare with: never asked, never confirmed.
+        assert!(matches!(host.fit(&history, None, true, false), Fit::Unknown));
+        let budget = std::time::Duration::from_secs(1);
+        assert!(matches!(
+            host.fit_bounded(&history, None, true, budget),
+            Fit::Unknown
+        ));
+        assert_eq!(host.0 .0, 1);
+    }
+}

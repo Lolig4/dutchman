@@ -412,7 +412,25 @@ pub(super) fn proves_translation(
     const NOT_SHOWN: &str =
         "the source's recorded body centers do not show its body moving by its translation";
     let after = recorded_centers(source).ok_or(NOT_SHOWN)?;
-    let before = source
+    // The state right before this move: the recorded centers of the closest earlier feature of
+    // the same product definition that records any (the result of an earlier move of the same
+    // body included), else of the latest feature this one depends on that affected the slot.
+    let own = source.get("ordinal").and_then(Value::as_u64);
+    let scope = source.get("product_definition");
+    let previous = own.and_then(|own| {
+        ctx.arena("features")
+            .iter()
+            .filter(|row| row.get("product_definition") == scope)
+            .filter(|row| {
+                row.get("ordinal")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|ordinal| ordinal < own)
+            })
+            .filter(|row| recorded_centers(row).is_some())
+            .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
+            .and_then(recorded_centers)
+    });
+    let before = previous.or_else(|| source
         .get("dependencies")
         .and_then(Value::as_array)
         .into_iter()
@@ -421,8 +439,7 @@ pub(super) fn proves_translation(
         .filter_map(|id| ctx.row("features", id))
         .filter(|row| affected_slots(row).is_some_and(|slots| slots.contains(&slot)))
         .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
-        .and_then(recorded_centers)
-        .ok_or(NOT_SHOWN)?;
+        .and_then(recorded_centers)).ok_or(NOT_SHOWN)?;
     let (Some(from), Some(to)) = (before.get(&slot), after.get(&slot)) else {
         return Err(NOT_SHOWN.to_owned());
     };
@@ -1719,6 +1736,26 @@ mod tests {
         assert!(native_body(&several, &ctx)
             .unwrap_err()
             .contains("several affected bodies"));
+    }
+
+    #[test]
+    fn a_second_move_is_proven_against_the_state_right_before_it() {
+        // The second move does not list the first among its dependencies: its recorded
+        // centers are compared with the first move's result, not with the slot's first state.
+        let model = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "dependencies": [],
+             "source_properties": {"affected_bodies": "2", "body_centers": "1:0,0,0;2:10,5,0",
+                "body_centers_exact": "1,2"}},
+            {"id": "f:first", "ordinal": 2, "dependencies": ["f:make"],
+             "source_properties": {"affected_bodies": "2", "body_centers": "1:0,0,0;2:12,5,0",
+                "body_centers_exact": "1,2"}},
+            {"id": "f:second", "ordinal": 3, "dependencies": ["f:make"],
+             "source_properties": {"affected_bodies": "2", "body_centers": "1:0,0,0;2:15,5,0",
+                "body_centers_exact": "1,2"}}]});
+        let ctx = Context::testing(&model);
+        let source = ctx.row("features", "f:second").unwrap();
+        assert_eq!(proves_translation(source, 2, [3.0, 0.0, 0.0], &ctx), Ok(()));
+        assert!(proves_translation(source, 2, [5.0, 0.0, 0.0], &ctx).is_err());
     }
 
     #[test]

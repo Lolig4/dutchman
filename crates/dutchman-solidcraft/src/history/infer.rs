@@ -169,6 +169,7 @@ pub(super) fn map(
             // Candidate admission precedes checkpoint insertion: load the stored
             // topology's measures here too, before the first fit can accept it.
             super::stored_body_faces(feature, ctx, centers);
+            super::attach_recorded_result(feature, ctx, centers);
         }
     }
     let mut mapping_failure = None;
