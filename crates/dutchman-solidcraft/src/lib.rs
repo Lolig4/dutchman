@@ -984,17 +984,47 @@ impl SolidCraftWriter {
         let Ok(history) = &mapping.result else {
             return false;
         };
-        let Some((source, why)) = self.unrebuilt_recovery(model, history, step, progress) else {
-            return false;
+        let (code, source, why) = match self.unrebuilt_recovery(model, history, step, progress) {
+            Some((source, why)) => ("history/recovered-profile-refused", source, why),
+            None => match self.unmatched_measures(model, history, step) {
+                Some((source, why)) => ("history/body-mismatch", source, why),
+                None => {
+                    if let Ok(history) = &mut mapping.result {
+                        history.measures_compared = true;
+                    }
+                    return false;
+                }
+            },
         };
-        report.push_coded(
-            Severity::Degraded,
-            model.name.as_str(),
-            "history/recovered-profile-refused",
-            &why,
-        );
+        report.push_coded(Severity::Degraded, model.name.as_str(), code, &why);
         history::shorten(mapping, source, why);
         true
+    }
+
+    /// The first kept feature after which a rebuilt body has another volume or face count
+    /// than the one the source recorded there, however the feature was read. Features the
+    /// source recorded no readable measure for are passed over, as are replays that cannot be
+    /// measured here: the other checks judge those.
+    fn unmatched_measures(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+    ) -> Option<(usize, String)> {
+        if history.measures_compared || !history.records_measures() {
+            return None;
+        }
+        let cli = self.selected_evaluator(&self.verification).ok()?;
+        self.checkpoint_walk(
+            model,
+            history,
+            step,
+            cli.as_ref(),
+            self.timeout,
+            &mut Report::default(),
+            Walk::Measures,
+        )
+        .flatten()
     }
 
     /// The source row of the first recovered profile that is not shown to rebuild the body the
@@ -1319,7 +1349,7 @@ impl SolidCraftWriter {
                     }
                     let Ok(history) = &mapping.result else { break };
                     let stored = history.stored_bodies_at_end();
-                    let differs = verify::bodies_differ(stored, bodies.as_deref());
+                    let differs = verify::profile_bodies_differ(stored, bodies.as_deref());
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
@@ -1588,16 +1618,19 @@ impl SolidCraftWriter {
                 );
                 let uncompared = match history.uncompared() {
                     0 => String::new(),
-                    n => format!("; {n} kept features have no recorded body and were not compared"),
+                    n => format!(
+                        "; {n} kept features have no recorded volume or face count and were not \
+                         compared by them"
+                    ),
                 };
                 return Check::Partial(match &history.stop {
                     Some(stop) => format!(
                         "history stopped at {stop} ({rebuilt}); the rebuilt features replay in \
-                         SolidCraft with bodies where the source stored them{uncompared}"
+                         SolidCraft and match the bodies the source stored{uncompared}"
                     ),
                     None => format!(
-                        "{rebuilt}; they replay in SolidCraft with bodies where the source \
-                         stored them{uncompared}"
+                        "{rebuilt}; they replay in SolidCraft and match the bodies the source \
+                         stored{uncompared}"
                     ),
                 });
             }
@@ -1618,7 +1651,7 @@ impl SolidCraftWriter {
         report: &mut Report,
     ) -> Option<(usize, String)> {
         history.first_unconfirmed()?;
-        self.checkpoint_walk(model, history, step, cli, self.timeout, report, true)
+        self.checkpoint_walk(model, history, step, cli, self.timeout, report, Walk::Divergence)
             .flatten()
             .filter(|(_, why)| !why.starts_with(CHECKPOINT_UNVERIFIED))
     }
@@ -1638,7 +1671,7 @@ impl SolidCraftWriter {
         budget: Duration,
         report: &mut Report,
     ) -> Option<Option<(usize, String)>> {
-        self.checkpoint_walk(model, history, step, cli, budget, report, false)
+        self.checkpoint_walk(model, history, step, cli, budget, report, Walk::Strict)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1650,8 +1683,9 @@ impl SolidCraftWriter {
         cli: &(impl SolidCraftEvaluator + ?Sized),
         budget: Duration,
         report: &mut Report,
-        past_unchecked: bool,
+        walk: Walk,
     ) -> Option<Option<(usize, String)>> {
+        let past_unchecked = walk != Walk::Strict;
         if history.stored_bodies.is_empty() {
             return None;
         }
@@ -1684,6 +1718,9 @@ impl SolidCraftWriter {
             let unverified_because = |cause: &str| {
                 (source, format!("{CHECKPOINT_UNVERIFIED}; {cause}"))
             };
+            if walk == Walk::Measures && !history.records_measures_after(id) {
+                continue;
+            }
             let Some(stored) = history.stored_bodies.get(&id) else {
                 if past_unchecked {
                     continue;
@@ -1744,6 +1781,11 @@ impl SolidCraftWriter {
             if let Some(why) = work.refusal() {
                 return Some(Some((source, format!("{CHECKPOINT_UNVERIFIED}; {why}"))));
             }
+            // Only a measured difference counts here: a replay that fails is found by the
+            // checks of the whole history.
+            if walk == Walk::Measures && !matches!(outcome, verify::Outcome::Matches) {
+                continue;
+            }
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 let cause = match &outcome {
                     verify::Outcome::Unverified(why) | verify::Outcome::Differs(why) => {
@@ -1765,7 +1807,7 @@ impl SolidCraftWriter {
             }
             // A checkpoint passes only on a positive match: a replayed body without a center
             // or box is no proof, so it stops the walk unverified.
-            if let Some(why) = verify::bodies_differ(Some(stored), bodies.as_deref()) {
+            if let Some(why) = verify::profile_bodies_differ(Some(stored), bodies.as_deref()) {
                 return Some(Some((
                     source,
                     format!("body differs from the source after this feature: {why}"),
@@ -2524,6 +2566,17 @@ fn unconfirmed_stop(mapping: &mut history::Mapping) -> bool {
     };
     history::shorten(mapping, source, why);
     true
+}
+
+/// What a walk over the source's checkpoints looks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// Every checkpoint has to pass: the first that differs or cannot be checked ends it.
+    Strict,
+    /// The first difference, passing over checkpoints that cannot be checked.
+    Divergence,
+    /// The first difference after a feature with a recorded volume or face count.
+    Measures,
 }
 
 fn partial_summary(history: &history::History) -> String {
