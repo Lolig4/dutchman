@@ -30,19 +30,11 @@ fn state(body: &Value) -> Option<i64> {
     body.pointer("/state/identifier")?.as_i64()
 }
 
-/// A recorded body's volume, its error bound and its face count.
-fn measure(body: &Value) -> Option<(f64, f64, usize)> {
-    let recorded = recovered_profile::volume(body)?;
+fn measure(body: &Value) -> Option<(f64, usize)> {
     Some((
-        recorded.volume,
-        recorded.bound,
+        recovered_profile::volume(body)?.volume,
         body.pointer("/topology/faces")?.as_array()?.len(),
     ))
-}
-
-/// Whether two recorded measures differ by more than both readings can be wrong by.
-fn unlike(old: (f64, f64, usize), new: (f64, f64, usize)) -> bool {
-    old.2 != new.2 || (old.0 - new.0).abs() > old.1 + new.1 + 1e-9 * old.0.abs().max(1.0)
 }
 
 /// The new slots of a join that leaves every body it could have joined unchanged: `None` for
@@ -127,7 +119,7 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>
             }
             return Ok(None);
         };
-        if unlike(old, new_body) {
+        if old.1 != new_body.1 || (old.0 - new_body.0).abs() > 1e-9 * old.0.abs().max(1.0) {
             return Err(
                 "the source records this join both adding a separate body and changing the body \
                  it joins, which one SolidCraft extrude cannot do"
@@ -181,7 +173,9 @@ pub(super) fn changed(feature: &Value, ctx: &Context) -> Option<i64> {
         // A new or vanished body is another kind of change.
         let (old, new) = (center(&before, slot)?, center(&now, slot)?);
         let differs = match (of(&consumed, slot), of(&produced, slot)) {
-            (Some(old), Some(new)) => unlike(old, new),
+            (Some(old), Some(new)) => {
+                old.1 != new.1 || (old.0 - new.0).abs() > 1e-9 * old.0.abs().max(1.0)
+            }
             _ => false,
         };
         if differs {

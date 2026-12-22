@@ -1009,6 +1009,8 @@ impl SolidCraftWriter {
         use history::infer::Fit;
         const WHY: &str = "its source sketch is gone, and the profile recovered from the recorded result body";
         const EDIT_WHY: &str = "the body this edit gives, replayed on the history before it,";
+        const STALE_WHY: &str =
+            "its selection names curves its sketch no longer has, and the feature as read";
         const WALL_WHY: &str = "the flat region of the cylinder wall it extrudes, replayed on the history before it,";
         for history::Recovered {
             id,
@@ -1016,9 +1018,12 @@ impl SolidCraftWriter {
             stored,
             edit,
             wall,
+            stale,
         } in history.recovered()
         {
-            let why_prefix = if wall {
+            let why_prefix = if stale {
+                STALE_WHY
+            } else if wall {
                 WALL_WHY
             } else if edit {
                 EDIT_WHY
@@ -1581,13 +1586,18 @@ impl SolidCraftWriter {
                     history.rebuilt(),
                     history.needing()
                 );
+                let uncompared = match history.uncompared() {
+                    0 => String::new(),
+                    n => format!("; {n} kept features have no recorded body and were not compared"),
+                };
                 return Check::Partial(match &history.stop {
                     Some(stop) => format!(
                         "history stopped at {stop} ({rebuilt}); the rebuilt features replay in \
-                         SolidCraft and match the bodies the source stored"
+                         SolidCraft with bodies where the source stored them{uncompared}"
                     ),
                     None => format!(
-                        "{rebuilt}; they replay in SolidCraft and match the bodies the source stored"
+                        "{rebuilt}; they replay in SolidCraft with bodies where the source \
+                         stored them{uncompared}"
                     ),
                 });
             }

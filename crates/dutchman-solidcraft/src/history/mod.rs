@@ -145,6 +145,10 @@ pub(crate) struct History {
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
     pub(crate) measured: BTreeMap<u64, &'static str>,
+    /// Extrudes whose selection names curves their sketch no longer has, each with the number
+    /// of bodies the source records it as making. Such a feature stays only when all of those
+    /// bodies, with their volumes and face counts, are rebuilt.
+    pub(crate) stale: BTreeMap<u64, usize>,
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
@@ -584,14 +588,21 @@ impl History {
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
             .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
             .filter_map(|id| {
+                let made = self.stale.get(&id).copied();
                 let (edit, wall) = match self.measured.get(&id) {
                     Some(&recovered_profile::KIND) => (false, false),
                     Some(&EDIT_KIND) => (true, false),
                     Some(&WALL_KIND) => (false, true),
+                    _ if made.is_some() => (false, false),
                     _ => return None,
                 };
+                // A selection that lost curves needs every body the feature made measured.
+                let needed = made.unwrap_or(1).max(1);
                 let stored = self.stored_bodies.get(&id).filter(|stored| {
-                    stored.iter().any(|body| body.volume.is_some() && body.faces.is_some())
+                    let measured = stored
+                        .iter()
+                        .filter(|body| body.volume.is_some() && body.faces.is_some());
+                    made != Some(0) && measured.count() >= needed
                 });
                 // An edit with no recorded bodies around it has nothing to be checked against
                 // and stays as it is; a recovered profile without them is refused.
@@ -604,6 +615,8 @@ impl History {
                     stored: stored.cloned(),
                     edit,
                     wall,
+                    stale: made.is_some()
+                        && self.measured.get(&id) != Some(&recovered_profile::KIND),
                 })
             })
             .collect()
@@ -641,6 +654,20 @@ impl History {
             .skip(last + 1)
             .map(|(source, _)| *source)
             .find(|source| *source != compared)
+    }
+
+    /// How many kept features that build or change bodies have no recorded body to compare.
+    pub(crate) fn uncompared(&self) -> usize {
+        self.features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .filter(|id| {
+                self.stored_bodies
+                    .get(id)
+                    .is_none_or(|stored| stored.is_empty())
+            })
+            .count()
     }
 
     /// The source row of the first kept feature whose selection needs confirmation,
@@ -697,6 +724,8 @@ pub(crate) struct Recovered {
     pub(crate) edit: bool,
     /// An extrude of a cylinder wall: refused when nothing recorded can confirm it.
     pub(crate) wall: bool,
+    /// An extrude mapped from a selection that names curves its sketch no longer has.
+    pub(crate) stale: bool,
 }
 
 /// Looks and explicit names for bodies carried by an Import, independent of feature history.
@@ -2503,6 +2532,19 @@ fn map_into(
                     history.measured.insert(id, kind);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
+                // However it was read, a selection that lost curves is only as good as the
+                // bodies it rebuilds.
+                let stale = Some(id) == last_emitted
+                    && !imported_body
+                    && operation_kind(feature) == Some("extrude")
+                    && infer::names_deleted_curves(feature);
+                if stale {
+                    let made = feature
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map_or(0, |id| recovered_pool::bodies(&ctx, id, false).len());
+                    history.stale.insert(id, made);
+                }
                 if Some(id) == last_emitted {
                     // The state the source stores still lists the slots a combine without
                     // kept tools consumed; the feature is read without them.
@@ -2518,10 +2560,14 @@ fn map_into(
                     if let Some(mut centers) = out
                         .last()
                         .and_then(|outcome| compared_state(outcome, feature))
+                        .or_else(|| stale.then(|| stored_body_centers(feature)).flatten())
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
-                        let recorded =
-                            matches!(measured, Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND));
+                        let recorded = stale
+                            || matches!(
+                                measured,
+                                Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)
+                            );
                         if recorded {
                             stored_body_volumes(feature, &ctx, &mut centers);
                         }
