@@ -317,6 +317,8 @@ impl<'a> Evaluations<'a> {
 /// Stored evaluation records shared by all feature and body reads of one immutable document.
 /// The bounded cache lives only for the caller's conversion.
 pub struct StateIndex<'a> {
+    #[cfg(test)]
+    resolve_calls: std::cell::Cell<usize>,
     ir: &'a CadIr,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
@@ -382,6 +384,8 @@ impl<'a> StateIndex<'a> {
                 .or_insert(Some(evaluation));
         }
         Self {
+            #[cfg(test)]
+            resolve_calls: std::cell::Cell::new(0),
             ir,
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
@@ -394,6 +398,8 @@ impl<'a> StateIndex<'a> {
     }
 
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
+        #[cfg(test)]
+        self.resolve_calls.set(self.resolve_calls.get() + 1);
         // Match cadmpeg's first-record semantics for duplicate evaluation ids.
         let evaluation = self.evaluations.ids.get(evaluation.id.as_str()).copied()?;
         if let Some(state) = self.resolved.borrow().get(evaluation.id.as_str()) {

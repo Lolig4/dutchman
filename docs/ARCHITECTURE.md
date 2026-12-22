@@ -326,6 +326,10 @@ match is kept and the feature's outcome carries `Inferred`. The callback loads t
 beside a one-body replay at the last body-building feature for `inspect.compare`'s surface
 distance. The last blend whose input edges fail their proof is measured the same way over nearby
 rebuilt edges, from `prove_blends`.
+
+A join whose target body the file doesn't name takes it from the stored states just before and
+after the step, when exactly one body changed between them. Only such joins read the stored states
+for this; every other step skips them, because comparing them takes minutes in a large design.
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable

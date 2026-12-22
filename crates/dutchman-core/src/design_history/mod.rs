@@ -345,12 +345,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
         .collect();
-    plan.proven_joins = plan
-        .order
-        .members
-        .iter()
-        .filter_map(|id| outputs_index.unique_join(id).map(|body| (id.clone(), body)))
-        .collect();
+    plan.collect_join_proofs(&outputs_index);
     // The faces and edges a pick can only name in the state just before its feature.
     plan.input_topologies = plan
         .order
@@ -704,6 +699,21 @@ struct Plan {
 }
 
 impl Plan {
+    fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
+        self.proven_joins = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+                    .is_some_and(ops::reads_join_proof)
+            })
+            .filter_map(|id| index.unique_join(id).map(|body| (id.clone(), body)))
+            .collect();
+    }
+
     fn new(design: &Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, Value> = json::rows(design, "features")

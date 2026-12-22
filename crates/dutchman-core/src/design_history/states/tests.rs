@@ -710,6 +710,13 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
             vec![state(1, 1, &before), state(2, 2, &after)]
         });
         let target = super::StateIndex::new(&ir).unique_join(&feature_id(2));
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["output"] = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+                "picks":{"kind":"unread"}}}});
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        plan.collect_join_proofs(&super::StateIndex::new(&ir));
+        assert_eq!(plan.proven_joins.get(&feature_id(2)), target.as_ref());
         assert_eq!(
             target.as_deref(),
             if touch_both {
@@ -892,4 +899,50 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
         )
         .unwrap();
     assert_eq!(*duplicate.state, original);
+}
+
+#[test]
+fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
+    // Generated cubes with generic identities; no imported design or timing bound.
+    let seed = history(|_, _| Vec::new());
+    let mut records = elsewhere(&seed);
+    let template = records.clone();
+    for body in 1..32 {
+        let cube: Value = serde_json::from_str(
+            &template
+                .to_string()
+                .replace("synthetic:earlier:", &format!("synthetic:body{body}:")),
+        )
+        .unwrap();
+        for (arena, rows) in cube.as_object().unwrap() {
+            records[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+    }
+    let count = 64;
+    let ir = design_only(
+        (1..=count)
+            .map(|n| feature(n, "Cut", extrude(n, Some(blind(2.0)), cut())))
+            .collect(),
+        (1..=count).map(|n| square_sketch(n, n)).collect(),
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!((1..=count)
+        .map(|n| state(n, n, &records))
+        .collect::<Vec<_>>());
+    let ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+    let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+    let index = super::StateIndex::new(&ir);
+    plan.collect_join_proofs(&index);
+    assert!(plan.proven_joins.is_empty());
+    assert_eq!(index.resolve_calls.get(), 0);
+    // The fixture really has resolvable adjacent states: the previous eager loop
+    // would visit them even though no cut can read the resulting proof.
+    assert!(index.unique_join(&feature_id(2)).is_none());
+    assert!(index.resolve_calls.get() >= 2);
+    let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
+    assert!(super::bodies(&index, place.scope, &place.before).is_some());
 }
