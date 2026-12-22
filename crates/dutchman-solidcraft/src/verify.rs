@@ -2854,26 +2854,14 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             expected.len()
         ));
     }
-    let mut replayed = replayed.to_vec();
-    for want in expected {
-        let distance = |got: &Measured| {
-            got.center
-                .zip(want.center)
-                .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b))
-        };
-        let nearest = replayed.iter().enumerate().min_by(|(_, a), (_, b)| {
-            distance(a).total_cmp(&distance(b)).then_with(|| {
-                (a.volume - want.volume)
-                    .abs()
-                    .total_cmp(&(b.volume - want.volume).abs())
-            })
-        });
-        let Some((index, _)) = nearest else {
-            // The count check ensures an unpaired body for every original.
-            break;
-        };
-        let got = replayed.remove(index);
-        let got = &got;
+    let pairs: Vec<(&Measured, &Measured)> = pair_bodies(replayed, expected)
+        .into_iter()
+        .filter_map(|(got, want)| replayed.get(got).zip(expected.get(want)))
+        .collect();
+    for (got, want) in &pairs {
+        if got.unmeasured || want.unmeasured {
+            continue;
+        }
         // Placement evidence remains useful even when one evaluator omits bounds.
         // Requiring the complete tuple silently accepted translated rebuilt bodies.
         let (minimum, share) = POSITION_BOX_ALLOWANCE;
@@ -2917,7 +2905,100 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             }
         }
     }
+    // Only an open sheet, which has no volume either, may be the body SolidCraft could not
+    // measure. A solid in its place has nothing that matches it.
+    let half_measured = || {
+        pairs
+            .iter()
+            .filter(|(got, want)| got.unmeasured != want.unmeasured)
+    };
+    if let Some((got, want)) = half_measured().find(|(got, want)| got.is_solid() || want.is_solid())
+    {
+        return Outcome::Differs(if got.unmeasured {
+            format!(
+                "a body's volume is unknown because SolidCraft could not measure it, the original's \
+                 {:.6} mm³",
+                want.volume
+            )
+        } else {
+            format!(
+                "a body's volume is {:.6} mm³, the original's unknown because SolidCraft could not \
+                 measure it",
+                got.volume
+            )
+        });
+    }
+    if let Some((got, _)) = half_measured().next() {
+        return Outcome::Unverified(format!(
+            "SolidCraft could not measure every body of the {}",
+            if got.unmeasured {
+                "rebuild"
+            } else {
+                "original"
+            }
+        ));
+    }
     Outcome::Matches
+}
+
+/// Which body of the rebuild stands for which of the original, by their places in the two lists;
+/// a side with more bodies has some left over.
+///
+/// An unmeasured body reads as zero volume with no box, which an open sheet's measures would
+/// match, so the measured bodies pair with each other first: each body of the side that has fewer
+/// takes the nearest on the other. An unmeasured body then takes a measured one left over, or
+/// another unmeasured one.
+fn pair_bodies(replayed: &[Measured], expected: &[Measured]) -> Vec<(usize, usize)> {
+    let split = |bodies: &[Measured]| -> (Vec<usize>, Vec<usize>) {
+        (0..bodies.len()).partition(|&at| bodies.get(at).is_some_and(|body| !body.unmeasured))
+    };
+    let ((measured_replayed, lost_replayed), (measured_expected, lost_expected)) =
+        (split(replayed), split(expected));
+    let fewer_replayed = measured_replayed.len() < measured_expected.len();
+    let (fewer, mut others, few, many) = if fewer_replayed {
+        (measured_replayed, measured_expected, replayed, expected)
+    } else {
+        (measured_expected, measured_replayed, expected, replayed)
+    };
+    let mut pairs = Vec::new();
+    for at in fewer {
+        let rank = |other: usize| {
+            few.get(at).zip(many.get(other)).map(|(one, other)| {
+                (
+                    one.is_solid() != other.is_solid(),
+                    one.center
+                        .zip(other.center)
+                        .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
+                    (one.volume - other.volume).abs(),
+                )
+            })
+        };
+        let nearest = others.iter().enumerate().min_by(|(_, a), (_, b)| {
+            rank(**a)
+                .zip(rank(**b))
+                .map_or(std::cmp::Ordering::Equal, |(a, b)| {
+                    a.0.cmp(&b.0)
+                        .then(a.1.total_cmp(&b.1))
+                        .then(a.2.total_cmp(&b.2))
+                })
+        });
+        if let Some((slot, _)) = nearest {
+            pairs.push((at, others.remove(slot)));
+        }
+    }
+    let (lost_few, lost_many) = if fewer_replayed {
+        (lost_replayed, lost_expected)
+    } else {
+        (lost_expected, lost_replayed)
+    };
+    others.extend(lost_many);
+    pairs.extend(lost_few.into_iter().zip(others));
+    if !fewer_replayed {
+        for pair in &mut pairs {
+            *pair = (pair.1, pair.0);
+        }
+    }
+    pairs
 }
 
 fn center_distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
@@ -2950,6 +3031,9 @@ fn mesh_slack(a: &Measured, b: &Measured) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 struct Measured {
     volume: f64,
+    /// Whether SolidCraft names an error for it instead of measuring it ("nonpositive mass or
+    /// volume"): its zero volume and missing measures are then no measurement.
+    unmeasured: bool,
     /// Whether its shell is closed, when SolidCraft says.
     closed: Option<bool>,
     /// How many faces it has, when SolidCraft says.
@@ -2962,6 +3046,13 @@ struct Measured {
     center: Option<[f64; 3]>,
     /// The minimum and maximum corners of its box, when SolidCraft gives it.
     bounds: Option<([f64; 3], [f64; 3])>,
+}
+
+impl Measured {
+    /// Whether it encloses a volume: SolidCraft gives an open body none.
+    fn is_solid(&self) -> bool {
+        !self.unmeasured && self.closed.unwrap_or(self.volume != 0.0)
+    }
 }
 
 /// One design as SolidCraft evaluated it.
@@ -3823,6 +3914,10 @@ fn parse(value: &Value) -> Result<Eval, String> {
             });
             Ok(Measured {
                 volume,
+                unmeasured: body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|why| !why.is_empty()),
                 closed: body.get("closed").and_then(Value::as_bool),
                 faces: body.get("faces").and_then(Value::as_u64),
                 area: body.get("area_mm2").and_then(Value::as_f64),
@@ -4583,6 +4678,7 @@ mod tests {
             .iter()
             .map(|&volume| Measured {
                 volume,
+                unmeasured: false,
                 closed: None,
                 faces: None,
                 area: None,
@@ -4596,6 +4692,7 @@ mod tests {
     fn body(volume: f64, area: f64, size: f64) -> Vec<Measured> {
         vec![Measured {
             volume,
+            unmeasured: false,
             closed: None,
             faces: None,
             area: Some(area),
@@ -4615,6 +4712,134 @@ mod tests {
         .unwrap()
         .bodies
         .remove(0)
+    }
+
+    #[test]
+    fn an_unmeasured_body_never_matches_an_open_sheet() {
+        let eval = parse(&serde_json::json!({"bodies": [
+            {"name": "Body", "error": "nonpositive mass or volume"},
+            {"name": "Sheet", "volume_mm3": null, "area_mm2": 100.0,
+                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 0.0]}},
+            {"name": "Moved", "volume_mm3": null, "area_mm2": 100.0, "error": "",
+                "bbox": {"min": [50.0, 0.0, 0.0], "max": [60.0, 10.0, 0.0]}}
+        ]}))
+        .unwrap();
+        let [lost, sheet, moved] = eval.bodies.as_slice() else {
+            panic!("{:?}", eval.bodies)
+        };
+        assert!(lost.unmeasured && !sheet.unmeasured && !moved.unmeasured);
+        assert_eq!((lost.volume, sheet.volume), (0.0, 0.0));
+        let outcome = |replayed: &[&Measured], expected: &[&Measured]| {
+            let owned = |bodies: &[&Measured]| -> Vec<Measured> {
+                bodies.iter().map(|body| (*body).clone()).collect()
+            };
+            match_bodies(&owned(replayed), &owned(expected))
+        };
+        // An unmeasured body in place of a sheet: nothing is proven, in either direction.
+        for (replayed, expected, side) in [
+            (vec![lost], vec![sheet], "rebuild"),
+            (vec![sheet], vec![lost], "original"),
+            (vec![lost, sheet], vec![moved, sheet], "rebuild"),
+        ] {
+            let found = outcome(&replayed, &expected);
+            assert!(
+                matches!(&found, Outcome::Unverified(why) if why.ends_with(side)),
+                "{found:?}"
+            );
+        }
+        // Unmeasured on both sides: the measured bodies decide, in any order.
+        assert_eq!(outcome(&[lost, sheet], &[sheet, lost]), Outcome::Matches);
+        // A measured difference stays one, whichever side has the unmeasured body.
+        for (replayed, expected) in [
+            (vec![moved, lost], vec![lost, sheet]),
+            (vec![lost, moved], vec![sheet, sheet]),
+            (vec![sheet, sheet], vec![lost, moved]),
+        ] {
+            let found = outcome(&replayed, &expected);
+            assert!(
+                matches!(&found, Outcome::Differs(why) if why.contains("position")),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_body_in_place_of_a_solid_still_differs() {
+        let eval = parse(&serde_json::json!({"bodies": [
+            {"name": "Body", "error": "nonpositive mass or volume"},
+            {"name": "Sheet", "closed": false, "volume_mm3": null, "area_mm2": 100.0,
+                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 0.0]}},
+            {"name": "Solid", "closed": true, "volume_mm3": 1000.0, "area_mm2": 600.0,
+                "bbox": {"min": [50.0, 0.0, 0.0], "max": [60.0, 10.0, 10.0]}}
+        ]}))
+        .unwrap();
+        let [lost, sheet, solid] = eval.bodies.as_slice() else {
+            panic!("{:?}", eval.bodies)
+        };
+        let old = Measured {
+            closed: None,
+            ..solid.clone()
+        };
+        let no_volume = Measured {
+            volume: 0.0,
+            ..solid.clone()
+        };
+        assert!(solid.is_solid() && old.is_solid() && no_volume.is_solid() && !sheet.is_solid());
+        for (replayed, expected) in [
+            (vec![lost], vec![solid]),
+            (vec![lost], vec![&old]),
+            (vec![lost], vec![&no_volume]),
+            (vec![solid], vec![lost]),
+            (vec![sheet, lost], vec![sheet, solid]),
+            (vec![lost, lost], vec![sheet, solid]),
+        ] {
+            let owned = |bodies: &[&Measured]| -> Vec<Measured> {
+                bodies.iter().map(|body| (*body).clone()).collect()
+            };
+            let found = match_bodies(&owned(&replayed), &owned(&expected));
+            assert!(
+                matches!(&found, Outcome::Differs(why)
+                    if why.contains("could not measure") && mismatch_stage(why) == 3),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_body_leaves_the_pairs_of_the_others_alone() {
+        let solid = boxed([0.0; 3], [10.0; 3]);
+        let sheet = |x: f64| Measured {
+            volume: 0.0,
+            closed: Some(false),
+            ..boxed([x, 0.0, 5.0], [x + 10.0, 10.0, 5.0])
+        };
+        let lost = Measured {
+            unmeasured: true,
+            ..volumes_of(&[0.0]).remove(0)
+        };
+        // The one measured rebuild fits the second original, not the first.
+        assert_eq!(
+            pair_bodies(&[sheet(50.0), lost.clone()], &[sheet(0.0), sheet(50.0)]),
+            [(0, 1), (1, 0)]
+        );
+        // A sheet through the middle of a solid never takes the solid's place.
+        let moved = Measured {
+            center: Some([5.001, 5.0, 5.0]),
+            ..solid.clone()
+        };
+        let middle = Measured {
+            center: Some([5.001, 5.0, 5.0]),
+            ..sheet(0.0)
+        };
+        assert_eq!(
+            pair_bodies(&[moved, lost], &[middle, solid]),
+            [(0, 1), (1, 0)]
+        );
+        // Any side may have bodies left over.
+        assert_eq!(
+            pair_bodies(&[sheet(0.0)], &[sheet(50.0), sheet(0.0)]),
+            [(0, 1)]
+        );
     }
 
     #[test]

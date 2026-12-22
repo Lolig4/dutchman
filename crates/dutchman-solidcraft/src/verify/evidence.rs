@@ -234,31 +234,17 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
 }
 
 pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
-    let mut free: Vec<usize> = (0..written.bodies.len().min(MAX_ROWS)).collect();
+    let head = |bodies: &[Measured]| bodies.len().min(MAX_ROWS);
+    let pairs: std::collections::BTreeMap<usize, usize> = pair_bodies(
+        written.bodies.get(..head(&written.bodies)).unwrap_or(&[]),
+        source.bodies.get(..head(&source.bodies)).unwrap_or(&[]),
+    )
+    .into_iter()
+    .map(|(got, want)| (want, got))
+    .collect();
     let mut bodies = Vec::new();
     for (index, want) in source.bodies.iter().take(MAX_ROWS).enumerate() {
-        let nearest = free
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                let rank = |slot: usize| {
-                    written.bodies.get(slot).map(|got| {
-                        (
-                            want.center
-                                .zip(got.center)
-                                .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
-                            (want.volume - got.volume).abs(),
-                        )
-                    })
-                };
-                match (rank(**a), rank(**b)) {
-                    (Some(a), Some(b)) => a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)),
-                    _ => std::cmp::Ordering::Equal,
-                }
-            })
-            .map(|(slot, _)| slot);
-        if let Some(slot) = nearest {
-            let paired = free.remove(slot);
+        if let Some(&paired) = pairs.get(&index) {
             if let Some(got) = written.bodies.get(paired) {
                 let raw = |eval: &Eval, slot| {
                     eval.raw
@@ -1153,32 +1139,28 @@ mod tests {
         assert!(failed(&geometry));
     }
 
+    /// Fixed evaluations of the original and the rebuild, with no parameters.
+    #[derive(Debug)]
+    struct Regions {
+        source: Value,
+        written: Value,
+    }
+    impl SolidCraftEvaluator for Regions {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            Ok(if label == "original" {
+                &self.source
+            } else {
+                &self.written
+            }
+            .clone())
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("This comparison has no parameters".to_owned())
+        }
+    }
+
     #[test]
     fn multi_region_final_comparison_rejects_a_small_missing_hole() {
-        #[derive(Debug)]
-        struct Regions {
-            source: Value,
-            written: Value,
-        }
-        impl SolidCraftEvaluator for Regions {
-            fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
-                Ok(if label == "original" {
-                    &self.source
-                } else {
-                    &self.written
-                }
-                .clone())
-            }
-            fn run(
-                &self,
-                _: &[u8],
-                _: &[Value],
-                _: Duration,
-                _: &str,
-            ) -> Result<Vec<Value>, String> {
-                Err("This comparison has no parameters".to_owned())
-            }
-        }
         let mut first = cube()["bodies"][0].clone();
         first["faces"] = json!(6);
         first["edges"] = json!(12);
@@ -1243,6 +1225,112 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unmeasured_bodies_pair_with_each_other_in_the_final_comparison() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        let first = cube()["bodies"][0].clone();
+        let mut second = first.clone();
+        second["bbox"] = json!({"min":[100,0,0],"max":[110,10,10]});
+        second["center_of_mass"] = json!([105, 5, 5]);
+        let lost = json!({"name":"Shell","error":"nonpositive mass or volume"});
+        for (written, verified) in [
+            (json!([first, second, lost]), true),
+            (json!([first, second, first]), false),
+        ] {
+            let host = Regions {
+                source: json!({"bodies":[lost, first, second]}),
+                written: json!({"bodies":written}),
+            };
+            let outcome = compare_report(
+                &host,
+                DEFAULT_TIMEOUT,
+                b"written",
+                b"source",
+                Expected {
+                    solids: 2,
+                    sheets: 1,
+                    ..Expected::default()
+                },
+                None,
+                &model,
+                "check",
+                &mut Report::default(),
+            );
+            if verified {
+                assert_eq!(outcome, Outcome::Matches);
+            } else {
+                assert!(matches!(outcome, Outcome::Unverified(_)), "{outcome:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_body_never_takes_the_evidence_of_an_open_sheet() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        // Neither has a volume, so only the error tells them apart.
+        let sheet = json!({"name":"Sheet","closed":false,"volume_mm3":null,"area_mm2":100.0,
+            "bbox":{"min":[0,0,0],"max":[10,10,0]}});
+        let lost = json!({"name":"Shell","error":"nonpositive mass or volume"});
+        let host = Regions {
+            source: json!({"bodies":[lost, sheet]}),
+            written: json!({"bodies":[sheet, lost]}),
+        };
+        let mut report = Report::default();
+        let outcome = compare_report(
+            &host,
+            DEFAULT_TIMEOUT,
+            b"written",
+            b"source",
+            Expected {
+                sheets: 2,
+                ..Expected::default()
+            },
+            None,
+            &model,
+            "check",
+            &mut report,
+        );
+        assert_eq!(outcome, Outcome::Matches);
+        let geometry = &report.verification_checks()[0]["geometry"];
+        for (source, written) in [(0, 1), (1, 0)] {
+            assert_eq!(geometry["bodies"][source]["source_index"], source);
+            assert_eq!(
+                geometry["bodies"][source]["written_index"], written,
+                "{geometry}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_final_comparison_cannot_confirm_a_solid_solidcraft_cannot_measure() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        let host = Regions {
+            source: json!({"bodies":[cube()["bodies"][0]]}),
+            written: json!({"bodies":[{"name":"Body","error":"nonpositive mass or volume"}]}),
+        };
+        let outcome = compare_report(
+            &host,
+            DEFAULT_TIMEOUT,
+            b"written",
+            b"source",
+            Expected {
+                solids: 1,
+                ..Expected::default()
+            },
+            None,
+            &model,
+            "check",
+            &mut Report::default(),
+        );
+        assert!(
+            matches!(&outcome, Outcome::Unverified(why) if why.starts_with("No comparable volume")),
+            "{outcome:?}"
+        );
     }
 
     #[test]
