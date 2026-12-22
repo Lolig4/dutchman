@@ -26,7 +26,7 @@ def generate(cli):
             shapes.feature("importDerived", "Derived", [shapes.param(
                 "partStudio", "BTMParameterReferencePartStudio",
                 documentId=D, versionId=V, elementId=E)]),
-            shapes.feature("boolean", "Cut", [shapes.enum("operationType", "SUBTRACTION"),
+            shapes.feature("booleanBodies", "Cut", [shapes.enum("operationType", "SUBTRACTION"),
                 shapes.query("targets", deterministicIds=["base"]),
                 shapes.query("tools", deterministicIds=["inserted"]),
                 shapes.param("keepTools", "BTMParameterBoolean", value=False)])]

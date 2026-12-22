@@ -1672,7 +1672,6 @@ fn sketch_only_features() -> Value {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1934: Onshape distance dimensions arrive as native constraints"]
 fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();

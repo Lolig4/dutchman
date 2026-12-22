@@ -1782,11 +1782,11 @@ fn derived_reference_mismatches_and_unresolved_boolean_bodies_stop_history() {
                         .unwrap()
                         .push(json!({"parameterId":"offset","value":true})),
                     "missing" => {
-                        value["features"][2]["parameters"][0]["value"]["elementId"] =
+                        value["features"][2]["parameters"][0]["elementId"] =
                             json!("555555555555555555555555")
                     }
                     "version" => {
-                        value["features"][2]["parameters"][0]["value"]["versionId"] =
+                        value["features"][2]["parameters"][0]["versionId"] =
                             json!("666666666666666666666666")
                     }
                     "configuration" => {

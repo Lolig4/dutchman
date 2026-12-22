@@ -1349,9 +1349,11 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             let mut matches = rows(design, "parameters").filter(|p| text(p,"id") == Some(id));
             let parameter = matches.next()?;
             if matches.next().is_some() { return None; }
-            let value = parameter.get("value")?;
-            (kind(value) == Some("number") && payload(value).as_f64().is_some_and(f64::is_finite))
-                .then_some(id)
+            // A binding does not require a cached number. The writer can use the
+            // solved geometry while retaining the source expression's identity.
+            parameter.get("value").is_none_or(|value| {
+                kind(value) == Some("number") && payload(value).as_f64().is_some_and(f64::is_finite)
+            }).then_some(id)
         };
         let locus = |key: &str| {
             let operand = v.get(key)?;
@@ -1656,6 +1658,67 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod curve_tests {
     use super::*;
+    #[test]
+    fn dimensions_keep_expression_bindings_without_numeric_caches() {
+        for (relation, expected) in [
+            (
+                json!({"kind":"length","value":{"of":["line"],"value":{"kind":"parameter","value":"d"}}}),
+                "distance",
+            ),
+            (
+                json!({"kind":"radial","value":{"measure":"diameter","of":"circle","value":{"kind":"parameter","value":"d"}}}),
+                "diameter",
+            ),
+        ] {
+            let mut design = json!({"parameters":[{"id":"d","definition":{"kind":"expression","value":{"kind":"neutral","value":{"text":"6[mm]","refs":[],"measures":[]}}}}],
+                "sketch_constraints":[{"id":"c","sketch":"s","relation":relation}]});
+            let sketches = [json!({"id":"s"})];
+            assert_eq!(
+                constraints(&design, &sketches)[0]["definition"]["kind"],
+                expected
+            );
+            design["parameters"][0]["value"] = json!({"kind":"number","value":null});
+            assert_eq!(
+                constraints(&design, &sketches)[0]["definition"]["kind"],
+                "native"
+            );
+            design["parameters"] = json!([]);
+            assert_eq!(
+                constraints(&design, &sketches)[0]["definition"]["kind"],
+                "native"
+            );
+        }
+    }
+
+    #[test]
+    fn onshape_port_dimension_binding_requires_unique_parameter_and_finite_cache() {
+        let mut design = json!({"parameters":[{"id":"d"}],
+            "sketch_constraints":[{"id":"c","sketch":"s","relation":{
+                "kind":"length","value":{"of":["line"],"value":{"kind":"parameter","value":"d"}}}}]});
+        let sketches = [json!({"id":"s"})];
+        for cache in [
+            json!({"kind":"number","value":2.0}),
+            json!({"kind":"text","value":"2"}),
+            json!(null),
+        ] {
+            design["parameters"][0]["value"] = cache.clone();
+            let expected = if cache["kind"] == "number" {
+                "distance"
+            } else {
+                "native"
+            };
+            assert_eq!(
+                constraints(&design, &sketches)[0]["definition"]["kind"],
+                expected
+            );
+        }
+        design["parameters"] = json!([{"id":"d"},{"id":"d"}]);
+        assert_eq!(
+            constraints(&design, &sketches)[0]["definition"]["kind"],
+            "native"
+        );
+    }
+
     #[test]
     fn point_coincidences_use_the_writers_locus_list() {
         let design = json!({"sketch_constraints":[{"id":"c","sketch":"s",

@@ -212,6 +212,34 @@ mod tests {
     }
 
     #[test]
+    fn derived_host_history_keeps_linked_source_features_in_the_companion() {
+        let (ir, _, _) = captured();
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let features = wire["model"]["features"].as_array().unwrap();
+        assert_eq!(features.len(), 4);
+        assert!(features.iter().all(|feature| feature["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("onshape:model:feature#")));
+    }
+
+    #[test]
+    fn onshape_port_unlinked_scopes_remain_in_the_host_plan() {
+        let (ir, _, _) = captured();
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        for feature in design["features"].as_array_mut().unwrap() {
+            if feature.pointer("/definition/operation/value/origin/kind") == Some(&json!("linked"))
+            {
+                feature["definition"]["operation"]["value"]["origin"]["kind"] = json!("embedded");
+            }
+        }
+        let stated = super::super::timeline::order(&design).unwrap();
+        let plan = super::super::Plan::new(&design).unwrap();
+        assert_eq!(plan.order.scopes.len(), stated.scopes.len());
+        assert_eq!(plan.order.members.len(), stated.members.len());
+    }
+
+    #[test]
     fn two_inserts_share_the_source_design_but_keep_their_host_bindings() {
         let (mut ir, id, op) = captured();
         let first: Value = serde_json::from_str(&payload(&ir, &id, &op).unwrap()).unwrap();

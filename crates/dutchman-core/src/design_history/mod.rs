@@ -751,6 +751,31 @@ impl Plan {
                 ));
             }
         }
+        // Linked documents carry their own scopes for companion conversion. Their
+        // features must not also run in the host before the Insert Design.
+        let linked: BTreeSet<&str> = features
+            .values()
+            .filter_map(|feature| {
+                let origin = feature.pointer("/definition/operation/value/origin")?;
+                (text(origin, "kind") == Some("linked"))
+                    .then(|| {
+                        origin
+                            .pointer("/document/definition")
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
+            .collect();
+        let source_members: BTreeSet<String> = order
+            .scopes
+            .iter()
+            .filter(|scope| linked.contains(scope.definition.as_str()))
+            .flat_map(|scope| scope.members.iter().cloned())
+            .collect();
+        order
+            .scopes
+            .retain(|scope| !linked.contains(scope.definition.as_str()));
+        order.members.retain(|id| !source_members.contains(id));
         sort_scopes(design, &features, &mut order)?;
         let several = order.scopes.len() > 1;
         let mut owners = BTreeMap::new();

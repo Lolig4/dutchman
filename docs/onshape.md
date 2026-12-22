@@ -903,3 +903,9 @@ If a derived Part Studio is missing or a Part Studio response is truncated,
 Dutchman names the missing or unreadable data in the conversion report. Parts
 available in the final STEP export still convert; unavailable history is reported
 as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
+
+Linked source histories stay in their referenced companion design rather than
+running again in the host timeline. Boolean replay still requires captured result
+evidence; a final STEP export alone does not establish that evidence. Sketch
+dimensions retain a unique parameter binding when its numeric cache is absent.
+A stated cache must still be a finite number.
