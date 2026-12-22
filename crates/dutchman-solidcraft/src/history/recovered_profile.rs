@@ -3357,6 +3357,70 @@ mod tests {
         assert!((sides[0] - 3.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
     }
 
+    /// A 10 by 6 plate 2 thick whose end x = 10 is chamfered back to x = 8 at the top, the side
+    /// y = 0 in slot `side`. A boss 4 by 3 stands flush with the top of the chamfer when its
+    /// heights at x = 4 and x = 8 are given.
+    fn chamfered(boss: Option<[f64; 2]>, side: usize) -> Value {
+        let mut top = vec![[0.0, 0.0, 2.0], [8.0, 0.0, 2.0]];
+        let mut slope = vec![[8.0, 0.0, 2.0]];
+        if boss.is_some() {
+            top.extend([[8.0, 2.0, 2.0], [4.0, 2.0, 2.0], [4.0, 5.0, 2.0], [8.0, 5.0, 2.0]]);
+            slope.extend([[8.0, 2.0, 2.0], [8.0, 5.0, 2.0]]);
+        }
+        top.extend([[8.0, 6.0, 2.0], [0.0, 6.0, 2.0]]);
+        slope.extend([[8.0, 6.0, 2.0], [10.0, 6.0, 0.0], [10.0, 0.0, 0.0]]);
+        let mut faces = vec![
+            (1, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [0.0, 6.0, 0.0]]]),
+            (2, vec![top]),
+            (side, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [8.0, 0.0, 2.0], [0.0, 0.0, 2.0]]]),
+            (4, vec![slope]),
+            (5, vec![vec![[10.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.0, 6.0, 2.0], [8.0, 6.0, 2.0]]]),
+            (6, vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 6.0, 2.0], [0.0, 6.0, 0.0]]]),
+        ];
+        if let Some([low, high]) = boss {
+            let (a, b) = (2.0 + low, 2.0 + high);
+            faces.push((7, vec![vec![[4.0, 2.0, a], [8.0, 2.0, b], [8.0, 5.0, b], [4.0, 5.0, a]]]));
+            faces.push((8, vec![vec![[4.0, 2.0, 2.0], [8.0, 2.0, 2.0], [8.0, 2.0, b], [4.0, 2.0, a]]]));
+            faces.push((9, vec![vec![[8.0, 2.0, 2.0], [8.0, 5.0, 2.0], [8.0, 5.0, b], [8.0, 2.0, b]]]));
+            faces.push((10, vec![vec![[8.0, 5.0, 2.0], [4.0, 5.0, 2.0], [4.0, 5.0, a], [8.0, 5.0, b]]]));
+            faces.push((11, vec![vec![[4.0, 5.0, 2.0], [4.0, 2.0, 2.0], [4.0, 2.0, a], [4.0, 5.0, a]]]));
+        }
+        polyhedron(&faces)
+    }
+
+    /// Maps the cut `depth` deep that turns `before` into `after`.
+    fn cut_between(mut before: Value, mut after: Value, depth: f64) -> Result<Value, String> {
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        map(&json!({"id": "cut"}), &blind(depth, "cut"), &mut ctx)?;
+        Ok(ctx.extra.remove(0))
+    }
+
+    #[test]
+    fn a_slanted_face_or_edge_the_cut_did_not_make_does_not_hide_its_profile() {
+        let before = chamfered(Some([2.0, 2.0]), 3);
+        assert!(volume(&before).is_some_and(|v| (v - 132.0).abs() < 1e-9));
+        assert!(volume(&chamfered(None, 3)).is_some_and(|v| (v - 108.0).abs() < 1e-9));
+        // The chamfer only loses the vertices the boss put into its top edge, and in the
+        // second case the slanted side also comes back as another face.
+        for side in [3, 20] {
+            let sketch = cut_between(before.clone(), chamfered(None, side), 2.0).unwrap();
+            assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4, "side {side}");
+        }
+    }
+
+    #[test]
+    fn a_new_slanted_wall_edge_is_still_refused() {
+        // The cut lowers a sloping boss top to another slope: its walls keep their faces and
+        // get slanted edges that neither body had before.
+        let before = chamfered(Some([2.0, 1.0]), 3);
+        assert!(volume(&before).is_some_and(|v| (v - 126.0).abs() < 1e-9));
+        let why = cut_between(before, chamfered(Some([1.0, 0.5]), 3), 2.5).unwrap_err();
+        assert!(why.contains("slants across the axis"), "{why}");
+    }
+
     #[test]
     fn the_same_plate_before_and_after_is_a_feature_that_changed_nothing() {
         let mut before = plate(true);
