@@ -451,7 +451,8 @@ fn stored_body_volumes(
     // A feature that works on several bodies pairs its recorded bodies with the stored ones
     // by slot.
     let edit = edits_a_recorded_body(operation_kind(feature));
-    if produced.len() > 1 || edit {
+    let several = ids.split(';').filter(|entry| !entry.is_empty()).count() > 1;
+    if produced.len() > 1 || edit || several {
         for (entry, center) in ids
             .split(';')
             .filter(|entry| !entry.is_empty())
@@ -613,6 +614,27 @@ impl History {
         self.stored_bodies
             .get(&last.get("id").and_then(Value::as_u64)?)
             .map(Vec::as_slice)
+    }
+
+    /// The source row of the first feature after the last one the source states bodies after.
+    /// Nothing can confirm a history that ends in such features. `None` when it ends where the
+    /// source states its bodies, or the source states them after none of its features.
+    pub(crate) fn uncompared_tail(&self) -> Option<usize> {
+        let rows: Vec<(usize, bool)> = self
+            .features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            .filter_map(|feature| {
+                let id = feature.get("id").and_then(Value::as_u64)?;
+                Some((*self.sources.get(&id)?, self.stored_bodies.contains_key(&id)))
+            })
+            .collect();
+        let last = rows.iter().rposition(|(_, stored)| *stored)?;
+        let (compared, _) = *rows.get(last)?;
+        rows.iter()
+            .skip(last + 1)
+            .map(|(source, _)| *source)
+            .find(|source| *source != compared)
     }
 
     /// The source row of the first kept feature whose selection needs confirmation,
@@ -3599,7 +3621,22 @@ fn map_feature(
             spatial::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("extrude") => {
-            let mapped = extrude::map(feature, definition, ctx, preceding)?;
+            let targets = infer::stated_targets(feature, ctx);
+            let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
+            if let Some(targets) = targets {
+                for written in std::iter::once(&mut mapped).chain(ctx.extra.iter_mut()) {
+                    if written.get("type").and_then(Value::as_str) == Some("extrude")
+                        && matches!(
+                            written.get("operation").and_then(Value::as_str),
+                            Some("join")
+                        )
+                    {
+                        if let Some(fields) = written.as_object_mut() {
+                            fields.entry("targets").or_insert_with(|| json!(targets));
+                        }
+                    }
+                }
+            }
             if ctx.measured == Some(recovered_profile::KIND) {
                 report.push_coded(
                     Severity::Degraded,
@@ -5171,6 +5208,25 @@ mod tests {
         assert_eq!(err, "no feature in the history builds geometry");
         let loss = report.losses().first().unwrap();
         assert_eq!(loss.subject, "feature \"Hidden\"");
+    }
+
+    #[test]
+    fn a_history_that_ends_past_the_last_stated_bodies_names_the_tail() {
+        let mut history = History {
+            features: vec![
+                json!({"id": 1, "type": "extrude"}),
+                json!({"id": 2, "type": "extrude"}),
+                json!({"id": 3, "type": "sketch"}),
+                json!({"id": 4, "type": "extrude"}),
+            ],
+            sources: [(1, 10), (2, 11), (3, 12), (4, 13)].into_iter().collect(),
+            ..History::default()
+        };
+        assert_eq!(history.uncompared_tail(), None);
+        history.stored_bodies.insert(1, Vec::new());
+        assert_eq!(history.uncompared_tail(), Some(11));
+        history.stored_bodies.insert(4, Vec::new());
+        assert_eq!(history.uncompared_tail(), None);
     }
 
     #[test]
