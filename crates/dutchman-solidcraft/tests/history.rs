@@ -16991,7 +16991,7 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
             m["feature_input_topologies"][0]["edge_geometry"][0]["interior"] =
                 json!({"x": 1.0, "y": 1.0, "z": 4.0})
         },
-        "other than circular arcs",
+        "other than circular, elliptical and NURBS arcs",
     );
     check(
         cli,

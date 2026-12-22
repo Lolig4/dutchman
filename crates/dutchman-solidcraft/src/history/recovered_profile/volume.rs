@@ -31,7 +31,7 @@ pub(super) struct Term {
 }
 
 /// The nodes and weights of the `n`-point Gauss-Legendre rule on [-1, 1].
-fn gauss(n: usize) -> Vec<(f64, f64)> {
+pub(in crate::history) fn gauss(n: usize) -> Vec<(f64, f64)> {
     (0..n)
         .map(|i| {
             let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
@@ -416,6 +416,37 @@ impl Curve {
     }
 }
 
+/// The length of the NURBS curve `curve` over the parameters `range`, and the curve's points at
+/// the two ends of the range: the integral of its speed, span by span, at the coarse and the fine
+/// Gauss-Legendre rule. `None` when the curve is not read or the two rules differ by more than
+/// [`AGREE`] of the length.
+pub(in crate::history) fn nurbs_length(curve: &Value, range: (f64, f64)) -> Option<(f64, V3, V3)> {
+    let read = Curve::read(curve)?;
+    let (low, high) = (range.0.min(range.1), range.0.max(range.1));
+    let spans = spans(&read.knots, read.degree, low, high)?;
+    let integrate = |points: usize| -> Option<f64> {
+        let nodes = gauss(points);
+        let mut sum = 0.0;
+        for (s, a, b) in &spans {
+            let half = 0.5 * (b - a);
+            for (x, w) in &nodes {
+                let (_, derivative) = read.at(*s, a + half * (x + 1.0))?;
+                sum += w * half * norm(derivative);
+            }
+        }
+        Some(sum)
+    };
+    let (coarse, fine) = (integrate(COARSE)?, integrate(FINE)?);
+    if !(fine.is_finite() && fine > 0.0 && (coarse - fine).abs() <= AGREE * fine) {
+        return None;
+    }
+    let end = |t: f64| {
+        let (s, _, _) = spans.iter().find(|(_, a, b)| *a <= t && t <= *b).copied()?;
+        Some(read.at(s, t)?.0)
+    };
+    Some((fine, end(range.0)?, end(range.1)?))
+}
+
 /// A circle or an ellipse as `center + a cos t U + b sin t V`, drawn from `from` to `to`.
 struct Conic {
     center: V3,
@@ -605,6 +636,233 @@ pub(super) fn cylinder_face(body: &Value, face: &Value, surface: &Value, base: V
     Some(Term { flux, vector })
 }
 
+/// The loops of a face whose edges are all circles or ellipses: each edge as a [`Conic`], with
+/// the way the loop runs along it (`1` or `-1`).
+fn round_loops(body: &Value, face: &Value) -> Option<Vec<Vec<(Conic, f64)>>> {
+    let topology = body.get("topology")?;
+    let loops = rows(topology, "loops").ok()?;
+    let coedges = rows(topology, "coedges").ok()?;
+    let edges = rows(topology, "edges").ok()?;
+    let curves = rows(topology, "curves").ok()?;
+    let vertices = rows(topology, "vertices").ok()?;
+    let points = rows(topology, "points").ok()?;
+    let end_point = |edge: &Value, end: &str| -> Option<V3> {
+        let vertex = vertices.get(edge.pointer(&format!("/ends/{end}"))?.as_str()?)?;
+        v3(points.get(vertex.get("point")?.as_str()?)?.get("position"))
+    };
+    let mut result = Vec::new();
+    for id in face.pointer("/loops/loops")?.as_array()? {
+        let mut ring = Vec::new();
+        for coedge in loops
+            .get(id.as_str()?)?
+            .pointer("/boundary/coedges")?
+            .as_array()?
+        {
+            let coedge = coedges.get(coedge.as_str()?)?;
+            let way = match coedge.get("sense").and_then(Value::as_str) {
+                None | Some("forward") => 1.0,
+                Some("reversed") => -1.0,
+                Some(_) => return None,
+            };
+            let edge = edges.get(coedge.get("edge")?.as_str()?)?;
+            let curve = curves
+                .get(edge.pointer("/carrier/curve")?.as_str()?)?
+                .pointer("/geometry/value")?;
+            let range = floats(edge.pointer("/carrier/param_range"))?;
+            let [t0, t1] = range.as_slice() else {
+                return None;
+            };
+            let conic = Conic::read(
+                curve,
+                (*t0, *t1),
+                end_point(edge, "start")?,
+                end_point(edge, "end")?,
+            )?;
+            ring.push((conic, way));
+        }
+        result.push(ring);
+    }
+    Some(result)
+}
+
+/// The points of an edge at nine evenly spaced parameters, for the checks on where it runs.
+fn samples(conic: &Conic) -> impl Iterator<Item = V3> + '_ {
+    (0..=8).map(|k| {
+        conic
+            .at(conic.from + (conic.to - conic.from) * k as f64 / 8.0)
+            .0
+    })
+}
+
+/// What a face on a sphere adds. In longitude `t` and latitude `p` about an axis the face is
+/// `c + R (cos p cos t, cos p sin t, sin p)`, its outward area element is `R^2 cos p` times the
+/// outward direction, and by Green's theorem the integral over it of anything is minus the
+/// integral around its loops of the antiderivative in `p` times `dt`. That needs a frame in
+/// which no loop turns about the axis, so that no pole lies inside the face; frames are tried
+/// until one has that, and a face that is not smaller than a hemisphere is refused.
+pub(super) fn sphere_face(body: &Value, face: &Value, surface: &Value, base: V3) -> Option<Term> {
+    let center = v3(surface.get("center"))?;
+    let radius = surface.get("radius")?.as_f64()?;
+    let q = sub(center, base);
+    let loops = round_loops(body, face)?;
+    let mut mean = [0.0; 3];
+    for (conic, _) in loops.iter().flatten() {
+        for point in samples(conic) {
+            mean = add(mean, sub(point, center));
+        }
+        if samples(conic).any(|p| (norm(sub(p, center)) - radius).abs() > super::NEAR) {
+            return None;
+        }
+    }
+    let size = radius * radius * (radius + norm(q));
+    let mut frames = vec![super::unit(v3(surface.get("axis"))?)?];
+    if let Some(mean) = super::unit(mean) {
+        // Axes across the face's middle: a face under a hemisphere has neither pole in it.
+        let first = if mean[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        if let Some(across) = super::unit(cross(mean, first)) {
+            frames.push(across);
+            frames.push(cross(mean, across));
+        }
+    }
+    'frames: for axis in frames {
+        let (mut flux, mut vector, mut area) = (0.0, [0.0; 3], 0.0);
+        for ring in &loops {
+            let mut turned = 0.0;
+            for (conic, way) in ring {
+                if samples(conic).any(|p| {
+                    let d = sub(p, center);
+                    let h = dot(d, axis);
+                    // Within a degree of a pole the longitude is not usable.
+                    norm(sub(d, scale(axis, h))) < 0.01 * radius
+                }) {
+                    continue 'frames;
+                }
+                let term = conic.integrate(size, &|point, tangent| {
+                    let d = sub(point, center);
+                    let h = dot(d, axis);
+                    let across = sub(d, scale(axis, h));
+                    let square = dot(across, across);
+                    let turn = dot(cross(across, tangent), axis) / square;
+                    let rho = scale(across, 1.0 / square.sqrt());
+                    let sin = (h / radius).clamp(-1.0, 1.0);
+                    let lat = sin.asin();
+                    let half = 0.5 * lat + 0.25 * (2.0 * lat).sin();
+                    let g = radius
+                        * radius
+                        * (radius * sin + dot(q, rho) * half + dot(q, axis) * 0.5 * sin * sin);
+                    let along = scale(
+                        add(scale(rho, half), scale(axis, 0.5 * sin * sin)),
+                        radius * radius,
+                    );
+                    let flat = -radius * radius * sin;
+                    [
+                        -g * turn,
+                        -along[0] * turn,
+                        -along[1] * turn,
+                        -along[2] * turn,
+                        flat * turn,
+                        turn,
+                    ]
+                });
+                let Some(term) = term else { continue 'frames };
+                flux += way * term[0];
+                vector = add(vector, scale([term[1], term[2], term[3]], *way));
+                area += way * term[4];
+                turned += way * term[5];
+            }
+            if turned.abs() > 1e-6 {
+                continue 'frames;
+            }
+        }
+        // A face that turns its inside towards the body runs the loops the other way, and
+        // its area comes out negative; either way it has to be under a hemisphere.
+        if !(area.abs() > 0.0 && area.abs() <= 2.0 * std::f64::consts::PI * radius * radius) {
+            continue;
+        }
+        return Some(Term { flux, vector });
+    }
+    None
+}
+
+/// What a face on a torus adds, by the same Green's theorem on the angle `t` about the axis
+/// and the angle `p` about the tube: the outward area element is `r (R + r cos p)` times the
+/// outward direction from the tube's centre line. Loops may run about the axis, but one that
+/// goes round the tube, or reaches the opposite side of the tube from where the face starts,
+/// is refused. A torus that crosses itself is refused; one that only touches its axis (a horn)
+/// is measured when the face keeps clear of the touching point.
+pub(super) fn torus_face(body: &Value, face: &Value, surface: &Value, base: V3) -> Option<Term> {
+    let center = v3(surface.get("center"))?;
+    let axis = super::unit(v3(surface.get("axis"))?)?;
+    let major = surface.get("major_radius")?.as_f64()?;
+    let minor = surface.get("minor_radius")?.as_f64()?;
+    if !(minor > 0.0 && major >= minor - super::NEAR) {
+        return None;
+    }
+    let q = sub(center, base);
+    let loops = round_loops(body, face)?;
+    // Where a point is about the tube: its distance from the centre line outwards, and height.
+    let place = |point: V3| {
+        let d = sub(point, center);
+        let h = dot(d, axis);
+        let across = sub(d, scale(axis, h));
+        let s = norm(across);
+        (across, s, h)
+    };
+    let (first, _) = loops.first()?.first()?;
+    let (_, s0, h0) = place(first.at(first.from).0);
+    let reference = h0.atan2(s0 - major);
+    let angle = |s: f64, h: f64| {
+        let turn = h.atan2(s - major) - reference;
+        reference + (turn + std::f64::consts::PI).rem_euclid(super::TAU) - std::f64::consts::PI
+    };
+    for (conic, _) in loops.iter().flatten() {
+        for point in samples(conic) {
+            let (_, s, h) = place(point);
+            let off = ((s - major).powi(2) + h * h).sqrt();
+            // Not on the torus, or too near the side opposite the start, where the angle wraps.
+            if (off - minor).abs() > super::NEAR
+                || s < super::NEAR
+                || (angle(s, h) - reference).abs() > std::f64::consts::PI - 0.1
+            {
+                return None;
+            }
+        }
+    }
+    let size = minor * (major + minor) * (major + minor + norm(q));
+    let (mut flux, mut vector, mut area) = (0.0, [0.0; 3], 0.0);
+    for (conic, way) in loops.iter().flatten() {
+        let term = conic.integrate(size, &|point, tangent| {
+            let (across, s, h) = place(point);
+            let turn = dot(cross(across, tangent), axis) / (s * s);
+            let rho = scale(across, 1.0 / s);
+            let p = angle(s, h);
+            let (sin, cos) = p.sin_cos();
+            let i0 = major * p + minor * sin;
+            let i1 = major * sin + minor * (0.5 * p + 0.25 * (2.0 * p).sin());
+            let i2 = major * (1.0 - cos) + minor * 0.5 * sin * sin;
+            let g = minor * (dot(q, rho) * i1 + dot(q, axis) * i2 + major * i1 + minor * i0);
+            let along = scale(add(scale(rho, i1), scale(axis, i2)), minor);
+            [
+                -g * turn,
+                -along[0] * turn,
+                -along[1] * turn,
+                -along[2] * turn,
+                -minor * i0 * turn,
+            ]
+        });
+        let term = term?;
+        flux += way * term[0];
+        vector = add(vector, scale([term[1], term[2], term[3]], *way));
+        area += way * term[4];
+    }
+    let whole = 4.0 * std::f64::consts::PI * std::f64::consts::PI * major * minor;
+    (area.abs() > 0.0 && area.abs() <= whole).then_some(Term { flux, vector })
+}
+
 /// The area vector of a planar face, `1/2` the integral of `(r - base) x dr` around its loops,
 /// for a boundary that runs along lines, circles and NURBS curves; `None` for any other, or
 /// when a NURBS edge does not run between its vertices, or its two quadratures disagree.
@@ -741,6 +999,29 @@ mod tests {
         // The area vector of a quarter of a tube: r h along (1, 1) / sqrt 2 times sqrt 2.
         assert!((vector[0].abs() - r * h).abs() < 1e-9 && (vector[1].abs() - r * h).abs() < 1e-9);
         assert!(vector[2].abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_nurbs_quarter_circle_has_the_length_of_a_quarter_circle() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let r = 3.0;
+        let curve = json!({
+            "periodic": false, "degree": 2,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            "poles": {"points": [
+                {"point": {"x": r, "y": 0.0, "z": 0.0}, "weight": 1.0},
+                {"point": {"x": r, "y": r, "z": 0.0}, "weight": w},
+                {"point": {"x": 0.0, "y": r, "z": 0.0}, "weight": 1.0}]}
+        });
+        let (length, start, end) = nurbs_length(&curve, (0.0, 1.0)).expect("length");
+        assert!(
+            (length - std::f64::consts::FRAC_PI_2 * r).abs() < 1e-9,
+            "{length}"
+        );
+        assert!((start[0] - r).abs() < 1e-12 && (end[1] - r).abs() < 1e-12);
+        let mut bad = curve.clone();
+        bad["knots"] = json!([0.0, 0.0, 1.0, 1.0]);
+        assert!(nurbs_length(&bad, (0.0, 1.0)).is_none());
     }
 
     #[test]

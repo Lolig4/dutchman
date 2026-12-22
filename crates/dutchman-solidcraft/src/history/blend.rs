@@ -1059,9 +1059,13 @@ fn stored_inputs(
                 circle: None,
             }
         } else {
-            let length = arc_length(point, ends, tangent).ok_or(
-                "blends on curved input edges other than circular arcs are not supported yet",
-            )?;
+            let length = arc_length(point, ends, tangent)
+                .or_else(|| ellipse_length(sample, ends))
+                .or_else(|| nurbs_edge_length(sample, ends))
+                .ok_or(
+                    "blends on curved input edges other than circular, elliptical and NURBS \
+                     arcs the two quadratures agree on are not supported yet",
+                )?;
             Input {
                 point,
                 ends,
@@ -2566,6 +2570,82 @@ fn arc_length(point: V3, ends: Segment, tangent: V3) -> Option<f64> {
     (length.is_finite() && length > 0.0).then_some(length)
 }
 
+/// How closely a coarse and a fine quadrature of an edge length have to agree, relative.
+const LENGTH_AGREE: f64 = 1e-9;
+
+/// The length of an elliptical arc a sample's carrier stores, between its two vertices: the
+/// integral of the speed of the ellipse over the carrier's range, taken span by span with two
+/// Gauss-Legendre refinements. `None` when the carrier is no ellipse, when the range does not
+/// run from one vertex to the other, or when the two refinements disagree.
+fn ellipse_length(sample: &Value, ends: Segment) -> Option<f64> {
+    let curve = sample.pointer("/carrier/curve")?;
+    if curve.get("kind")?.as_str()? != "ellipse" {
+        return None;
+    }
+    let center = v3(curve.get("center"))?;
+    let axis = unit(v3(curve.get("axis"))?)?;
+    let major = unit(v3(curve.get("major_direction"))?)?;
+    let (a, b) = (
+        curve.get("major_radius")?.as_f64()?,
+        curve.get("minor_radius")?.as_f64()?,
+    );
+    let range = sample.pointer("/carrier/range")?.as_array()?;
+    let (from, to) = (range.first()?.as_f64()?, range.get(1)?.as_f64()?);
+    if !(a > 0.0 && b > 0.0 && from.is_finite() && to.is_finite() && from < to) {
+        return None;
+    }
+    let minor = unit(cross(axis, major))?;
+    let at = |t: f64| {
+        add(
+            center,
+            add(scale(major, a * t.cos()), scale(minor, b * t.sin())),
+        )
+    };
+    // The range is the arc between the two vertices, in either order.
+    let there = near(at(from), ends.0) && near(at(to), ends.1);
+    let back = near(at(from), ends.1) && near(at(to), ends.0);
+    if !(there || back) {
+        return None;
+    }
+    quadrature(|t| (a * t.sin()).hypot(b * t.cos()), from, to)
+}
+
+/// The length of an edge whose carrier is a NURBS curve running between the two vertices, from
+/// the quadrature of the curve's speed (two rules that have to agree); `None` otherwise.
+fn nurbs_edge_length(sample: &Value, ends: Segment) -> Option<f64> {
+    let curve = sample.pointer("/carrier/curve")?;
+    if curve.get("kind")?.as_str()? != "nurbs" {
+        return None;
+    }
+    let range = sample.pointer("/carrier/range")?.as_array()?;
+    let (from, to) = (range.first()?.as_f64()?, range.get(1)?.as_f64()?);
+    let (length, start, end) = super::recovered_profile::volume::nurbs_length(curve, (from, to))?;
+    let there = near(start, ends.0) && near(end, ends.1);
+    let back = near(start, ends.1) && near(end, ends.0);
+    (there || back).then_some(length)
+}
+
+/// The integral of `f` over `[from, to]` by Gauss-Legendre quadrature on equal pieces, at two
+/// refinements that have to agree to [`LENGTH_AGREE`]; `None` when they do not.
+fn quadrature(f: impl Fn(f64) -> f64, from: f64, to: f64) -> Option<f64> {
+    const PIECES: usize = 16;
+    let integrate = |points: usize| {
+        let rule = super::recovered_profile::volume::gauss(points);
+        let width = (to - from) / PIECES as f64;
+        (0..PIECES)
+            .map(|piece| {
+                let low = from + width * piece as f64;
+                rule.iter()
+                    .map(|(x, w)| w * f(low + width * (x + 1.0) / 2.0) * width / 2.0)
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+    };
+    let (coarse, fine) = (integrate(8), integrate(16));
+    ((coarse - fine).abs() <= LENGTH_AGREE * fine.abs() && fine.is_finite() && fine > 0.0)
+        .then_some(fine)
+}
+
 /// The center and unit normal of the circle through `ends.0`, `point` and `ends.1`; `None`
 /// when the three are too close to a line.
 fn circle_through(point: V3, ends: Segment) -> Option<(V3, V3)> {
@@ -3699,6 +3779,79 @@ mod tests {
 
     /// Input edges of blend `f`: `a` along x and `b` along y from its end, and `p` and `q`, two
     /// halves of one straight line that run on smoothly into each other.
+    /// A sample whose carrier is the quarter of an ellipse of semi-axes `a`, `b` about the
+    /// origin, from (a, 0, 0) to (0, b, 0), with the axis along z.
+    fn ellipse_sample(a: f64, b: f64, to: f64) -> Value {
+        json!({"carrier": {"curve": {"kind": "ellipse", "center": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "major_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "major_radius": a, "minor_radius": b},
+            "range": [0.0, to]}})
+    }
+
+    #[test]
+    fn an_elliptical_arcs_length_is_the_integral_between_its_vertices() {
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        // A circle is the known case: a quarter of radius 2 is pi.
+        let circle = super::ellipse_length(
+            &ellipse_sample(2.0, 2.0, half_pi),
+            ([2.0, 0.0, 0.0], [0.0, 2.0, 0.0]),
+        )
+        .unwrap();
+        assert!((circle - std::f64::consts::PI).abs() < 1e-12, "{circle}");
+        // The quarter of an ellipse of semi-axes 2 and 1 is 2 E(3/4) = 2.42211205513692.
+        let ellipse = super::ellipse_length(
+            &ellipse_sample(2.0, 1.0, half_pi),
+            ([2.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        )
+        .unwrap();
+        assert!((ellipse - 2.422_112_055_136_92).abs() < 1e-10, "{ellipse}");
+        // Its vertices in the other order are the same arc.
+        assert!(super::ellipse_length(
+            &ellipse_sample(2.0, 1.0, half_pi),
+            ([0.0, 1.0, 0.0], [2.0, 0.0, 0.0]),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn a_nurbs_edge_between_its_vertices_has_the_length_of_its_curve() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let sample = json!({"carrier": {"range": [0.0, 1.0], "curve": {
+            "kind": "nurbs", "periodic": false, "degree": 2,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            "poles": {"points": [
+                {"point": {"x": 2.0, "y": 0.0, "z": 0.0}, "weight": 1.0},
+                {"point": {"x": 2.0, "y": 2.0, "z": 0.0}, "weight": w},
+                {"point": {"x": 0.0, "y": 2.0, "z": 0.0}, "weight": 1.0}]}}}});
+        let length = super::nurbs_edge_length(&sample, ([0.0, 2.0, 0.0], [2.0, 0.0, 0.0])).unwrap();
+        assert!((length - std::f64::consts::PI).abs() < 1e-9, "{length}");
+        // Vertices that are not the curve's ends give no length.
+        assert!(super::nurbs_edge_length(&sample, ([0.0, 2.0, 0.0], [1.0, 0.0, 0.0])).is_none());
+    }
+
+    #[test]
+    fn an_elliptical_arc_not_running_between_its_vertices_has_no_length() {
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        // The range ends where the carrier is not at the second vertex.
+        assert!(super::ellipse_length(
+            &ellipse_sample(2.0, 1.0, half_pi),
+            ([2.0, 0.0, 0.0], [0.0, 1.5, 0.0]),
+        )
+        .is_none());
+        // A line carrier is no ellipse.
+        let line = json!({"carrier": {"curve": {"kind": "line"}}});
+        assert!(super::ellipse_length(&line, ([0.0; 3], [1.0, 0.0, 0.0])).is_none());
+    }
+
+    #[test]
+    fn two_quadratures_that_disagree_give_no_length() {
+        // A kink between the sample points is not resolved by either refinement alike.
+        assert!(super::quadrature(|t| (t - 0.3_f64).abs().sqrt(), 0.0, 1.0).is_none());
+        let smooth = super::quadrature(|t| t * t, 0.0, 3.0).unwrap();
+        assert!((smooth - 9.0).abs() < 1e-12, "{smooth}");
+    }
+
     fn blend_edges() -> Value {
         let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
         let line = |edge: &str, start: [f64; 3], end: [f64; 3]| {
