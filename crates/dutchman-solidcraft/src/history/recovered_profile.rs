@@ -395,14 +395,30 @@ pub(super) fn map(
                 .filter(|(before, after)| before.bound == 0.0 && after.bound == 0.0)
                 .map(|(before, after)| (after.volume - before.volume).abs()),
         };
-        match attached(&given) {
+        // Walls that take nothing from the body are those of what a cut left standing: the
+        // profile then surrounds them, which only the faces it changed show.
+        let read = match attached(&given) {
+            Ok(found) if removes_nothing(&given, &found) => match from_changes(&given) {
+                Ok(changes) => Err((
+                    "the walls the feature made are those of what it left standing".to_owned(),
+                    changes,
+                )),
+                Err(_) => Ok(found),
+            },
+            Ok(found) => Ok(found),
+            Err(first) => match from_changes(&given) {
+                Ok(changes) => Err((first, changes)),
+                Err(second) => {
+                    return Err(format!("{first}; read from the faces it changed instead: {second}"))
+                }
+            },
+        };
+        match read {
             Ok(found) => {
                 ctx.recovered_among = 1;
                 found
             }
-            Err(first) => {
-                let (candidates, readings) = from_changes(&given)
-                    .map_err(|second| format!("{first}; read from the faces it changed instead: {second}"))?;
+            Err((first, (candidates, readings))) => {
                 ctx.recovered_among = candidates.len();
                 // Every candidate is one the faces fit; the replay's comparison with the
                 // source tells them apart, so a feature offered without a choice is refused.
@@ -1439,6 +1455,83 @@ const CANDIDATES: usize = super::infer::MAX_CANDIDATES;
 /// One profile read from the changed faces: its axis, the slab it sweeps (where it starts and
 /// where it ends along the axis) and its loops in the plane the slab ends in.
 type Candidate = (V3, f64, f64, Vec<Edge>);
+
+/// Whether the profile `found` of a cut takes nothing from the body before it: the bodies
+/// agree over every region of it.
+fn removes_nothing(given: &Given<'_, '_>, found: &(Vec<Edge>, V3, V3, V3)) -> bool {
+    let Given { op, span, tables, faces, before, before_faces, .. } = *given;
+    let (rim, origin, travel, shift) = found;
+    if op != "cut" {
+        return false;
+    }
+    let boundaries = |tables: &Tables, faces: &[Face]| -> Result<Vec<Vec<Edge>>, String> {
+        faces.iter().map(|face| tables.boundary(face.row)).collect()
+    };
+    let (Ok(then_edges), Ok(now_edges)) =
+        (boundaries(before, before_faces), boundaries(tables, faces))
+    else {
+        return false;
+    };
+    let start = dot(*origin, *travel) - span.before;
+    let end = start + span.total;
+    // Each loop by itself: between two of them lies material the reading does not name.
+    let rim: Vec<Edge> = rim
+        .iter()
+        .map(|edge| {
+            let edge = edge.clone().moved(*shift);
+            let height = dot(edge.ends().0, *travel);
+            edge.moved(scale(*travel, end - height))
+        })
+        .collect();
+    let then = classify::Solid { faces: before_faces, edges: &then_edges };
+    let now = classify::Solid { faces, edges: &now_edges };
+    connected(rim).into_iter().all(|one| {
+        // The regions are read from pieces with two ends, so a whole circle is given as halves.
+        let one: Vec<Edge> = one.into_iter().flat_map(halves).collect();
+        matches!(
+            classify::profile(&one, *travel, (start, end), op, then, now),
+            classify::Outcome::Refused(why) if why == classify::NOTHING_DIFFERS
+        )
+    })
+}
+
+/// The edges grouped into the loops and chains they form, end to end.
+fn connected(edges: Vec<Edge>) -> Vec<Vec<Edge>> {
+    let touch = |a: &Edge, b: &Edge| {
+        let (p, q) = a.ends();
+        let (r, t) = b.ends();
+        [(p, r), (p, t), (q, r), (q, t)]
+            .into_iter()
+            .any(|(x, y)| norm(sub(x, y)) <= NEAR)
+    };
+    let mut groups: Vec<Vec<Edge>> = Vec::new();
+    for edge in edges {
+        let (joined, mut apart): (Vec<_>, Vec<_>) = groups
+            .into_iter()
+            .partition(|group| group.iter().any(|other| touch(other, &edge)));
+        let mut group: Vec<Edge> = joined.into_iter().flatten().collect();
+        group.push(edge);
+        apart.push(group);
+        groups = apart;
+    }
+    groups
+}
+
+fn halves(edge: Edge) -> Vec<Edge> {
+    let Edge::Circle { center, radius, start, axis } = edge else {
+        return vec![edge];
+    };
+    let across = sub(scale(center, 2.0), start);
+    let arc = |from, to| Edge::Arc {
+        center,
+        radius,
+        axis,
+        from,
+        to,
+        sweep: std::f64::consts::PI,
+    };
+    vec![arc(start, across), arc(across, start)]
+}
 
 /// A candidate as the extrude it is: the profile, its plane's origin, the way it travels.
 fn place(given: &Given<'_, '_>, candidate: &Candidate) -> Result<(Vec<Edge>, V3, V3, V3), String> {
@@ -3277,6 +3370,42 @@ pub(in crate::history) mod tests {
             let height = sketch["plane"]["plane"]["origin"][2].as_f64().unwrap();
             assert!(height == 0.0 || height == 4.0, "{height}");
         }
+    }
+
+    #[test]
+    fn a_cut_around_what_it_left_standing_surrounds_it() {
+        // Only a block 4 by 3 is left of the middle: its walls are all the cut added, and the
+        // profile runs around them and around the outline of the block before.
+        let left = [([3.0, 2.0], 21), ([7.0, 2.0], 22), ([7.0, 5.0], 23), ([3.0, 5.0], 24)];
+        let sketch = cut(&left, 4.0).unwrap();
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn edges_are_grouped_by_the_ends_they_share() {
+        let groups = connected(vec![
+            line((0.0, 0.0), (1.0, 0.0)),
+            line((5.0, 0.0), (6.0, 0.0)),
+            line((2.0, 0.0), (2.0, 1.0)),
+            line((1.0, 0.0), (2.0, 0.0)),
+        ]);
+        let mut sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [1, 3]);
+    }
+
+    #[test]
+    fn a_whole_circle_is_read_as_two_halves() {
+        let circle = Edge::Circle {
+            center: [1.0, 2.0, 0.0],
+            radius: 3.0,
+            start: [4.0, 2.0, 0.0],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let parts = halves(circle);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].ends(), ([4.0, 2.0, 0.0], [-2.0, 2.0, 0.0]));
+        assert_eq!(parts[1].ends(), ([-2.0, 2.0, 0.0], [4.0, 2.0, 0.0]));
     }
 
     #[test]
