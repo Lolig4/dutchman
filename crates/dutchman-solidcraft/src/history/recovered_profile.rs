@@ -3657,8 +3657,8 @@ pub(in crate::history) mod tests {
     #[test]
     fn a_slanted_face_or_edge_the_cut_did_not_make_does_not_hide_its_profile() {
         let before = chamfered(Some([2.0, 2.0]), 3);
-        assert!(volume(&before).is_some_and(|v| (v - 132.0).abs() < 1e-9));
-        assert!(volume(&chamfered(None, 3)).is_some_and(|v| (v - 108.0).abs() < 1e-9));
+        assert!(volume(&before).is_some_and(|v| (v.volume - 132.0).abs() < 1e-9));
+        assert!(volume(&chamfered(None, 3)).is_some_and(|v| (v.volume - 108.0).abs() < 1e-9));
         // The chamfer only loses the vertices the boss put into its top edge, and in the
         // second case the slanted side also comes back as another face.
         for side in [3, 20] {
@@ -3672,7 +3672,7 @@ pub(in crate::history) mod tests {
         // The cut lowers a sloping boss top to another slope: its walls keep their faces and
         // get slanted edges that neither body had before.
         let before = chamfered(Some([2.0, 1.0]), 3);
-        assert!(volume(&before).is_some_and(|v| (v - 126.0).abs() < 1e-9));
+        assert!(volume(&before).is_some_and(|v| (v.volume - 126.0).abs() < 1e-9));
         let why = cut_between(before, chamfered(Some([1.0, 0.5]), 3), 2.5).unwrap_err();
         assert!(why.contains("slants across the axis"), "{why}");
     }
