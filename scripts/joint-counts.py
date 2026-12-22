@@ -14,7 +14,7 @@ import sys
 
 NOTE = re.compile(r"^joint \d+: ")
 # These joints are written: the note says how.
-KEPT = "it is kept suppressed"
+KEPT = ("it is kept suppressed", "it is written, but ")
 
 
 def read_report(path):
@@ -28,7 +28,7 @@ def counts(report):
     left_out = 0
     for loss in report.get("losses") or []:
         message = str(loss.get("message") or "")
-        if loss.get("subject") == "joints" and NOTE.match(message) and KEPT not in message:
+        if loss.get("subject") == "joints" and NOTE.match(message) and not any(wording in message for wording in KEPT):
             left_out += 1
     return written, left_out
 

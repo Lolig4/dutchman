@@ -689,3 +689,184 @@ fn a_grounded_part_of_a_design_that_cannot_be_read_is_reported() {
         ["a part held in place: a reason", "a reason"]
     );
 }
+
+#[test]
+fn export_accepts_only_duplicate_fixed_frames() {
+    for family in ["revolute", "slider"] {
+        for (steps, accepted) in [
+            (json!([{"kind":"fixed","value":IDENTITY}]), true),
+            (
+                json!([{"kind":"fixed","value":[[1.,0.,0.,2.],[0.,1.,0.,0.],[0.,0.,1.,0.]]}]),
+                false,
+            ),
+            (
+                json!([{"kind":"fixed","value":IDENTITY},{"kind":"fixed","value":IDENTITY}]),
+                false,
+            ),
+        ] {
+            let mut source = joint(json!({"kind":family,"value":{"axis":"z"}}));
+            source["connectors"][0]["after"] = steps;
+            let wire = document(vec![feature("moving", source)]);
+            let view = ReadView::from_test_document(wire);
+            let exported = read_for_export(&view, "assembly");
+            assert_eq!(
+                exported.rows[0].get("frame_projection_error").is_none(),
+                accepted
+            );
+            if accepted {
+                assert_eq!(
+                    exported.rows[0]["operands"]["value"]["connectors"][0]["frame"],
+                    json!(IDENTITY)
+                );
+                assert_eq!(
+                    exported.rows[0]["operands"]["value"]["kind"]["kind"],
+                    family
+                );
+            }
+            assert_ne!(read(&view, "assembly").source, Source::Design);
+        }
+    }
+}
+
+#[test]
+fn export_classifies_native_options_without_losing_normal_limits() {
+    for key in [
+        "f3d:joint_mode",
+        "f3d:rest_value",
+        "f3d:rest_flag",
+        "f3d:limit_first_flag",
+        "f3d:limit_second_flag",
+        "f3d:limit_minimum",
+        "f3d:limit_maximum",
+        "f3d:zero_lane_limit_minimum",
+        "f3d:zero_lane_limit_maximum",
+        "f3d:scope_limit_minimum",
+        "f3d:scope_limit_maximum",
+        "dutchman:legacy_tangent_contact",
+        "f3d:unknown",
+    ] {
+        let mut source = joint(json!({"kind":"revolute","value":{"axis":"z"}}));
+        source["native_options"][key] = json!({"value":{"kind":"literal","value":1.}});
+        source["kind"]["value"]["limits"] = json!([{"kind":"rotation","axis":"z",
+            "limits":{"min":{"kind":"literal","value":-1.},"max":{"kind":"literal","value":1.}}}]);
+        let view = ReadView::from_test_document(document(vec![
+            feature("option", source),
+            feature("other", joint(json!({"kind":"rigid"}))),
+        ]));
+        let exported = read_for_export(&view, "assembly");
+        assert_eq!(exported.rows.len(), 2);
+        assert!(exported.rows[1].get("frame_projection_error").is_none());
+        assert_ne!(read(&view, "assembly").source, Source::Design);
+        let row = &exported.rows[0];
+        if key == "f3d:unknown" {
+            assert!(row["frame_projection_error"]
+                .as_str()
+                .unwrap()
+                .contains("native settings"));
+        } else {
+            assert!(row.get("frame_projection_error").is_none(), "{key}");
+            let notes = row["written_notes"].to_string();
+            assert_eq!(notes.contains("second range"), key.contains("limit"));
+            assert_eq!(notes.contains("rest position"), key.contains("rest"));
+            assert!(!notes.contains("can move further"));
+            assert_eq!(
+                row["operands"]["value"]["kind"]["angular_limits"]["minimum"],
+                -1.
+            );
+        }
+    }
+}
+
+#[test]
+fn duplicate_frame_tolerances_do_not_apply_the_frame_twice() {
+    for (axis_delta, origin_delta, accepted) in
+        [(5e-10, 5e-7, true), (2e-9, 0., false), (0., 2e-6, false)]
+    {
+        let mut connector = frame("a");
+        connector["resolved"]["origin"]["x"] = json!(4.);
+        connector["after"] = json!([{"kind":"fixed","value":[
+            [1. + axis_delta,0.,0.,4. + origin_delta],
+            [0.,1.,0.,0.],[0.,0.,1.,0.]]}]);
+        let result = connector_impl(&connector, &BTreeMap::new(), true);
+        assert_eq!(result.is_ok(), accepted);
+        if accepted {
+            assert_eq!(result.unwrap()["frame"][0][3], 4.);
+        }
+    }
+}
+
+#[test]
+fn a_limit_with_a_rest_position_keeps_its_range() {
+    let mut source = joint(json!({"kind":"revolute","value":{"axis":"z"}}));
+    source["kind"]["value"]["limits"] = json!([{"kind":"rotation","axis":"z",
+        "rest":{"kind":"literal","value":0.25},
+        "limits":{"min":{"kind":"literal","value":-1.},"max":{"kind":"literal","value":1.}}}]);
+    let view = ReadView::from_test_document(document(vec![feature("rest", source.clone())]));
+    let exported = read_for_export(&view, "assembly");
+    let row = &exported.rows[0];
+    assert!(row.get("frame_projection_error").is_none(), "{row}");
+    let limits = &row["operands"]["value"]["kind"]["angular_limits"];
+    assert_eq!(
+        (&limits["minimum"], &limits["maximum"]),
+        (&json!(-1.), &json!(1.))
+    );
+    source["kind"]["value"]["limits"][0]["axis"] = json!("x");
+    let view = ReadView::from_test_document(document(vec![feature("axis", source)]));
+    assert!(
+        read_for_export(&view, "assembly").rows[0]["frame_projection_error"]
+            .as_str()
+            .unwrap()
+            .contains("limit axis")
+    );
+}
+
+#[test]
+fn a_rest_position_never_leaves_a_joint_out_and_is_reported() {
+    let rest = json!({"kind":"literal","value":0.25});
+    let range = json!({"min":{"kind":"literal","value":-1.},"max":{"kind":"literal","value":1.}});
+    let read = |limits: Value, native: &[&str], settings: &[&str], motion: Value| {
+        let mut source = joint(motion);
+        source["kind"]["value"]["limits"] = limits;
+        for key in native {
+            source["native_options"][*key] = json!({"value":{"kind":"literal","value":1.}});
+        }
+        for key in settings {
+            source["source_settings"][*key] = json!({"value":{"kind":"literal","value":1.}});
+        }
+        let view = ReadView::from_test_document(document(vec![feature("rest", source)]));
+        let row = read_for_export(&view, "assembly").rows[0].clone();
+        assert!(row.get("frame_projection_error").is_none(), "{row}");
+        let limits = row["operands"]["value"]["kind"]["angular_limits"].clone();
+        (limits, row["written_notes"].to_string())
+    };
+    let turning = || json!({"kind":"revolute","value":{"axis":"z"}});
+    let limit = |parts: &[(&str, &Value)]| {
+        let mut row = json!({"kind":"rotation","axis":"z"});
+        for (key, value) in parts {
+            row[*key] = (*value).clone();
+        }
+        json!([row])
+    };
+    let (limits, notes) = read(
+        limit(&[("rest", &rest), ("limits", &range)]),
+        &[],
+        &[],
+        turning(),
+    );
+    assert_eq!(limits["minimum"], -1.);
+    assert!(notes.contains("rest position") && !notes.contains("limits"));
+    let (limits, notes) = read(limit(&[("rest", &rest)]), &[], &[], turning());
+    assert!(limits.is_null());
+    assert!(notes.contains("rest position") && !notes.contains("limits"));
+    let (_, notes) = read(json!([]), &["f3d:limit_maximum"], &[], turning());
+    assert!(notes.contains("can move further"));
+    let (_, notes) = read(json!([]), &[], &["f3d:rest_value_disabled"], turning());
+    assert_eq!(notes, "null");
+    let (_, notes) = read(
+        json!([]),
+        &["f3d:scope_limit_maximum", "f3d:rest_value"],
+        &[],
+        json!({"kind":"rigid"}),
+    );
+    assert_eq!(notes, "null");
+}

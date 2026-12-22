@@ -151,14 +151,14 @@ jobs:
             url: https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z
             sha256: eb4afd93e0a5bba9159090909532a91862385f8fcf17ee74c4b687fa45b434fe
             # 0.6.2 wrote 219. The written number goes back up with #1950.
-            joints: --written 120 --accounted 210
+            joints: --written 183 --accounted 289
           - name: robot-arm
             positions: last-shown
             file: Assem1.f3z
             url: https://raw.githubusercontent.com/Adriaeik/fusion2URDF/4411ffbdffc0364dc6f5922c40b3e14fd7b642f8/examples/Assem1_description/Assem1.f3z
             sha256: 3fd57697437949374b76df74dbc69342d286512f0ef8f4580b5dca7c1d6dfe44
-            # 0.6.2 wrote 39. The written number goes back up with #1951.
-            joints: --written 26 --accounted 39
+            # 0.6.2 wrote 39. The other 6 join a part of an inserted design (#1966).
+            joints: --written 33 --accounted 39
     steps:
       # A flyer runner's reused workspace can hold a clone missing objects it claims
       # ("remote did not send all necessary objects"); start that workspace clean.
