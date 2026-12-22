@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::ProductDefinitionId;
+use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use crate::placement::Placement3x4;
@@ -65,12 +66,16 @@ const TIMELINE: &str = "dutchman:slice:container#timeline";
 /// component to the movement of their plane, and `carried_features` are the features that build
 /// them, which become `definition`'s own.
 pub(super) fn retain(
-    slice: &mut Design,
-    design: &Design,
+    slice: &mut CadIr,
+    source: &CadIr,
+    slices: &super::slicing::Index<'_>,
     carried: &BTreeMap<String, Placement3x4>,
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
 ) -> Result<(), String> {
+    let design = &source.design;
+    let bodies = &slice.geometry;
+    let slice = &mut slice.design;
     if slice.features.is_empty() {
         return Ok(());
     }
@@ -160,6 +165,7 @@ pub(super) fn retain(
         .find(|scope| scope.definition.as_str() == primary.definition)
         .cloned()
         .ok_or("the history's scope is not stated")?;
+    let configuration = scope.active_configuration.clone();
     scope.roots = vec![root];
     if scope.active_configuration.as_ref().is_some_and(|active| {
         !slice
@@ -169,6 +175,18 @@ pub(super) fn retain(
     }) {
         scope.active_configuration = None;
     }
+    slice.evaluations = super::stored_states::retain(
+        slice,
+        bodies,
+        source,
+        slices.states(source)?,
+        &super::stored_states::Timeline {
+            scope: &scope,
+            configuration: configuration.as_ref(),
+            members: &primary.members,
+            container: scope.roots.first().ok_or("the slice has no timeline")?,
+        },
+    )?;
     slice.scopes = vec![scope];
     slice.containers = vec![container];
     let owner = match definition {

@@ -12,6 +12,18 @@ fn pick<T: ArenaRecord + Clone>(rows: &[T], keep: &dyn Fn(&str) -> bool) -> Vec<
         .collect()
 }
 
+fn lay<T: ArenaRecord>(under: &mut Vec<T>, over: Vec<T>) {
+    if over.is_empty() {
+        return;
+    }
+    let rows: std::collections::BTreeMap<String, T> = std::mem::take(under)
+        .into_iter()
+        .chain(over)
+        .map(|row| (row.record_identity().to_owned(), row))
+        .collect();
+    under.extend(rows.into_values());
+}
+
 macro_rules! topology_arenas {
     ($($field:ident),* $(,)?) => {
         /// The rows of `source` whose identity `keep` accepts, arena by arena and in order.
@@ -24,6 +36,29 @@ macro_rules! topology_arenas {
         /// `topology` without the rows whose identity `keep` refuses.
         pub(crate) fn retain_geometry(topology: &mut Topology, keep: &dyn Fn(&str) -> bool) {
             $(topology.$field.retain(|row| keep(row.record_identity()));)*
+        }
+
+        /// Calls `read` with the identity of every record of `topology`.
+        pub(crate) fn each_identity(topology: &Topology, read: &mut dyn FnMut(&str)) {
+            $(for row in &topology.$field { read(row.record_identity()); })*
+        }
+
+        /// Calls `read` with the identity and the JSON form of every record of `topology`.
+        pub(crate) fn each_record(
+            topology: &Topology,
+            read: &mut dyn FnMut(&str, serde_json::Value),
+        ) -> Result<(), String> {
+            $(for row in &topology.$field {
+                let value = serde_json::to_value(row).map_err(|err| err.to_string())?;
+                read(row.record_identity(), value);
+            })*
+            Ok(())
+        }
+
+        /// `under` with the records of `over` added, each in place of its own earlier version.
+        /// The arenas come out sorted by identity, as a stored state holds them.
+        pub(crate) fn overlay(under: &mut Topology, over: Topology) {
+            $(lay(&mut under.$field, over.$field);)*
         }
     };
 }

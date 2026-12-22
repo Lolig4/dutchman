@@ -418,6 +418,22 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
 }
 
 #[test]
+fn an_input_state_is_never_another_scopes_when_the_scope_states_its_own() {
+    let mut wire = cross_stream_blend();
+    let geometry =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    // The second scope states only the result of the step that needs an input.
+    let mut result = state(2, 3, &geometry);
+    result["scope"] = json!("test:design:product-definition#2");
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(result);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    assert!(input_topology(&ir, &feature_id(3)).is_none());
+}
+
+#[test]
 fn pinned_capture_cannot_supply_a_body_before_its_new_body_extrude() {
     let ir = history(|_, _| Vec::new());
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();

@@ -326,6 +326,8 @@ pub struct StateIndex<'a> {
     cache_order: RefCell<VecDeque<String>>,
     resolver: RefCell<EvaluationResolver<'a>>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
+    /// The same evaluations by the scope that states them.
+    scope_evaluations: BTreeMap<&'a str, BTreeMap<usize, Option<&'a Evaluation>>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
 }
 
@@ -354,6 +356,8 @@ impl<'a> StateIndex<'a> {
     pub fn new(ir: &'a CadIr) -> Self {
         let outputs = OutputIndex::new(ir);
         let mut input_evaluations = BTreeMap::new();
+        let mut scope_evaluations: BTreeMap<&str, BTreeMap<usize, Option<&Evaluation>>> =
+            BTreeMap::new();
         let mut pinned_evaluations = BTreeMap::new();
         let active_scopes: BTreeSet<_> = ir
             .design
@@ -382,6 +386,12 @@ impl<'a> StateIndex<'a> {
                 .entry(*rank)
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
+            scope_evaluations
+                .entry(evaluation.scope.as_str())
+                .or_default()
+                .entry(*rank)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
         }
         Self {
             #[cfg(test)]
@@ -393,6 +403,7 @@ impl<'a> StateIndex<'a> {
             cache_order: RefCell::new(VecDeque::new()),
             resolver: RefCell::new(ir.evaluation_resolver().with_max_cached_states(0)),
             input_evaluations,
+            scope_evaluations,
             pinned_evaluations,
         }
     }
@@ -995,7 +1006,14 @@ fn input_evaluation<'a>(
         }
         (*index.pinned_evaluations.get(position)?)?
     } else {
-        let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
+        // A scope that states its own evaluations has its input among them: the nearest
+        // earlier one of another component is that component's shape. Streams that state
+        // none are connected only by the global order.
+        let states = index
+            .scope_evaluations
+            .get(place.scope.definition.as_str())
+            .unwrap_or(&index.input_evaluations);
+        let (_, evaluation) = states.range(..=*rank).next_back()?;
         (*evaluation)?
     };
     Some(evaluation)
