@@ -31,7 +31,7 @@ pub fn converts(format: Format) -> &'static str {
         }
         Format::InventorPart => "geometry; feature history when every feature maps",
         Format::OnshapeBundle => {
-            "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet"
+            "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet"
         }
         Format::OpenScad => {
             "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"

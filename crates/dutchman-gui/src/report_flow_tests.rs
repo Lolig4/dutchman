@@ -537,7 +537,7 @@ fn shared_theme_changes_preserve_explicit_choices_until_a_new_publication() {
 #[test]
 fn format_expectations_follow_selection_and_language() {
     const ONSHAPE_NOTE: &str =
-        "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.";
+        "* Assembly instances keep their saved positions; Onshape mates aren't converted yet.";
     let mut h = harness(&[], false);
     for (path, label) in [
         (

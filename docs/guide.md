@@ -104,7 +104,8 @@ See [the port audit](cadir-v11.md) for the pinned reader contract.
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
 a root Part Studio plus its captured Derived studios, including sketch-only bundles
-without STEP. Onshape assemblies are not supported yet. Supported history includes
+without STEP. Assembly bundles convert with each instance at its saved position; mates
+are not supported yet. Supported history includes
 built-in-plane sketches, tangent chains, construction-line revolve axes,
 counterbore/countersink holes, midpoint relations, assigned variables, and symmetric
 blind extrudes. Variables become SolidCraft parameters that keep sketch dimensions,
@@ -722,7 +723,7 @@ what can be read; **Converts** describes what the output can keep.
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
@@ -1894,9 +1895,8 @@ An older electronics module must be updated before we can offer these choices.
 
 Before you convert in the desktop app, a short note below **Convert** explains what
 to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
-linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
-time and does not convert Onshape assemblies yet. Each note links to the export
-guide.
+linked components need a .f3z export; Onshape assembly instances keep their saved
+positions, but mates are not converted yet. Each note links to the export guide.
 
 ### Missing linked components
 

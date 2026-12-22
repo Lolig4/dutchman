@@ -148,8 +148,8 @@
     "text": "* Verknüpfte Komponenten benötigen einen .f3z-Export."
   },
   "expect.onshape": {
-    "source": "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.",
-    "text": "* Konvertiert jeweils ein Part Studio; Onshape-Baugruppen werden noch nicht konvertiert."
+    "source": "* Assembly instances keep their saved positions; Onshape mates aren't converted yet.",
+    "text": "* Baugruppenteile behalten ihre gespeicherte Lage; Onshape-Verknüpfungen (Mates) werden noch nicht konvertiert."
   },
   "expect.fusion_more": {
     "source": "Learn more about exporting from Fusion",

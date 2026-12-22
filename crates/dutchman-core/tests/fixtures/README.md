@@ -526,6 +526,12 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+The assembly variants in `tests/onshape.rs` are ZIP bundles built in memory from the
+public synthetic `onshape-plate-fillet.onshape-bundle` above. They duplicate that
+studio under two invented element IDs and add invented instances, a quarter-turn,
+and optional missing references. No private document contributes geometry, names,
+identifiers or dimensions.
+
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).

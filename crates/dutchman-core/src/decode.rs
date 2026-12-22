@@ -507,6 +507,42 @@ pub(crate) fn onshape_step(
     })
 }
 
+/// Decode assembly structure through cadmpeg, sharing the caller's resource session.
+#[cfg(feature = "onshape")]
+pub(crate) fn onshape_structure(
+    ctx: &DecodeContext<'_>,
+    bytes: &[u8],
+    report: &mut Report,
+) -> Result<cadmpeg_ir::CadIr, Error> {
+    let catalog = InputCatalog::with_builtins();
+    let forced = forced_input("onshape").map_err(|error| Error::Decode(error.to_string()))?;
+    let root = View::over_retained(bytes);
+    let ResolvedSource::Native { codec, .. } = catalog
+        .resolve_source(ctx, root, forced)
+        .map_err(|error| Error::Decode(error.to_string()))?
+    else {
+        return Err(Error::Decode(
+            "Onshape assembly decoder is not available in this build".into(),
+        ));
+    };
+    let decoded = codec
+        .decode_with_context(
+            ctx,
+            root,
+            &cadmpeg_ir::report::strictness::Strictness::default(),
+            ContentDigest::Record,
+        )
+        .map_err(|error| decode_failure(Format::OnshapeBundle, error))?;
+    let (ir, decoded_report, _) = decoded.into_parts();
+    // Studio history is mapped by Dutchman's existing reader. Its diagnostics
+    // must not be replaced by the structure decoder's separate history mapping.
+    report.extend_from_cadmpeg(decoded_report.losses.iter().filter(|note| {
+        let code = note.code.to_string();
+        code.starts_with("onshape/assembly.") || code.starts_with("onshape/external.")
+    }));
+    Ok(ir)
+}
+
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.
 fn solid_edge(format: Format) -> bool {
     matches!(
@@ -731,7 +767,11 @@ fn decode_onshape(
             }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
-            fallback.ir.design = model.ir.design;
+            // An assembly's model only holds its placed Part Studios, each with its own
+            // history: the whole bundle's design would name bodies the holder doesn't have.
+            if fallback.assembly.is_none() {
+                fallback.ir.design = model.ir.design;
+            }
             return Ok(fallback);
         }
         Err(error) => match refusal {

@@ -1195,6 +1195,11 @@ fn check_input(input: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+pub use progress::{AssemblyProgress, WorkProgress};
+
+mod english;
+pub use english::{join_list, Conjunction};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1763,11 +1768,6 @@ mod missing_links_tests {
         }
     }
 }
-
-pub use progress::{AssemblyProgress, WorkProgress};
-
-mod english;
-pub use english::{join_list, Conjunction};
 
 mod plurals;
 pub use plurals::counted_text;

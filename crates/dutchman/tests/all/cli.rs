@@ -2248,7 +2248,10 @@ fn the_anonymous_report_names_no_file_and_matches_its_ids_to_the_files() {
         "Converted_For",
         &salt,
     ] {
-        assert!(!text.contains(secret), "{secret} in {text}");
+        assert!(
+            !text.contains(secret),
+            "the anonymized report contains a name or the salt"
+        );
     }
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(report["schema"], "dutchman.report-anon/1");

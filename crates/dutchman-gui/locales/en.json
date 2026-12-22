@@ -742,7 +742,7 @@
   "sync_offer.cannot_open": "Cannot open Dutchman Sync: {reason}",
   "help_menu.about_sync": "About Dutchman Sync",
   "expect.fusion": "* Linked components need a .f3z export.",
-  "expect.onshape": "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.",
+  "expect.onshape": "* Assembly instances keep their saved positions; Onshape mates aren't converted yet.",
   "expect.fusion_more": "Learn more about exporting from Fusion",
   "expect.onshape_more": "Learn more about exporting from Onshape",
   "onshape.batch_title": "Onshape API calls",

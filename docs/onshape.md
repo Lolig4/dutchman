@@ -10,10 +10,8 @@ and inspection while the fallback history drives conversion. Malformed container
 Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
-existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,
-but assembly bundle conversion is not supported yet. For placed assembly geometry,
-request the optional assembly STEP and convert that file separately; it supplies
-geometry without Onshape feature history or mates.
+existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
+convert with each instance at its saved position; mates are not supported yet.
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
 paste the tab's browser address. The panel first offers **Export without an API key
@@ -22,6 +20,16 @@ route, use **Or use your own API keys** and the **Open** button after connecting
 The API route spends calls from your Onshape allowance; offline conversion spends none.
 
 ## Convert a local bundle
+
+Assembly bundles also convert offline. Cadmpeg supplies the product identities and saved
+occurrence transforms; Dutchman converts each captured Part Studio through the same
+history path as a standalone studio and reuses its parts for repeated instances.
+Rotations and translations are retained (cadmpeg normalizes meters to millimeters).
+Subassembly placements compose through their parents. Mates are not converted yet;
+instances keep their stored positions. Missing studios, unavailable external documents,
+and parts that cannot be matched are reported as losses while the remaining instances
+convert. Captured external parts use cadmpeg's decoded geometry and supported history.
+Single-Part-Studio bundles retain their existing conversion behavior.
 
 Dutchman reads a local `.onshape-bundle` containing a root Part Studio at one pinned
 microversion, plus any captured Derived studios at their own pinned versions. Conversion is offline. No account, API keys, network connection, or
@@ -48,7 +56,7 @@ Sketch-only bundles omit STEP and convert to a design with sketches. Older fetch
 Part Studio sketch-information response. New fetches use the shared FeatureScript
 snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
-extracting them to disk. Assemblies are not supported yet. A manifest with several Part Studio elements must
+extracting them to disk. A manifest with several Part Studio elements and no assembly must
 name its root with `root_element`; conversion starts with that studio.
 
 A Part Studio with several parts converts as one design holding every part as a

@@ -2066,6 +2066,198 @@ fn derived_boolean_dependencies_follow_stored_operand_order() {
     );
 }
 
+/// Build an assembly entirely from the public synthetic Part Studio fixture.
+/// Each studio deliberately uses the same STEP bytes and history IDs: file scopes,
+/// rather than global body names, must distinguish them.
+fn assembly_bundle(missing: bool) -> Vec<u8> {
+    let source = fixture("plate-fillet");
+    let mut archive = zip::ZipArchive::new(Cursor::new(&source)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut put = |name: &str, data: &[u8]| {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    };
+    let (single, _) = read(&source).unwrap();
+    let body_name = single.ir.geometry.bodies[0].name.clone().unwrap();
+    let mut manifest = Value::Null;
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if name == "manifest.json" {
+            manifest = serde_json::from_slice(&bytes).unwrap();
+        } else if let Some(tail) = name.strip_prefix("partstudios/studio/") {
+            for eid in ["first", "second"] {
+                put(&format!("partstudios/{eid}/{tail}"), &bytes);
+            }
+        }
+    }
+    manifest["root_element"] = json!("assembly");
+    manifest["elements"] = json!([
+        {"id":"first", "type":"PARTSTUDIO"},
+        {"id":"second", "type":"PARTSTUDIO"},
+        {"id":"assembly", "type":"ASSEMBLY"}
+    ]);
+    put("manifest.json", &serde_json::to_vec(&manifest).unwrap());
+    let instance = |id: &str, eid: &str| json!({"id":id, "type":"Part", "elementId":eid, "partId":"part", "name":id});
+    let mut instances = vec![
+        instance("one", "first"),
+        instance("two", "first"),
+        instance("three", "second"),
+    ];
+    let mut occurrences = vec![
+        json!({"path":["one"],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}),
+        json!({"path":["two"],"transform":[0,-1,0,0.04,1,0,0,0.02,0,0,1,0.003,0,0,0,1]}),
+        json!({"path":["three"],"transform":[1,0,0,-0.01,0,1,0,0,0,0,1,0,0,0,0,1]}),
+    ];
+    if missing {
+        instances.push(instance("absent", "not-captured"));
+        occurrences.push(json!({"path":["absent"],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}));
+    }
+    let definition = json!({
+        "rootAssembly":{"elementId":"assembly", "instances":instances, "occurrences":occurrences},
+        "subAssemblies":[],
+        "parts":[{"elementId":"first","partId":"part","name":body_name},
+            {"elementId":"second","partId":"part","name":body_name}]
+    });
+    put(
+        "assemblies/assembly/definition.json",
+        &serde_json::to_vec(&definition).unwrap(),
+    );
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn assembly_instances_keep_studio_history_and_saved_transforms() {
+    let (single, _) = read(&fixture("plate-fillet")).unwrap();
+    let (model, report) = read(&assembly_bundle(false)).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.parts.len(), 2, "{:?}", report.losses());
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert_eq!(assembly.placements[0].part, assembly.placements[1].part);
+    assert_ne!(assembly.placements[0].part, assembly.placements[2].part);
+    assert_eq!(
+        assembly.placements[1].transform,
+        [[0., -1., 0., 40.], [1., 0., 0., 20.], [0., 0., 1., 3.]]
+    );
+    assert_eq!(assembly.placements[2].transform[0][3], -10.);
+    assert!(assembly.joints.is_empty());
+    assert!(model.ir.geometry.bodies.is_empty());
+    for part in &assembly.parts {
+        assert_eq!(part.ir.geometry, single.ir.geometry);
+        assert_eq!(kinds(part), kinds(&single));
+        assert_eq!(arena(part, "features"), arena(&single, "features"));
+        assert_eq!(part.source_step, single.source_step);
+    }
+}
+
+/// The public route tries cadmpeg's codec first and takes the established reader for these
+/// studios' incomplete rollback evidence. The assembly must come out the same either way.
+#[test]
+fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instance() {
+    let bytes = assembly_bundle(false);
+    let (direct, _) = read(&bytes).unwrap();
+    let mut report = Report::default();
+    let model = read_bytes(
+        Format::OnshapeBundle,
+        Path::new("test.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    assert!(model.ir.geometry.bodies.is_empty());
+    assert!(model.ir.design.features.is_empty());
+    assert!(model.ir.design.sketches.is_empty());
+    assert!(model.ir.design.parameters.is_empty());
+    let assembly = model.assembly.as_ref().unwrap();
+    let expected = direct.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert_eq!(assembly.placements, expected.placements);
+    assert_eq!(assembly.stored_placements, expected.stored_placements);
+    assert!(assembly.left_out.is_empty());
+    assert_eq!(assembly.parts.len(), expected.parts.len());
+    for (part, expected) in assembly.parts.iter().zip(&expected.parts) {
+        assert_eq!(part.ir.geometry, expected.ir.geometry);
+        assert_eq!(kinds(part), ["sketch", "extrude", "fillet"]);
+        assert_eq!(arena(part, "features"), arena(expected, "features"));
+    }
+}
+
+#[test]
+fn assembly_missing_studio_keeps_the_other_instances_and_reports_loss() {
+    let (model, report) = read(&assembly_bundle(true)).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert_eq!(assembly.left_out.len(), 1);
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("onshape/assembly.reference-unresolved")),
+        "{:?}",
+        report.losses()
+    );
+}
+
+#[test]
+fn assembly_unavailable_external_document_keeps_captured_instances() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "assemblies/assembly/definition.json" {
+            value["rootAssembly"]["instances"][0]["documentId"] = json!("not-captured-document");
+        }
+    });
+    let (model, report) = read(&bytes).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 2, "{:?}", report.losses());
+    assert_eq!(assembly.left_out.len(), 1);
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("onshape/assembly.reference-unresolved")));
+}
+
+#[test]
+fn assembly_subassembly_placements_keep_saved_world_positions() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path != "assemblies/assembly/definition.json" {
+            return;
+        }
+        let instances = value["rootAssembly"]["instances"]
+            .as_array()
+            .unwrap()
+            .clone();
+        value["subAssemblies"] =
+            json!([{"elementId":"inner", "instances":[instances[0], instances[1]]}]);
+        value["rootAssembly"]["instances"] = json!([
+            {"id":"sub", "type":"Assembly", "elementId":"inner"}, instances[2]
+        ]);
+        let occurrences = value["rootAssembly"]["occurrences"].as_array_mut().unwrap();
+        occurrences[0]["path"] = json!(["sub", "one"]);
+        occurrences[1]["path"] = json!(["sub", "two"]);
+        occurrences.push(json!({"path":["sub"], "transform":[0,-1,0,0.1,1,0,0,0,0,0,1,0,0,0,0,1]}));
+    });
+    let (model, report) = read(&bytes).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert_eq!(
+        assembly.placements[0].transform,
+        dutchman_core::placement::IDENTITY
+    );
+    let rotated = assembly.placements[1].transform;
+    assert_eq!(
+        [rotated[0][0], rotated[0][1], rotated[1][0], rotated[1][1]],
+        [0., -1., 1., 0.]
+    );
+    for (actual, expected) in [rotated[0][3], rotated[1][3], rotated[2][3]]
+        .into_iter()
+        .zip([40., 20., 3.])
+    {
+        assert!((actual - expected).abs() < 1e-9);
+    }
+}
+
 /// Mutate only archive members of the owner-authored synthetic fixtures.
 fn incomplete_bundle(bytes: &[u8], missing_reference: bool) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
