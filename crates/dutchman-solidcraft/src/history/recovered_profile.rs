@@ -401,7 +401,7 @@ pub(super) fn map(
                 found
             }
             Err(first) => {
-                let candidates = from_changes(&given)
+                let (candidates, readings) = from_changes(&given)
                     .map_err(|second| format!("{first}; read from the faces it changed instead: {second}"))?;
                 ctx.recovered_among = candidates.len();
                 // Every candidate is one the faces fit; the replay's comparison with the
@@ -409,6 +409,7 @@ pub(super) fn map(
                 let index = match (candidates.len(), feature.get("recovered_choice").and_then(Value::as_u64)) {
                     (1, _) => 0,
                     (_, Some(choice)) => usize::try_from(choice).unwrap_or(usize::MAX),
+                    (_, None) if readings == 1 => 0,
                     (many, None) => {
                         return Err(format!(
                             "{first}; read from the faces it changed instead, {many} profiles fit them, and only the replay's comparison with the source can tell them apart"
@@ -1036,7 +1037,7 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
 /// it and within the slab the extrude sweeps, are the profile when they close into loops. The
 /// slab lies from the new end face the feature adds, or from a face of the body before it
 /// that the feature consumed (the extrude starts where it dug in), by the extrude length.
-fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
+fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String> {
     let Given { op, span, tables, faces, before, before_faces, change, .. } = *given;
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
@@ -1089,6 +1090,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
             }
         }
     }
+    // A feature may also run along the normal of one of the walls it changed, or along a
+    // coordinate axis of the body, when no pair of its walls fixes the axis.
+    axes.extend(normals.iter().copied());
+    axes.extend([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     let mut fitting: Vec<V3> = Vec::new();
     for axis in axes {
         let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
@@ -1111,6 +1116,8 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
     let pool: Vec<&Edge> = before_edges.iter().flatten().collect();
     let left: Vec<&Edge> = after_edges.iter().flatten().collect();
     let mut found: Vec<(V3, f64, f64, Vec<Edge>)> = Vec::new();
+    // Other readings of a cut that sweep the same solid, offered after the profiles as read.
+    let mut wider: Vec<Candidate> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for axis in fitting {
         // The rims of the walls the feature made or consumed, and the new rims of those it
@@ -1332,6 +1339,25 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
             ));
         }
         found.extend(solved.into_iter().map(|(start, end, rim)| (axis, start, end, rim)));
+        if op == "cut" {
+            let then = classify::Solid { faces: before_faces, edges: &before_edges };
+            let now = classify::Solid { faces, edges: &after_edges };
+            wider.extend(slabs.iter().filter_map(|&(start, end)| {
+                classify::widened(axis, (start, end), then, now).map(|edges| (axis, start, end, edges))
+            }));
+        }
+    }
+    let seated: Vec<Candidate> = found
+        .iter()
+        .filter_map(|(axis, start, end, edges)| {
+            seated(edges, *axis, before_faces).map(|edges| (*axis, *start, *end, edges))
+        })
+        .collect();
+    // How many different profiles were read: the rest only draw one of them another way.
+    let readings = found.len();
+    let mut others = seated.into_iter().chain(wider);
+    if found.is_empty() {
+        found.extend(others.next());
     }
     if found.is_empty() {
         failures.dedup();
@@ -1340,13 +1366,70 @@ fn from_changes(given: &Given<'_, '_>) -> Result<Vec<Candidate>, String> {
             failures.join("; ")
         )));
     }
+    let room = CANDIDATES.saturating_sub(found.len());
+    found.extend(others.take(room));
     if found.len() > CANDIDATES {
         return Err(own(&format!(
             "the faces it changed fit {} profiles (axis, slab and region), more than the {CANDIDATES} the replay measures",
             found.len()
         )));
     }
-    Ok(found)
+    Ok((found, readings))
+}
+
+/// The profile with each straight side that runs along a flat face of the body before, within
+/// the tolerance, set in that face's own plane, or `None` when every side is there already. Two
+/// recorded vertices of one face can differ by nearly the tolerance, and a side drawn through
+/// such a pair leaves a sliver against the face that a kernel may not close.
+fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
+    let mut held: Vec<(V3, V3, V3)> = Vec::new();
+    for edge in edges {
+        let Edge::Line { start, end } = edge else { continue };
+        let along = unit(sub(*end, *start))?;
+        let off = |(normal, origin): (V3, V3)| {
+            dot(normal, sub(*start, origin)).abs().max(dot(normal, sub(*end, origin)).abs())
+        };
+        let best = faces
+            .iter()
+            .filter_map(|face| face.plane)
+            .filter(|(normal, _)| dot(*normal, axis).abs() <= ANGLE && dot(*normal, along).abs() <= ANGLE)
+            .filter(|plane| off(*plane) <= NEAR)
+            .min_by(|p, q| off(*p).total_cmp(&off(*q)));
+        if let Some((normal, origin)) = best {
+            held.push((*start, normal, origin));
+            held.push((*end, normal, origin));
+        }
+    }
+    let mut moved = false;
+    let mut seat = |point: V3| {
+        let mut at = point;
+        // A corner lies in two planes: projecting onto each in turn settles on both.
+        for _ in 0..8 {
+            for (vertex, normal, origin) in &held {
+                if norm(sub(*vertex, point)) <= NEAR {
+                    at = sub(at, scale(*normal, dot(*normal, sub(at, *origin))));
+                }
+            }
+        }
+        moved |= norm(sub(at, point)) > NEAR / 100.0;
+        at
+    };
+    let out = edges
+        .iter()
+        .map(|edge| match edge {
+            Edge::Line { start, end } => Edge::Line { start: seat(*start), end: seat(*end) },
+            Edge::Arc { center, radius, axis, from, to, sweep } => Edge::Arc {
+                center: *center,
+                radius: *radius,
+                axis: *axis,
+                from: seat(*from),
+                to: seat(*to),
+                sweep: *sweep,
+            },
+            circle @ Edge::Circle { .. } => circle.clone(),
+        })
+        .collect();
+    moved.then_some(out)
 }
 
 /// The most profiles read from the changed faces that are offered to the replay's comparison,
@@ -1476,6 +1559,8 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
     let mut lines: Vec<(V3, V3)> = Vec::new();
     let mut arcs: Vec<(V3, f64, f64, f64)> = Vec::new();
     let mut rings: Vec<(V3, f64, V3, V3)> = Vec::new();
+    // The recorded ends of each arc.
+    let mut arc_ends: Vec<(V3, V3)> = Vec::new();
     for edge in edges {
         match edge {
             Edge::Line { start, end } => lines.push((*start, *end)),
@@ -1483,8 +1568,9 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 if norm(cross(*a, axis)) > ANGLE {
                     return None;
                 }
-                let first = if dot(*a, axis) > 0.0 { *from } else { *to };
+                let (first, last) = if dot(*a, axis) > 0.0 { (*from, *to) } else { (*to, *from) };
                 arcs.push((*center, *radius, angle(*center, first), *sweep));
+                arc_ends.push((first, last));
             }
             Edge::Circle { center, radius, start, axis: a } => {
                 if norm(cross(*a, axis)) > ANGLE {
@@ -1494,6 +1580,20 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
             }
         }
     }
+    // How far the recorded ends of an arc lie from its circle: recorded vertices and recorded
+    // curves of one body agree only to this, and it is read from the body itself. A gap beyond
+    // `MOST_GAP` is no rounding of the recording.
+    const MOST_GAP: f64 = 5e-3;
+    let gap = arcs
+        .iter()
+        .zip(&arc_ends)
+        .flat_map(|((center, radius, ..), (a, b))| [a, b].map(|p| (norm(sub(*p, *center)) - radius).abs()))
+        .chain(rings.iter().map(|(center, radius, start, _)| (norm(sub(*start, *center)) - radius).abs()))
+        .fold(0.0, f64::max);
+    if gap > MOST_GAP {
+        return None;
+    }
+    let round = NEAR.max(gap);
     let tau = std::f64::consts::TAU;
     let ahead = |from: f64, to: f64| {
         let d = (to - from).rem_euclid(tau);
@@ -1510,13 +1610,13 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
         }
     }
     let on_arc = |at: V3, center: V3, radius: f64, first: f64, sweep: f64| {
-        (norm(sub(at, center)) - radius).abs() <= NEAR
+        (norm(sub(at, center)) - radius).abs() <= round
             && dot(sub(at, center), axis).abs() <= NEAR
-            && ahead(first, angle(center, at)) <= sweep + NEAR / radius
+            && ahead(first, angle(center, at)) <= sweep + round / radius
     };
     let mut vertices: Vec<V3> = Vec::new();
     let vertex = |at: V3, vertices: &mut Vec<V3>| -> usize {
-        match vertices.iter().position(|known| norm(sub(*known, at)) <= NEAR) {
+        match vertices.iter().position(|known| norm(sub(*known, at)) <= round) {
             Some(i) => i,
             None => {
                 vertices.push(at);
@@ -1528,11 +1628,9 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
         vertex(*a, &mut vertices);
         vertex(*b, &mut vertices);
     }
-    for (center, radius, first, sweep) in &arcs {
-        for turn in [0.0, *sweep] {
-            let t = first + turn;
-            vertex(add(*center, scale(add(scale(u, t.cos()), scale(v, t.sin())), *radius)), &mut vertices);
-        }
+    for (_, (start, end)) in arcs.iter().zip(&arc_ends) {
+        vertex(*start, &mut vertices);
+        vertex(*end, &mut vertices);
     }
     for (center, radius, start, _) in &rings {
         let _ = (center, radius);
@@ -1669,7 +1767,7 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
             .iter()
             .enumerate()
             .filter(|(_, p)| {
-                (norm(sub(**p, *center)) - radius).abs() <= NEAR && dot(sub(**p, *center), axis).abs() <= NEAR
+                (norm(sub(**p, *center)) - radius).abs() <= round && dot(sub(**p, *center), axis).abs() <= NEAR
             })
             .map(|(i, p)| (angle(*center, *p), i))
             .collect();
@@ -1696,8 +1794,8 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 || arcs.iter().any(|(c, r, f, s)| {
                     norm(sub(*c, *center)) <= NEAR
                         && (r - radius).abs() <= NEAR
-                        && ahead(*f, angle_p) <= *s + NEAR / radius
-                        && ahead(*f, angle_p) + sweep <= *s + NEAR / radius
+                        && ahead(*f, angle_p) <= *s + round / radius
+                        && ahead(*f, angle_p) + sweep <= *s + round / radius
                 });
             if inside {
                 push(p, q, Piece::Arc { center: *center, radius: *radius, sweep }, &mut pieces);
@@ -1835,6 +1933,15 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
         }
         _ => false,
     }
+}
+
+/// The point halfway along an arc.
+fn arc_middle(edge: &Edge) -> Option<V3> {
+    let Edge::Arc { center, axis, from, sweep, .. } = edge else { return None };
+    let (axis, spoke) = (unit(*axis)?, sub(*from, *center));
+    let (sin, cos) = (sweep / 2.0).sin_cos();
+    let turned = add(scale(spoke, cos), scale(cross(axis, spoke), sin));
+    Some(add(*center, add(turned, scale(axis, dot(axis, spoke) * (1.0 - cos)))))
 }
 
 /// The ASM slot of a face, the number after the last `-` of its identity.
@@ -3436,6 +3543,140 @@ pub(in crate::history) mod tests {
         assert!((sides[0] - 3.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
     }
 
+    /// A 10 by 6 plate 2 thick whose end x = 10 is chamfered back to x = 8 at the top, the side
+    /// y = 0 in slot `side`. A boss 4 by 3 stands flush with the top of the chamfer when its
+    /// heights at x = 4 and x = 8 are given.
+    fn chamfered(boss: Option<[f64; 2]>, side: usize) -> Value {
+        let mut top = vec![[0.0, 0.0, 2.0], [8.0, 0.0, 2.0]];
+        let mut slope = vec![[8.0, 0.0, 2.0]];
+        if boss.is_some() {
+            top.extend([[8.0, 2.0, 2.0], [4.0, 2.0, 2.0], [4.0, 5.0, 2.0], [8.0, 5.0, 2.0]]);
+            slope.extend([[8.0, 2.0, 2.0], [8.0, 5.0, 2.0]]);
+        }
+        top.extend([[8.0, 6.0, 2.0], [0.0, 6.0, 2.0]]);
+        slope.extend([[8.0, 6.0, 2.0], [10.0, 6.0, 0.0], [10.0, 0.0, 0.0]]);
+        let mut faces = vec![
+            (1, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [0.0, 6.0, 0.0]]]),
+            (2, vec![top]),
+            (side, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [8.0, 0.0, 2.0], [0.0, 0.0, 2.0]]]),
+            (4, vec![slope]),
+            (5, vec![vec![[10.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.0, 6.0, 2.0], [8.0, 6.0, 2.0]]]),
+            (6, vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 6.0, 2.0], [0.0, 6.0, 0.0]]]),
+        ];
+        if let Some([low, high]) = boss {
+            let (a, b) = (2.0 + low, 2.0 + high);
+            faces.push((7, vec![vec![[4.0, 2.0, a], [8.0, 2.0, b], [8.0, 5.0, b], [4.0, 5.0, a]]]));
+            faces.push((8, vec![vec![[4.0, 2.0, 2.0], [8.0, 2.0, 2.0], [8.0, 2.0, b], [4.0, 2.0, a]]]));
+            faces.push((9, vec![vec![[8.0, 2.0, 2.0], [8.0, 5.0, 2.0], [8.0, 5.0, b], [8.0, 2.0, b]]]));
+            faces.push((10, vec![vec![[8.0, 5.0, 2.0], [4.0, 5.0, 2.0], [4.0, 5.0, a], [8.0, 5.0, b]]]));
+            faces.push((11, vec![vec![[4.0, 5.0, 2.0], [4.0, 2.0, 2.0], [4.0, 2.0, a], [4.0, 5.0, a]]]));
+        }
+        polyhedron(&faces)
+    }
+
+    /// Maps the cut `depth` deep that turns `before` into `after`.
+    fn cut_between(mut before: Value, mut after: Value, depth: f64) -> Result<Value, String> {
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        map(&json!({"id": "cut"}), &blind(depth, "cut"), &mut ctx)?;
+        Ok(ctx.extra.remove(0))
+    }
+
+    #[test]
+    fn both_arcs_of_a_circle_between_the_same_ends_are_traced() {
+        let arc = |sweep: f64, from: V3, to: V3| Edge::Arc {
+            center: [0.0; 3],
+            radius: 1.0,
+            axis: [0.0, 0.0, 1.0],
+            from,
+            to,
+            sweep,
+        };
+        let (east, north) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let both = [arc(TAU / 4.0, east, north), arc(0.75 * TAU, north, east), arc(TAU / 4.0, east, north)];
+        let traced = classify::traces(both.iter(), [0.0, 0.0, 1.0], 0.0).unwrap();
+        assert_eq!(traced.len(), 2);
+    }
+
+    #[test]
+    fn a_side_drawn_slightly_off_a_face_is_set_in_its_plane() {
+        let row = json!(null);
+        let wall = Face { row: &row, plane: Some(([0.0, -1.0, 0.0], [0.0; 3])), cylinder: None, round: None };
+        let rectangle = |low: (f64, f64)| {
+            vec![
+                line((0.0, low.0), (4.0, low.1)),
+                line((4.0, low.1), (4.0, 2.0)),
+                line((4.0, 2.0), (0.0, 2.0)),
+                line((0.0, 2.0), (0.0, low.0)),
+            ]
+        };
+        let found = seated(&rectangle((0.0, NEAR / 2.0)), [0.0, 0.0, 1.0], std::slice::from_ref(&wall)).unwrap();
+        assert!(found.iter().all(|edge| {
+            let (a, b) = edge.ends();
+            [a, b].iter().all(|p| p[1].abs() < NEAR / 100.0 || (p[1] - 2.0).abs() < 1e-12)
+        }));
+        // Already in the plane, or too far from it: nothing to set.
+        for low in [(0.0, 0.0), (0.5, 0.5)] {
+            assert!(seated(&rectangle(low), [0.0, 0.0, 1.0], std::slice::from_ref(&wall)).is_none());
+        }
+    }
+
+    #[test]
+    fn a_cut_is_also_offered_with_its_profile_drawn_out_into_the_air() {
+        let mut before = chamfered(Some([2.0, 2.0]), 3);
+        let mut after = chamfered(None, 3);
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        let mut feature = json!({"id": "cut", "recovered_choice": 1});
+        map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
+        assert!(ctx.recovered_among > 1);
+        // It reaches 1 past both bodies, whose widths are 10 and 6.
+        let points = ctx.extra.remove(0)["sketch"]["points"].clone();
+        let spans: Vec<f64> = (0..2)
+            .map(|k| {
+                let at: Vec<f64> = points.as_array().unwrap().iter()
+                    .filter(|p| p["id"] != "origin")
+                    .map(|p| p["pos"][k].as_f64().unwrap())
+                    .collect();
+                at.iter().copied().fold(f64::NEG_INFINITY, f64::max) - at.iter().copied().fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        let mut spans = spans;
+        spans.sort_by(f64::total_cmp);
+        assert!((spans[0] - 8.0).abs() < 1e-9 && (spans[1] - 12.0).abs() < 1e-9, "{spans:?}");
+        // Without a choice the profile as read is the one taken.
+        feature = json!({"id": "cut"});
+        map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
+        assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_slanted_face_or_edge_the_cut_did_not_make_does_not_hide_its_profile() {
+        let before = chamfered(Some([2.0, 2.0]), 3);
+        assert!(volume(&before).is_some_and(|v| (v - 132.0).abs() < 1e-9));
+        assert!(volume(&chamfered(None, 3)).is_some_and(|v| (v - 108.0).abs() < 1e-9));
+        // The chamfer only loses the vertices the boss put into its top edge, and in the
+        // second case the slanted side also comes back as another face.
+        for side in [3, 20] {
+            let sketch = cut_between(before.clone(), chamfered(None, side), 2.0).unwrap();
+            assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4, "side {side}");
+        }
+    }
+
+    #[test]
+    fn a_new_slanted_wall_edge_is_still_refused() {
+        // The cut lowers a sloping boss top to another slope: its walls keep their faces and
+        // get slanted edges that neither body had before.
+        let before = chamfered(Some([2.0, 1.0]), 3);
+        assert!(volume(&before).is_some_and(|v| (v - 126.0).abs() < 1e-9));
+        let why = cut_between(before, chamfered(Some([1.0, 0.5]), 3), 2.5).unwrap_err();
+        assert!(why.contains("slants across the axis"), "{why}");
+    }
+
     #[test]
     fn the_same_plate_before_and_after_is_a_feature_that_changed_nothing() {
         let mut before = plate(true);
@@ -3566,6 +3807,35 @@ pub(in crate::history) mod tests {
             line((2.0, 0.0), (5.0, 0.0)),
         ]);
         assert_eq!(kept.len(), 3);
+    }
+
+    #[test]
+    fn an_arc_whose_ends_lie_off_its_circle_by_the_recorded_gap_still_meets_its_line() {
+        let axis = [0.0, 0.0, 1.0];
+        // A quarter arc about the origin whose recorded end lies 0.0015 outside its circle,
+        // where a line leaves it: the line ends exactly there, so the two share one vertex.
+        let arc = Edge::Arc {
+            center: [0.0; 3],
+            radius: 10.0,
+            axis,
+            from: [10.0, 0.0, 0.0],
+            to: [0.0, 10.0015, 0.0],
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        let edges = [arc, line((0.0, 10.0015), (-5.0, 10.0015)), line((-5.0, 10.0015), (-5.0, 0.0)), line((-5.0, 0.0), (10.0, 0.0))];
+        let found = arrangement(&edges, axis, true).unwrap();
+        // Four corners, and the vertex on the circle is not doubled.
+        assert_eq!(found.vertices.len(), 4, "{:?}", found.vertices);
+        // A gap beyond the rounding of a recording is refused.
+        let far = Edge::Arc {
+            center: [0.0; 3],
+            radius: 10.0,
+            axis,
+            from: [10.0, 0.0, 0.0],
+            to: [0.0, 10.1, 0.0],
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        assert!(arrangement(&[far], axis, true).is_none());
     }
 
     #[test]
