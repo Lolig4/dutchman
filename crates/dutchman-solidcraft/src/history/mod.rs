@@ -31,6 +31,7 @@ mod loft;
 mod modify;
 mod move_body;
 mod move_face;
+mod new_piece;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
@@ -2492,9 +2493,12 @@ fn map_into(
                         .and_then(|outcome| compared_state(outcome, feature))
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
-                        if matches!(measured, Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)) {
+                        let recorded =
+                            matches!(measured, Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND));
+                        if recorded {
                             stored_body_volumes(feature, &ctx, &mut centers);
-                        } else if out.last().is_some_and(|outcome| outcome.inferred.is_some()) {
+                        }
+                        if recorded || out.last().is_some_and(|outcome| outcome.inferred.is_some()) {
                             attach_recorded_result(feature, &ctx, &mut centers);
                         }
                         history.stored_bodies.insert(id, centers);

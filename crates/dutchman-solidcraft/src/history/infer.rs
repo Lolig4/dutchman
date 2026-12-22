@@ -158,11 +158,30 @@ pub(super) fn map(
     if first.is_empty() && scope.is_none() {
         return None;
     }
-    let candidates = if first.is_empty() {
+    let mut candidates = if first.is_empty() {
         vec![feature.clone()]
     } else {
         first
     };
+    if inferred_profile {
+        match super::new_piece::separate(feature, ctx) {
+            // The last candidate: the piece itself, when no reading of the selection fits.
+            Ok(Some(slots)) => {
+                if let [slot] = slots.as_slice() {
+                    let mut piece = feature.clone();
+                    if let Some(profile) = piece.pointer_mut("/definition/value/value/profile") {
+                        *profile = json!({"kind": "planar", "value": {"kind": "native"}});
+                        if let Some(fields) = piece.as_object_mut() {
+                            fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
+                            candidates.push(piece);
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(why) => return Some(Err(why)),
+        }
+    }
     let mut stored = stored_body_centers(feature);
     if inferred_profile && !final_state {
         if let Some(centers) = stored.as_mut() {
@@ -227,7 +246,8 @@ pub(super) fn map(
             report.push(Severity::Info, describe(feature), "its planar 3D sketch profile is written as a separate planar sketch; the source body check confirmed it");
             return Some(Ok(Mapped::Feature(trial.mapped)));
         }
-        let mapped = if inferred_profile {
+        let recovered = candidate.get(super::new_piece::RECOVER).is_some();
+        let mapped = if inferred_profile && !recovered {
             trial.admit(ctx, history, report, measure, tried, 1)
         } else {
             *ctx = trial.ctx;
@@ -243,7 +263,15 @@ pub(super) fn map(
                 "The source body check confirmed the extrude's selected target bodies",
             );
         }
-        if inferred_profile && candidate.get("recovered_choice").is_none() {
+        if recovered {
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-inferred",
+                "No reading of the sketch selection rebuilds the separate body this join records; its profile was recovered from that recorded body and the source body check confirmed it",
+            );
+        }
+        if inferred_profile && !recovered && candidate.get("recovered_choice").is_none() {
             report.push_coded(
             Severity::Degraded,
             describe(feature),

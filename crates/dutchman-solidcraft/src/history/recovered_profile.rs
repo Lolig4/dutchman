@@ -280,7 +280,10 @@ pub(super) fn map(
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
     let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
-        let found = super::recovered_pool::bodies(ctx, id, consumed);
+        let mut found = super::recovered_pool::bodies(ctx, id, consumed);
+        if let Some(piece) = feature.get(super::new_piece::RECOVER).and_then(Value::as_i64) {
+            found.retain(|body| super::recovered_pool::slot(body) == Some(piece));
+        }
         match found.as_slice() {
             [] => Ok(None),
             [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
@@ -2171,13 +2174,13 @@ pub(super) mod volume;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(in crate::history) mod tests {
     use super::*;
 
     mod pool_tests;
 
     /// The recorded body of a box `x` by `y` by `z` from the origin.
-    fn block(feature: &str, x: f64, y: f64, z: f64) -> Value {
+    pub(in crate::history) fn block(feature: &str, x: f64, y: f64, z: f64) -> Value {
         let corner = |i: usize| {
             [
                 if i & 1 == 0 { 0.0 } else { x },

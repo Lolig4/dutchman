@@ -33,6 +33,12 @@ pub(crate) fn map(
     // Starting on the very face used as the profile is exactly the profile plane.
     // Keep the boundary/outward-normal replay proof; no independent object pick is needed.
     let mut normalized = definition.clone();
+    // A piece that touches nothing is a body of its own in the source, not part of the target.
+    if super::new_piece::separate(feature, ctx)?.is_some() {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert("op".to_owned(), json!("new_body"));
+        }
+    }
     if ctx.target_version >= crate::SolidCraftVersion::V0_52_0 && coincident_face_start(definition)
     {
         if let Some(fields) = normalized.as_object_mut() {
@@ -70,6 +76,8 @@ pub(crate) fn map(
         && ctx.target_version >= crate::SolidCraftVersion::V0_44_0;
     let (sketch_id, profiles) = if let Some(thin) = &thin {
         (thin.sketch.clone(), json!({"type":"all"}))
+    } else if feature.get(super::new_piece::RECOVER).is_some() {
+        super::recovered_profile::map(feature, definition, ctx)?
     } else if spatial_profile {
         super::spatial::profile::map(reference.ok_or("it has no profile")?, ctx)?
     } else if let Some(group) = reference
