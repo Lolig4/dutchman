@@ -20691,7 +20691,6 @@ fn partial_history_replays_beside_the_unchanged_original() {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1938: the replayed bodies have different names"]
 fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let _integration_test = crate::parallel_test();
     if !dutchman_core::Format::FreeCadDocument.can_convert() {
@@ -20769,12 +20768,12 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
                 .sum::<f64>(),
             9000.0
         );
-        assert!(
-            visible
-                .iter()
-                .all(|b| b["name"].as_str().unwrap().starts_with("F16b")),
-            "{visible:?}"
-        );
+        let mut names: Vec<_> = visible
+            .iter()
+            .map(|b| b["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Body", "SecondBody"]);
         assert!(bodies.iter().all(|b| b["visible"] == true));
         assert_eq!(replay[0]["name"], "Body1");
         assert_eq!(results[1]["bodies"], 2);

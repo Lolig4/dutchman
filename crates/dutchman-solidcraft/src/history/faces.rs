@@ -1760,6 +1760,27 @@ mod import_tests {
     }
 
     #[test]
+    fn source_body_names_win_over_the_design_default_and_stay_unique() {
+        for (second, expected) in [("Bracket", "Bracket"), ("Panel", "Panel (2)")] {
+            let geometry = json!({
+                "bodies": [{"id": "a", "name": "Panel", "kind": "solid"},
+                           {"id": "b", "name": second, "kind": "solid"}],
+                "regions": [{"id": "ra", "body": "a", "shells": ["sa"]},
+                            {"id": "rb", "body": "b", "shells": ["sb"]}]
+            });
+            let mut ctx = Context::testing(&geometry);
+            let step = "#1=PRODUCT('Workshop','Workshop','',());\n\
+                        #2=MANIFOLD_SOLID_BREP('a',#3);\n\
+                        #4=MANIFOLD_SOLID_BREP('b',#5);";
+            assert_eq!(
+                import_names(&mut ctx, &["a", "b"], Some(step)),
+                ["Panel", expected]
+            );
+            assert!(ctx.default_bodies.is_empty());
+        }
+    }
+
+    #[test]
     fn import_names_validate_before_committing_and_skip_empty_regions() {
         let model = json!({
             "bodies": [{"id": "a", "name": "Body", "kind": "solid"},
