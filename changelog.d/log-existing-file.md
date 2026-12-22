@@ -1,0 +1,1 @@
+- `--log FILE`: when FILE exists and `--replace` is not given, the report's real (numbered) file is now named instead of FILE.
