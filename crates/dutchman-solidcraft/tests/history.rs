@@ -29840,3 +29840,49 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+/// The first extrude takes the whole of a sketch with two profiles, which only a body check
+/// can confirm; a later edit differs from the source. The edits before that one stay.
+#[test]
+fn a_later_difference_does_not_cut_at_an_earlier_unconfirmed_profile() {
+    let mut model = cube_with_history(10.0, whole_sketch(), None);
+    let two = two_square_selection();
+    let two = dutchman_core::ir_wire::to_value(&two.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for key in ["sketch_entities", "sketch_constraints"] {
+        wire["model"][key] = two["model"][key].clone();
+    }
+    wire["model"]["sketches"][0]["profiles"] = two["model"]["sketches"][0]["profiles"].clone();
+    let rows = wire["model"]["features"].as_array_mut().unwrap();
+    let extrude = rows[1].clone();
+    let centers = |z: u32| json!({"body_centers": format!("1:5,5,{z}"), "body_centers_exact": "1"});
+    rows[1]["source_properties"] = centers(5);
+    for n in 0..3 {
+        let mut row = extrude.clone();
+        row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+        row["ordinal"] = json!(10 + n);
+        row["name"] = json!(format!("Edit {n}"));
+        row["definition"]["value"]["value"]["profile"] = json!({"kind": "planar", "value": first_profile()});
+        row["source_properties"] = centers(if n == 2 { 12 } else { 5 });
+        rows.push(row);
+    }
+    let mut blocker = extrude.clone();
+    blocker["id"] = json!("f3d:model:feature#30");
+    blocker["ordinal"] = json!(20);
+    blocker["name"] = json!("Blocker");
+    blocker["definition"] =
+        json!({"kind": "operation", "value": {"kind": "native",
+            "value": {"kind": "Reference blocker", "parameters": {}}}});
+    rows.push(blocker);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    let (document, report) = convert(&model, &writer);
+    let extrudes = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "extrude")
+        .count();
+    assert_eq!(extrudes, 3, "{report:?}");
+}

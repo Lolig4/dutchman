@@ -169,6 +169,7 @@ pub(super) fn map(
             // Candidate admission precedes checkpoint insertion: load the stored
             // topology's measures here too, before the first fit can accept it.
             super::stored_body_faces(feature, ctx, centers);
+            super::attach_recorded_result(feature, ctx, centers);
         }
     }
     let mut mapping_failure = None;
@@ -258,6 +259,11 @@ pub(super) fn map(
     }
     if !spatial {
         if let Some(found) = measured(feature, ctx, report, history, params, final_state, check) {
+            return Some(found);
+        }
+    }
+    if inferred_profile {
+        if let Some(found) = recorded(feature, ctx, report, history, params, final_state, check) {
             return Some(found);
         }
     }
@@ -599,6 +605,103 @@ fn measured(
     Some(Ok(mapped))
 }
 
+/// The profile regions of an extrude chosen by the body the source recorded after it.
+///
+/// Every region set the pick can name is rebuilt in SolidCraft and compared with that body
+/// (body count, volume, face count and place); the only one that matches is kept, and the
+/// source body check stays the final judge. When the current sketch cannot express the
+/// selection (its curves were deleted after the feature), the profile is read from the
+/// recorded body as for a deleted sketch: the real sketch is left as it is and a recovered
+/// profile sketch is written beside it. `None` when no body was recorded after the feature.
+fn recorded(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) -> Option<Result<Mapped, String>> {
+    if super::operation_kind(feature) != Some("extrude") {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    if super::recovered_pool::bodies(ctx, id, false).is_empty() {
+        return None;
+    }
+    let mut stored = stored_body_centers(feature)?;
+    super::stored_body_faces(feature, ctx, &mut stored);
+    super::stored_body_volumes(feature, ctx, &mut stored);
+    if !stored
+        .iter()
+        .any(|body| body.volume.is_some() && body.faces.is_some())
+    {
+        return None;
+    }
+    let mut failure = None;
+    let discovery = Budget::new(1, "profile region discovery");
+    let features = discover(&discovery, MEASURE_BUDGET, |_| {
+        regions(feature, ctx, history, params, check)
+    });
+    // Too many candidate regions to measure is no refusal here: the recorded body still reads.
+    if let Some(Ok(features)) = features {
+        let work = Budget::new(MAX_CANDIDATES, "profile region inference");
+        let mut found: Vec<(Trial, Measure)> = Vec::new();
+        let mut measured = 0usize;
+        for candidate in &features {
+            if let Err(why) = work.charge() {
+                return Some(Err(why));
+            }
+            let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut failure)
+            else {
+                continue;
+            };
+            measured += 1;
+            match check.fit_bounded(&trial.prefix, Some(&stored), final_state, MEASURE_BUDGET) {
+                Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
+                    found.push((trial, measure));
+                }
+                Fit::Exhausted(why) => return Some(Err(why)),
+                _ => {}
+            }
+        }
+        if let (1, Some((trial, measure))) = (found.len(), found.pop()) {
+            let mapped = trial.admit(ctx, history, report, measure, measured, 1);
+            ctx.measured = Some("profile region");
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-measured",
+                format!(
+                    "Dutchman inferred the profile region by rebuilding {measured} candidate regions in SolidCraft; it is the only one that matches the body the source recorded after the feature"
+                ),
+            );
+            return Some(Ok(mapped));
+        }
+    }
+    // The sketch's current regions do not give the recorded body: read the profile from it.
+    let refs = unresolved(feature, ctx)?;
+    let [(path, selection)] = refs.as_slice() else {
+        return None;
+    };
+    let native = selection.pointer("/value/selections/0")?.clone();
+    let mut candidate = feature.clone();
+    *candidate.pointer_mut(path)? = json!({"kind": "native", "value": native});
+    let trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
+    if trial.ctx.measured != Some(super::recovered_profile::KIND) {
+        return None;
+    }
+    *ctx = trial.ctx;
+    history.features = trial.preceding;
+    report.append(trial.notes);
+    report.push(
+        Severity::Degraded,
+        describe(feature),
+        "its profile selection names curves its sketch no longer has; the profile was read from the recorded result body and written as a separate sketch beside the real one",
+    );
+    Some(Ok(Mapped::Feature(trial.mapped)))
+}
+
 /// Discovery costs one proof step; host speed cannot discard a completed answer.
 fn discover<T>(
     work: &Budget,
@@ -817,6 +920,52 @@ fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
     }
     let selection = json!({"kind": "bodies", "value": outputs});
     super::modify::body_names(feature, &selection, ctx).ok()
+}
+
+/// The history slots of the bodies the source says a join merged into its target.
+pub(super) fn consumed_slots(feature: &Value) -> Vec<&str> {
+    feature
+        .pointer("/source_properties/consumed_bodies")
+        .and_then(Value::as_str)
+        .map(|slots| slots.split(',').map(str::trim).collect())
+        .unwrap_or_default()
+}
+
+/// The bodies a join takes part with where the source says it consumed some: the ones it
+/// outputs and those. Without them SolidCraft applies the join to every body it touches.
+/// `None` unless the source names consumed bodies and every participant is already named.
+pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
+    let consumed = consumed_slots(feature);
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+        || consumed.is_empty()
+    {
+        return None;
+    }
+    let mut ids: Vec<&str> = feature
+        .get("outputs")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let dependencies = feature.get("dependencies").and_then(Value::as_array);
+    for slot in consumed {
+        // Bodies are named by the identity of their topology, which ends in the slot.
+        let body = ctx.arena("history_bodies").iter().rev().find_map(|body| {
+            let id = body.pointer("/topology/body/id")?.as_str()?;
+            let made_before = dependencies?.contains(body.get("produced_by")?);
+            (made_before && id.rsplit('-').next() == Some(slot)).then_some(id)
+        })?;
+        ids.push(body);
+    }
+    let selection = json!({"kind": "bodies", "value": ids});
+    let mut names = super::modify::body_names(feature, &selection, ctx).ok()?;
+    let mut seen = std::collections::BTreeSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    Some(names)
 }
 
 /// The one body a join extrude's output names, when the source stores as many bodies right
