@@ -207,6 +207,134 @@ impl Surface {
     }
 }
 
+/// The span of `knots` that holds `t`: the last one at the end of the domain.
+fn span_at(knots: &[f64], degree: usize, t: f64) -> Option<usize> {
+    let n = knots.len().checked_sub(degree + 1)?;
+    let found = (degree..n).find(|&s| knots[s] <= t && t < knots[s + 1]);
+    found.or_else(|| {
+        (degree..n)
+            .rev()
+            .find(|&s| knots[s] < knots[s + 1] && t == knots[s + 1])
+    })
+}
+
+impl Surface {
+    /// The domain of the parameters, `(u0, u1, v0, v1)`.
+    fn domain(&self) -> Option<(f64, f64, f64, f64)> {
+        let (ud, vd) = (self.u_degree, self.v_degree);
+        Some((
+            *self.u_knots.get(ud)?,
+            *self.u_knots.get(self.u_knots.len().checked_sub(ud + 1)?)?,
+            *self.v_knots.get(vd)?,
+            *self.v_knots.get(self.v_knots.len().checked_sub(vd + 1)?)?,
+        ))
+    }
+
+    fn eval(&self, u: f64, v: f64) -> Option<(V3, V3, V3)> {
+        let su = span_at(&self.u_knots, self.u_degree, u)?;
+        let sv = span_at(&self.v_knots, self.v_degree, v)?;
+        self.at(su, sv, u, v)
+    }
+
+    /// The parameters of the point of the surface at `point`, when there is one: the nearest
+    /// of a grid, refined by Gauss-Newton, and within `NEAR` of the point.
+    fn project(&self, point: V3) -> Option<(f64, f64)> {
+        let (u0, u1, v0, v1) = self.domain()?;
+        let grid = 24;
+        let mut best = (f64::INFINITY, u0, v0);
+        for i in 0..=grid {
+            for j in 0..=grid {
+                let (u, v) = (
+                    u0 + (u1 - u0) * i as f64 / grid as f64,
+                    v0 + (v1 - v0) * j as f64 / grid as f64,
+                );
+                let (p, _, _) = self.eval(u, v)?;
+                let d = norm(sub(p, point));
+                if d < best.0 {
+                    best = (d, u, v);
+                }
+            }
+        }
+        let (_, mut u, mut v) = best;
+        for _ in 0..60 {
+            let (p, s_u, s_v) = self.eval(u, v)?;
+            let r = sub(p, point);
+            let (a, b, c) = (dot(s_u, s_u), dot(s_u, s_v), dot(s_v, s_v));
+            let (g, h) = (dot(s_u, r), dot(s_v, r));
+            let damp = 1e-12 * (a + c);
+            let det = (a + damp) * (c + damp) - b * b;
+            if !(det.abs() > 0.0) {
+                break;
+            }
+            let du = -(g * (c + damp) - h * b) / det;
+            let dv = -(h * (a + damp) - g * b) / det;
+            u = (u + du).clamp(u0, u1);
+            v = (v + dv).clamp(v0, v1);
+            if du.abs() <= 1e-15 * (u1 - u0) && dv.abs() <= 1e-15 * (v1 - v0) {
+                break;
+            }
+        }
+        let (p, _, _) = self.eval(u, v)?;
+        (norm(sub(p, point)) <= super::NEAR).then_some((u, v))
+    }
+}
+
+/// The rectangle of a surface's parameters that a face covers when it has no parameter-space
+/// edges: its one loop is four edges, two along lines of constant `u` and two of constant
+/// `v`, found by projecting points of the edges onto the surface, and their ends are the
+/// corners of the rectangle.
+fn rectangle_by_edges(
+    body: &Value,
+    face: &Value,
+    surface: &Surface,
+) -> Option<(f64, f64, f64, f64)> {
+    let loops = round_loops(body, face, true)?;
+    let [ring] = loops.as_slice() else {
+        return None;
+    };
+    if ring.len() != 4 {
+        return None;
+    }
+    let (d0, d1, e0, e1) = surface.domain()?;
+    let (tu, tv) = (1e-7 * (d1 - d0), 1e-7 * (e1 - e0));
+    // Each edge: its parameters at the samples, and which of them stays put.
+    let (mut us, mut vs) = (Vec::new(), Vec::new());
+    for (run, _) in ring {
+        let mut uv = Vec::new();
+        for point in run.samples() {
+            uv.push(surface.project(point)?);
+        }
+        let (first, last) = (*uv.first()?, *uv.last()?);
+        let same_u = uv.iter().all(|p| (p.0 - first.0).abs() <= tu);
+        let same_v = uv.iter().all(|p| (p.1 - first.1).abs() <= tv);
+        match (same_u, same_v) {
+            (true, false) => us.push((first.0, first.1, last.1)),
+            (false, true) => vs.push((first.1, first.0, last.0)),
+            _ => return None,
+        }
+    }
+    let (&[a, b], &[c, d]) = (us.as_slice(), vs.as_slice()) else {
+        return None;
+    };
+    let (u0, u1) = (a.0.min(b.0), a.0.max(b.0));
+    let (v0, v1) = (c.0.min(d.0), c.0.max(d.0));
+    if !(u1 - u0 > 1e3 * tu && v1 - v0 > 1e3 * tv) {
+        return None;
+    }
+    // Each side runs the whole way between the other two.
+    let spans_v = |s: &(f64, f64, f64)| {
+        (s.1 - v0).abs().min((s.1 - v1).abs()) <= tv
+            && (s.2 - v0).abs().min((s.2 - v1).abs()) <= tv
+            && (s.1 - s.2).abs() > 0.5 * (v1 - v0)
+    };
+    let spans_u = |s: &(f64, f64, f64)| {
+        (s.1 - u0).abs().min((s.1 - u1).abs()) <= tu
+            && (s.2 - u0).abs().min((s.2 - u1).abs()) <= tu
+            && (s.1 - s.2).abs() > 0.5 * (u1 - u0)
+    };
+    (spans_v(&a) && spans_v(&b) && spans_u(&c) && spans_u(&d)).then_some((u0, u1, v0, v1))
+}
+
 /// The flux, area vector and area of a rectangle of the surface, `points` Gauss points a span.
 fn patch(
     surface: &Surface,
@@ -266,7 +394,26 @@ fn rectangle(
             return None;
         };
         let at = |p: &Value| Some((p.get("u")?.as_f64()?, p.get("v")?.as_f64()?));
-        segments.push((at(from)?, at(to)?));
+        let (from, to) = (at(from)?, at(to)?);
+        // The face may use only a stretch of the line: its ends are the use's parameters.
+        let Some(range) = reference.get("parameter_range") else {
+            segments.push((from, to));
+            continue;
+        };
+        let knots = floats(curve.get("knots"))?;
+        let [_, k0, k1, _] = knots.as_slice() else {
+            return None;
+        };
+        let along = |t: f64| {
+            let k = (t - k0) / (k1 - k0);
+            ((-1e-9..=1.0 + 1e-9).contains(&k))
+                .then(|| (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k))
+        };
+        let range = floats(Some(range))?;
+        let [t0, t1] = range.as_slice() else {
+            return None;
+        };
+        segments.push((along(*t0)?, along(*t1)?));
     }
     let [_, _, _, _] = segments.as_slice() else {
         return None;
@@ -304,6 +451,28 @@ fn rectangle(
         .then_some((u0, u1, v0, v1))
 }
 
+/// Whether any coedge of the face states a parameter-space curve.
+fn has_pcurves(topology: &Value, face: &Value) -> Option<bool> {
+    let loops = rows(topology, "loops").ok()?;
+    let coedges = rows(topology, "coedges").ok()?;
+    for id in face.pointer("/loops/loops")?.as_array()? {
+        for coedge in loops
+            .get(id.as_str()?)?
+            .pointer("/boundary/coedges")?
+            .as_array()?
+        {
+            let pcurves = coedges.get(coedge.as_str()?)?.get("pcurves");
+            if pcurves
+                .and_then(Value::as_array)
+                .is_some_and(|p| !p.is_empty())
+            {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
 /// What a NURBS face adds, oriented outward; `None` when its trim is not a rectangle of its
 /// parameters, or the two quadratures disagree.
 pub(super) fn nurbs_face(body: &Value, face: &Value, base: V3) -> Option<Term> {
@@ -313,12 +482,21 @@ pub(super) fn nurbs_face(body: &Value, face: &Value, base: V3) -> Option<Term> {
         .get(face.get("surface")?.as_str()?)?
         .pointer("/geometry/value")?;
     let surface = Surface::read(value)?;
-    let rectangle = rectangle(
-        face,
-        &rows(topology, "loops").ok()?,
-        &rows(topology, "coedges").ok()?,
-        &rows(topology, "pcurves").ok()?,
-    )?;
+    let rectangle = rows(topology, "pcurves")
+        .ok()
+        .and_then(|pcurves| {
+            rectangle(
+                face,
+                &rows(topology, "loops").ok()?,
+                &rows(topology, "coedges").ok()?,
+                &pcurves,
+            )
+        })
+        .or_else(|| {
+            // Parameter-space edges that are not a rectangle say the face is trimmed; only a
+            // face without any is read from its edges in space.
+            (!has_pcurves(topology, face)?).then(|| rectangle_by_edges(body, face, &surface))?
+        })?;
     let (coarse, fine) = (
         patch(&surface, rectangle, base, COARSE)?,
         patch(&surface, rectangle, base, FINE)?,
@@ -386,6 +564,15 @@ impl Curve {
         }
         let point = scale(a, 1.0 / w);
         Some((point, scale(sub(a_t, scale(point, w_t)), 1.0 / w)))
+    }
+
+    /// The curve's point at `t`.
+    fn point(&self, t: f64) -> Option<V3> {
+        let (s, _, _) = spans(&self.knots, self.degree, t, t.next_up())
+            .or_else(|| spans(&self.knots, self.degree, t.next_down(), t))?
+            .into_iter()
+            .next()?;
+        Some(self.at(s, t)?.0)
     }
 
     /// `half` of the integral of `(r - base) x dr` from `t0` to `t1`, with `points` Gauss
@@ -521,93 +708,152 @@ impl Conic {
     }
 }
 
-/// What a face on a cylinder adds, from its boundary, when that has ellipses: the face is
-/// `r (cos p, sin p)` about the axis and `z` along it, and by Green's theorem in `(p, z)` the
-/// integral of `g(p)` over it is minus the integral of `z g(p) dp` around its loops. Lines
-/// have to run along the axis, where `p` does not change; circles and ellipses are integrated,
-/// each with the two-level agreement check, and must lie on the cylinder.
+/// One edge of a loop: a line, a circle or ellipse, or a NURBS curve.
+enum Run {
+    Line(V3, V3),
+    Conic(Conic),
+    Nurbs { curve: Curve, from: f64, to: f64 },
+}
+
+impl Run {
+    /// The edge of `curve` between the vertices `start` and `end` over `range`; `None` for any
+    /// other curve, or when its parameter does not run between the vertices.
+    fn read(curve: &Value, range: (f64, f64), start: V3, end: V3) -> Option<Self> {
+        match curve.get("kind")?.as_str()? {
+            "line" => Some(Self::Line(start, end)),
+            "nurbs" => {
+                let curve = Curve::read(curve)?;
+                let (_, from, to) = curve.moment(range, [0.0; 3], COARSE)?;
+                (norm(sub(from, start)) <= super::NEAR && norm(sub(to, end)) <= super::NEAR)
+                    .then_some(Self::Nurbs {
+                        curve,
+                        from: range.0,
+                        to: range.1,
+                    })
+            }
+            _ => Conic::read(curve, range, start, end).map(Self::Conic),
+        }
+    }
+
+    fn start(&self) -> V3 {
+        match self {
+            Self::Line(start, _) => *start,
+            Self::Conic(conic) => conic.at(conic.from).0,
+            Self::Nurbs { curve, from, .. } => curve.point(*from).unwrap_or([f64::INFINITY; 3]),
+        }
+    }
+
+    /// The points of the edge at nine evenly spaced parameters, for the checks on where it
+    /// runs; a point that cannot be evaluated is at infinity, which every check refuses.
+    fn samples(&self) -> Vec<V3> {
+        (0..=8)
+            .map(|k| {
+                let k = k as f64 / 8.0;
+                match self {
+                    Self::Line(a, b) => add(scale(*a, 1.0 - k), scale(*b, k)),
+                    Self::Conic(conic) => conic.at(conic.from + (conic.to - conic.from) * k).0,
+                    Self::Nurbs { curve, from, to } => curve
+                        .point(from + (to - from) * k)
+                        .unwrap_or([f64::INFINITY; 3]),
+                }
+            })
+            .collect()
+    }
+
+    /// The integral over the edge, in the way it is drawn, of `f(point, tangent)` with
+    /// respect to the parameter, at the coarse and the fine quadrature; `None` for a line, or
+    /// when they differ by more than `AGREE` of `size`.
+    fn integrate<const N: usize>(
+        &self,
+        size: f64,
+        f: &dyn Fn(V3, V3) -> [f64; N],
+    ) -> Option<[f64; N]> {
+        match self {
+            Self::Line(..) => None,
+            Self::Conic(conic) => conic.integrate(size, f),
+            Self::Nurbs { curve, from, to } => {
+                let (low, high) = (from.min(*to), from.max(*to));
+                let direction = if to >= from { 1.0 } else { -1.0 };
+                let run = |points: usize| -> Option<[f64; N]> {
+                    let nodes = gauss(points);
+                    let mut sum = [0.0; N];
+                    for (s, a, b) in spans(&curve.knots, curve.degree, low, high)? {
+                        let half = 0.5 * (b - a);
+                        for (x, w) in &nodes {
+                            let (point, tangent) = curve.at(s, a + half * (x + 1.0))?;
+                            for (total, term) in sum.iter_mut().zip(f(point, tangent)) {
+                                *total += direction * term * w * half;
+                            }
+                        }
+                    }
+                    Some(sum)
+                };
+                let (coarse, fine) = (run(COARSE)?, run(FINE)?);
+                let differ = coarse
+                    .iter()
+                    .zip(&fine)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                (differ <= AGREE * size && fine.iter().all(|v| v.is_finite())).then_some(fine)
+            }
+        }
+    }
+}
+
+/// What a face on a cylinder adds, from its boundary, when that has ellipses or NURBS curves:
+/// the face is `r (cos p, sin p)` about the axis and `z` along it, and by Green's theorem in
+/// `(p, z)` the integral of `g(p)` over it is minus the integral of `z g(p) dp` around its
+/// loops. Lines have to run along the axis, where `p` does not change; every other edge is
+/// integrated, with the two-level agreement check, and must lie on the cylinder.
 pub(super) fn cylinder_face(body: &Value, face: &Value, surface: &Value, base: V3) -> Option<Term> {
     let origin = v3(surface.get("origin"))?;
     let axis = super::unit(v3(surface.get("axis"))?)?;
     let radius = surface.get("radius")?.as_f64()?;
     let q = sub(origin, base);
-    let topology = body.get("topology")?;
-    let loops = rows(topology, "loops").ok()?;
-    let coedges = rows(topology, "coedges").ok()?;
-    let edges = rows(topology, "edges").ok()?;
-    let curves = rows(topology, "curves").ok()?;
-    let vertices = rows(topology, "vertices").ok()?;
-    let points = rows(topology, "points").ok()?;
-    let end_point = |edge: &Value, end: &str| -> Option<V3> {
-        let vertex = vertices.get(edge.pointer(&format!("/ends/{end}"))?.as_str()?)?;
-        v3(points.get(vertex.get("point")?.as_str()?)?.get("position"))
-    };
+    let loops = round_loops(body, face, true)?;
     let (mut flux, mut vector) = (0.0, [0.0; 3]);
     let size = radius * radius * (1.0 + norm(q) + radius);
-    for id in face.pointer("/loops/loops")?.as_array()? {
-        for coedge in loops
-            .get(id.as_str()?)?
-            .pointer("/boundary/coedges")?
-            .as_array()?
-        {
-            let coedge = coedges.get(coedge.as_str()?)?;
-            let way = match coedge.get("sense").and_then(Value::as_str) {
-                None | Some("forward") => 1.0,
-                Some("reversed") => -1.0,
-                Some(_) => return None,
-            };
-            let edge = edges.get(coedge.get("edge")?.as_str()?)?;
-            let curve = curves
-                .get(edge.pointer("/carrier/curve")?.as_str()?)?
-                .pointer("/geometry/value")?;
-            let (start, end) = (end_point(edge, "start")?, end_point(edge, "end")?);
-            if curve.get("kind")?.as_str()? == "line" {
-                let along = sub(end, start);
-                if norm(cross(along, axis)) > super::ANGLE * norm(along) {
-                    return None;
-                }
-                continue;
-            }
-            let range = floats(edge.pointer("/carrier/param_range"))?;
-            let [t0, t1] = range.as_slice() else {
+    for (run, way) in loops.iter().flatten() {
+        if let Run::Line(start, end) = run {
+            let along = sub(*end, *start);
+            if norm(cross(along, axis)) > super::ANGLE * norm(along) {
                 return None;
-            };
-            let conic = Conic::read(curve, (*t0, *t1), start, end)?;
-            // Every sample has to lie on the cylinder, or the edge is not on this face.
-            for k in 0..=8 {
-                let (point, _) = conic.at(conic.from + (conic.to - conic.from) * k as f64 / 8.0);
-                let d = sub(point, origin);
-                let across = sub(d, scale(axis, dot(d, axis)));
-                if (norm(across) - radius).abs() > super::NEAR {
-                    return None;
-                }
             }
-            let term = conic.integrate(size, &|point, tangent| {
-                let d = sub(point, origin);
-                let height = dot(d, axis);
-                let across = sub(d, scale(axis, height));
-                let square = dot(across, across);
-                let turn = dot(cross(across, tangent), axis) / square;
-                let radial = scale(across, 1.0 / square.sqrt());
-                let g = radius + dot(q, radial);
-                let weight = -height * turn;
-                [
-                    weight * g,
-                    weight * radial[0],
-                    weight * radial[1],
-                    weight * radial[2],
-                ]
-            })?;
-            flux += way * radius * term[0];
-            vector = add(vector, scale([term[1], term[2], term[3]], way * radius));
+            continue;
         }
+        // Every sample has to lie on the cylinder, or the edge is not on this face.
+        for point in run.samples() {
+            let d = sub(point, origin);
+            let across = sub(d, scale(axis, dot(d, axis)));
+            if !((norm(across) - radius).abs() <= super::NEAR) {
+                return None;
+            }
+        }
+        let term = run.integrate(size, &|point, tangent| {
+            let d = sub(point, origin);
+            let height = dot(d, axis);
+            let across = sub(d, scale(axis, height));
+            let square = dot(across, across);
+            let turn = dot(cross(across, tangent), axis) / square;
+            let radial = scale(across, 1.0 / square.sqrt());
+            let g = radius + dot(q, radial);
+            let weight = -height * turn;
+            [
+                weight * g,
+                weight * radial[0],
+                weight * radial[1],
+                weight * radial[2],
+            ]
+        })?;
+        flux += way * radius * term[0];
+        vector = add(vector, scale([term[1], term[2], term[3]], way * radius));
     }
     Some(Term { flux, vector })
 }
 
-/// The loops of a face whose edges are all circles or ellipses: each edge as a [`Conic`], with
-/// the way the loop runs along it (`1` or `-1`).
-fn round_loops(body: &Value, face: &Value) -> Option<Vec<Vec<(Conic, f64)>>> {
+/// The loops of a face, each edge as a [`Run`] with the way the loop runs along it (`1` or
+/// `-1`); a line is let through only when `lines` says so.
+fn round_loops(body: &Value, face: &Value, lines: bool) -> Option<Vec<Vec<(Run, f64)>>> {
     let topology = body.get("topology")?;
     let loops = rows(topology, "loops").ok()?;
     let coedges = rows(topology, "coedges").ok()?;
@@ -641,13 +887,16 @@ fn round_loops(body: &Value, face: &Value) -> Option<Vec<Vec<(Conic, f64)>>> {
             let [t0, t1] = range.as_slice() else {
                 return None;
             };
-            let conic = Conic::read(
+            let run = Run::read(
                 curve,
                 (*t0, *t1),
                 end_point(edge, "start")?,
                 end_point(edge, "end")?,
             )?;
-            ring.push((conic, way));
+            if matches!(run, Run::Line(..)) && !lines {
+                return None;
+            }
+            ring.push((run, way));
         }
         result.push(ring);
     }
@@ -655,12 +904,8 @@ fn round_loops(body: &Value, face: &Value) -> Option<Vec<Vec<(Conic, f64)>>> {
 }
 
 /// The points of an edge at nine evenly spaced parameters, for the checks on where it runs.
-fn samples(conic: &Conic) -> impl Iterator<Item = V3> + '_ {
-    (0..=8).map(|k| {
-        conic
-            .at(conic.from + (conic.to - conic.from) * k as f64 / 8.0)
-            .0
-    })
+fn samples(run: &Run) -> Vec<V3> {
+    run.samples()
 }
 
 /// What a face on a sphere adds. In longitude `t` and latitude `p` about an axis the face is
@@ -671,15 +916,19 @@ fn samples(conic: &Conic) -> impl Iterator<Item = V3> + '_ {
 /// until one has that, and a face that is not smaller than a hemisphere is refused.
 pub(super) fn sphere_face(body: &Value, face: &Value, surface: &Value, base: V3) -> Option<Term> {
     let center = v3(surface.get("center"))?;
-    let radius = surface.get("radius")?.as_f64()?;
+    // A negative radius only turns the surface's own normal round, which the loops replace.
+    let radius = surface.get("radius")?.as_f64()?.abs();
     let q = sub(center, base);
-    let loops = round_loops(body, face)?;
+    let loops = round_loops(body, face, false)?;
     let mut mean = [0.0; 3];
     for (conic, _) in loops.iter().flatten() {
         for point in samples(conic) {
             mean = add(mean, sub(point, center));
         }
-        if samples(conic).any(|p| (norm(sub(p, center)) - radius).abs() > super::NEAR) {
+        if samples(conic)
+            .iter()
+            .any(|p| !((norm(sub(*p, center)) - radius).abs() <= super::NEAR))
+        {
             return None;
         }
     }
@@ -702,8 +951,8 @@ pub(super) fn sphere_face(body: &Value, face: &Value, surface: &Value, base: V3)
         for ring in &loops {
             let mut turned = 0.0;
             for (conic, way) in ring {
-                if samples(conic).any(|p| {
-                    let d = sub(p, center);
+                if samples(conic).iter().any(|p| {
+                    let d = sub(*p, center);
                     let h = dot(d, axis);
                     // Within a degree of a pole the longitude is not usable.
                     norm(sub(d, scale(axis, h))) < 0.01 * radius
@@ -767,12 +1016,13 @@ pub(super) fn torus_face(body: &Value, face: &Value, surface: &Value, base: V3) 
     let center = v3(surface.get("center"))?;
     let axis = super::unit(v3(surface.get("axis"))?)?;
     let major = surface.get("major_radius")?.as_f64()?;
-    let minor = surface.get("minor_radius")?.as_f64()?;
+    // As for a sphere's radius, the sign of the tube's radius is only the surface's normal.
+    let minor = surface.get("minor_radius")?.as_f64()?.abs();
     if !(minor > 0.0 && major >= minor - super::NEAR) {
         return None;
     }
     let q = sub(center, base);
-    let loops = round_loops(body, face)?;
+    let loops = round_loops(body, face, false)?;
     // Where a point is about the tube: its distance from the centre line outwards, and height.
     let place = |point: V3| {
         let d = sub(point, center);
@@ -782,7 +1032,7 @@ pub(super) fn torus_face(body: &Value, face: &Value, surface: &Value, base: V3) 
         (across, s, h)
     };
     let (first, _) = loops.first()?.first()?;
-    let (_, s0, h0) = place(first.at(first.from).0);
+    let (_, s0, h0) = place(first.start());
     let reference = h0.atan2(s0 - major);
     let angle = |s: f64, h: f64| {
         let turn = h.atan2(s - major) - reference;
@@ -822,8 +1072,7 @@ pub(super) fn torus_face(body: &Value, face: &Value, surface: &Value, base: V3) 
                 -along[2] * turn,
                 -minor * i0 * turn,
             ]
-        });
-        let term = term?;
+        })?;
         flux += way * term[0];
         vector = add(vector, scale([term[1], term[2], term[3]], *way));
         area += way * term[4];
@@ -847,6 +1096,12 @@ pub(super) fn boundary_vector(body: &Value, face: &Value, base: V3) -> Option<V3
         let vertex = vertices.get(edge.pointer(&format!("/ends/{end}"))?.as_str()?)?;
         v3(points.get(vertex.get("point")?.as_str()?)?.get("position"))
     };
+    let surface = rows(topology, "surfaces")
+        .ok()?
+        .get(face.get("surface")?.as_str()?)?
+        .pointer("/geometry/value")?;
+    let origin = v3(surface.get("origin"))?;
+    let normal = super::unit(v3(surface.get("normal"))?)?;
     let mut vector = [0.0; 3];
     for id in face.pointer("/loops/loops")?.as_array()? {
         let ring = loops
@@ -869,6 +1124,18 @@ pub(super) fn boundary_vector(body: &Value, face: &Value, base: V3) -> Option<V3
             let [t0, t1] = range.as_slice() else {
                 return None;
             };
+            // The flux of a planar face is taken from its plane, so its curved edges have to
+            // run in that plane.
+            if matches!(curve.get("kind")?.as_str()?, "ellipse" | "nurbs") {
+                let off = Run::read(curve, (*t0, *t1), start, end)?
+                    .samples()
+                    .into_iter()
+                    .map(|p| dot(sub(p, origin), normal).abs())
+                    .fold(0.0, f64::max);
+                if !(off <= super::NEAR) {
+                    return None;
+                }
+            }
             let part = match curve.get("kind")?.as_str()? {
                 "line" => scale(cross(sub(start, base), sub(end, base)), 0.5),
                 "circle" => {
