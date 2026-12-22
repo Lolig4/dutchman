@@ -44,7 +44,7 @@
 
 use serde_json::{json, Value};
 
-use super::sketch::{cross, dot, synthesized, unit, v3, V3};
+use super::sketch::{cross, dot, synthesized, unit, v3, Mapped, V3};
 use super::Context;
 
 /// What the refusals say first.
@@ -357,6 +357,24 @@ pub(super) fn map(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
         ctx.recovered_among = 0;
+        // The bodies the source says a join merged into its target were material before it.
+        let consumed = super::infer::consumed_slots(feature);
+        let joined = if op == "join" && !consumed.is_empty() {
+            let others = siblings(ctx, &before_body, &consumed);
+            if others.is_empty() {
+                None
+            } else {
+                let mut all: Vec<&Value> = vec![&*before_body];
+                all.extend(others);
+                Some(super::recovered_pool::merged(&all, WHY)?)
+            }
+        } else {
+            None
+        };
+        let before_body = match joined {
+            Some(body) => std::borrow::Cow::Owned(body),
+            None => before_body,
+        };
         let before = Tables::new(&before_body, WHY)?;
         let before_faces = before.faces(WHY)?;
         let given = Given {
@@ -479,11 +497,12 @@ pub(super) fn map(
         (plane_origin, x, y),
         &entities,
     )?;
+    let selection = nested_selection(&entities, &mapped)?;
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
     ctx.measured = Some(KIND);
     ctx.assumed = assumed.get();
-    Ok((key, json!({"type": "all"})))
+    Ok((key, selection))
 }
 
 /// What attaching an extrude to the body before it needs from both bodies.
@@ -499,6 +518,131 @@ struct Given<'a, 'b> {
     assumed: &'a std::cell::Cell<bool>,
     /// How much volume the feature added or took, read from the two recorded bodies.
     change: Option<f64>,
+}
+
+/// Which regions of the recovered sketch the extrude takes. Where loops lie inside others,
+/// each loop inside an odd number of them is a hole: taking everything would fill the holes.
+fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String> {
+    let ends: Vec<Option<[[f64; 2]; 2]>> = entities
+        .iter()
+        .map(|entity| {
+            let geometry = entity.get("geometry")?;
+            let at = |key: &str| {
+                let point = geometry.get(key)?;
+                Some([point.get("u")?.as_f64()?, point.get("v")?.as_f64()?])
+            };
+            match geometry.get("kind")?.as_str()? {
+                "line" => Some([at("start")?, at("end")?]),
+                "arc" => {
+                    let [u, v] = at("center")?;
+                    let radius = geometry.get("radius")?.as_f64()?;
+                    let end = |key: &str| {
+                        let angle = geometry.get(key)?.as_f64()?;
+                        Some([u + radius * angle.cos(), v + radius * angle.sin()])
+                    };
+                    Some([end("start_angle")?, end("end_angle")?])
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let meet = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6;
+    let id = |index: usize| {
+        entities
+            .get(index)
+            .and_then(|entity| entity.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let mut used = vec![false; entities.len()];
+    // Each loop's entities in order around it, with whether it runs each one backwards.
+    let mut loops: Vec<Vec<(usize, bool)>> = Vec::new();
+    for first in 0..entities.len() {
+        if used.get(first) != Some(&false) {
+            continue;
+        }
+        let mut members = vec![(first, false)];
+        if let Some(slot) = used.get_mut(first) {
+            *slot = true;
+        }
+        if let Some(&Some([start, mut at])) = ends.get(first) {
+            while !meet(at, start) {
+                let next = ends.iter().enumerate().find_map(|(index, ends)| {
+                    let [a, b] = (*ends)?;
+                    let free = used.get(index) == Some(&false);
+                    (free && (meet(at, a) || meet(at, b))).then(|| {
+                        let backwards = !meet(at, a);
+                        (index, backwards, if backwards { a } else { b })
+                    })
+                });
+                let Some((index, backwards, other)) = next else {
+                    break;
+                };
+                if let Some(slot) = used.get_mut(index) {
+                    *slot = true;
+                }
+                members.push((index, backwards));
+                at = other;
+            }
+        }
+        loops.push(members);
+    }
+    let row = json!({"profiles": loops
+        .iter()
+        .map(|members| members
+            .iter()
+            .map(|&(index, backwards)| json!({"entity": id(index), "reversed": backwards}))
+            .collect::<Vec<_>>())
+        .collect::<Vec<_>>()});
+    let wanted: Vec<usize> = (0..loops.len()).collect();
+    let refs: Vec<&Value> = entities.iter().collect();
+    let Some(nesting) = super::crossing::nesting(&row, &refs, &wanted) else {
+        return Ok(json!({"type": "all"}));
+    };
+    let ring = |index: usize| -> Result<Vec<String>, String> {
+        let members = loops.get(index).ok_or("its recovered profile lost a loop")?;
+        let ids = members
+            .iter()
+            .map(|&(member, _)| id(member).to_owned())
+            .collect();
+        let curves = mapped.boundaries(vec![ids])?.pop().unwrap_or_default();
+        Ok(super::profile::canonical_loop(curves, mapped))
+    };
+    let mut whole = Vec::with_capacity(nesting.len());
+    for (outer, holes) in nesting {
+        let holes = holes.into_iter().map(ring).collect::<Result<Vec<_>, _>>()?;
+        whole.push(json!({"outer": ring(outer)?, "holes": holes}));
+    }
+    super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
+}
+
+/// The other bodies recorded in the state `body` was taken from, each once: a join can merge
+/// several of them into the one body it leaves.
+fn siblings<'a>(ctx: &'a Context, body: &Value, slots: &[&str]) -> Vec<&'a Value> {
+    let state = body.pointer("/state/identifier");
+    let key = |body: &Value| {
+        body.pointer("/topology/body/id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.rsplit('-').next())
+            .map(str::to_owned)
+    };
+    let mut seen: Vec<Option<String>> = vec![key(body)];
+    let mut found = Vec::new();
+    if state.is_none() {
+        return found;
+    }
+    for other in ctx.arena("history_bodies") {
+        if other.pointer("/state/identifier") != state {
+            continue;
+        }
+        let id = key(other);
+        if id.as_deref().is_none_or(|id| !slots.contains(&id)) || seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        found.push(other);
+    }
+    found
 }
 
 /// The profile of a join or cut from the faces the feature adds to the body before it.
@@ -2022,7 +2166,9 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
     let tables = Tables::new(body, "").ok()?;
     let (mut flux, mut open, mut area) = (0.0, [0.0; 3], 0.0);
     // Near the body, so that its distance from the origin costs no precision.
-    let base = v3(tables.points.values().next()?.get("position"))?;
+    // Always the same point: another one changes the last digits of the result.
+    let (_, base) = tables.points.iter().min_by_key(|(id, _)| **id)?;
+    let base = v3(base.get("position"))?;
     for face in body.pointer("/topology/faces")?.as_array()? {
         let surface = tables
             .surfaces
@@ -2032,6 +2178,17 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
             "plane" => None,
             "nurbs" => {
                 let term = volume::nurbs_face(body, face, base)?;
+                flux += term.flux;
+                open = add(open, term.vector);
+                area += norm(term.vector);
+                continue;
+            }
+            "sphere" | "torus" => {
+                let term = if surface.get("kind")?.as_str()? == "sphere" {
+                    volume::sphere_face(body, face, surface, base)?
+                } else {
+                    volume::torus_face(body, face, surface, base)?
+                };
                 flux += term.flux;
                 open = add(open, term.vector);
                 area += norm(term.vector);
@@ -2156,7 +2313,7 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 }
 
 mod classify;
-mod volume;
+pub(super) mod volume;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -2251,6 +2408,34 @@ mod tests {
         json!({"op": op, "extent": {"kind": "one_sided", "side": {"termination":
             {"kind": "blind", "length": length}}}, "start": {"kind": "profile_plane"},
             "direction": {"kind": "profile_normal"}})
+    }
+
+    #[test]
+    fn a_loop_inside_another_is_taken_as_its_hole() {
+        let line = |k: u32, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": format!("e{k}"), "construction": false, "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let entities = vec![
+            line(0, [0.0, 0.0], [10.0, 0.0]),
+            line(1, [10.0, 8.0], [10.0, 0.0]),
+            line(2, [10.0, 8.0], [0.0, 8.0]),
+            line(3, [0.0, 8.0], [0.0, 0.0]),
+            json!({"id": "e4", "construction": false, "geometry": {"kind": "circle",
+                "center": {"u": 4.0, "v": 3.0}, "radius": 1.0}}),
+        ];
+        let (_, mapped) = synthesized(
+            1,
+            "Sketch",
+            ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            &entities,
+        )
+        .unwrap();
+        let selection = super::nested_selection(&entities, &mapped).unwrap();
+        assert_eq!(selection["type"], "whole_boundaries");
+        assert_eq!(selection["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(selection["profiles"][0]["outer"].as_array().unwrap().len(), 4);
+        assert_eq!(selection["profiles"][0]["holes"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -2425,6 +2610,223 @@ mod tests {
         body["topology"]["surfaces"][1]["geometry"]["value"]["normal"] =
             json!({"x": -k / long, "y": 0.0, "z": 1.0 / long});
         body
+    }
+
+    /// A closed body from its faces (a surface and its loops of `(edge, along)`), its edges
+    /// (curve, parameter end, start vertex, end vertex) and its vertices.
+    fn assemble(
+        faces: Vec<(Value, Vec<Vec<(usize, bool)>>)>,
+        edges: Vec<(Value, f64, usize, usize)>,
+        vertices: Vec<V3>,
+    ) -> Value {
+        let (mut surfaces, mut rows, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
+        for (k, (surface, rings)) in faces.iter().enumerate() {
+            surfaces.push(json!({"id": format!("s-{k}"), "geometry": {"value": surface}}));
+            let mut ids = Vec::new();
+            for (j, ring) in rings.iter().enumerate() {
+                let mut uses = Vec::new();
+                for (e, along) in ring {
+                    let id = format!("ce-{k}-{j}-{e}");
+                    coedges.push(json!({"id": id, "edge": format!("e-{e}"),
+                        "sense": if *along { "forward" } else { "reversed" }}));
+                    uses.push(id);
+                }
+                loops.push(json!({"id": format!("l-{k}-{j}"), "boundary": {"coedges": uses}}));
+                ids.push(format!("l-{k}-{j}"));
+            }
+            rows.push(json!({"id": format!("f-{k}"), "surface": format!("s-{k}"),
+                "loops": {"loops": ids}}));
+        }
+        let table = |row: &dyn Fn(usize) -> Value, count: usize| (0..count).map(row).collect::<Vec<_>>();
+        json!({"topology": {
+            "body": {"transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]},
+            "surfaces": surfaces, "faces": rows, "loops": loops, "coedges": coedges,
+            "edges": table(&|e| json!({"id": format!("e-{e}"),
+                "carrier": {"curve": format!("c-{e}"), "param_range": [0.0, edges[e].1]},
+                "ends": {"start": format!("v-{}", edges[e].2), "end": format!("v-{}", edges[e].3)}}), edges.len()),
+            "curves": table(&|e| json!({"id": format!("c-{e}"), "geometry": {"value": edges[e].0}}), edges.len()),
+            "vertices": table(&|v| json!({"id": format!("v-{v}"), "point": format!("p-{v}")}), vertices.len()),
+            "points": table(&|v| json!({"id": format!("p-{v}"), "position":
+                {"x": vertices[v][0], "y": vertices[v][1], "z": vertices[v][2]}}), vertices.len())}})
+    }
+
+    fn xyz(p: V3) -> Value {
+        json!({"x": p[0], "y": p[1], "z": p[2]})
+    }
+
+    /// The cap of a sphere of radius 5 above a plane 3 over its centre, closed by a disc.
+    fn cap(axis: V3) -> Value {
+        let (c, r, d) = ([3.0, -2.0, 1.0], 5.0, 3.0);
+        let rim = (r * r - d * d as f64).sqrt();
+        let on = add(c, [0.0, 0.0, d]);
+        let circle = json!({"kind": "circle", "radius": rim, "center": xyz(on),
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let sphere = json!({"kind": "sphere", "radius": r, "center": xyz(c), "axis": xyz(axis),
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let disc = json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
+        assemble(
+            vec![(sphere, vec![vec![(0, true)]]), (disc, vec![vec![(0, false)]])],
+            vec![(circle, TAU, 0, 0)],
+            vec![add(on, [rim, 0.0, 0.0])],
+        )
+    }
+
+    #[test]
+    fn the_volume_of_a_spherical_cap_is_integrated() {
+        let (r, h) = (5.0, 2.0);
+        let want = std::f64::consts::PI * h * h * (3.0 * r - h) / 3.0;
+        // The axis along the cut needs another frame, one across it can be used as it is.
+        for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.6, 0.8]] {
+            let found = volume(&cap(axis));
+            assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{axis:?}: {found:?}");
+        }
+        // Without its disc the cap is open.
+        let mut open = cap([0.0, 0.0, 1.0]);
+        open["topology"]["faces"].as_array_mut().unwrap().pop();
+        assert_eq!(volume(&open), None);
+        // A rim that is not on the sphere is refused.
+        let mut loose = cap([0.0, 0.0, 1.0]);
+        loose["topology"]["surfaces"][0]["geometry"]["value"]["radius"] = json!(5.1);
+        assert_eq!(volume(&loose), None);
+    }
+
+    /// The top of a ring of tube radius 2 about a circle of radius 6, cut by a plane through
+    /// the tube 0.4 radians above its middle, closed by a flat annulus.
+    fn ring_top() -> Value {
+        let (c, big, small, p) = ([1.0, 2.0, -1.0], 6.0, 2.0, 0.4_f64);
+        let (outer, inner) = (big + small * p.cos(), big - small * p.cos());
+        let on = add(c, [0.0, 0.0, small * p.sin()]);
+        let circle = |radius: f64| json!({"kind": "circle", "radius": radius, "center": xyz(on),
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let torus = json!({"kind": "torus", "center": xyz(c), "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "major_radius": big, "minor_radius": small,
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let plane = json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
+        assemble(
+            vec![
+                (torus, vec![vec![(0, true)], vec![(1, false)]]),
+                (plane, vec![vec![(0, false)], vec![(1, true)]]),
+            ],
+            vec![(circle(outer), TAU, 0, 0), (circle(inner), TAU, 1, 1)],
+            vec![add(on, [outer, 0.0, 0.0]), add(on, [inner, 0.0, 0.0])],
+        )
+    }
+
+    #[test]
+    fn the_volume_of_a_torus_segment_is_integrated() {
+        // Pappus: the segment of the tube's disc turns about the axis at its own centre line.
+        let alpha = std::f64::consts::PI - 0.8;
+        let want = TAU * 6.0 * 4.0 * (alpha - alpha.sin()) / 2.0;
+        let found = volume(&ring_top());
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{found:?}, not {want}");
+        // A tube that would cross itself is not measured.
+        let mut spindle = ring_top();
+        spindle["topology"]["surfaces"][0]["geometry"]["value"]["major_radius"] = json!(1.5);
+        assert_eq!(volume(&spindle), None);
+    }
+
+    /// The ellipse of `oblique` as a rational NURBS curve of four quadratic arcs.
+    fn nurbs_ellipse(curve: &Value) -> Value {
+        let at = |key: &str| v3(curve.get(key)).unwrap();
+        let (center, axis, u) = (at("center"), at("axis"), at("major_direction"));
+        let a = scale(u, curve["major_radius"].as_f64().unwrap());
+        let b = scale(cross(axis, u), curve["minor_radius"].as_f64().unwrap());
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let (p, m) = (|k: f64| k, |k: f64| -k);
+        let corners = [
+            (p(1.0), p(0.0), 1.0),
+            (p(1.0), p(1.0), w),
+            (p(0.0), p(1.0), 1.0),
+            (m(1.0), p(1.0), w),
+            (m(1.0), p(0.0), 1.0),
+            (m(1.0), m(1.0), w),
+            (p(0.0), m(1.0), 1.0),
+            (p(1.0), m(1.0), w),
+            (p(1.0), p(0.0), 1.0),
+        ];
+        let points: Vec<Value> = corners
+            .iter()
+            .map(|(x, y, weight)| {
+                let point = add(center, add(scale(a, *x), scale(b, *y)));
+                json!({"point": xyz(point), "weight": weight})
+            })
+            .collect();
+        json!({"kind": "nurbs", "degree": 2, "periodic": false,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            "poles": {"kind": "rational", "points": points}})
+    }
+
+    #[test]
+    fn a_cylinder_cut_along_a_nurbs_curve_is_integrated_and_checked() {
+        let want = std::f64::consts::PI * 4.0 * 5.0;
+        let mut body = oblique(0.3);
+        let curve = nurbs_ellipse(&body["topology"]["curves"][1]["geometry"]["value"]);
+        body["topology"]["curves"][1]["geometry"]["value"] = curve;
+        body["topology"]["edges"][1]["carrier"]["param_range"] = json!([0.0, 4.0]);
+        let found = volume(&body);
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+        // A curve that does not run from its vertex to itself is refused.
+        let mut off = body.clone();
+        off["topology"]["points"][2]["position"]["z"] = json!(7.0);
+        assert_eq!(volume(&off), None);
+        // So is one that stays on the cylinder and leaves the plane it cuts.
+        let mut bent = body.clone();
+        bent["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][2]["point"]["z"] =
+            json!(9.0);
+        assert_eq!(volume(&bent), None);
+        // So is one that leaves the cylinder.
+        let mut loose = body;
+        loose["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][2]["point"]["y"] =
+            json!(5.0);
+        assert_eq!(volume(&loose), None);
+    }
+
+    #[test]
+    fn a_nurbs_wall_takes_the_stretch_of_its_parameter_edges_that_the_face_uses() {
+        let want = TAU / 8.0 * 4.0 * 5.0;
+        let mut body = nurbs_quarter(false);
+        // The first parameter edge of the wall drawn twice as long, with the use keeping the
+        // half that the face has.
+        let points = &mut body["topology"]["pcurves"][0]["geometry"]["poles"]["points"];
+        let at = |p: &Value| (p["u"].as_f64().unwrap(), p["v"].as_f64().unwrap());
+        let (from, to) = (at(&points[0]), at(&points[1]));
+        points[1] = json!({"u": 2.0 * to.0 - from.0, "v": 2.0 * to.1 - from.1});
+        body["topology"]["pcurves"][0]["geometry"]["knots"] = json!([0.0, 0.0, 2.0, 2.0]);
+        let id = body["topology"]["pcurves"][0]["id"].clone();
+        for coedge in body["topology"]["coedges"].as_array_mut().unwrap() {
+            if coedge["pcurves"][0]["pcurve"] == id {
+                coedge["pcurves"][0]["parameter_range"] = json!([0.0, 1.0]);
+            }
+        }
+        let found = volume(&body);
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+    }
+
+    #[test]
+    fn a_negative_radius_of_a_sphere_or_a_tube_is_the_same_surface() {
+        let mut body = cap([1.0, 0.0, 0.0]);
+        body["topology"]["surfaces"][0]["geometry"]["value"]["radius"] = json!(-5.0);
+        assert_eq!(volume(&body), volume(&cap([1.0, 0.0, 0.0])));
+        let mut body = ring_top();
+        body["topology"]["surfaces"][0]["geometry"]["value"]["minor_radius"] = json!(-2.0);
+        assert_eq!(volume(&body), volume(&ring_top()));
+    }
+
+    #[test]
+    fn a_nurbs_wall_without_parameter_edges_is_found_by_its_boundary() {
+        let want = TAU / 8.0 * 4.0 * 5.0;
+        let mut body = nurbs_quarter(false);
+        for coedge in body["topology"]["coedges"].as_array_mut().unwrap() {
+            coedge.as_object_mut().unwrap().remove("pcurves");
+        }
+        let found = volume(&body);
+        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+        // A boundary that is not four sides of a rectangle of parameters is refused: the
+        // wall's top arc replaced by one that does not stay on a line of constant `v`.
+        let mut bent = body;
+        bent["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][1]["point"]["z"] =
+            json!(3.0);
+        assert_eq!(volume(&bent), None);
     }
 
     #[test]
