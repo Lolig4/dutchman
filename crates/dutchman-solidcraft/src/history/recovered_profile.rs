@@ -2167,7 +2167,7 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 }
 
 mod classify;
-mod volume;
+pub(super) mod volume;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
