@@ -149,6 +149,10 @@ pub(crate) struct History {
     /// of bodies the source records it as making. Such a feature stays only when all of those
     /// bodies, with their volumes and face counts, are rebuilt.
     pub(crate) stale: BTreeMap<u64, usize>,
+    /// Whether the recorded volumes and face counts have been walked over to the end.
+    pub(crate) measures_walked: bool,
+    /// The kept features whose rebuilt bodies agreed with a recorded volume or face count.
+    pub(crate) compared: BTreeSet<u64>,
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
@@ -656,16 +660,41 @@ impl History {
             .find(|source| *source != compared)
     }
 
-    /// How many kept features that build or change bodies have no recorded body to compare.
+    /// Whether the source recorded a readable volume or face count after feature `id`.
+    pub(crate) fn records_measures_after(&self, id: u64) -> bool {
+        self.stored_bodies.get(&id).is_some_and(|stored| {
+            stored
+                .iter()
+                .any(|body| body.volume.is_some() || body.faces.is_some())
+        })
+    }
+
+    pub(crate) fn records_measures(&self) -> bool {
+        self.stored_bodies
+            .keys()
+            .any(|id| self.records_measures_after(*id))
+    }
+
+    /// How many kept source features that build or change bodies were not compared by volume
+    /// or face count: none recorded, or no replay measured them.
     pub(crate) fn uncompared(&self) -> usize {
-        self.features
+        let built: Vec<u64> = self
+            .features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
             .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
-            .filter(|id| {
-                self.stored_bodies
-                    .get(id)
-                    .is_none_or(|stored| stored.is_empty())
+            .collect();
+        built
+            .iter()
+            .enumerate()
+            .filter(|(at, id)| {
+                // A helper ahead of the last feature of its source row is part of that one.
+                let row = self.sources.get(id);
+                let helper = row.is_some()
+                    && built
+                        .get(at + 1)
+                        .is_some_and(|next| self.sources.get(next) == row);
+                !helper && !self.compared.contains(id)
             })
             .count()
     }
@@ -2563,17 +2592,17 @@ fn map_into(
                         .or_else(|| stale.then(|| stored_body_centers(feature)).flatten())
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
-                        let recorded = stale
+                        if stale
                             || matches!(
                                 measured,
                                 Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)
-                            );
-                        if recorded {
+                            )
+                        {
                             stored_body_volumes(feature, &ctx, &mut centers);
                         }
-                        if recorded || out.last().is_some_and(|outcome| outcome.inferred.is_some()) {
-                            attach_recorded_result(feature, &ctx, &mut centers);
-                        }
+                        // Every kept feature is held to what the source recorded of its
+                        // bodies, however it was read.
+                        attach_recorded_result(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
                     }
                 }
