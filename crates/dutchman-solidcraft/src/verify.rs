@@ -6832,7 +6832,7 @@ pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
 
 #[cfg(test)]
 mod removal_tests {
-    use super::{not_only_removed, Placed};
+    use super::{not_only_removed, profile_bodies_differ, Placed, StoredBody};
 
     fn body(at: f64, volume: f64) -> Placed {
         Placed {
@@ -6854,4 +6854,18 @@ mod removal_tests {
         assert!(check(&[body(0.0, 499.0)]).is_some());
     }
 
+    #[test]
+    fn a_kept_body_the_replay_never_built_is_a_mismatch() {
+        let stored = [0.0, 9.0].map(|at| StoredBody {
+            center: [at, 0.0, 0.0],
+            exact: true,
+            volume: None,
+            volume_bound: 0.0,
+            faces: None,
+        });
+        assert!(profile_bodies_differ(Some(&stored), Some(&[body(0.0, 500.0)])).is_some());
+        // Nor does another body in its place stand for it.
+        let elsewhere = [body(0.0, 500.0), body(40.0, 25.0)];
+        assert!(profile_bodies_differ(Some(&stored), Some(&elsewhere)).is_some());
+    }
 }

@@ -4855,14 +4855,23 @@ fn typed_part(
     Ok(ir)
 }
 
-/// Takes the slots of other components out of a feature's stored body state.
+/// Takes the slots of other components out of a feature's stored body state. A slot the feature
+/// itself affects stays: it acts on that body, whichever component touched it first, so the
+/// state around it is what the feature has to be compared with.
 fn drop_foreign_slots(
     properties: &mut std::collections::BTreeMap<cadmpeg_core::text::NonBlankString, String>,
     foreign: &BTreeSet<String>,
 ) {
+    let affected: BTreeSet<String> = properties
+        .get("affected_bodies")
+        .map(|list| list.split(',').map(|slot| slot.trim().to_owned()).collect())
+        .unwrap_or_default();
     let filtered = |text: &str, separator: char, slot_of: &dyn Fn(&str) -> String| {
         text.split(separator)
-            .filter(|entry| !entry.trim().is_empty() && !foreign.contains(&slot_of(entry)))
+            .filter(|entry| {
+                let slot = slot_of(entry);
+                !entry.trim().is_empty() && (!foreign.contains(&slot) || affected.contains(&slot))
+            })
             .collect::<Vec<_>>()
             .join(&separator.to_string())
     };
