@@ -192,6 +192,7 @@ is built on belong to features the imported shape holds. They go into one timeli
 reports the count. Folders keep no description or open state in the design, so the line carries
 the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
 feature converts.
+A sketch whose points a kept hole drills at, or whose curves a kept pattern follows, is in use and stays before that step.
 
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line

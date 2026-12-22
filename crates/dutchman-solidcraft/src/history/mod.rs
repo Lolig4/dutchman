@@ -938,13 +938,12 @@ impl History {
                     fields.insert(key.to_owned(), Value::from(id.saturating_add(offset)));
                 }
             }
-            // Hole locations reference their sketch inside the points selection.
-            if let Some(sketch) = fields
-                .get_mut("points")
-                .and_then(|points| points.get_mut("sketch"))
-            {
-                if let Some(id) = sketch.as_u64() {
-                    *sketch = Value::from(id.saturating_add(offset));
+            // Hole locations and pattern paths name their sketch inside their own row.
+            for (parent, key) in [("points", "sketch"), ("pattern", "path_sketch")] {
+                if let Some(sketch) = fields.get_mut(parent).and_then(|row| row.get_mut(key)) {
+                    if let Some(id) = sketch.as_u64() {
+                        *sketch = Value::from(id.saturating_add(offset));
+                    }
                 }
             }
             // A loft names the sketch of each section, and a sweep that of each rail.
@@ -1033,7 +1032,18 @@ impl History {
     /// stopped history, those whose feature is part of the imported shape, and the ones kept
     /// for reference only.
     pub(crate) fn folded_sketches(&self) -> Vec<u64> {
-        let used = self.used_sketches();
+        let mut used = self.used_sketches();
+        // A hole drills at the points of its sketch and a pattern follows the curves of its
+        // path sketch, so those sketches must stay before them.
+        used.extend(
+            self.features
+                .iter()
+                .flat_map(|feature| {
+                    ["/points/sketch", "/pattern/path_sketch"].map(|row| feature.pointer(row))
+                })
+                .flatten()
+                .filter_map(Value::as_u64),
+        );
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
@@ -5502,6 +5512,22 @@ mod tests {
         assert_eq!(history.features[0]["id"], 13);
         assert_eq!(history.features[1]["points"]["sketch"], 13);
         assert_eq!(history.features[1]["points"]["ids"], json!(["p1"]));
+    }
+
+    #[test]
+    fn pattern_path_sketch_follows_relocated_history() {
+        let mut history = History {
+            features: vec![
+                json!({"id":3,"type":"sketch"}),
+                json!({"id":4,"type":"pattern",
+                    "pattern":{"type":"path","path_sketch":3,"path":["c1"]}}),
+            ],
+            ..History::default()
+        };
+        history.relocate(10, 2, "Part", &mut Default::default());
+        assert_eq!(history.features[0]["id"], 13);
+        assert_eq!(history.features[1]["pattern"]["path_sketch"], 13);
+        assert_eq!(history.features[1]["pattern"]["path"], json!(["c1"]));
     }
 
     #[test]

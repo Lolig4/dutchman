@@ -1020,6 +1020,50 @@ mod history_tests {
     }
 
     #[test]
+    fn a_sketch_a_hole_drills_at_stays_before_the_hole() {
+        keeps_its_sketch_before_it(
+            json!({"id": 5, "type": "hole", "points": {"sketch": 3, "ids": ["p1"]}}),
+        );
+    }
+
+    #[test]
+    fn a_sketch_a_pattern_follows_stays_before_the_pattern() {
+        keeps_its_sketch_before_it(json!({"id": 5, "type": "pattern",
+            "pattern": {"type": "path", "path_sketch": 3, "path": ["c1"]}}));
+    }
+
+    fn keeps_its_sketch_before_it(user: Value) {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id": 1, "type": "sketch", "name": "Profile"}),
+            json!({"id": 2, "type": "extrude", "sketch": 1}),
+            json!({"id": 3, "type": "sketch", "name": "Hole points"}),
+            json!({"id": 4, "type": "sketch", "name": "Folded"}),
+            user,
+        ];
+        stopped.next_id = 6;
+        assert_eq!(stopped.folded_sketches(), [4]);
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_30_0,
+            false,
+        );
+        let ids: Vec<u64> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids[..4], [1, 2, 3, 5]);
+        assert_eq!(ids[5..], [4]);
+        assert_eq!(doc["timeline_groups"][0]["features"], json!([4]));
+    }
+
+    #[test]
     fn only_hidden_copies_hide_history_on_new_targets() {
         let model = crate::testing::cube();
         for target in [
