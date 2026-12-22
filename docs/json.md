@@ -2920,6 +2920,8 @@ history, sketches, and parameters are not transferred. When datums, parameters a
 mapped features are written as history, a feature that stops the history has its own loss.
 
 Conversion, batch, diagnose, and doctor reports add top-level `version` (Dutchman build version), `commit` (short build hash, or `unknown`), `solidcraft_target` (version string, or null before a target is chosen), `os`, and `arch` fields. Diagnostic JSONL start records include a human-readable `header`, `commit`, `arch`, and `solidcraft_target` alongside their existing version and OS fields.
+`commit` is the first seven characters of the `DUTCHMAN_COMMIT` the program was built with
+(7 to 40 lowercase hex characters), and `unknown` when the build gave none.
 
 Link records (`dutchman.link/1`) add `options.layers`: an array of
 `{"source":"Mechanical 10","role":"silkscreen-top"}` entries, retained in order

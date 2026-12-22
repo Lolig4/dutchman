@@ -284,6 +284,7 @@ jobs:
             packages+=(-p dutchman-web)
           fi
           export DUTCHMAN_NIGHTLY_VERSION=$(scripts/nightly-version.sh "${{ needs.changes.outputs.dutchman }}")
+          export DUTCHMAN_COMMIT="${{ needs.changes.outputs.dutchman }}"
           cargo build --release "${packages[@]}" --target ${{ matrix.target }}
       - name: Package
         shell: bash
@@ -327,6 +328,7 @@ jobs:
       - name: Build archive programs
         run: |
           export DUTCHMAN_NIGHTLY_VERSION=$(scripts/nightly-version.sh "${{ needs.changes.outputs.dutchman }}")
+          export DUTCHMAN_COMMIT="${{ needs.changes.outputs.dutchman }}"
           cargo build --release --locked -p dutchman -p dutchman-gui --target ${{ matrix.target }}
       - name: Package
         run: |

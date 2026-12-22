@@ -56,6 +56,26 @@ fn dutchman(args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[test]
+fn version_alone_is_one_line_and_verbose_adds_the_commit() {
+    let line = format!("dutchman {}\n", dutchman::BUILD_VERSION);
+    for args in [["--version"], ["-V"]] {
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), line, "{args:?}");
+    }
+    let commit = dutchman::identity::stated_commit().unwrap_or("unknown");
+    for args in [["--version", "--verbose"], ["--verbose", "--version"]] {
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("{line}commit {commit}\n"),
+            "{args:?}"
+        );
+    }
+}
+
 /// The synthetic cube plus generated padding: only metadata cost changes, not geometry.
 fn memory_budget_cube(folder: &std::path::Path) -> String {
     use std::io::Write;

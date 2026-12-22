@@ -789,7 +789,10 @@ explicitly requested. Read the actual output path from the report.
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |
 
-`dutchman --version` prints the build version. `dutchman version --json`
+`dutchman --version` prints the build version. `dutchman --version --verbose` prints that
+line, then `commit` and the source commit the program was built from, or `commit unknown`.
+Release and nightly builds record it; for your own build, set `DUTCHMAN_COMMIT` to
+the commit (7 to 40 lowercase hex characters) when you run `cargo build`. `dutchman version --json`
 returns `version` and `commit` strings (`unknown` when no commit was embedded),
 `report_schemas` (an array of supported schema identifiers), and `formats`
 (the format descriptors used by `formats --json`, including support status).

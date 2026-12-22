@@ -1,10 +1,30 @@
 //! Build identity shared by saved logs and reports.
 use serde_json::{json, Map, Value};
 
+/// The commit this program was built from, as the build stated it in `DUTCHMAN_COMMIT` (or
+/// the CI's `GITHUB_SHA`, see `build.rs`). `None` when the build stated none, or something
+/// that is not a commit hash.
+pub fn stated_commit() -> Option<&'static str> {
+    checked(option_env!("DUTCHMAN_COMMIT"))
+}
+
+/// A commit hash is 7 to 40 lowercase hex characters; anything else is not claimed.
+fn checked(value: Option<&str>) -> Option<&str> {
+    value.filter(|hash| {
+        (7..=40).contains(&hash.len())
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// The short commit the reports and logs name, or `unknown`.
 pub fn commit() -> &'static str {
-    option_env!("DUTCHMAN_COMMIT")
-        .and_then(|value| value.get(..7).or(Some(value)))
-        .unwrap_or("unknown")
+    short(stated_commit())
+}
+
+fn short(commit: Option<&str>) -> &str {
+    commit.and_then(|hash| hash.get(..7)).unwrap_or("unknown")
 }
 
 pub fn target(report: &Value) -> Option<&str> {
@@ -53,6 +73,22 @@ pub fn header(report: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_commit_hash_is_claimed() {
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        for hash in ["0123abc", full] {
+            assert_eq!(checked(Some(hash)), Some(hash));
+        }
+        let too_long = "0123456789abcdef0123456789abcdef012345678";
+        for value in ["", "012abc", too_long, "0123abg", "0123ABC", " 0123abc"] {
+            assert_eq!(checked(Some(value)), None, "{value:?}");
+        }
+        assert_eq!(checked(None), None);
+        assert_eq!(short(Some(full)), "0123456");
+        assert_eq!(short(None), "unknown");
+    }
+
     #[test]
     fn saved_logs_start_with_identity() {
         for target in [None, Some("0.53")] {
