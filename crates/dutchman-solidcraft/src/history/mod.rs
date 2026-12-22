@@ -609,7 +609,13 @@ impl History {
                 };
                 // A selection that lost curves needs every body the feature made measured.
                 let needed = made.unwrap_or(1).max(1);
+                let removed = self.removals.get(&id).copied();
                 let stored = self.stored_bodies.get(&id).filter(|stored| {
+                    // A removal is proven by the replay around it; the bodies it leaves need
+                    // no record of their own.
+                    if removed.is_some() {
+                        return !stored.is_empty();
+                    }
                     let measured = stored
                         .iter()
                         .filter(|body| body.volume.is_some() && body.faces.is_some());
@@ -626,7 +632,7 @@ impl History {
                     stored: stored.cloned(),
                     edit,
                     wall,
-                    removed: self.removals.get(&id).copied(),
+                    removed,
                     stale: made.is_some()
                         && self.measured.get(&id) != Some(&recovered_profile::KIND),
                 })
@@ -5327,6 +5333,35 @@ mod tests {
         assert_eq!(err, "no feature in the history builds geometry");
         let loss = report.losses().first().unwrap();
         assert_eq!(loss.subject, "feature \"Hidden\"");
+    }
+
+    #[test]
+    fn a_removal_is_checked_without_measures_of_the_bodies_it_leaves() {
+        let left = crate::verify::StoredBody {
+            center: [0.0; 3],
+            exact: true,
+            volume: None,
+            volume_bound: 0.0,
+            faces: None,
+        };
+        let mut history = History {
+            features: vec![json!({"id": 1, "type": "remove"})],
+            sources: [(1, 10)].into_iter().collect(),
+            ..History::default()
+        };
+        history.measured.insert(1, REMOVAL_KIND);
+        history.removals.insert(
+            1,
+            Emptied {
+                volume: 25.0,
+                bound: 0.0,
+                faces: 6,
+            },
+        );
+        history.stored_bodies.insert(1, vec![left]);
+        let checked = history.recovered();
+        assert!(checked.iter().all(|one| one.removed.is_some()));
+        assert_eq!(checked.first().and_then(|one| one.stored.as_ref()).map(Vec::len), Some(1));
     }
 
     #[test]

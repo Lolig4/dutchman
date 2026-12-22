@@ -1056,6 +1056,8 @@ impl SolidCraftWriter {
         const EDIT_WHY: &str = "the body this edit gives, replayed on the history before it,";
         const STALE_WHY: &str =
             "its selection names curves its sketch no longer has, and the feature as read";
+        const REMOVAL_WHY: &str =
+            "the removal written for a cut that empties a body, replayed on the history before it,";
         const WALL_WHY: &str = "the flat region of the cylinder wall it extrudes, replayed on the history before it,";
         for history::Recovered {
             id,
@@ -1067,7 +1069,9 @@ impl SolidCraftWriter {
             removed,
         } in history.recovered()
         {
-            let why_prefix = if stale {
+            let why_prefix = if removed.is_some() {
+                REMOVAL_WHY
+            } else if stale {
                 STALE_WHY
             } else if wall {
                 WALL_WHY
@@ -1085,6 +1089,10 @@ impl SolidCraftWriter {
                         format!("the removal written for a cut that empties a body {why}"),
                     ));
                 }
+                // The source may record no body beside the one removed.
+                if stored.is_none() {
+                    continue;
+                }
             }
             let fit = match &stored {
                 Some(stored) => self.bounded_profile_check(
@@ -1100,7 +1108,7 @@ impl SolidCraftWriter {
             };
             let why = match fit {
                 Fit::Matches(_) => continue,
-                Fit::Differs(why) if edit || wall => {
+                Fit::Differs(why) if edit || wall || removed.is_some() => {
                     format!("{why_prefix} is not the body the source recorded after it: {why}")
                 }
                 Fit::Differs(why) => format!("{why_prefix} does not rebuild it: {why}"),
