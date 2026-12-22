@@ -791,6 +791,31 @@ impl Run {
             .collect()
     }
 
+    /// The points of the edge, 65 per knot span of a NURBS curve and 257 along a conic, for
+    /// measuring how far it runs from a surface.
+    fn dense(&self) -> Option<Vec<V3>> {
+        let along = |a: f64, b: f64, n: u32| {
+            (0..=n).map(move |k| a + (b - a) * f64::from(k) / f64::from(n))
+        };
+        match self {
+            Self::Line(start, end) => Some(vec![*start, *end]),
+            Self::Conic(conic) => Some(
+                along(conic.from, conic.to, 256)
+                    .map(|t| conic.at(t).0)
+                    .collect(),
+            ),
+            Self::Nurbs { curve, from, to } => {
+                let mut points = Vec::new();
+                for (s, a, b) in spans(&curve.knots, curve.degree, from.min(*to), from.max(*to))? {
+                    for t in along(a, b, 64) {
+                        points.push(curve.at(s, t)?.0);
+                    }
+                }
+                Some(points)
+            }
+        }
+    }
+
     /// The integral over the edge, in the way it is drawn, of `f(point, tangent)` with
     /// respect to the parameter, at the coarse and the fine quadrature; `None` for a line, or
     /// when they differ by more than `AGREE` of `size`.
@@ -831,55 +856,124 @@ impl Run {
     }
 }
 
+/// The farthest an edge of a cylinder face may run from its cylinder. Up to the position
+/// tolerance it is on it; beyond that, and up to here, the face is read with an error bound.
+const OFF_CAP_MM: f64 = 1e-3;
+
 /// What a face on a cylinder adds, from its boundary, when that has ellipses or NURBS curves:
 /// the face is `r (cos p, sin p)` about the axis and `z` along it, and by Green's theorem in
 /// `(p, z)` the integral of `g(p)` over it is minus the integral of `z g(p) dp` around its
 /// loops. Lines have to run along the axis, where `p` does not change; every other edge is
-/// integrated, with the two-level agreement check, and must lie on the cylinder.
-pub(super) fn cylinder_face(body: &Value, face: &Value, surface: &Value, base: V3) -> Option<Term> {
+/// integrated, with the two-level agreement check. Returns the term and a bound in mm³ on
+/// what it may add wrongly to the volume, zero when every edge lies on the cylinder.
+///
+/// An edge `E(s)` that runs up to `d` off the cylinder (`d` at most [`OFF_CAP_MM`]) has its
+/// patch end at its radial projection `P(s)`, while the neighbouring face ends at `E`. The
+/// ruled strip from `P` to `E` is added, so the surface is closed and the flux
+/// `(P - base) . ((P' + E') / 2 x (E - P))` of the strip is exact. Which surface within that
+/// strip is the body's is not known. With `L` the length of the edge and `R` the farthest it
+/// is from `base`, the strip's area is at most `d L`, so it changes the volume by at most
+/// `d L R / 3` whether it counts or not; and the wedge between cylinder, neighbour and strip,
+/// where the two surfaces really meet, holds at most `d L` times 1 mm as long as they meet
+/// within 2 mm of the recorded edge. The bound is `d L (1 + R / 3)`, with `d` taken a
+/// quarter larger than the largest of the dense samples, for the points between them.
+pub(super) fn cylinder_face(
+    body: &Value,
+    face: &Value,
+    surface: &Value,
+    base: V3,
+) -> Option<(Term, f64)> {
     let origin = v3(surface.get("origin"))?;
     let axis = super::unit(v3(surface.get("axis"))?)?;
     let radius = surface.get("radius")?.as_f64()?;
     let q = sub(origin, base);
     let loops = round_loops(body, face, true)?;
-    let (mut flux, mut vector) = (0.0, [0.0; 3]);
+    let (mut flux, mut vector, mut bound) = (0.0, [0.0; 3], 0.0);
     let size = radius * radius * (1.0 + norm(q) + radius);
+    // The part of `d` square to the axis.
+    let square_to = |d: V3| sub(d, scale(axis, dot(d, axis)));
     for (run, way) in loops.iter().flatten() {
         if let Run::Line(start, end) = run {
             let along = sub(*end, *start);
             if norm(cross(along, axis)) > super::ANGLE * norm(along) {
                 return None;
             }
-            continue;
         }
-        // Every sample has to lie on the cylinder, or the edge is not on this face.
-        for point in run.samples() {
-            let d = sub(point, origin);
-            let across = sub(d, scale(axis, dot(d, axis)));
-            if !((norm(across) - radius).abs() <= super::NEAR) {
+        let (mut off, mut lever) = (0.0_f64, 0.0_f64);
+        for point in run.dense()? {
+            let distance = (norm(square_to(sub(point, origin))) - radius).abs();
+            // Refuses a distance that is not a number as well.
+            if !(distance <= OFF_CAP_MM) {
                 return None;
             }
+            off = off.max(distance);
+            lever = lever.max(norm(sub(point, base)));
         }
-        let term = run.integrate(size, &|point, tangent| {
-            let d = sub(point, origin);
-            let height = dot(d, axis);
-            let across = sub(d, scale(axis, height));
-            let square = dot(across, across);
-            let turn = dot(cross(across, tangent), axis) / square;
-            let radial = scale(across, 1.0 / square.sqrt());
-            let g = radius + dot(q, radial);
-            let weight = -height * turn;
+        // A line along the axis adds nothing to the patch.
+        if !matches!(run, Run::Line(..)) {
+            let term = run.integrate(size, &|point, tangent| {
+                let d = sub(point, origin);
+                let height = dot(d, axis);
+                let across = sub(d, scale(axis, height));
+                let square = dot(across, across);
+                let turn = dot(cross(across, tangent), axis) / square;
+                let radial = scale(across, 1.0 / square.sqrt());
+                let g = radius + dot(q, radial);
+                let weight = -height * turn;
+                [
+                    weight * g,
+                    weight * radial[0],
+                    weight * radial[1],
+                    weight * radial[2],
+                ]
+            })?;
+            flux += way * radius * term[0];
+            vector = add(vector, scale([term[1], term[2], term[3]], way * radius));
+        }
+        if off <= super::NEAR {
+            continue;
+        }
+        // The strip from the edge's projection to the edge, and the edge's length.
+        let strip = |point: V3, tangent: V3| {
+            let across = square_to(sub(point, origin));
+            let out = 1.0 / norm(across);
+            let radial = scale(across, out);
+            let gap = scale(radial, norm(across) - radius);
+            let foot = sub(point, gap);
+            // The derivative of the projection.
+            let sideways = square_to(tangent);
+            let turning = scale(
+                sub(sideways, scale(radial, dot(radial, sideways))),
+                radius * out,
+            );
+            let moving = add(sub(tangent, sideways), turning);
+            let area = cross(scale(add(moving, tangent), 0.5), gap);
             [
-                weight * g,
-                weight * radial[0],
-                weight * radial[1],
-                weight * radial[2],
+                dot(sub(foot, base), area),
+                area[0],
+                area[1],
+                area[2],
+                norm(tangent),
             ]
-        })?;
-        flux += way * radius * term[0];
-        vector = add(vector, scale([term[1], term[2], term[3]], way * radius));
+        };
+        let (term, length) = match run {
+            // A straight strip of one width along the axis.
+            Run::Line(start, end) => {
+                let along = sub(*end, *start);
+                let half = add(*start, scale(along, 0.5));
+                (strip(half, along), norm(along))
+            }
+            _ => {
+                let term = run.integrate(size, &strip)?;
+                (term, term[4])
+            }
+        };
+        // The strip is bounded by the edge against the way of the face's own patch.
+        flux -= way * term[0];
+        vector = sub(vector, scale([term[1], term[2], term[3]], *way));
+        bound += 1.25 * off * length * (1.0 + (lever + off) / 3.0);
     }
-    Some(Term { flux, vector })
+    Some((Term { flux, vector }, bound))
 }
 
 /// The loops of a face, each edge as a [`Run`] with the way the loop runs along it (`1` or

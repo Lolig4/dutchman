@@ -423,6 +423,7 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
                 center: <[f64; 3]>::try_from(point).ok()?,
                 exact: exact.contains(id.trim()),
                 volume: None,
+                volume_bound: 0.0,
                 faces: None,
             })
         })
@@ -462,7 +463,8 @@ fn stored_body_volumes(
                 .rsplit_once(':')
                 .and_then(|(key, _)| recovered_pool::measures(ctx, id, key));
             if let Some((volume, faces)) = measures {
-                center.volume = volume;
+                center.volume = volume.map(|found| found.volume);
+                center.volume_bound = volume.map_or(0.0, |found| found.bound);
                 center.faces = faces;
             }
         }
@@ -475,7 +477,9 @@ fn stored_body_volumes(
         ids.split(';').filter(|entry| !entry.is_empty()).count(),
         centers,
     ) {
-        center.volume = recovered_profile::volume(body);
+        let volume = recovered_profile::volume(body);
+        center.volume = volume.map(|found| found.volume);
+        center.volume_bound = volume.map_or(0.0, |found| found.bound);
         center.faces = body
             .pointer("/topology/faces")
             .and_then(Value::as_array)
@@ -508,7 +512,8 @@ pub(super) fn attach_recorded_result(
     }
     for (key, center) in keys.iter().zip(centers) {
         if let Some((volume, faces)) = recovered_pool::measures(ctx, id, key) {
-            center.volume = volume;
+            center.volume = volume.map(|found| found.volume);
+            center.volume_bound = volume.map_or(0.0, |found| found.bound);
             center.faces = faces;
         }
     }
@@ -5327,12 +5332,14 @@ mod tests {
                     center: [0.0, 0.0, 10.0],
                     exact: true,
                     volume: None,
+                    volume_bound: 0.0,
                     faces: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
                     exact: false,
                     volume: None,
+                    volume_bound: 0.0,
                     faces: None,
                 },
             ])
@@ -5352,12 +5359,14 @@ mod tests {
                     center: [0.0, 0.0, 10.0],
                     exact: true,
                     volume: None,
+                    volume_bound: 0.0,
                     faces: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
                     exact: false,
                     volume: None,
+                    volume_bound: 0.0,
                     faces: None,
                 },
             ])
@@ -5516,7 +5525,7 @@ mod consumed_slot_tests {
         let feature = json!({"id": "f:ext", "source_properties": {
             "body_centers": "2:0,0,0;3:5,0,0;4:9,9,9", "body_centers_exact": "2,3,4"}});
         let stored = |center: f64| StoredBody {
-            center: [center, 0.0, 0.0], exact: true, volume: None, faces: None,
+            center: [center, 0.0, 0.0], exact: true, volume: None, volume_bound: 0.0, faces: None,
         };
         let mut centers = vec![stored(0.0), stored(5.0), stored(9.0)];
         attach_recorded_result(&feature, &ctx, &mut centers);

@@ -385,7 +385,12 @@ pub(super) fn map(
             before: &before,
             before_faces: &before_faces,
             assumed: &assumed,
-            change: volume(&before_body).map(|before| (volume(&result).unwrap_or(f64::NAN) - before).abs()),
+            // The change sorts loops out by a margin that has no room for an error bound, so
+            // a body read with one is taken as unread here.
+            change: volume(&before_body)
+                .zip(volume(&result))
+                .filter(|(before, after)| before.bound == 0.0 && after.bound == 0.0)
+                .map(|(before, after)| (after.volume - before.volume).abs()),
         };
         match attached(&given) {
             Ok(found) => {
@@ -2168,12 +2173,21 @@ fn boundary(
     Ok(out)
 }
 
+/// A recorded body's volume and a bound on its error, both in mm³. The bound is zero unless
+/// an edge runs off the cylinder of its face; whoever compares the volume has to count it as
+/// part of the difference.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Recorded {
+    pub volume: f64,
+    pub bound: f64,
+}
+
 /// The volume of a recorded body, from the boundary of its faces alone; `None` when it has a
 /// face other than a plane or a cylinder bounded by lines along its axis and circles around it,
 /// or when its faces do not close: the area vectors of a closed body add up to nothing.
-pub(super) fn volume(body: &Value) -> Option<f64> {
+pub(super) fn volume(body: &Value) -> Option<Recorded> {
     let tables = Tables::new(body, "").ok()?;
-    let (mut flux, mut open, mut area) = (0.0, [0.0; 3], 0.0);
+    let (mut flux, mut open, mut area, mut bound) = (0.0, [0.0; 3], 0.0, 0.0);
     // Near the body, so that its distance from the origin costs no precision.
     // Always the same point: another one changes the last digits of the result.
     let (_, base) = tables.points.iter().min_by_key(|(id, _)| **id)?;
@@ -2225,7 +2239,8 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
             }
             // A cylinder face along ellipses: integrated over its angle and height.
             Err(_) => {
-                let term = volume::cylinder_face(body, face, surface, base)?;
+                let (term, off) = volume::cylinder_face(body, face, surface, base)?;
+                bound += off;
                 flux += term.flux;
                 open = add(open, term.vector);
                 area += norm(term.vector);
@@ -2296,7 +2311,12 @@ pub(super) fn volume(body: &Value) -> Option<f64> {
         area += norm(vector);
     }
     let volume = flux / 3.0;
-    (volume.is_finite() && volume > 0.0 && norm(open) <= 1e-6 * area).then_some(volume)
+    // A bound of more than a tenth of what the comparisons allow says too little.
+    (volume.is_finite()
+        && volume > 0.0
+        && norm(open) <= 1e-6 * area
+        && bound <= 0.1 * crate::tolerances::VOLUME_RELATIVE * volume)
+        .then_some(Recorded { volume, bound })
 }
 
 /// Whether every edge of `b` is an edge of `a` moved by `by`, and the counts agree.
@@ -2327,6 +2347,11 @@ pub(super) mod volume;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    /// The volume of a recorded body, without its bound.
+    fn read(body: &Value) -> Option<f64> {
+        volume(body).map(|found| found.volume)
+    }
+
     use super::*;
 
     mod pool_tests;
@@ -2464,15 +2489,15 @@ mod tests {
     #[test]
     fn the_volume_of_a_recorded_body_is_read_from_its_faces() {
         let body = block("extrude", 10.0, 6.0, 4.0);
-        assert!((volume(&body).unwrap() - 240.0).abs() < 1e-9);
+        assert!((read(&body).unwrap() - 240.0).abs() < 1e-9);
         // A face that is missing leaves the body open.
         let mut open = body.clone();
         open["topology"]["faces"].as_array_mut().unwrap().pop();
-        assert_eq!(volume(&open), None);
+        assert_eq!(read(&open), None);
         // So does a loop that runs the wrong way around.
         let mut turned = body;
         turned["topology"]["coedges"][0]["sense"] = json!("unknown");
-        assert_eq!(volume(&turned), None);
+        assert_eq!(read(&turned), None);
     }
 
     /// A quarter, a half or a full cylinder of radius 2 and height 5 away from the origin,
@@ -2588,7 +2613,7 @@ mod tests {
     fn the_volume_of_round_bodies_is_exact() {
         for up in [1.0, -1.0] {
             for turn in [TAU / 4.0, TAU / 2.0, 2.5, TAU] {
-                let found = volume(&round(turn, up));
+                let found = read(&round(turn, up));
                 // Half the angle times the squared radius times the height.
                 let want = turn / 2.0 * 4.0 * 5.0;
                 assert!(
@@ -2600,7 +2625,7 @@ mod tests {
         // A face of another kind is not measured.
         let mut cone = round(TAU, 1.0);
         cone["topology"]["surfaces"][2]["geometry"]["value"]["kind"] = json!("cone");
-        assert_eq!(volume(&cone), None);
+        assert_eq!(read(&cone), None);
     }
 
     /// The full cylinder of `round`, cut at the top by a plane that is tilted by `tilt` about
@@ -2686,17 +2711,17 @@ mod tests {
         let want = std::f64::consts::PI * h * h * (3.0 * r - h) / 3.0;
         // The axis along the cut needs another frame, one across it can be used as it is.
         for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.6, 0.8]] {
-            let found = volume(&cap(axis));
+            let found = read(&cap(axis));
             assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{axis:?}: {found:?}");
         }
         // Without its disc the cap is open.
         let mut open = cap([0.0, 0.0, 1.0]);
         open["topology"]["faces"].as_array_mut().unwrap().pop();
-        assert_eq!(volume(&open), None);
+        assert_eq!(read(&open), None);
         // A rim that is not on the sphere is refused.
         let mut loose = cap([0.0, 0.0, 1.0]);
         loose["topology"]["surfaces"][0]["geometry"]["value"]["radius"] = json!(5.1);
-        assert_eq!(volume(&loose), None);
+        assert_eq!(read(&loose), None);
     }
 
     /// The top of a ring of tube radius 2 about a circle of radius 6, cut by a plane through
@@ -2726,12 +2751,12 @@ mod tests {
         // Pappus: the segment of the tube's disc turns about the axis at its own centre line.
         let alpha = std::f64::consts::PI - 0.8;
         let want = TAU * 6.0 * 4.0 * (alpha - alpha.sin()) / 2.0;
-        let found = volume(&ring_top());
+        let found = read(&ring_top());
         assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{found:?}, not {want}");
         // A tube that would cross itself is not measured.
         let mut spindle = ring_top();
         spindle["topology"]["surfaces"][0]["geometry"]["value"]["major_radius"] = json!(1.5);
-        assert_eq!(volume(&spindle), None);
+        assert_eq!(read(&spindle), None);
     }
 
     /// The ellipse of `oblique` as a rational NURBS curve of four quadratic arcs.
@@ -2772,22 +2797,92 @@ mod tests {
         let curve = nurbs_ellipse(&body["topology"]["curves"][1]["geometry"]["value"]);
         body["topology"]["curves"][1]["geometry"]["value"] = curve;
         body["topology"]["edges"][1]["carrier"]["param_range"] = json!([0.0, 4.0]);
-        let found = volume(&body);
+        let found = read(&body);
         assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
         // A curve that does not run from its vertex to itself is refused.
         let mut off = body.clone();
         off["topology"]["points"][2]["position"]["z"] = json!(7.0);
-        assert_eq!(volume(&off), None);
+        assert_eq!(read(&off), None);
         // So is one that stays on the cylinder and leaves the plane it cuts.
         let mut bent = body.clone();
         bent["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][2]["point"]["z"] =
             json!(9.0);
-        assert_eq!(volume(&bent), None);
+        assert_eq!(read(&bent), None);
         // So is one that leaves the cylinder.
         let mut loose = body;
         loose["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][2]["point"]["y"] =
             json!(5.0);
-        assert_eq!(volume(&loose), None);
+        assert_eq!(read(&loose), None);
+    }
+
+    /// Every length of a body times `s`.
+    fn grown(value: &mut Value, s: f64) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|item| grown(item, s)),
+            Value::Object(map) => {
+                for (key, item) in map.iter_mut() {
+                    if ["position", "origin", "center", "point"].contains(&key.as_str())
+                        && item.get("x").is_some()
+                    {
+                        for axis in ["x", "y", "z"] {
+                            item[axis] = json!(item[axis].as_f64().unwrap() * s);
+                        }
+                    } else if let Some(length) = item.as_f64().filter(|_| key.ends_with("radius")) {
+                        *item = json!(length * s);
+                    } else {
+                        grown(item, s);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A cylinder of radius 20 cut obliquely along a NURBS curve, with one quarter of the
+    /// curve bowed off the cylinder within the cutting plane, by about `11.7 * out` mm.
+    fn bowed(out: f64) -> Value {
+        let mut body = oblique(0.3);
+        let mut curve = nurbs_ellipse(&body["topology"]["curves"][1]["geometry"]["value"]);
+        let center = v3(body["topology"]["curves"][1]["geometry"]["value"].get("center")).unwrap();
+        let pole = &mut curve["poles"]["points"][1]["point"];
+        let moved = add(center, scale(sub(v3(Some(pole)).unwrap(), center), 1.0 + out));
+        *pole = xyz(moved);
+        body["topology"]["curves"][1]["geometry"]["value"] = curve;
+        body["topology"]["edges"][1]["carrier"]["param_range"] = json!([0.0, 4.0]);
+        grown(&mut body, 10.0);
+        body
+    }
+
+    #[test]
+    fn an_edge_slightly_off_its_cylinder_is_read_with_a_bound() {
+        let want = std::f64::consts::PI * 400.0 * 50.0;
+        let exact = volume(&bowed(0.0)).unwrap();
+        assert_eq!(exact.bound, 0.0);
+        assert!((exact.volume - want).abs() < 1e-9 * want, "{exact:?}");
+        let off = bowed(1e-5);
+        let found = volume(&off).unwrap();
+        assert!(found.bound > 0.0, "{found:?}");
+        assert!((found.volume - want).abs() <= found.bound, "{found:?}, not {want}");
+        // The strips close the surface: the area vectors of the faces add up to nothing.
+        let base = v3(off["topology"]["points"][0].get("position")).unwrap();
+        let mut open = [0.0; 3];
+        for (k, face) in off["topology"]["faces"].as_array().unwrap().iter().enumerate() {
+            let surface = &off["topology"]["surfaces"][k]["geometry"]["value"];
+            let vector = if surface["kind"] == "cylinder" {
+                volume::cylinder_face(&off, face, surface, base).unwrap().0.vector
+            } else {
+                volume::boundary_vector(&off, face, base).unwrap()
+            };
+            open = add(open, vector);
+        }
+        assert!(norm(open) < 1e-6, "{open:?}");
+    }
+
+    #[test]
+    fn an_edge_far_off_its_cylinder_is_not_measured() {
+        // Within the cap on the distance, but the bound says too little; then beyond the cap.
+        assert_eq!(volume(&bowed(6e-5)), None);
+        assert_eq!(volume(&bowed(2e-4)), None);
     }
 
     #[test]
@@ -2807,7 +2902,7 @@ mod tests {
                 coedge["pcurves"][0]["parameter_range"] = json!([0.0, 1.0]);
             }
         }
-        let found = volume(&body);
+        let found = read(&body);
         assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
     }
 
@@ -2815,10 +2910,10 @@ mod tests {
     fn a_negative_radius_of_a_sphere_or_a_tube_is_the_same_surface() {
         let mut body = cap([1.0, 0.0, 0.0]);
         body["topology"]["surfaces"][0]["geometry"]["value"]["radius"] = json!(-5.0);
-        assert_eq!(volume(&body), volume(&cap([1.0, 0.0, 0.0])));
+        assert_eq!(read(&body), read(&cap([1.0, 0.0, 0.0])));
         let mut body = ring_top();
         body["topology"]["surfaces"][0]["geometry"]["value"]["minor_radius"] = json!(-2.0);
-        assert_eq!(volume(&body), volume(&ring_top()));
+        assert_eq!(read(&body), read(&ring_top()));
     }
 
     #[test]
@@ -2828,14 +2923,14 @@ mod tests {
         for coedge in body["topology"]["coedges"].as_array_mut().unwrap() {
             coedge.as_object_mut().unwrap().remove("pcurves");
         }
-        let found = volume(&body);
+        let found = read(&body);
         assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
         // A boundary that is not four sides of a rectangle of parameters is refused: the
         // wall's top arc replaced by one that does not stay on a line of constant `v`.
         let mut bent = body;
         bent["topology"]["curves"][1]["geometry"]["value"]["poles"]["points"][1]["point"]["z"] =
             json!(3.0);
-        assert_eq!(volume(&bent), None);
+        assert_eq!(read(&bent), None);
     }
 
     #[test]
@@ -2843,21 +2938,21 @@ mod tests {
         // The mean height is the height at the middle of the cut.
         let want = std::f64::consts::PI * 4.0 * 5.0;
         for tilt in [0.0_f64, 0.3, -0.6, 1.0] {
-            let found = volume(&oblique(tilt));
+            let found = read(&oblique(tilt));
             assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{tilt}: {found:?}");
         }
         // An ellipse that is not the cut of the plane leaves the body open.
         let mut wrong = oblique(0.3);
         wrong["topology"]["curves"][1]["geometry"]["value"]["major_radius"] = json!(2.3);
-        assert_eq!(volume(&wrong), None);
+        assert_eq!(read(&wrong), None);
         // So does a cut that does not touch the vertex it is said to run between.
         let mut off = oblique(0.3);
         off["topology"]["points"][2]["position"]["z"] = json!(7.0);
-        assert_eq!(volume(&off), None);
+        assert_eq!(read(&off), None);
         // Nor is a rim that is not on the cylinder measured.
         let mut loose = oblique(0.3);
         loose["topology"]["curves"][1]["geometry"]["value"]["minor_radius"] = json!(2.2);
-        assert_eq!(volume(&loose), None);
+        assert_eq!(read(&loose), None);
     }
 
     /// The quarter cylinder of `round`, with its side a rational NURBS patch and its two arcs
@@ -2925,20 +3020,20 @@ mod tests {
     #[test]
     fn the_volume_of_a_body_with_nurbs_faces_is_integrated_and_checked() {
         let want = TAU / 8.0 * 4.0 * 5.0;
-        let found = volume(&nurbs_quarter(false));
+        let found = read(&nurbs_quarter(false));
         assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}, not {want}");
         // A surface turned inside out, with a face that turns it back, is the same body.
-        let found = volume(&nurbs_quarter(true));
+        let found = read(&nurbs_quarter(true));
         assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}, not {want}");
         // A face turned inside out alone leaves the faces open: refused.
         let mut wrong = nurbs_quarter(false);
         wrong["topology"]["faces"][2]["sense"] = json!("reversed");
-        assert_eq!(volume(&wrong), None);
+        assert_eq!(read(&wrong), None);
         // A wall trimmed other than to a rectangle of its parameters is not measured.
         let mut trimmed = nurbs_quarter(false);
         trimmed["topology"]["pcurves"][0]["geometry"]["poles"]["points"][1] =
             json!({"u": 0.5, "v": 0.2});
-        assert_eq!(volume(&trimmed), None);
+        assert_eq!(read(&trimmed), None);
     }
 
     #[test]
@@ -3037,7 +3132,7 @@ mod tests {
         before["consumed_by"] = json!("cut");
         let mut after = prism(after);
         after["produced_by"] = json!("cut");
-        assert!(volume(&before).is_some_and(|v| (v - 240.0).abs() < 1e-9));
+        assert!(read(&before).is_some_and(|v| (v - 240.0).abs() < 1e-9));
         let model = json!({"history_bodies": [before, after]});
         let mut ctx = Context::testing(&model);
         map(&json!({"id": "cut"}), definition, &mut ctx)?;
@@ -3311,8 +3406,8 @@ mod tests {
         before["consumed_by"] = json!("cut");
         let mut after = plate(false);
         after["produced_by"] = json!("cut");
-        assert!(volume(&before).is_some_and(|v| (v - 144.0).abs() < 1e-9));
-        assert!(volume(&after).is_some_and(|v| (v - 120.0).abs() < 1e-9));
+        assert!(read(&before).is_some_and(|v| (v - 144.0).abs() < 1e-9));
+        assert!(read(&after).is_some_and(|v| (v - 120.0).abs() < 1e-9));
         let model = json!({"history_bodies": [before, after]});
         let mut ctx = Context::testing(&model);
         // The cut adds no face: the plate's own face is left whole where the boss stood.

@@ -2402,6 +2402,8 @@ pub(crate) struct StoredBody {
     pub center: [f64; 3],
     pub exact: bool,
     pub volume: Option<f64>,
+    /// How far `volume` may be from the stored body's, counted as part of any difference.
+    pub volume_bound: f64,
     pub faces: Option<u64>,
 }
 
@@ -2485,7 +2487,7 @@ fn stored_bodies_differ(
             let (_, _, got) = free.get(nearest.0)?;
             if let (Some(want), Some(got)) = (body.volume, got.volume) {
                 if !within(
-                    (want - got).abs(),
+                    (want - got).abs() + body.volume_bound,
                     VOLUME_TOLERANCE * want.abs().max(got.abs()),
                 ) {
                     return Some(format!("a retained body's volume is {got:.6} mm³, the source's {want:.6} mm³ at the same point"));
@@ -3856,6 +3858,7 @@ mod tests {
             center,
             exact: false,
             volume: None,
+            volume_bound: 0.0,
             faces: None,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
@@ -3905,6 +3908,7 @@ mod tests {
             center: [0.0, 12.2, 1.5],
             exact: true,
             volume: None,
+            volume_bound: 0.0,
             faces: None,
         }];
         assert_eq!(
@@ -3952,11 +3956,33 @@ mod tests {
     }
 
     #[test]
+    fn the_bound_of_a_stored_volume_counts_as_part_of_the_difference() {
+        let stored = |volume_bound| {
+            [StoredBody {
+                center: [0.0; 3],
+                exact: true,
+                volume: Some(1000.0),
+                volume_bound,
+                faces: None,
+            }]
+        };
+        let replayed = [Placed {
+            center: Some([0.0; 3]),
+            size: Some(10.0),
+            volume: Some(1000.06),
+            faces: None,
+        }];
+        assert_eq!(profile_bodies_differ(Some(&stored(0.0)), Some(&replayed)), None);
+        assert!(profile_bodies_differ(Some(&stored(0.05)), Some(&replayed)).is_some());
+    }
+
+    #[test]
     fn approximate_stored_centers_allow_small_offsets_but_not_a_large_share_of_the_body() {
         let stored = [StoredBody {
             center: [0.0; 3],
             exact: false,
             volume: None,
+            volume_bound: 0.0,
             faces: None,
         }];
         let replayed = |offset: f64| {
