@@ -2447,6 +2447,13 @@ pub(crate) fn bodies_differ(
     stored_bodies_differ(stored, replayed, false)
 }
 
+/// Whether `body` has the face count the source records. The source records faces as a kernel
+/// holds them: two on one surface may be apart there and one in what SolidCraft shows, or the
+/// other way about.
+fn has_face_count(body: &Placed, recorded: u64) -> bool {
+    body.faces == Some(recorded) || (body.faces.is_some() && body.kernel_faces == Some(recorded))
+}
+
 /// Why the replayed bodies `after` a removal are not the ones `before` it without one body of
 /// `volume` mm³, known within `bound`, and `faces` faces.
 pub(crate) fn not_only_removed(
@@ -2480,7 +2487,7 @@ pub(crate) fn not_only_removed(
     }
     match left.as_slice() {
         [gone]
-            if gone.faces == Some(faces)
+            if has_face_count(gone, faces)
                 && gone.volume.is_some_and(|found| same(volume, found, bound)) =>
         {
             None
@@ -2565,8 +2572,9 @@ fn stored_bodies_differ(
             // The source records faces as a kernel holds them: two on one surface may be
             // apart there and one in what SolidCraft shows, or the other way about.
             let kernel = free.get(nearest.0).and_then(|(_, _, body)| body.kernel_faces);
-            if let (Some(want), Some(got)) = (body.faces, got.faces) {
-                if want != got && Some(want) != kernel {
+            if let (Some(want), Some(shown)) = (body.faces, got.faces) {
+                if !has_face_count(got, want) {
+                    let got = shown;
                     let held = kernel.map_or_else(String::new, |n| format!(" ({n} in its kernel)"));
                     return Some(format!("a retained body's face count is {got}{held}, the source's {want} at the same point"));
                 }
@@ -4044,6 +4052,7 @@ mod tests {
             volume: Some(1000.0),
             volume_bound: 0.0,
             faces: Some(29),
+            complete: false,
         }];
         let differs = |shown, kernel| {
             let replayed = [Placed {
@@ -6914,6 +6923,7 @@ mod removal_tests {
             size: Some(1.0),
             volume: Some(volume),
             faces: Some(6),
+            kernel_faces: None,
         }
     }
 
@@ -6926,6 +6936,14 @@ mod removal_tests {
         assert!(check(&before).is_some());
         assert!(check(&[body(9.0, 25.0)]).is_some());
         assert!(check(&[body(0.0, 499.0)]).is_some());
+        // The recorded face count may be the kernel's rather than the shown one.
+        let mut merged = body(9.0, 25.0);
+        (merged.faces, merged.kernel_faces) = (Some(5), Some(6));
+        let before = [body(0.0, 500.0), merged];
+        assert_eq!(
+            not_only_removed(&before, &[body(0.0, 500.0)], 25.0, 0.0, 6),
+            None
+        );
     }
 
     #[test]
