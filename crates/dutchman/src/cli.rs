@@ -2163,6 +2163,28 @@ fn check_output_folder(
     Ok(())
 }
 
+/// Writes the full text report to `log` and returns where it went. Without `replace` an
+/// existing file is kept and the report goes to the next free numbered name, which is said, so
+/// nobody reads an earlier run's file for this one.
+fn written_log(log: &Path, text: &str, replace: bool) -> Option<PathBuf> {
+    match dutchman::write_file(log, text.as_bytes(), replace) {
+        Ok(written) => {
+            if written != log {
+                eprintln!(
+                    "dutchman: {} exists, so the report was written to {} (--replace overwrites)",
+                    log.display(),
+                    written.display()
+                );
+            }
+            Some(written)
+        }
+        Err(err) => {
+            log_failure(log, &err);
+            None
+        }
+    }
+}
+
 fn convert(
     input: &Path,
     output: &Path,
@@ -2215,12 +2237,12 @@ fn convert(
     if let (Some(message), Some(field)) = (message, report.pointer_mut("/error/message")) {
         *field = Value::String(message.to_owned());
     }
-    if let Some(log) = log {
+    // From here on, `log` is the file that holds this report: none when it was not written.
+    let written = log.and_then(|log| {
         let text = json::full_log(&report, &batch::line(&report));
-        if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
-            log_failure(log, &err);
-        }
-    }
+        written_log(log, &text, options.replace)
+    });
+    let log = written.as_deref();
     if let Some(request) = anon {
         let written = anon::write_one(request, &report, input, output, options);
         if let Err(code) = anon_notice(request, written) {
@@ -3512,6 +3534,19 @@ mod command_line_docs_tests {
 #[cfg(test)]
 mod activity_option_tests {
     use super::*;
+
+    #[test]
+    fn an_existing_log_is_kept_and_the_new_report_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("losses.log");
+        assert_eq!(written_log(&log, "first", false), Some(log.clone()));
+        let second = written_log(&log, "second", false).unwrap();
+        assert_ne!(second, log);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
+        assert_eq!(written_log(&log, "third", true), Some(log.clone()));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "third");
+    }
 
     #[test]
     fn activity_log_selects_a_file() {
