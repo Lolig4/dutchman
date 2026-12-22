@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::{recovered_pool, recovered_profile, Context};
 
 /// The key of a candidate whose profile is recovered from the recorded body of the slot it
-/// names, the separate piece of a join whose sketch selection does not rebuild it.
+/// names, for a feature whose sketch selection does not rebuild that body.
 pub(super) const RECOVER: &str = "recovered_piece";
 
 /// The slots of a recorded body center list, `slot:x,y,z;…`, with their centers.
@@ -130,11 +130,70 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>
     Ok(Some(new))
 }
 
+/// The one slot a cut or join changed, when its recorded bodies before and after differ there
+/// and every other body it names kept its recorded center. A sketch selection that rebuilds
+/// nothing can then be read from that body alone.
+pub(super) fn changed(feature: &Value, ctx: &Context) -> Option<i64> {
+    let op = super::operation(feature).get("op").and_then(Value::as_str);
+    if super::operation_kind(feature) != Some("extrude") || !matches!(op, Some("join" | "cut")) {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    let ordinal = feature.get("ordinal")?.as_u64()?;
+    let now = centers(feature)?;
+    let scope = feature.get("product_definition");
+    let before = ctx
+        .arena("features")
+        .iter()
+        .filter(|row| row.get("product_definition") == scope)
+        .filter_map(|row| Some((row.get("ordinal")?.as_u64()?, centers(row)?)))
+        .filter(|(earlier, _)| *earlier < ordinal)
+        .max_by_key(|(earlier, _)| *earlier)?
+        .1;
+    let center = |list: &[(i64, &str)], slot: i64| {
+        list.iter()
+            .find(|(at, _)| *at == slot)
+            .map(|(_, center)| (*center).to_owned())
+    };
+    let produced = recovered_pool::bodies(ctx, id, false);
+    let consumed = recovered_pool::bodies(ctx, id, true);
+    let of = |bodies: &[&Value], slot: i64| {
+        bodies
+            .iter()
+            .find(|body| recovered_pool::slot(body) == Some(slot))
+            .and_then(|body| measure(body))
+    };
+    let mut changed = None;
+    for slot in feature
+        .pointer("/source_properties/affected_bodies")?
+        .as_str()?
+        .split(',')
+    {
+        let slot: i64 = slot.trim().parse().ok()?;
+        // A new or vanished body is another kind of change.
+        let (old, new) = (center(&before, slot)?, center(&now, slot)?);
+        let differs = match (of(&consumed, slot), of(&produced, slot)) {
+            (Some(old), Some(new)) => {
+                old.1 != new.1 || (old.0 - new.0).abs() > 1e-9 * old.0.abs().max(1.0)
+            }
+            _ => false,
+        };
+        if differs {
+            if changed.replace(slot).is_some() {
+                return None;
+            }
+        } else if old != new {
+            return None;
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{separate, Context};
+    use super::{changed, separate, Context};
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
@@ -194,6 +253,34 @@ mod tests {
     #[test]
     fn a_join_with_a_separate_piece_that_also_changes_its_target_is_refused() {
         assert!(run(&model(12.0, true)).is_err_and(|why| why.contains("separate body")));
+    }
+
+    #[test]
+    fn the_one_body_a_cut_changed_is_named_by_its_slot() {
+        let row = |id: &str, ordinal: u64, centers: &str| {
+            json!({"id": id, "ordinal": ordinal, "product_definition": "part",
+                "definition": {"kind": "operation", "value": {"kind": "extrude",
+                    "value": {"op": "cut"}}},
+                "source_properties": {"affected_bodies": "1,2", "body_centers": centers}})
+        };
+        let model = |after: f64, other: &str| {
+            json!({"features": [
+                row("f:first", 1, "1:5,5,5;2:40,0,0"),
+                row("f:cut", 2, &format!("{other};2:40,0,1")),
+            ], "history_bodies": [
+                body("consumed_by", "f:cut", 1, 7, 10.0),
+                body("consumed_by", "f:cut", 2, 7, 4.0),
+                body("produced_by", "f:cut", 2, 8, after),
+            ]})
+        };
+        let run = |model: &Value| {
+            let ctx = Context::testing(model);
+            changed(&model["features"][1], &ctx)
+        };
+        assert_eq!(run(&model(3.0, "1:5,5,5")), Some(2));
+        // Nothing recorded changed, or another body moved: no single body to read it from.
+        assert_eq!(run(&model(4.0, "1:5,5,5")), None);
+        assert_eq!(run(&model(3.0, "1:6,5,5")), None);
     }
 
     #[test]

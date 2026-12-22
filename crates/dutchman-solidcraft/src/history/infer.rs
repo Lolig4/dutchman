@@ -164,22 +164,26 @@ pub(super) fn map(
         first
     };
     if inferred_profile {
-        match super::new_piece::separate(feature, ctx) {
-            // The last candidate: the piece itself, when no reading of the selection fits.
-            Ok(Some(slots)) => {
-                if let [slot] = slots.as_slice() {
-                    let mut piece = feature.clone();
-                    if let Some(profile) = piece.pointer_mut("/definition/value/value/profile") {
-                        *profile = json!({"kind": "planar", "value": {"kind": "native"}});
-                        if let Some(fields) = piece.as_object_mut() {
-                            fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
-                            candidates.push(piece);
-                        }
-                    }
-                }
-            }
-            Ok(None) => {}
+        // The last candidate, when no reading of the selection fits: the profile read from the
+        // one recorded body the feature made or changed.
+        let slot = match super::new_piece::separate(feature, ctx) {
+            Ok(Some(slots)) => match slots.as_slice() {
+                [slot] => Some(*slot),
+                _ => None,
+            },
+            Ok(None) => super::new_piece::changed(feature, ctx),
             Err(why) => return Some(Err(why)),
+        };
+        let mut piece = feature.clone();
+        if let (Some(slot), Some(profile)) = (
+            slot,
+            piece.pointer_mut("/definition/value/value/profile"),
+        ) {
+            *profile = json!({"kind": "planar", "value": {"kind": "native"}});
+            if let Some(fields) = piece.as_object_mut() {
+                fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
+                candidates.push(piece);
+            }
         }
     }
     let mut stored = stored_body_centers(feature);
@@ -268,7 +272,7 @@ pub(super) fn map(
                 Severity::Degraded,
                 describe(feature),
                 "history/profile-region-inferred",
-                "No reading of the sketch selection rebuilds the separate body this join records; its profile was recovered from that recorded body and the source body check confirmed it",
+                "No reading of the sketch selection rebuilds the body this feature records; its profile was recovered from that recorded body and the source body check confirmed it",
             );
         }
         if inferred_profile && !recovered && candidate.get("recovered_choice").is_none() {
