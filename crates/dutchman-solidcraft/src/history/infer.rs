@@ -686,8 +686,6 @@ fn recorded(
     let native = selection.pointer("/value/selections/0")?.clone();
     let mut candidate = feature.clone();
     *candidate.pointer_mut(path)? = json!({"kind": "native", "value": native});
-    // A join that merged several bodies leaves them all as material before it.
-    candidate.as_object_mut()?.insert("recovered_union".to_owned(), json!(true));
     let trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
     if trial.ctx.measured != Some(super::recovered_profile::KIND) {
         return None;
@@ -921,6 +919,52 @@ fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
     }
     let selection = json!({"kind": "bodies", "value": outputs});
     super::modify::body_names(feature, &selection, ctx).ok()
+}
+
+/// The history slots of the bodies the source says a join merged into its target.
+pub(super) fn consumed_slots(feature: &Value) -> Vec<&str> {
+    feature
+        .pointer("/source_properties/consumed_bodies")
+        .and_then(Value::as_str)
+        .map(|slots| slots.split(',').map(str::trim).collect())
+        .unwrap_or_default()
+}
+
+/// The bodies a join takes part with where the source says it consumed some: the ones it
+/// outputs and those. Without them SolidCraft applies the join to every body it touches.
+/// `None` unless the source names consumed bodies and every participant is already named.
+pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
+    let consumed = consumed_slots(feature);
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+        || consumed.is_empty()
+    {
+        return None;
+    }
+    let mut ids: Vec<&str> = feature
+        .get("outputs")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let dependencies = feature.get("dependencies").and_then(Value::as_array);
+    for slot in consumed {
+        // Bodies are named by the identity of their topology, which ends in the slot.
+        let body = ctx.arena("history_bodies").iter().rev().find_map(|body| {
+            let id = body.pointer("/topology/body/id")?.as_str()?;
+            let made_before = dependencies?.contains(body.get("produced_by")?);
+            (made_before && id.rsplit('-').next() == Some(slot)).then_some(id)
+        })?;
+        ids.push(body);
+    }
+    let selection = json!({"kind": "bodies", "value": ids});
+    let mut names = super::modify::body_names(feature, &selection, ctx).ok()?;
+    let mut seen = std::collections::BTreeSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    Some(names)
 }
 
 /// The one body a join extrude's output names, when the source stores as many bodies right

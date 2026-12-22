@@ -171,7 +171,7 @@ fn bridged_model() -> Value {
 fn a_join_that_merged_two_bodies_is_read_against_both_of_them() {
     let model = bridged_model();
     let mut ctx = Context::testing(&model);
-    let feature = json!({"id": "join", "recovered_union": true});
+    let feature = json!({"id": "join", "source_properties": {"consumed_bodies": "3"}});
     let (key, selection) = map(&feature, &blind(4.0, "join"), &mut ctx).unwrap();
     assert_eq!(selection, json!({"type": "all"}));
     assert!(ctx.sketches.contains_key(&key));
@@ -198,7 +198,34 @@ fn bodies_that_disagree_with_the_extrude_are_refused() {
     // The bodies are 4 high; an extrude of 2 cannot have made them.
     let model = bridged_model();
     let mut ctx = Context::testing(&model);
-    let feature = json!({"id": "join", "recovered_union": true});
+    let feature = json!({"id": "join", "source_properties": {"consumed_bodies": "3"}});
     assert!(map(&feature, &blind(2.0, "join"), &mut ctx).is_err());
     assert!(ctx.extra.is_empty());
+}
+
+#[test]
+fn a_join_takes_part_with_its_output_and_the_bodies_it_consumed() {
+    let body = |slot: u32, maker: &str| {
+        json!({"id": "row", "produced_by": maker,
+            "topology": {"body": {"id": format!("{maker}-body-{slot}")}}})
+    };
+    let model = json!({"history_bodies": [body(8, "maker"), body(9, "maker"), body(8, "other")]});
+    let mut ctx = Context::testing(&model);
+    ctx.target_version = crate::SolidCraftVersion::V0_44_0;
+    ctx.named_bodies = vec![
+        ("out".into(), "Kept".into()),
+        ("maker-body-8".into(), "Eaten".into()),
+        ("maker-body-9".into(), "Apart".into()),
+    ];
+    let mut feature = json!({"id": "join", "outputs": ["out"], "dependencies": ["maker"],
+        "source_properties": {"consumed_bodies": "8"},
+        "definition": {"kind": "operation",
+            "value": {"kind": "extrude", "value": {"op": "join"}}}});
+    assert_eq!(
+        crate::history::infer::stated_targets(&feature, &ctx),
+        Some(vec!["Kept".to_owned(), "Eaten".to_owned()])
+    );
+    // A consumed body nothing names leaves the scope unstated.
+    feature["source_properties"]["consumed_bodies"] = json!("7");
+    assert_eq!(crate::history::infer::stated_targets(&feature, &ctx), None);
 }
