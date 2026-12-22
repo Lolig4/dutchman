@@ -2405,6 +2405,9 @@ pub(crate) struct StoredBody {
     /// How far `volume` may be from the stored body's, counted as part of any difference.
     pub volume_bound: f64,
     pub faces: Option<u64>,
+    /// The source records a body gone at this point, so a replay holding more bodies than it
+    /// lists still has one that should be gone.
+    pub complete: bool,
 }
 
 // (Minimum millimeters, share of the replayed box diagonal). A box over the body's own
@@ -2427,7 +2430,6 @@ pub(crate) fn bodies_differ(
     stored_bodies_differ(stored, replayed, false)
 }
 
-/// Profile inference also checks each paired body's available shape measures.
 /// Why the replayed bodies `after` a removal are not the ones `before` it without one body of
 /// `volume` mm³, known within `bound`, and `faces` faces.
 pub(crate) fn not_only_removed(
@@ -2470,6 +2472,7 @@ pub(crate) fn not_only_removed(
     }
 }
 
+/// Profile inference also checks each paired body's available shape measures.
 pub(crate) fn profile_bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
@@ -2487,6 +2490,13 @@ fn stored_bodies_differ(
     if stored.len() > replayed.len() {
         return Some(format!(
             "the retained features give {} where the source has {} at the same point",
+            bodies(replayed.len()),
+            bodies(stored.len())
+        ));
+    }
+    if replayed.len() > stored.len() && stored.iter().any(|body| body.complete) {
+        return Some(format!(
+            "the retained features give {} where the source, having removed one, has {}",
             bodies(replayed.len()),
             bodies(stored.len())
         ));
@@ -3902,6 +3912,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
         assert_eq!(
@@ -3952,6 +3963,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         }];
         assert_eq!(
             bodies_differ(Some(&exact), Some(&[near])).as_deref(),
@@ -4006,6 +4018,7 @@ mod tests {
                 volume: Some(1000.0),
                 volume_bound,
                 faces: None,
+                complete: false,
             }]
         };
         let replayed = [Placed {
@@ -4026,6 +4039,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         }];
         let replayed = |offset: f64| {
             [Placed {
@@ -6862,10 +6876,33 @@ mod removal_tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         });
         assert!(profile_bodies_differ(Some(&stored), Some(&[body(0.0, 500.0)])).is_some());
         // Nor does another body in its place stand for it.
         let elsewhere = [body(0.0, 500.0), body(40.0, 25.0)];
         assert!(profile_bodies_differ(Some(&stored), Some(&elsewhere)).is_some());
+    }
+
+    #[test]
+    fn a_body_the_source_removed_may_not_be_left_over() {
+        let listed = |complete| {
+            [StoredBody {
+                center: [0.0; 3],
+                exact: true,
+                volume: None,
+                volume_bound: 0.0,
+                faces: None,
+                complete,
+            }]
+        };
+        let replayed = [body(0.0, 500.0), body(9.0, 25.0)];
+        // A list may leave bodies out, unless it is the one that shows a body gone.
+        assert_eq!(profile_bodies_differ(Some(&listed(false)), Some(&replayed)), None);
+        assert!(profile_bodies_differ(Some(&listed(true)), Some(&replayed)).is_some());
+        assert_eq!(
+            profile_bodies_differ(Some(&listed(true)), Some(&replayed[..1])),
+            None
+        );
     }
 }

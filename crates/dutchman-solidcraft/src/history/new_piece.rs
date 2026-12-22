@@ -198,17 +198,55 @@ pub(crate) struct Emptied {
     pub faces: u64,
 }
 
-/// Whether the source records a result without faces for `feature`. Unless [`emptied`] shows
-/// that a body was removed, such a record is a change that cannot be rebuilt or a failed read.
-pub(super) fn faceless(feature: &Value, ctx: &Context) -> bool {
+/// The body centers of the closest earlier feature of the same component that lists any.
+fn previous_centers<'a>(feature: &Value, ctx: &'a Context) -> Option<Vec<(i64, &'a str)>> {
+    let ordinal = feature.get("ordinal")?.as_u64()?;
+    let scope = feature.get("product_definition");
+    ctx.arena("features")
+        .iter()
+        .filter(|row| row.get("product_definition") == scope)
+        .filter_map(|row| Some((row.get("ordinal")?.as_u64()?, centers(row)?)))
+        .filter(|(earlier, _)| *earlier < ordinal)
+        .max_by_key(|(earlier, _)| *earlier)
+        .map(|(_, centers)| centers)
+}
+
+/// Whether the source records bodies of `feature` as gone: results without faces whose slots
+/// its body centers after the feature no longer list. `None` when the records contradict each
+/// other, a result without faces whose slot is still listed or cannot be placed. A slot can stay
+/// on record as a body without faces after it was emptied, so a result whose body was already
+/// empty before the feature says nothing about it.
+pub(super) fn gone(feature: &Value, ctx: &Context) -> Option<bool> {
     let Some(id) = feature.get("id").and_then(Value::as_str) else {
-        return false;
+        return Some(false);
     };
-    recovered_pool::bodies(ctx, id, false).iter().any(|body| {
-        body.pointer("/topology/faces")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-    })
+    let listed = centers(feature);
+    let faces = |body: &Value| body.pointer("/topology/faces")?.as_array().map(Vec::len);
+    let consumed = recovered_pool::bodies(ctx, id, true);
+    let mut any = false;
+    for body in recovered_pool::bodies(ctx, id, false) {
+        if faces(body) != Some(0) {
+            continue;
+        }
+        let slot = recovered_pool::slot(body)?;
+        let before = consumed
+            .iter()
+            .find(|body| recovered_pool::slot(body) == Some(slot));
+        let carried = match before {
+            Some(body) => faces(body) == Some(0),
+            // Not listed by the closest earlier feature either: there was no body to remove.
+            None => previous_centers(feature, ctx)
+                .is_some_and(|before| before.iter().all(|(at, _)| *at != slot)),
+        };
+        if carried {
+            continue;
+        }
+        if listed.as_ref()?.iter().any(|(at, _)| *at == slot) {
+            return None;
+        }
+        any = true;
+    }
+    Some(any)
 }
 
 /// The slot of the body a cut or intersect removed entirely, and what that body was. A result
@@ -258,7 +296,7 @@ pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(i64, Emptied)> 
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{changed, emptied, faceless, separate, Context};
+    use super::{changed, emptied, gone, separate, Context};
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
@@ -391,8 +429,31 @@ mod tests {
         assert_eq!(removed_by(&removal("cut", "1:5,5,5", false)), None);
         assert_eq!(removed_by(&removal("join", "1:5,5,5", true)), None);
         assert_eq!(removed_by(&removal("cut", "1:5,5,5;2:1,1,1", true)), None);
-        // The result is still on record, so the history stops at the feature.
-        let model = removal("cut", "1:5,5,5", false);
-        assert!(faceless(&model["features"][0], &Context::new(&model)));
+    }
+
+    #[test]
+    fn a_carried_empty_slot_is_neither_a_removal_nor_a_contradiction() {
+        let gone_of = |model: &Value| gone(&model["features"][0], &Context::new(model));
+        // Empty before the feature and after it, whether or not the slot is still listed.
+        for centers in ["1:5,5,5", "1:5,5,5;2:1,1,1"] {
+            let mut model = removal("cut", centers, true);
+            model["history_bodies"][0]["topology"]["faces"] = json!([]);
+            assert_eq!(gone_of(&model), Some(false));
+        }
+        // No body before it, and the feature before did not list the slot either.
+        let mut model = removal("cut", "1:5,5,5", false);
+        let earlier = json!({"id": "f:before", "ordinal": 1, "product_definition": "part",
+            "source_properties": {"body_centers": "1:5,5,5"}});
+        model["features"].as_array_mut().unwrap().push(earlier);
+        assert_eq!(gone_of(&model), Some(false));
+    }
+
+    #[test]
+    fn a_faceless_result_is_a_gone_body_unless_the_slot_is_still_listed() {
+        let gone_of = |model: &Value| gone(&model["features"][0], &Context::new(model));
+        // Gone without a body before it, and beside other changes.
+        assert_eq!(gone_of(&removal("cut", "1:5,5,5", false)), Some(true));
+        assert_eq!(gone_of(&removal("join", "1:5,5,5", true)), Some(true));
+        assert_eq!(gone_of(&removal("cut", "1:5,5,5;2:1,1,1", true)), None);
     }
 }

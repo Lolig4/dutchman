@@ -141,6 +141,7 @@ fn fixture() -> (Model, String, history::History) {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    complete: false,
                 }],
             );
         }
@@ -390,6 +391,7 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            complete: false,
         });
     let host = Host {
         batch: false,
@@ -453,6 +455,7 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
                 volume: None,
                 volume_bound: 0.0,
                 faces: None,
+                complete: false,
             });
         }
         let host = Host {
