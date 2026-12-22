@@ -141,6 +141,7 @@ fn fixture() -> (Model, String, history::History) {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
                 }],
             );
         }
@@ -390,6 +391,7 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            merged: None,
         });
     let host = Host {
         batch: false,
@@ -453,6 +455,7 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
                 volume: None,
                 volume_bound: 0.0,
                 faces: None,
+                merged: None,
             });
         }
         let host = Host {
@@ -727,11 +730,11 @@ fn a_replay_that_cannot_be_measured_keeps_the_history_and_counts_nothing_as_comp
     };
     let measured = walk(Some((1000.0, 6)), None);
     assert_eq!(measured.differs, None);
-    assert!(measured.compared.contains(&3));
+    assert!(measured.compared.contains_key(&3));
     // No answer, and no budget to ask: neither ends the history, neither counts.
     for measured in [walk(None, None), walk(Some((990.0, 7)), Some(Duration::ZERO))] {
         assert_eq!(measured.differs, None);
-        assert!(!measured.compared.contains(&3));
+        assert!(!measured.compared.contains_key(&3));
         let mut kept = history.clone();
         kept.compared = measured.compared;
         assert!(kept.uncompared() > 0);

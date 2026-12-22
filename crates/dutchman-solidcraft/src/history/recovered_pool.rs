@@ -92,7 +92,7 @@ pub(super) fn measures(
     ctx: &Context<'_>,
     feature: &str,
     key: &str,
-) -> Option<(Option<super::recovered_profile::Recorded>, Option<u64>)> {
+) -> Option<(Option<super::recovered_profile::Recorded>, Option<u64>, Option<u64>)> {
     let key: i64 = key.trim().parse().ok()?;
     let mut found = bodies(ctx, feature, false)
         .into_iter()
@@ -105,5 +105,6 @@ pub(super) fn measures(
         body.pointer("/topology/faces")
             .and_then(Value::as_array)
             .and_then(|faces| u64::try_from(faces.len()).ok()),
+        super::recovered_profile::merged_faces(body),
     ))
 }

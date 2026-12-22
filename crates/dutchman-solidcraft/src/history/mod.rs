@@ -151,8 +151,9 @@ pub(crate) struct History {
     pub(crate) stale: BTreeMap<u64, usize>,
     /// Whether the recorded volumes and face counts have been walked over to the end.
     pub(crate) measures_walked: bool,
-    /// The kept features whose rebuilt bodies agreed with a recorded volume or face count.
-    pub(crate) compared: BTreeSet<u64>,
+    /// The kept features whose rebuilt bodies agreed with a recorded volume or face count,
+    /// each with the face boundaries between coplanar faces its bodies do without.
+    pub(crate) compared: BTreeMap<u64, u64>,
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
@@ -434,6 +435,7 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
                 volume: None,
                 volume_bound: 0.0,
                 faces: None,
+                merged: None,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -471,7 +473,8 @@ fn stored_body_volumes(
             let measures = entry
                 .rsplit_once(':')
                 .and_then(|(key, _)| recovered_pool::measures(ctx, id, key));
-            if let Some((volume, faces)) = measures {
+            if let Some((volume, faces, merged)) = measures {
+                center.merged = merged;
                 center.volume = volume.map(|found| found.volume);
                 center.volume_bound = volume.map_or(0.0, |found| found.bound);
                 center.faces = faces;
@@ -489,6 +492,7 @@ fn stored_body_volumes(
         let volume = recovered_profile::volume(body);
         center.volume = volume.map(|found| found.volume);
         center.volume_bound = volume.map_or(0.0, |found| found.bound);
+        center.merged = recovered_profile::merged_faces(body);
         center.faces = body
             .pointer("/topology/faces")
             .and_then(Value::as_array)
@@ -520,7 +524,8 @@ pub(super) fn attach_recorded_result(
         return;
     }
     for (key, center) in keys.iter().zip(centers) {
-        if let Some((volume, faces)) = recovered_pool::measures(ctx, id, key) {
+        if let Some((volume, faces, merged)) = recovered_pool::measures(ctx, id, key) {
+            center.merged = merged;
             center.volume = volume.map(|found| found.volume);
             center.volume_bound = volume.map_or(0.0, |found| found.bound);
             center.faces = faces;
@@ -560,6 +565,15 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
         });
         if let (Some(nest), None) = (matches.next(), matches.next()) {
             center.faces = u64::try_from(nest.topology.faces.len()).ok();
+            let mut rows = ctx.arena("history_bodies").iter().filter(|row| {
+                row.get("produced_by").and_then(Value::as_str) == Some(feature_id)
+                    && row.pointer("/topology/body/id").and_then(Value::as_str)
+                        == Some(nest.topology.body.id.as_str())
+            });
+            center.merged = match (rows.next(), rows.next()) {
+                (Some(row), None) => recovered_profile::merged_faces(row),
+                _ => None,
+            };
         }
     }
 }
@@ -694,7 +708,7 @@ impl History {
                     && built
                         .get(at + 1)
                         .is_some_and(|next| self.sources.get(next) == row);
-                !helper && !self.compared.contains(id)
+                !helper && !self.compared.contains_key(id)
             })
             .count()
     }
@@ -5413,6 +5427,7 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
@@ -5420,6 +5435,7 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
                 },
             ])
         );
@@ -5440,6 +5456,7 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
@@ -5447,6 +5464,7 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
                 },
             ])
         );
@@ -5605,6 +5623,7 @@ mod consumed_slot_tests {
             "body_centers": "2:0,0,0;3:5,0,0;4:9,9,9", "body_centers_exact": "2,3,4"}});
         let stored = |center: f64| StoredBody {
             center: [center, 0.0, 0.0], exact: true, volume: None, volume_bound: 0.0, faces: None,
+            merged: None,
         };
         let mut centers = vec![stored(0.0), stored(5.0), stored(9.0)];
         attach_recorded_result(&feature, &ctx, &mut centers);
