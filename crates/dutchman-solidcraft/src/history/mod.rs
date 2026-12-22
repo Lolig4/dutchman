@@ -5621,6 +5621,7 @@ mod consumed_slot_tests {
                     size: Some(1.0),
                     volume: Some(1.0),
                     faces: Some(faces),
+                    kernel_faces: None,
                 })
                 .to_vec()
         };
