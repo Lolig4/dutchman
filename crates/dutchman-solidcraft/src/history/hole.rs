@@ -152,7 +152,8 @@ pub(crate) fn map(
                 return Err("a hole that ends offset from a face is not mapped yet".to_owned());
             }
             // A face with arcs or inner loops is proven by replay, like an entry face.
-            let mut face = entry_face(feature, extent.get("face"), ctx)?;
+            let earlier = earlier_end_face(feature, extent.get("face"), ctx);
+            let mut face = entry_face(feature, earlier.as_ref().or(extent.get("face")), ctx)?;
             if dot(sub(face.point, position), direction) <= 0.0
                 || dot(face.normal, direction).abs() < 1.0 - 1e-9
             {
@@ -1215,6 +1216,32 @@ fn entry_face(
         });
     }
     earlier_face(feature, selection, ctx)
+}
+
+/// The end face of a hole as a face of the hole's own input state, when a later feature left
+/// no such face in the finished part. `None` keeps the selection as it is.
+fn earlier_end_face(feature: &Value, selection: Option<&Value>, ctx: &Context) -> Option<Value> {
+    let selection =
+        selection.filter(|s| s.get("kind").and_then(Value::as_str) == Some("resolved"))?;
+    let [id] = selection.pointer("/value/faces")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if ctx.row("faces", id.as_str()?).is_some() {
+        return None;
+    }
+    let feature = feature.get("id")?;
+    let mut states = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .filter(|state| state.get("input_of") == Some(feature));
+    let state = states.next()?;
+    if states.next().is_some() || !state.get("faces")?.as_array()?.contains(id) {
+        return None;
+    }
+    Some(
+        json!({"kind": "historical", "value": {"state": state.get("id")?, "faces": [id],
+        "native": "design input faces"}}),
+    )
 }
 
 /// The face a hole starts on: its entry face, or, when its input topology states the face's

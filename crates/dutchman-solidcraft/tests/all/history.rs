@@ -4615,6 +4615,57 @@ fn a_hole_to_an_earlier_cap_keeps_a_point_on_that_face() {
     assert!(hole.get("depth").is_none());
 }
 
+/// `holed_cube` with a flat hole that ends on a face only the hole's own input state has: the
+/// cube's bottom before a later feature changed it, moved to height `z`.
+fn hole_to_an_input_face(z: f64) -> Model {
+    let mut input = Value::Null;
+    let model = holed_cube(4.0, |hole| {
+        historical_entry(false)(hole);
+        let fields = hole.as_object_mut().unwrap();
+        fields.remove("face");
+        input = fields.remove("feature_input").unwrap();
+        to_face_hole(hole);
+        hole["extent"]["face"]["value"]["faces"] = json!([HOLE_FACE]);
+    });
+    let mut geometry = input["edge_geometry"].clone();
+    for row in geometry.as_array_mut().unwrap() {
+        for key in ["start", "interior", "end"] {
+            row[key]["z"] = json!(z);
+        }
+    }
+    let edges: Vec<Value> = geometry
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["edge"].clone())
+        .collect();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"] = json!([{"id": HOLE_INPUT,
+        "input_of": "f3d:model:feature#4", "edges": edges, "faces": [HOLE_FACE],
+        "edge_geometry": geometry, "bodies": [], "face_owners": [], "face_geometry": [],
+        "body_writers": [], "vertices": []}]);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_hole_to_a_face_a_later_feature_changed_ends_on_its_input_face() {
+    let _integration_test = crate::parallel_test();
+    let hole = mapped_hole(&hole_to_an_input_face(0.0)).unwrap();
+    assert_eq!(hole["to"][2], 0.0, "{hole}");
+    assert!(hole.get("depth").is_none(), "{hole}");
+}
+
+#[test]
+fn a_hole_to_an_input_face_the_part_never_had_is_refused() {
+    let _integration_test = crate::parallel_test();
+    // No cap of the cube lies at this height, so nothing proves the face.
+    let why = mapped_hole_at_version(&hole_to_an_input_face(4.0), Some("0.18.2")).unwrap_err();
+    assert!(why.contains("not proven to exist before the hole"), "{why}");
+}
+
 #[test]
 fn a_plain_drilled_to_face_hole_keeps_its_shoulder_depth() {
     let _integration_test = crate::parallel_test();
