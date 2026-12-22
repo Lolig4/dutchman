@@ -1064,6 +1064,7 @@ impl SolidCraftWriter {
             edit,
             wall,
             stale,
+            removed,
         } in history.recovered()
         {
             let why_prefix = if stale {
@@ -1077,6 +1078,14 @@ impl SolidCraftWriter {
             };
             let prefix = through_last(history, &[id]);
             let prefix = prefix.as_ref().unwrap_or(history);
+            if let Some(gone) = removed {
+                if let Some(why) = self.not_removed(model, prefix, id, gone, step) {
+                    return Some((
+                        source,
+                        format!("the removal written for a cut that empties a body {why}"),
+                    ));
+                }
+            }
             let fit = match &stored {
                 Some(stored) => self.bounded_profile_check(
                     model,
@@ -1101,6 +1110,39 @@ impl SolidCraftWriter {
             return Some((source, why));
         }
         None
+    }
+
+    /// Why replaying `prefix`, which ends in the removal `id`, does not show it taking away
+    /// the recorded body and nothing else.
+    fn not_removed(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        id: u64,
+        gone: history::Emptied,
+        step: &str,
+    ) -> Option<String> {
+        const UNCHECKED: &str = "could not be checked in SolidCraft";
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return Some(UNCHECKED.to_owned());
+        };
+        let bodies = |history: &history::History| {
+            let design = self
+                .history_design(model, history, step, Live::History, false)
+                .ok()?;
+            match verify::replay(cli.as_ref(), self.timeout, &design) {
+                (verify::Outcome::Matches, bodies) => bodies,
+                _ => None,
+            }
+        };
+        let mut without = prefix.clone();
+        without
+            .features
+            .retain(|feature| feature.get("id").and_then(Value::as_u64) != Some(id));
+        let (Some(before), Some(after)) = (bodies(&without), bodies(prefix)) else {
+            return Some(UNCHECKED.to_owned());
+        };
+        verify::not_only_removed(&before, &after, gone.volume, gone.bound, gone.faces)
     }
 
     /// Count evaluator calls across original, replay and surface measurements.

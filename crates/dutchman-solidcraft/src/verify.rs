@@ -2428,6 +2428,48 @@ pub(crate) fn bodies_differ(
 }
 
 /// Profile inference also checks each paired body's available shape measures.
+/// Why the replayed bodies `after` a removal are not the ones `before` it without one body of
+/// `volume` mm³, known within `bound`, and `faces` faces.
+pub(crate) fn not_only_removed(
+    before: &[Placed],
+    after: &[Placed],
+    volume: f64,
+    bound: f64,
+    faces: u64,
+) -> Option<String> {
+    if after.len().checked_add(1) != Some(before.len()) {
+        return Some(format!(
+            "it leaves {} bodies of {}, not one fewer",
+            after.len(),
+            before.len()
+        ));
+    }
+    // The error bound of a recorded volume counts as part of the difference.
+    let same = |a: f64, b: f64, bound: f64| (a - b).abs() + bound <= 1e-4 * a.abs().max(1.0);
+    let mut left: Vec<&Placed> = before.iter().collect();
+    for body in after {
+        let kept = left.iter().position(|was| {
+            matches!((was.volume, body.volume), (Some(a), Some(b)) if same(a, b, 0.0))
+                && was.faces.is_some()
+                && was.faces == body.faces
+                && was.center == body.center
+        });
+        let Some(kept) = kept else {
+            return Some("it changes a body the source leaves as it was".to_owned());
+        };
+        left.swap_remove(kept);
+    }
+    match left.as_slice() {
+        [gone]
+            if gone.faces == Some(faces)
+                && gone.volume.is_some_and(|found| same(volume, found, bound)) =>
+        {
+            None
+        }
+        _ => Some("the body it removes is not the one the source records".to_owned()),
+    }
+}
+
 pub(crate) fn profile_bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
@@ -6786,4 +6828,30 @@ pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
     let _restore = Restore(constructing());
     CONSTRUCTING.with(|slot| slot.set(true));
     run()
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::{not_only_removed, Placed};
+
+    fn body(at: f64, volume: f64) -> Placed {
+        Placed {
+            center: Some([at, 0.0, 0.0]),
+            size: Some(1.0),
+            volume: Some(volume),
+            faces: Some(6),
+        }
+    }
+
+    #[test]
+    fn a_removal_has_to_take_away_the_recorded_body_and_nothing_else() {
+        let before = [body(0.0, 500.0), body(9.0, 25.0)];
+        let check = |after: &[Placed]| not_only_removed(&before, after, 25.0, 0.0, 6);
+        assert_eq!(check(&[body(0.0, 500.0)]), None);
+        // Nothing removed, the wrong body removed, and the kept body changed.
+        assert!(check(&before).is_some());
+        assert!(check(&[body(9.0, 25.0)]).is_some());
+        assert!(check(&[body(0.0, 499.0)]).is_some());
+    }
+
 }

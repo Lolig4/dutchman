@@ -189,11 +189,63 @@ pub(super) fn changed(feature: &Value, ctx: &Context) -> Option<i64> {
     changed
 }
 
+/// The one body a cut or intersect left nothing of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Emptied {
+    /// The body's recorded volume before the feature, with its error bound, in mm³.
+    pub volume: f64,
+    pub bound: f64,
+    pub faces: u64,
+}
+
+/// The slot of the body a cut or intersect removed entirely, and what that body was. A result
+/// without faces alone may as well be a failed read, so three records have to agree: the
+/// feature's body before it has faces, the feature only takes material away, and the body
+/// centers the source stores after it list no such slot.
+pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(i64, Emptied)> {
+    let op = super::operation(feature).get("op").and_then(Value::as_str);
+    if super::operation_kind(feature) != Some("extrude") || !matches!(op, Some("cut" | "intersect"))
+    {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    let slot: i64 = feature
+        .pointer("/source_properties/affected_bodies")?
+        .as_str()?
+        .trim()
+        .parse()
+        .ok()?;
+    if centers(feature)?.iter().any(|(at, _)| *at == slot) {
+        return None;
+    }
+    let only = |consumed: bool| {
+        let mut found = recovered_pool::bodies(ctx, id, consumed)
+            .into_iter()
+            .filter(|body| recovered_pool::slot(body) == Some(slot));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let faces = |body: &Value| body.pointer("/topology/faces")?.as_array().map(Vec::len);
+    if faces(only(false)?)? != 0 {
+        return None;
+    }
+    let before = only(true)?;
+    let count = faces(before).filter(|count| *count > 0)?;
+    let recorded = recovered_profile::volume(before)?;
+    Some((
+        slot,
+        Emptied {
+            volume: recorded.volume,
+            bound: recorded.bound,
+            faces: u64::try_from(count).ok()?,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{changed, separate, Context};
+    use super::{changed, emptied, separate, Context};
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
@@ -290,5 +342,41 @@ mod tests {
             bodies.remove(1);
         }
         assert_eq!(run(&model), Ok(None));
+    }
+
+    /// A cut of the cube in slot 2, recorded as `op` with `centers` after it, the body before it
+    /// and its faceless result present or not.
+    fn removal(op: &str, centers: &str, with_before: bool) -> Value {
+        let mut bodies = Vec::new();
+        if with_before {
+            bodies.push(body("consumed_by", "f:cut", 2, 7, 2.0));
+        }
+        let mut result = body("produced_by", "f:cut", 2, 8, 2.0);
+        result["topology"]["faces"] = json!([]);
+        bodies.push(result);
+        json!({"features": [{"id": "f:cut", "ordinal": 2, "product_definition": "part",
+            "definition": {"kind": "operation", "value": {"kind": "extrude",
+                "value": {"op": op}}},
+            "source_properties": {"affected_bodies": "2", "body_centers": centers}}],
+            "history_bodies": bodies})
+    }
+
+    fn removed_by(model: &Value) -> Option<(i64, u64)> {
+        let ctx = Context::new(model);
+        emptied(&model["features"][0], &ctx).map(|(slot, gone)| (slot, gone.faces))
+    }
+
+    #[test]
+    fn a_cut_that_leaves_nothing_of_a_body_removes_it() {
+        assert_eq!(removed_by(&removal("cut", "1:5,5,5", true)), Some((2, 6)));
+        assert_eq!(removed_by(&removal("intersect", "1:5,5,5", true)), Some((2, 6)));
+    }
+
+    #[test]
+    fn a_faceless_result_alone_removes_nothing() {
+        // No body before it, a feature that adds material, and a slot still listed after it.
+        assert_eq!(removed_by(&removal("cut", "1:5,5,5", false)), None);
+        assert_eq!(removed_by(&removal("join", "1:5,5,5", true)), None);
+        assert_eq!(removed_by(&removal("cut", "1:5,5,5;2:1,1,1", true)), None);
     }
 }

@@ -32,6 +32,7 @@ mod modify;
 mod move_body;
 mod move_face;
 mod new_piece;
+pub(crate) use new_piece::Emptied;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
@@ -72,6 +73,9 @@ pub(crate) const EDIT_KIND: &str = "edit of a recorded body";
 /// What `History::measured` holds for an extrude of a cylinder wall: its flat region is no face
 /// of the body, so only the body recorded after it can confirm it.
 pub(crate) const WALL_KIND: &str = "flat region of a cylinder wall";
+
+/// The label of a removal written for a cut that left nothing of a body.
+pub(crate) const REMOVAL_KIND: &str = "removal of the body a cut empties";
 
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
@@ -145,6 +149,8 @@ pub(crate) struct History {
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
     pub(crate) measured: BTreeMap<u64, &'static str>,
+    /// The body each removal written for an emptying cut has to take away.
+    pub(crate) removals: BTreeMap<u64, new_piece::Emptied>,
     /// Extrudes whose selection names curves their sketch no longer has, each with the number
     /// of bodies the source records it as making. Such a feature stays only when all of those
     /// bodies, with their volumes and face counts, are rebuilt.
@@ -597,6 +603,7 @@ impl History {
                     Some(&recovered_profile::KIND) => (false, false),
                     Some(&EDIT_KIND) => (true, false),
                     Some(&WALL_KIND) => (false, true),
+                    Some(&REMOVAL_KIND) => (false, false),
                     _ if made.is_some() => (false, false),
                     _ => return None,
                 };
@@ -619,6 +626,7 @@ impl History {
                     stored: stored.cloned(),
                     edit,
                     wall,
+                    removed: self.removals.get(&id).copied(),
                     stale: made.is_some()
                         && self.measured.get(&id) != Some(&recovered_profile::KIND),
                 })
@@ -711,7 +719,10 @@ impl History {
                      profiles, and SolidCraft's check could not confirm which it takes"
                 )
             } else {
-                let kind = self.measured.get(&id).filter(|kind| **kind != EDIT_KIND)?;
+                let kind = self
+                    .measured
+                    .get(&id)
+                    .filter(|kind| ![EDIT_KIND, REMOVAL_KIND].contains(kind))?;
                 format!(
                     "feature \"{name}\": its {kind} was inferred by measurement, and \
                      the complete replay does not match the source"
@@ -755,6 +766,8 @@ pub(crate) struct Recovered {
     pub(crate) wall: bool,
     /// An extrude mapped from a selection that names curves its sketch no longer has.
     pub(crate) stale: bool,
+    /// The body a removal has to take away, leaving every other one as it was.
+    pub(crate) removed: Option<new_piece::Emptied>,
 }
 
 /// Looks and explicit names for bodies carried by an Import, independent of feature history.
@@ -1301,6 +1314,8 @@ pub(crate) struct Context<'a> {
     assumed: bool,
     /// How many profiles a recovered extrude's recorded bodies fit; set by the recovery.
     recovered_among: usize,
+    /// Set with `measured` by a removal written for an emptying cut.
+    emptied: Option<new_piece::Emptied>,
 }
 
 impl<'a> Context<'a> {
@@ -1364,6 +1379,7 @@ impl<'a> Context<'a> {
             measured: None,
             assumed: false,
             recovered_among: 0,
+            emptied: None,
         }
     }
 
@@ -2538,6 +2554,7 @@ fn map_into(
             }
         }
         let mut measured = ctx.measured.take();
+        let emptied = ctx.emptied.take();
         // A face or body edit that the source recorded bodies around is checked against them
         // one feature at a time, as a recovered profile is.
         if measured.is_none()
@@ -2559,6 +2576,9 @@ fn map_into(
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
+                }
+                if let Some(gone) = emptied {
+                    history.removals.insert(id, gone);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 // However it was read, a selection that lost curves is only as good as the
@@ -2595,7 +2615,12 @@ fn map_into(
                         if stale
                             || matches!(
                                 measured,
-                                Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)
+                                Some(
+                                    recovered_profile::KIND
+                                        | EDIT_KIND
+                                        | WALL_KIND
+                                        | REMOVAL_KIND
+                                )
                             )
                         {
                             stored_body_volumes(feature, &ctx, &mut centers);
@@ -3703,6 +3728,16 @@ fn map_feature(
         Some("sketch") => sketch::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("spatial_sketch") => {
             spatial::map(feature, definition, ctx, report).map(Mapped::Feature)
+        }
+        Some("extrude") if new_piece::emptied(feature, ctx).is_some() => {
+            let mapped = modify::remove_emptied(feature, ctx)?;
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/cut-removes-body",
+                "The source records this cut leaving nothing of one body, so it was written as the removal of that body instead of an extrude; SolidCraft's check compares the bodies before and after.",
+            );
+            Ok(Mapped::Feature(mapped))
         }
         Some("extrude") => {
             let targets = infer::stated_targets(feature, ctx);
