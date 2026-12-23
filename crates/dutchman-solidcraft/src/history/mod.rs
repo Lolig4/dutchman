@@ -1162,12 +1162,23 @@ impl History {
             .replayed_bodies
             .as_ref()
             .is_some_and(|bodies| bodies.iter().any(|name| !names.contains(name)));
-        // The pieces a split leaves are named by SolidCraft after the body: `Body (1)`.
+        // The pieces a split leaves are named by SolidCraft after the body: `Body (1)`, and those
+        // of a piece split again `Body (1) (1)`.
         let piece = |name: &str| {
-            let (body, number) = name.strip_suffix(')')?.rsplit_once(" (")?;
-            let counted = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
-            let new = renamed.get(body).filter(|_| counted && !names.contains(name))?;
-            Some(format!("{new} ({number})"))
+            let mut body = name;
+            loop {
+                if names.contains(body) {
+                    return None;
+                }
+                let (whole, number) = body.strip_suffix(')')?.rsplit_once(" (")?;
+                if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                body = whole;
+                if let Some(new) = renamed.get(body) {
+                    return Some(format!("{new}{}", name.strip_prefix(body)?));
+                }
+            }
         };
         let rename = |name: &str| {
             renamed
@@ -4615,7 +4626,7 @@ mod tests {
         let mut history = History {
             features: vec![
                 json!({"body_names": ["Part", "Part (2)"]}),
-                json!({"targets": ["Part (1)", "Part", "Part (2)", "Part (left)"]}),
+                json!({"targets": ["Part (1)", "Part", "Part (2)", "Part (left)", "Part (1) (3)", "Part (2) (1)", "New (1)"]}),
             ],
             ..History::default()
         };
@@ -4624,7 +4635,15 @@ mod tests {
         // A name of its own that only looks like a piece's stays.
         assert_eq!(
             history.features[1]["targets"],
-            json!(["Part (Second) (1)", "Part (Second)", "Part (2)", "Part (left)"])
+            json!([
+                "Part (Second) (1)",
+                "Part (Second)",
+                "Part (2)",
+                "Part (left)",
+                "Part (Second) (1) (3)",
+                "Part (2) (1)",
+                "New (1)"
+            ])
         );
     }
 
