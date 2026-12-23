@@ -1,0 +1,1 @@
+- A face profile or edge blend in a component history is now placed on SolidCraft's replay, as in a part's main history.

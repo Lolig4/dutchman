@@ -1585,6 +1585,13 @@ impl SolidCraftWriter {
                 return Check::Unverified(why);
             }
         };
+        // Face sides and blend edges are only known on SolidCraft's replay, as in a part's
+        // main history.
+        if let Err(err) = self.prove_blends(model, mapping, "", None) {
+            let why = err.to_string();
+            mapping.result = Err(why.clone());
+            return Check::Unverified(why);
+        }
         let calls = work::Budget::calls(self.timeout, "own-history evaluator calls");
         let work = work::Budget::new(64, "own-history verification");
         while mapping.result.is_ok() {

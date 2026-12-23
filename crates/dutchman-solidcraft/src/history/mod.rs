@@ -5386,6 +5386,94 @@ mod tests {
         assert_eq!(checked.first().and_then(|one| one.stored.as_ref()).map(Vec::len), Some(1));
     }
 
+    /// A replay that shows one body and runs no commands, so it names no input edges.
+    #[derive(Debug)]
+    struct NoCommands;
+
+    impl crate::SolidCraftEvaluator for NoCommands {
+        fn evaluate(
+            &self,
+            _: &[u8],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Value, String> {
+            Ok(json!({"bodies": [{"name": "Body"}], "timeline": []}))
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            Err("Synthetic commands were not run".into())
+        }
+    }
+
+    #[test]
+    fn a_component_history_proves_its_pending_picks_on_the_replay() {
+        let mut history = History::default();
+        for (id, kind) in [(1u64, "extrude"), (2, "fillet")] {
+            history.features.push(json!({"id": id, "type": kind}));
+        }
+        history.sources = [(1, 0), (2, 1)].into_iter().collect();
+        history.blends.push(blend::Pending {
+            feature: 1,
+            outcome: 1,
+            subject: String::new(),
+            edges: Vec::new(),
+            angle_chamfer: false,
+            curvature: false,
+            square_faces: false,
+            unequal: None,
+            face: None,
+            extra: None,
+            trimmed: false,
+            path: false,
+        });
+        let outcome = |kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        let mut mapping = Mapping {
+            result: Ok(history),
+            features: vec![outcome("extrude"), outcome("fillet")],
+            references: History::default(),
+            keep_sketches: false,
+        };
+        let mut writer = crate::SolidCraftWriter::default();
+        writer.evaluator = Some(std::sync::Arc::new(NoCommands));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let model = dutchman_core::read(
+            dutchman_core::Format::FusionArchive,
+            &path,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
+        writer.check_own_history(
+            &model,
+            &mut mapping,
+            &mut dutchman_core::Report::default(),
+        );
+        assert!(mapping.result.as_ref().map_or(true, |kept| kept.blends.is_empty()));
+        assert!(mapping.features[1]
+            .reason
+            .as_deref()
+            .is_some_and(|why| why.contains("input edges")));
+    }
+
     #[test]
     fn a_history_that_ends_past_the_last_stated_bodies_names_the_tail() {
         let mut history = History {
