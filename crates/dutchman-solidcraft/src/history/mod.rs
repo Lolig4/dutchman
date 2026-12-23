@@ -3163,7 +3163,7 @@ pub(crate) fn prove_blends(
     let mut step = 0usize;
     let mut first = None;
     let mut inserted = 0usize;
-    let mut base_face_results: Vec<(usize, String)> = Vec::new();
+    let mut base_face_results: Vec<(usize, String, Option<u64>)> = Vec::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
         let proven = match (marker, &replayed) {
             (None, _) => Err(if pending.path {
@@ -3427,7 +3427,12 @@ pub(crate) fn prove_blends(
             .and_then(|fields| fields.remove(extrude::BASE_FACE_RESULT))
             .and_then(|value| value.as_bool());
         if admitted && result_proof.is_some() {
-            base_face_results.push((pending.outcome, pending.subject.clone()));
+            let id = history
+                .features
+                .get(at)
+                .and_then(|feature| feature.get("id"))
+                .and_then(Value::as_u64);
+            base_face_results.push((pending.outcome, pending.subject.clone(), id));
         }
     }
     if !base_face_results.is_empty() {
@@ -3439,6 +3444,9 @@ pub(crate) fn prove_blends(
         // carry their bodies and edges before comparing the full replay with the
         // source's final body.
         let final_state = history.stop.is_none() && first.is_none();
+        if !final_state {
+            hold_to_recorded_bodies(history, &mut base_face_results);
+        }
         let fit = if final_state {
             measure(history, infer::MEASURE_BUDGET)
         } else {
@@ -3467,7 +3475,7 @@ pub(crate) fn prove_blends(
             ),
         };
         if let Some(reason) = refusal {
-            for (outcome_index, subject) in base_face_results {
+            for (outcome_index, subject, _) in base_face_results {
                 if let Some(outcome) = mapping.features.get_mut(outcome_index) {
                     outcome.status = FeatureStatus::Blocked;
                     outcome.reason = Some(reason.clone());
@@ -3481,6 +3489,19 @@ pub(crate) fn prove_blends(
     if let Some((source, reason)) = first {
         shorten(mapping, source, reason);
     }
+}
+
+/// A history that ends early has no final body to compare. A face extrude the source recorded
+/// its bodies after is held to those instead, as a recovered profile is: the complete replay
+/// must rebuild them, or the history stops at it. `results` keeps those with no such record.
+fn hold_to_recorded_bodies(history: &mut History, results: &mut Vec<(usize, String, Option<u64>)>) {
+    results.retain(|(_, _, id)| {
+        let Some(id) = id.filter(|id| history.records_measures_after(*id)) else {
+            return true;
+        };
+        history.measured.entry(id).or_insert(recovered_profile::KIND);
+        false
+    });
 }
 
 /// Maps, just before `feature`, each sketch it uses that the source keeps without a timeline
@@ -5495,6 +5516,28 @@ mod tests {
         ) -> Result<Vec<Value>, String> {
             Err("Synthetic commands were not run".into())
         }
+    }
+
+    #[test]
+    fn a_face_extrude_of_a_history_that_ends_early_is_held_to_the_recorded_bodies() {
+        let mut history = History::default();
+        history.stored_bodies.insert(
+            1,
+            vec![crate::verify::StoredBody {
+                center: [0.0; 3],
+                exact: true,
+                volume: Some(1.0),
+                volume_bound: 0.0,
+                faces: None,
+                merged: None,
+                complete: false,
+            }],
+        );
+        let mut results = vec![(0, String::new(), Some(1)), (1, String::new(), Some(2))];
+        hold_to_recorded_bodies(&mut history, &mut results);
+        // The one with a record is left to the check of each feature; the other is refused.
+        assert_eq!(history.measured.get(&1), Some(&recovered_profile::KIND));
+        assert_eq!(results, [(1, String::new(), Some(2))]);
     }
 
     #[test]

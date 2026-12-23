@@ -1,0 +1,2 @@
+- Fusion: a face of an extrude selected on a copied body is read as the face of the body the extrude changes, which the source names with it.
+- Fusion: a face extrude on an imported base in a history that stops later is checked against the bodies the source recorded after it, rather than refused.
