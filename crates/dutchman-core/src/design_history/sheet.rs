@@ -246,7 +246,7 @@ fn operation(
             rule(data, &mut rule_operands, plan, binder)?;
             super::ops::profile(data.get("profile"), feature, plan, sketches)?;
             let (profile, _) =
-                super::ops::swept_profile(data.get("profile"), feature, plan, sketches)?;
+                super::ops::swept_profile(data.get("profile"), feature, plan, sketches, false)?;
             let mut row = json!({"profile":profile});
             if let Some(v) = data.get("thickness") {
                 if let Some(fields) = row.as_object_mut() {

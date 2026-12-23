@@ -886,11 +886,14 @@ fn feature_profile(selection: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// A feature's profile. `several` says that it takes one stated boundary that is several
+/// regions side by side.
 pub(super) fn swept_profile(
     selection: Option<&Value>,
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
+    several: bool,
 ) -> Result<(Value, Vec<String>), String> {
     if let Some(selected) = plan.spatial_profiles.selection(feature, plan) {
         return selected;
@@ -916,7 +919,7 @@ pub(super) fn swept_profile(
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
     let selection = sketches.profile_selection(selection.unwrap_or(&Value::Null), sketch)?;
-    let mut selected = sketches.selected(&selection, sketch);
+    let mut selected = sketches.selected_regions(&selection, sketch, several);
     // A failed boundary proof is not an editable sweep operand. Retain its
     // specific refusal instead of counting the feature as successfully projected.
     if let Some(region) = selected
@@ -1099,7 +1102,7 @@ fn extrude(
         {
             (json!({"kind": "unresolved"}), Vec::new())
         }
-        profile => swept_profile(profile, feature, plan, sketches)?,
+        profile => swept_profile(profile, feature, plan, sketches, true)?,
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
@@ -1273,7 +1276,7 @@ fn revolve(
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
         {
-            swept_profile(Some(profile), feature, plan, sketches)?
+            swept_profile(Some(profile), feature, plan, sketches, true)?
         }
         _ => (json!({"kind":"unresolved"}), Vec::new()),
     };
@@ -3050,9 +3053,36 @@ mod face_extent_tests {
         let sketches = Sketches::new(&d);
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":entity}}]}});
         let (selected, dependencies) =
-            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, true).unwrap();
         assert_eq!(selected["value"]["entities"], json!([entity]));
         assert_eq!(dependencies, [feature_id(1)]);
+    }
+
+    #[test]
+    fn a_profile_of_disjoint_loops_depends_on_the_feature() {
+        let (sketch, _) = square_sketch(1, 1);
+        let round = |id: &str, u: f64| {
+            json!({"id":id,"sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+                "value":{"kind":"circle","value":{"center":{"u":u,"v":0.0},"radius":1.0}}}})
+        };
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),
+                "region":{"outer":[{"entity":"a"},{"entity":"b"}],"holes":[]}}}}]}});
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{"profile":selection}}}}],
+            "sketches":[sketch],"sketch_entities":[round("a", 0.0), round("b", 4.0)]});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let read =
+            |several| swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, several);
+        let (selected, _) = read(true).unwrap();
+        assert_eq!(selected["value"]["profiles"], json!([0, 1]));
+        assert!(read(false)
+            .unwrap_err()
+            .contains("this feature takes one region"));
     }
 
     #[test]
@@ -3070,14 +3100,14 @@ mod face_extent_tests {
             {"target":{"kind":"sketch","value":sketch_id(1)}},
             {"target":{"kind":"native","value":{"codec":"f3d","value":{"kind":"text","value":"synthetic-region"}}}}]}});
         let (selected, dependencies) =
-            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, true).unwrap();
         assert_eq!(
             selected,
             json!({"kind":"sketch_selection","value":{"sketch":sketch_id(1),"selections":["synthetic-region"]}})
         );
         assert_eq!(dependencies, [feature_id(1)]);
         selection["picks"]["value"][1]["target"]["value"]["value"]["kind"] = json!("bytes");
-        assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).is_err());
+        assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, true).is_err());
     }
 
     #[test]

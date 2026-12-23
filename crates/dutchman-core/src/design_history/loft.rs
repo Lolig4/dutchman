@@ -179,9 +179,19 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(super::sketch::whole_loops_as_profiles(
-                    self.projected.selected(selection, owner),
-                ));
+                let selected = self.projected.selected(selection, owner);
+                // One stated boundary can turn out to be an outline with holes in it.
+                if selected
+                    .pointer("/value/regions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.get("holes").or_else(|| r.get("hole_boundaries")))
+                    .any(|holes| holes.as_array().is_some_and(|holes| !holes.is_empty()))
+                {
+                    return Err("loft regions with holes are not supported yet".into());
+                }
+                return Ok(super::sketch::whole_loops_as_profiles(selected));
             }
             if !path && kind(target) == Some("native") && picks.len() == 1 {
                 return Ok(json!({"kind":"native","value":"design native section"}));

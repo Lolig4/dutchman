@@ -60,6 +60,14 @@ rotated axes, bounded-arc intervals, and intervals crossing the ellipse seam.
 Disjoint concentric nested ellipses and circles do not add cuts; other ellipse
 and conic pairs remain unsupported until their intersections can be proved.
 
+A stated boundary can hold several separate closed loops. When every curve end meets exactly
+one other end, the exact lines, arcs, and ellipses decide what the loops mean. One loop around
+all the others is an outline with holes. Loops side by side are several regions, for extrudes,
+revolves, and sweeps; a loft section, a coil section, and a sheet-metal wall take one region and
+name that in their refusal. Loops that touch, cross, or nest more than one deep, and curves whose
+separation is not proved, are refused with that reason. Outlines run counterclockwise and holes
+clockwise.
+
 Unsupported thin features remain represented in the design layer. Regression
 coverage checks their native fallback after a typed document round-trip, preserves
 geometry and design records, and retains named refusal and source-fidelity checks.

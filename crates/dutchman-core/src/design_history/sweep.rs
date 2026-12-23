@@ -45,7 +45,7 @@ pub(super) fn project(
             == Some("named")
     {
         let (selected, _) =
-            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches)?;
+            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches, true)?;
         if let Some(map) = normalized.as_object_mut() {
             map.insert("section".into(), json!({"kind":"generated"}));
         }

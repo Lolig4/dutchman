@@ -2,6 +2,8 @@
 use super::{scalar, text};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, f64::consts::TAU};
+#[path = "separate_loops.rs"]
+mod separate;
 const EPS: f64 = 1e-7;
 type P = (f64, f64);
 fn sub(a: P, b: P) -> P {
@@ -187,7 +189,12 @@ impl Curve {
         match self {
             Self::Line(..) => Self::Line(self.at(a), self.at(b)),
             Self::Round(c, r, ..) => Self::Round(c, r, a, b, false),
-            Self::Oval(_) => self,
+            Self::Oval(e) => Self::Oval(Ellipse {
+                start: a,
+                end: b,
+                closed: false,
+                ..e
+            }),
         }
     }
     fn coincident_refusal(self) -> &'static str {
@@ -235,6 +242,39 @@ impl Curve {
         (t >= a - EPS && t <= b + EPS).then_some(t.clamp(a, b))
     }
 }
+// Fragment ends are in carrier parameter direction, independent of use direction.
+fn stated_span(c: Curve, ends: &Value) -> Result<(f64, f64), String> {
+    let pair = ends.as_array().ok_or("fragment ends are not stated")?;
+    let [start, end] = pair.as_slice() else {
+        return Err("fragment ends must state two points".into());
+    };
+    let start = point(start)?;
+    let end = point(end)?;
+    // An angle a rounding error below an open arc's start reads as almost a full turn, so an end
+    // that is the carrier's own end is taken from the carrier.
+    let (first, last) = c.bounds();
+    let parameter = |p, own: f64| {
+        if !c.closed() && near(c.at(own), p) {
+            return Ok(own);
+        }
+        c.parameter(p)
+            .filter(|t| near(c.at(*t), p))
+            .ok_or("fragment ends do not lie on their carrier")
+    };
+    let a = parameter(start, first)?;
+    let mut b = parameter(end, last)?;
+    if near(start, end) {
+        return Err("coincident fragment ends do not state a unique span yet".into());
+    }
+    if c.closed() && b < a {
+        b += TAU;
+    }
+    if b <= a {
+        return Err("fragment ends oppose their carrier parameter direction".into());
+    }
+    Ok((a, b))
+}
+
 trait Angle {
     fn sub_angle(self, a: f64) -> f64;
 }
@@ -381,14 +421,23 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
         }
     }
 }
-/// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
-/// without turning whole carriers into trimmed operands or considering unpicked
-/// curves. Other curve families retain their existing whole-loop representation.
-pub(super) fn whole_ring(
+/// What one stated boundary means.
+#[derive(Debug, PartialEq)]
+pub(super) enum Loops {
+    /// One closed loop.
+    One(Value),
+    /// One loop around all the others, which are its holes.
+    Holed { outer: Value, holes: Vec<Value> },
+    /// Loops side by side, each the outline of its own region.
+    Several(Vec<Value>),
+}
+
+/// The curves a boundary of whole carriers names. `None` when it names another curve family,
+/// which keeps its existing whole-loop representation.
+fn whole_carriers(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
-    hole: bool,
-) -> Result<Value, String> {
+) -> Result<Option<BTreeMap<String, Value>>, String> {
     let edges = boundary
         .as_array()
         .ok_or("the selected boundary is not stated")?;
@@ -408,28 +457,73 @@ pub(super) fn whole_ring(
             text(geometry, "kind"),
             Some("line" | "arc" | "circle" | "ellipse")
         ) {
-            return Ok(boundary.clone());
+            return Ok(None);
         }
         selected.insert(id.to_owned(), geometry.clone());
     }
-    let mut result = ring(boundary, &selected)?;
+    Ok(Some(selected))
+}
+
+fn without_intervals(mut ring: Value) -> Value {
+    for edge in ring.as_array_mut().into_iter().flatten() {
+        if let Some(fields) = edge.as_object_mut() {
+            fields.remove("interval");
+        }
+    }
+    ring
+}
+
+fn whole_result(ring: Value, selected: &BTreeMap<String, Value>, hole: bool) -> Value {
+    let mut result = without_intervals(ring);
     let closed_hole = hole
         && selected.len() == 1
         && selected.values().next().is_some_and(|g| {
             text(g, "kind") == Some("circle")
                 || (text(g, "kind") == Some("ellipse") && g.get("bounds").is_none())
         });
-    for edge in result.as_array_mut().into_iter().flatten() {
-        if let Some(fields) = edge.as_object_mut() {
-            fields.remove("interval");
-            // A single closed hole has no endpoint to determine its direction;
-            // its interior lies on the opposite side from the outer boundary.
-            if closed_hole {
+    // A single closed hole has no endpoint to determine its direction;
+    // its interior lies on the opposite side from the outer boundary.
+    if closed_hole {
+        for edge in result.as_array_mut().into_iter().flatten() {
+            if let Some(fields) = edge.as_object_mut() {
                 fields.insert("reversed".into(), json!(true));
             }
         }
     }
-    Ok(result)
+    result
+}
+
+/// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
+/// without turning whole carriers into trimmed operands or considering unpicked
+/// curves. Other curve families retain their existing whole-loop representation.
+pub(super) fn whole_ring(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    hole: bool,
+) -> Result<Value, String> {
+    let Some(selected) = whole_carriers(boundary, geometries)? else {
+        return Ok(boundary.clone());
+    };
+    Ok(whole_result(ring(boundary, &selected)?, &selected, hole))
+}
+
+/// [`whole_ring`] for a boundary that may state several separate closed loops.
+pub(super) fn whole_loops(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    hole: bool,
+) -> Result<Loops, String> {
+    let Some(selected) = whole_carriers(boundary, geometries)? else {
+        return Ok(Loops::One(boundary.clone()));
+    };
+    Ok(match loops(boundary, &selected)? {
+        Loops::One(ring) => Loops::One(whole_result(ring, &selected, hole)),
+        Loops::Holed { outer, holes } => Loops::Holed {
+            outer: without_intervals(outer),
+            holes: holes.into_iter().map(without_intervals).collect(),
+        },
+        Loops::Several(rings) => Loops::Several(rings.into_iter().map(without_intervals).collect()),
+    })
 }
 
 /// Two curves of one ring may meet this close to an end of both, in millimeters. Where a line
@@ -559,10 +653,38 @@ fn boundary_failure(uses: &[(Value, P, P)], duplicates: usize) -> String {
     )
 }
 
+/// The boundary as one closed loop.
 pub(super) fn ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
 ) -> Result<Value, String> {
+    let read = uses(boundary, geometries)?;
+    chain(read.rows, read.duplicates)
+}
+
+/// [`ring`] for a boundary that may state several separate closed loops.
+pub(super) fn loops(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+) -> Result<Loops, String> {
+    let read = uses(boundary, geometries)?;
+    match chain(read.rows.clone(), read.duplicates) {
+        Ok(ring) => Ok(Loops::One(ring)),
+        // Two picks of one piece leave no proof that every loop was meant once.
+        Err(reason) if read.duplicates > 0 => Err(reason),
+        Err(reason) => separate::read(&read.rows, &read.spans).unwrap_or(Err(reason)),
+    }
+}
+
+/// The uses of a boundary, each with its ends in use direction.
+struct Uses {
+    rows: Vec<(Value, P, P)>,
+    /// The carrier and the used part of it, for each entry of `rows`.
+    spans: Vec<(Curve, Curve)>,
+    duplicates: usize,
+}
+
+fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, String> {
     let edges = boundary
         .as_array()
         .ok_or("the fragment boundary is not stated")?;
@@ -595,7 +717,6 @@ pub(super) fn ring(
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut uses = Vec::new();
-    // The carrier and the used part of it, for each entry of `uses`.
     let mut spans: Vec<(Curve, Curve)> = Vec::new();
     let mut duplicates = 0;
     for edge in edges {
@@ -616,41 +737,44 @@ pub(super) fn ring(
             if n == 0 || n > 4096 || k >= n {
                 return Err(format!("fragment {id} has an unsupported index or count"));
             }
-            let mut cuts = Vec::new();
-            for (other, d) in &curves {
-                if other == id || c.same_carrier(*d) {
-                    continue;
-                }
-                let points = match c.cut_ends(*d) {
-                    Some(ends) => ends,
-                    None => intersections(c, *d)?
-                        .into_iter()
-                        .filter(|p| d.parameter(*p).is_some())
-                        .collect(),
-                };
-                for p in points {
-                    if let Some(t) = c.parameter(p) {
-                        // A cut at the seam of a closed curve is its origin,
-                        // never the end of a full turn.
-                        if c.closed() {
-                            cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
-                        } else if t > a + EPS && t < b - EPS {
-                            cuts.push(t)
+            if let Some(ends) = f.get("ends") {
+                (a, b) = stated_span(c, ends)?;
+            } else {
+                let mut cuts = Vec::new();
+                for (other, d) in &curves {
+                    if other == id || c.same_carrier(*d) {
+                        continue;
+                    }
+                    let points = match c.cut_ends(*d) {
+                        Some(ends) => ends,
+                        None => intersections(c, *d)?
+                            .into_iter()
+                            .filter(|p| d.parameter(*p).is_some())
+                            .collect(),
+                    };
+                    for p in points {
+                        if let Some(t) = c.parameter(p) {
+                            // A cut at the seam of a closed curve is its origin,
+                            // never the end of a full turn.
+                            if c.closed() {
+                                cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
+                            } else if t > a + EPS && t < b - EPS {
+                                cuts.push(t)
+                            }
                         }
                     }
                 }
-            }
-            cuts.sort_by(f64::total_cmp);
-            cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
-            // A single explicit fragment of an unsplit closed carrier starts at
-            // its own parameter origin. Intersected carriers still need cut proof.
-            if c.closed() && n == 1 && cuts.is_empty() {
-                cuts.push(a);
-            }
-            let expected = if c.closed() { n } else { n - 1 };
-            if cuts.len() as u64 != expected {
-                if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
-                    eprintln!(
+                cuts.sort_by(f64::total_cmp);
+                cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
+                // A single explicit fragment of an unsplit closed carrier starts at
+                // its own parameter origin. Intersected carriers still need cut proof.
+                if c.closed() && n == 1 && cuts.is_empty() {
+                    cuts.push(a);
+                }
+                let expected = if c.closed() { n } else { n - 1 };
+                if cuts.len() as u64 != expected {
+                    if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                        eprintln!(
                         "REGION_COUNTS cut_proof closed={} index={} count={} expected={} found={}",
                         c.closed(),
                         k,
@@ -658,34 +782,34 @@ pub(super) fn ring(
                         expected,
                         cuts.len()
                     );
-                }
-                // With an overlap on this curve, the count is what proves the
-                // cuts, so the refusal keeps the overlap's name.
-                if curves
-                    .iter()
-                    .any(|(other, d)| other != id && !c.same_carrier(*d) && c.shares_stretch(*d))
-                {
-                    return Err(format!(
+                    }
+                    // With an overlap on this curve, the count is what proves the
+                    // cuts, so the refusal keeps the overlap's name.
+                    if curves.iter().any(|(other, d)| {
+                        other != id && !c.same_carrier(*d) && c.shares_stretch(*d)
+                    }) {
+                        return Err(format!(
                         "{}: fragment {id} states a piece count the overlap does not give: expected {expected} cuts, found {}",
                         c.coincident_refusal(),
                         cuts.len()
                     ));
+                    }
+                    return Err(format!(
+                        "fragment {id} cut count mismatch: expected {expected}, found {}",
+                        cuts.len()
+                    ));
                 }
-                return Err(format!(
-                    "fragment {id} cut count mismatch: expected {expected}, found {}",
-                    cuts.len()
-                ));
+                if c.closed() {
+                    let first = *cuts.first().ok_or("a closed fragment has no cuts")?;
+                    cuts.push(first + TAU);
+                } else {
+                    cuts.insert(0, a);
+                    cuts.push(b);
+                }
+                let i = usize::try_from(k).map_err(|_| "the fragment index is too large")?;
+                a = *cuts.get(i).ok_or("the fragment start is missing")?;
+                b = *cuts.get(i + 1).ok_or("the fragment end is missing")?;
             }
-            if c.closed() {
-                let first = *cuts.first().ok_or("a closed fragment has no cuts")?;
-                cuts.push(first + TAU);
-            } else {
-                cuts.insert(0, a);
-                cuts.push(b);
-            }
-            let i = usize::try_from(k).map_err(|_| "the fragment index is too large")?;
-            a = *cuts.get(i).ok_or("the fragment start is missing")?;
-            b = *cuts.get(i + 1).ok_or("the fragment end is missing")?;
         }
         // Several picks can name the same bounded carrier and interval. Keep
         // one operand, but never collapse distinct spans merely by endpoints
@@ -720,7 +844,36 @@ pub(super) fn ring(
             ));
         }
         spans.push((c, span));
-        uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
+        let mut row = json!({"entity":id,"interval":[a,b]});
+        let reversed = match edge.get("reversed") {
+            Some(value) => {
+                let reversed = value
+                    .as_bool()
+                    .ok_or("a fragment use direction is not stated")?;
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("reversed".into(), json!(reversed));
+                }
+                reversed
+            }
+            None => false,
+        };
+        let (start, end) = if reversed {
+            (c.at(b), c.at(a))
+        } else {
+            (c.at(a), c.at(b))
+        };
+        uses.push((row, start, end));
+    }
+    Ok(Uses {
+        rows: uses,
+        spans,
+        duplicates,
+    })
+}
+
+fn chain(mut uses: Vec<(Value, P, P)>, duplicates: usize) -> Result<Value, String> {
+    if uses.is_empty() {
+        return Err("the fragment boundary is not stated".into());
     }
     let original = uses.clone();
     let (row, start, mut end) = uses.remove(0);
@@ -729,7 +882,11 @@ pub(super) fn ring(
         let matches: Vec<_> = uses
             .iter()
             .enumerate()
-            .flat_map(|(i, (_, a, b))| [(i, false, *a), (i, true, *b)])
+            .flat_map(|(i, (row, a, b))| {
+                [(i, false, *a), (i, true, *b)]
+                    .into_iter()
+                    .filter(move |(_, reverse, _)| !*reverse || row.get("reversed").is_none())
+            })
             .filter(|(_, _, p)| near(*p, end))
             .collect();
         let [(i, reverse, _)] = matches.as_slice() else {
@@ -737,7 +894,9 @@ pub(super) fn ring(
         };
         let (mut row, a, b) = uses.remove(*i);
         if let Some(o) = row.as_object_mut() {
-            o.insert("reversed".into(), json!(reverse));
+            if !o.contains_key("reversed") {
+                o.insert("reversed".into(), json!(reverse));
+            }
         }
         end = if *reverse { a } else { b };
         ordered.push(row);
@@ -751,6 +910,83 @@ pub(super) fn ring(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_fragment_ends_replace_arrangement_numbering_and_keep_direction() {
+        let curves = BTreeMap::from([
+            (
+                "base".into(),
+                json!({"kind":"line","start":{"u":0.,"v":0.},"end":{"u":8.,"v":0.}}),
+            ),
+            (
+                "side".into(),
+                json!({"kind":"line","start":{"u":4.,"v":0.},"end":{"u":0.,"v":3.}}),
+            ),
+            (
+                "back".into(),
+                json!({"kind":"line","start":{"u":0.,"v":0.},"end":{"u":0.,"v":3.}}),
+            ),
+        ]);
+        let boundary = json!([
+            {"entity":"base","fragment":{"index":2,"count":4,"ends":[{"u":0.,"v":0.},{"u":4.,"v":0.}]},"reversed":false},
+            {"entity":"side","reversed":false},
+            {"entity":"back","reversed":true}
+        ]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([0., 0.5]));
+        assert_eq!(resolved[2]["reversed"], true);
+        let mut opposed = boundary.clone();
+        opposed[2]["reversed"] = json!(false);
+        assert!(ring(&opposed, &curves).is_err());
+        let mut unstated = boundary;
+        unstated[0]["fragment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ends");
+        assert!(ring(&unstated, &curves).is_err());
+    }
+
+    #[test]
+    fn fragment_ends_validate_carrier_and_wrap_the_closed_seam() {
+        let circle = Curve::Round((0., 0.), 3., 0., TAU, true);
+        let (a, b) = stated_span(circle, &json!([{"u":0.,"v":-3.},{"u":3.,"v":0.}])).unwrap();
+        assert!(b > a && b == TAU);
+        for ends in [
+            json!([{"u":0.,"v":0.},{"u":3.,"v":0.}]),
+            json!([{"u":3.,"v":0.},{"u":3.,"v":0.}]),
+            json!([]),
+        ] {
+            assert!(stated_span(circle, &ends).is_err());
+        }
+    }
+
+    #[test]
+    fn a_fragment_may_begin_and_end_at_its_own_arc_ends() {
+        let mut rounded_below = 0;
+        for degrees in 1..360_u32 {
+            let start = f64::from(degrees).to_radians();
+            let middle = start + 0.5;
+            let arc = Curve::Round((7.3, -2.9), 4.7, start, start + 1., false);
+            let ellipse = Curve::read(&json!({"kind":"ellipse","center":{"u":7.3,"v":-2.9},
+                "major_angle":0.3,"major_radius":4.7,"minor_radius":2.1,
+                "bounds":[start, start + 1.]}))
+            .unwrap();
+            for curve in [arc, ellipse] {
+                let at = |t| {
+                    let (u, v) = curve.at(t);
+                    json!({"u":u,"v":v})
+                };
+                rounded_below += usize::from(curve.parameter(curve.at(start)).is_none());
+                let (a, b) = stated_span(curve, &json!([at(start), at(middle)])).unwrap();
+                assert!(a == start && (b - middle).abs() < 1e-9, "{degrees}");
+                let (a, b) = stated_span(curve, &json!([at(middle), at(start + 1.)])).unwrap();
+                assert!((a - middle).abs() < 1e-9 && b == start + 1., "{degrees}");
+                assert!(stated_span(curve, &json!([at(middle), at(start)])).is_err());
+            }
+        }
+        // Some of these starts must round down, or the test proves nothing.
+        assert!(rounded_below > 0);
+    }
 
     #[test]
     fn boundary_refusals_report_counts_without_identifiers() {

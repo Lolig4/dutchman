@@ -53,7 +53,8 @@ pub(super) fn project(
             return Err("its helix path/section is unresolved".into());
         }
         let (sketch, _) = super::ops::profile(Some(section), feature, plan, _sketches)?;
-        let (selected, _) = super::ops::swept_profile(Some(section), feature, plan, _sketches)?;
+        let (selected, _) =
+            super::ops::swept_profile(Some(section), feature, plan, _sketches, false)?;
         _sketches
             .require_complete_profile(&selected, sketch)
             .map_err(|reason| {
