@@ -443,6 +443,12 @@ jobs:
             BASE=HEAD
           fi
           python3 scripts/check-version-gates.py --base "$BASE"
+      - name: Check that main has a release branch's fix
+        if: github.event_name == 'pull_request' && startsWith(github.base_ref, 'release-')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: python3 scripts/check-release-line.py --pull "$PULL"
       - run: python3 scripts/check-version-claims.py
       - run: python3 scripts/check-test-accept.py
       - run: python3 scripts/check-doc-anchors.py
