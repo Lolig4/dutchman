@@ -420,7 +420,7 @@ A part whose history cannot be rebuilt is kept as an embedded STEP solid or surf
 Body. Examples include unresolved source selections, intersect operations, fixed-orientation,
 guided, twisted, scaled, or binormal sweeps and lofts, lofts ending at a point, extrudes from
 or to a point or face or with taper, counterbored, countersunk, or face-ended holes, coils
-about an axis other than Z, two-direction patterns, and combines across bodies. The report gives one result per source feature, including the reason each feature
+about an axis other than Z, hollow coils beside other bodies, two-direction patterns, and combines across bodies. The report gives one result per source feature, including the reason each feature
 was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
 Pattern counts are limited to 10,000. Solid lines drawn corner to

@@ -53,6 +53,9 @@ pub(crate) fn map(
                     .feature_names
                     .get(id)
                     .ok_or("it patterns a feature that did not map")?;
+                if ctx.hollow_coils.contains(id) {
+                    return Err("patterns of a coil of hollow section are not supported yet: SolidCraft builds it from two features, and copies of the second one would not cut the copies of the first".to_owned());
+                }
                 if let Some(group) = ctx.pattern_features.get(id) {
                     features.extend(group.iter().cloned());
                 } else {

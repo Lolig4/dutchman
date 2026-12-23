@@ -72,7 +72,12 @@ fn unsupported(kind: &str, row: &Value) -> Option<&'static str> {
                     .iter()
                     .map(Value::as_f64)
                     .eq([Some(0.0), Some(0.0), Some(1.0)]);
-            (!along_z).then_some("coils about an axis other than Z")
+            if !along_z {
+                return Some("coils about an axis other than Z");
+            }
+            row.get("targets")
+                .is_some()
+                .then_some("hollow coils beside other bodies")
         }
         _ => None,
     }

@@ -374,6 +374,9 @@ one rail without other orientation, twist, or scale options; a whole-sketch path
 when it has a single non-construction curve; taper, explicit corner transitions, changing
 sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
 turning either way (tapered coils, flat spirals, and triangular sections are not mapped);
+a new-body coil of hollow round section (a tube) as an outer coil and a coil of the inner
+diameter along the same center line, cut from that body only, on SolidCraft 0.60 and newer (one
+that joins, cuts, or intersects a body, or that a pattern repeats, is not mapped);
 simple, counterbore, and countersink
 holes drilled at the circle centers, arc centers, or points of a sketch (including explicit
 entity selections), or at a directed spatial placement, through all or to a depth, flat or

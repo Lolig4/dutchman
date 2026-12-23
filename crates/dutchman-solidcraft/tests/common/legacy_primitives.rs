@@ -45,7 +45,11 @@ fn coil(value: &Value) -> Option<Value> {
     let section = construction.get("section")?;
     let section = match section.get("kind")?.as_str()? {
         "circular" => {
-            json!({"kind": "circle", "value": {"diameter": lit(section.get("diameter")?.clone())}})
+            let mut circle = json!({"diameter": lit(section.get("diameter")?.clone())});
+            if let Some(inner) = section.get("inner_diameter") {
+                circle["inner_diameter"] = lit(inner.clone());
+            }
+            json!({"kind": "circle", "value": circle})
         }
         "square" => json!({"kind": "square", "value": {"size": lit(section.get("size")?.clone())}}),
         triangle => json!({"kind": "triangle", "value": {"size": lit(section.get("size")?.clone()),

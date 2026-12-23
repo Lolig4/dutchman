@@ -68,6 +68,9 @@ pub(crate) fn torus(
 /// as seen looking back down the axis at its base. A coil CADIR calls clockwise is therefore
 /// one SolidCraft calls anticlockwise. Negative axial travel reverses the mapped axis and
 /// the turning flag together, preserving the source's angular travel about its original axis.
+///
+/// SolidCraft's round coil is always full, so a hollow one is two features: the outer coil as a
+/// new body, then a coil of the inner diameter, along the same center line, cut from it.
 pub(crate) fn coil(
     feature: &Value,
     definition: &Value,
@@ -160,11 +163,15 @@ pub(crate) fn coil(
         }
         _ => return Err("its section is malformed".to_owned()),
     };
+    let inner = section
+        .get("inner_diameter")
+        .map(|inner| length(Some(inner), "section inner diameter"))
+        .transpose()?;
     let position = match construction
         .get("section_placement")
         .and_then(Value::as_str)
     {
-        Some("inside") => Some(-1),
+        Some("inside") => Some(-1i8),
         Some("center") => None,
         Some("outside") => Some(1),
         _ => return Err("its section placement is malformed".to_owned()),
@@ -199,7 +206,51 @@ pub(crate) fn coil(
             fields.insert("clockwise".to_owned(), json!(true));
         }
     }
-    Ok(primitive(feature, ctx, operation, "coil", "Coil", fields))
+    let Some(inner) = inner else {
+        return Ok(primitive(feature, ctx, operation, "coil", "Coil", fields));
+    };
+    if operation != "new_body" || shape != "circular" || inner >= size {
+        return Err("its hollow section is malformed".to_owned());
+    }
+    if !crate::VersionGate::HollowCoil.supported(ctx.target_version) {
+        return Err("a coil of hollow section needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
+    // The section's center lies on the coil's diameter, or half a section inside or outside
+    // it. The inner section is smaller, so its coil needs another diameter for the same center.
+    let mut hollow = fields.clone();
+    if let Value::Object(hollow) = &mut hollow {
+        let across = diameter + f64::from(position.unwrap_or(0)) * (size - inner);
+        hollow.insert("diameter".to_owned(), json!(mm(across)));
+        hollow.insert("section_size".to_owned(), json!(mm(inner)));
+    }
+    let earlier_bodies = ctx.builds;
+    let mut outer = primitive(feature, ctx, operation, "coil", "Coil", fields);
+    // The cut names the outer coil's body, so it leaves every other body alone.
+    match outer.get("body_names") {
+        Some(names) => {
+            if let Value::Object(hollow) = &mut hollow {
+                hollow.insert("targets".to_owned(), names.clone());
+            }
+        }
+        None if earlier_bodies => {
+            return Err(
+                "a coil of hollow section is not mapped yet when the file does not say which \
+                 body it makes: cutting its inside could also remove material from other bodies"
+                    .to_owned(),
+            )
+        }
+        None => {}
+    }
+    if let Some(fields) = outer.as_object_mut() {
+        let label = name(feature).unwrap_or("Coil");
+        fields.insert("name".to_owned(), json!(format!("{label} (outer)")));
+    }
+    if let Some(id) = feature.get("id").and_then(Value::as_str) {
+        ctx.hollow_coils.insert(id.to_owned());
+    }
+    // The cut comes last and keeps the source name, so later features follow both.
+    ctx.extra.push(outer);
+    Ok(primitive(feature, ctx, "cut", "coil", "Coil", hollow))
 }
 
 /// SolidCraft 0.19 measures start angles from world X projected normal to the axis.

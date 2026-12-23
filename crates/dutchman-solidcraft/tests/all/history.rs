@@ -9890,6 +9890,217 @@ fn coils_map_signed_extents_and_reverse_the_axis_and_turning_flag_together() {
     }
 }
 
+/// `coil`, two turns of a round wire 2 mm across with a hole `inner` across, on `placement`
+/// of the coil's diameter.
+fn hollow_coil(inner: f64, placement: &str) -> Value {
+    let mut definition = coil(turns_and_pitch(2.0, 5.0), [0.0, 1.0, 0.0], false);
+    let construction = &mut definition["value"]["construction"];
+    construction["section"]["inner_diameter"] = json!(inner);
+    construction["section_placement"] = json!(placement);
+    definition
+}
+
+/// A history of several features, each an operation and the final bodies it makes.
+fn features_history(features: &[(Value, Value)]) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["parameters"] = json!([]);
+    wire["model"]["features"] = features
+        .iter()
+        .enumerate()
+        .map(|(i, (definition, outputs))| {
+            json!({"id": format!("f3d:model:feature#{}", i + 2), "ordinal": i,
+                "name": format!("Step {}", i + 1), "suppressed": false, "outputs": outputs,
+                "definition": {"kind": "operation", "value": definition}, "dependencies": [],
+                "source_properties": {}, "source_content": []})
+        })
+        .collect();
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// A torus the source does not name, through the wire of the coil `definition` makes next.
+fn beside_a_torus(definition: Value, outputs: Value) -> Model {
+    features_history(&[(torus([0.0, 0.0, 1.0]), json!([])), (definition, outputs)])
+}
+
+#[test]
+fn hollow_coils_become_an_outer_coil_and_a_cut_along_its_center_line() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
+    for (placement, position, across) in [
+        ("inside", Some(-1), "19 mm"),
+        ("center", None, "20 mm"),
+        ("outside", Some(1), "21 mm"),
+    ] {
+        let (document, report) = convert(&primitive_history(hollow_coil(1.0, placement)), &writer);
+        let (outer, inner) = (&document["features"][0], &document["features"][1]);
+        assert!(
+            history_line(&report).contains("1 of 1 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(outer["name"], "Ball (outer)");
+        assert_eq!(outer["operation"], "new_body");
+        assert_eq!(outer["body_names"], json!(["unit cube"]));
+        assert_eq!(outer["diameter"], "20 mm");
+        assert_eq!(outer["section_size"], "2 mm");
+        assert_eq!(inner["name"], "Ball");
+        assert_eq!(inner["operation"], "cut");
+        assert_eq!(inner["targets"], json!(["unit cube"]));
+        assert_eq!(inner.get("body_names"), None);
+        assert_eq!(inner["diameter"], across);
+        assert_eq!(inner["section_size"], "1 mm");
+        for coil in [outer, inner] {
+            assert_eq!(coil["type"], "coil");
+            assert_eq!(coil.get("position"), position.map(|v| json!(v)).as_ref());
+        }
+        for key in [
+            "base",
+            "axis",
+            "turns",
+            "pitch",
+            "section",
+            "start_angle",
+            "clockwise",
+        ] {
+            assert_eq!(outer.get(key), inner.get(key), "{key}");
+        }
+        // The section's center is half a section inside or outside the coil's diameter.
+        let center = |coil: &Value| {
+            let mm = |key: &str| {
+                let text = coil[key].as_str().unwrap();
+                text.trim_end_matches(" mm").parse::<f64>().unwrap()
+            };
+            let side = coil["position"].as_f64().unwrap_or(0.0);
+            (mm("diameter") + side * mm("section_size")) / 2.0
+        };
+        assert!((center(outer) - center(inner)).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn hollow_coils_solidcraft_cannot_build_keep_their_reason() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
+    let mut joined = hollow_coil(1.0, "center");
+    joined["value"]["result"] = json!({"kind": "boolean", "operation": "join", "targets": {"kind": "bodies", "value": ["synthetic:cube:body#0"]}});
+    for (model, reason) in [
+        (
+            primitive_history(hollow_coil(2.0, "center")),
+            "its inner diameter is zero or not smaller than its outer diameter",
+        ),
+        (
+            primitive_history_reading(joined, &["synthetic:cube:body#0"]),
+            "cutting its inside could also remove material that was there before",
+        ),
+        (
+            beside_a_torus(hollow_coil(1.0, "center"), json!([])),
+            "the file does not say which body it makes",
+        ),
+    ] {
+        let (document, report) = convert(&model, &writer);
+        let refused = report.outcome().unwrap().features.last().unwrap().clone();
+        assert_eq!(refused.status, dutchman_core::FeatureStatus::Blocked);
+        assert!(
+            refused.reason.as_deref().unwrap().contains(reason),
+            "{refused:?}"
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|feature| feature["type"] != "coil"));
+    }
+}
+
+#[test]
+fn older_targets_keep_a_hollow_coil_as_geometry_with_the_reason() {
+    let _integration_test = crate::parallel_test();
+    for (target, kept) in [("0.18.2", false), ("0.60.0", true)] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        let (_, report) = convert(&primitive_history(hollow_coil(1.0, "center")), &writer);
+        let reason = report.outcome().unwrap().features[0].reason.clone();
+        assert_eq!(reason.is_none(), kept, "SolidCraft {target}: {reason:?}");
+        assert!(
+            kept || reason
+                .unwrap()
+                .contains("a coil of hollow section needs SolidCraft 0.60 or newer")
+        );
+        // A full coil needs no newer target.
+        let full = coil(turns_and_pitch(2.0, 5.0), [0.0, 1.0, 0.0], false);
+        let (_, report) = convert(&primitive_history(full), &writer);
+        assert_eq!(report.outcome().unwrap().features[0].reason, None);
+    }
+}
+
+#[test]
+fn a_pattern_of_a_hollow_coil_keeps_its_reason() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
+        "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 50.0, "count": 2, "omitted_instances": [], "symmetric": false}}});
+    let model = features_history(&[
+        (hollow_coil(1.0, "center"), json!(["synthetic:cube:body#0"])),
+        (pattern, json!([])),
+    ]);
+    let (_, report) = convert(&model, &writer);
+    let pattern = report.outcome().unwrap().features.last().unwrap().clone();
+    assert!(
+        pattern
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("patterns of a coil of hollow section are not supported yet"),
+        "{pattern:?}"
+    );
+}
+
+#[test]
+fn solidcraft_builds_the_hollow_coil_and_leaves_other_bodies_alone() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if !dutchman_solidcraft::VersionGate::HollowCoil.supported(target) {
+        eprintln!("skipped: hollow coils need SolidCraft 0.60 or newer");
+        return;
+    }
+    let measured = |model: &Model| volumes(&cli, &written(model).0);
+    for placement in ["inside", "center", "outside"] {
+        let mut full = hollow_coil(1.0, placement);
+        full["value"]["construction"]["section"] = json!({"kind": "circular", "diameter": 2.0});
+        let full = measured(&primitive_history(full));
+        let hollow = measured(&primitive_history(hollow_coil(1.0, placement)));
+        assert_eq!((full.len(), hollow.len()), (1, 1), "{placement}");
+        assert!(
+            (hollow[0] / full[0] - 0.75).abs() < 1e-3,
+            "{placement}: {hollow:?} of {full:?}"
+        );
+        // The torus runs through the inside of the coil's wire, and keeps all its material.
+        let mut both = measured(&beside_a_torus(
+            hollow_coil(1.0, placement),
+            json!(["synthetic:cube:body#0"]),
+        ));
+        both.sort_by(f64::total_cmp);
+        let torus = 2.0 * std::f64::consts::PI.powi(2) * 10.0 * 4.0;
+        assert_eq!(both.len(), 2, "{placement}");
+        assert!((both[0] - hollow[0]).abs() / hollow[0] < 1e-6, "{both:?}");
+        assert!((both[1] - torus).abs() / torus < 1e-3, "{both:?}");
+    }
+}
+
 #[test]
 fn coils_solidcraft_cannot_build_flatten_the_history() {
     let _integration_test = crate::parallel_test();

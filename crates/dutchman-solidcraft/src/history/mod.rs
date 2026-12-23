@@ -1273,6 +1273,8 @@ pub(crate) struct Context<'a> {
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
     pattern_features: BTreeMap<String, Vec<String>>,
+    /// Source ids of hollow coils, each written as an outer coil and a cut along it.
+    hollow_coils: BTreeSet<String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1377,6 +1379,7 @@ impl<'a> Context<'a> {
             feature_ids: BTreeMap::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
+            hollow_coils: BTreeSet::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
@@ -2457,9 +2460,13 @@ fn map_into(
             .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
         };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
-        // refuses the feature when it replays.
+        // refuses the feature when it replays. A hollow coil brings the body it cuts.
+        let brings_body = ctx
+            .extra
+            .iter()
+            .any(|extra| extra.get("operation").and_then(Value::as_str) == Some("new_body"));
         let mapped = mapped.and_then(|mapped| match &mapped {
-            Mapped::Feature(built) if !builds && cuts_a_body(built) => Err(
+            Mapped::Feature(built) if !builds && !brings_body && cuts_a_body(built) => Err(
                 "it cuts or intersects a body, and no earlier feature in the history builds one"
                     .to_owned(),
             ),
