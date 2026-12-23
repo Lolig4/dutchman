@@ -1347,7 +1347,8 @@ pub(crate) struct Context<'a> {
     /// How many profiles a recovered extrude's recorded bodies fit; set by the recovery.
     recovered_among: usize,
     /// The bodies the join being mapped takes part with, named as SolidCraft's replay names them.
-    replayed_targets: Option<Vec<String>>,
+    /// With the slot of the body the join leaves, which is the first of them.
+    replayed_targets: Option<(i64, Vec<String>)>,
     /// Set by the recovery when the profile it wrote draws the one it read another way.
     redrawn: Option<recovered_profile::Redrawn>,
     /// Set with `measured` by a removal written for an emptying cut.
@@ -3790,8 +3791,10 @@ fn map_feature(
         }
         Some("extrude") => {
             let replayed = ctx.replayed_targets.take();
-            let renamed = replayed.is_some();
-            let targets = replayed.or_else(|| infer::stated_targets(feature, ctx));
+            let kept = replayed.as_ref().map(|(slot, _)| *slot);
+            let targets = replayed
+                .map(|(_, names)| names)
+                .or_else(|| infer::stated_targets(feature, ctx));
             let copy = modify::copy_for_join(feature, ctx)?;
             let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if let Some((copy, name)) = copy {
@@ -3820,8 +3823,12 @@ fn map_feature(
                     }
                 }
                 // The body the join leaves keeps the name its first target has in SolidCraft.
-                let output = feature.pointer("/outputs/0").and_then(Value::as_str);
-                if let (true, Some(output), Some(name)) = (renamed, output, targets.first()) {
+                let output = kept.and_then(|slot| {
+                    let mut outputs = feature.get("outputs")?.as_array()?.iter().filter_map(Value::as_str);
+                    let ends = |id: &&str| id.rsplit(['#', '-']).next().and_then(|n| n.parse().ok()) == Some(slot);
+                    outputs.find(ends)
+                });
+                if let (Some(output), Some(name)) = (output, targets.first()) {
                     ctx.named_bodies.retain(|(id, known)| id != output && !targets.contains(known));
                     ctx.named_bodies.push((output.to_owned(), name.clone()));
                 }

@@ -279,12 +279,15 @@ pub(super) fn map(
         .get("id")
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
-    let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
+    let pool = |consumed: bool| {
         let mut found = super::recovered_pool::bodies(ctx, id, consumed);
         if let Some(piece) = feature.get(super::new_piece::RECOVER).and_then(Value::as_i64) {
             found.retain(|body| super::recovered_pool::slot(body) == Some(piece));
         }
-        match found.as_slice() {
+        found
+    };
+    let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
+        match pool(consumed).as_slice() {
             [] => Ok(None),
             [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
             several if op != "new_body" => {
@@ -357,7 +360,9 @@ pub(super) fn map(
         // The profile plane is `before` from the cap the extrude starts from.
         (from, add(origin, scale(travel, span.before)), travel, [0.0; 3])
     } else {
-        let before_body = match super::new_piece::copied(feature, ctx) {
+        let copied = super::new_piece::copied(feature, ctx);
+        let recorded = copied.as_ref().map_or_else(|| pool(true), |copied| vec![copied.body]);
+        let before_body = match copied {
             // The slot was empty before: the material before is the body that was copied.
             Some(copied) => std::borrow::Cow::Borrowed(copied.body),
             None => find(true)?.ok_or(
@@ -369,7 +374,7 @@ pub(super) fn map(
         // The bodies the source says a join merged into its target were material before it.
         let consumed = super::infer::consumed_slots(feature);
         let joined = if op == "join" && !consumed.is_empty() {
-            let others = siblings(ctx, &before_body, &consumed);
+            let others = siblings(ctx, &recorded, &consumed);
             if others.is_empty() {
                 None
             } else {
@@ -776,17 +781,17 @@ fn grazes(entities: &[Value]) -> bool {
     })
 }
 
-/// The other bodies recorded in the state `body` was taken from, each once: a join can merge
+/// The other bodies recorded in the state `bodies` were taken from, each once: a join can merge
 /// several of them into the one body it leaves.
-fn siblings<'a>(ctx: &'a Context, body: &Value, slots: &[&str]) -> Vec<&'a Value> {
-    let state = body.pointer("/state/identifier");
+fn siblings<'a>(ctx: &'a Context, bodies: &[&Value], slots: &[&str]) -> Vec<&'a Value> {
+    let state = bodies.first().and_then(|body| body.pointer("/state/identifier"));
     let key = |body: &Value| {
         body.pointer("/topology/body/id")
             .and_then(Value::as_str)
             .and_then(|id| id.rsplit('-').next())
             .map(str::to_owned)
     };
-    let mut seen: Vec<Option<String>> = vec![key(body)];
+    let mut seen: Vec<Option<String>> = bodies.iter().map(|body| key(body)).collect();
     let mut found = Vec::new();
     if state.is_none() {
         return found;
@@ -1105,6 +1110,12 @@ pub(super) fn leaves_body_unchanged(feature: &Value, definition: &Value, ctx: &C
     let (Some(after), Some(before)) = (named("produced_by"), named("consumed_by")) else {
         return false;
     };
+    same_faces(before, after)
+}
+
+/// Whether two recorded bodies hold the same faces with the same boundaries. A body with a face
+/// other than a plane or a cylinder is never taken for the same.
+pub(super) fn same_faces(before: &Value, after: &Value) -> bool {
     /// The faces of a body and the boundary of each.
     fn read(body: &Value) -> Option<(Vec<Face<'_>>, Vec<Vec<Edge>>)> {
         let tables = Tables::new(body, "").ok()?;

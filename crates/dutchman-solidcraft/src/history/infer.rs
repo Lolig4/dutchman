@@ -1047,7 +1047,8 @@ pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<Strin
 /// As [`stated_targets`], with the names the bodies have in SolidCraft's replay of the history
 /// before the join. A cut that splits a body leaves pieces SolidCraft names itself, so no name
 /// given here says which piece is in which of the source's slots; the place and the measures
-/// the source recorded of each do. The body the join leaves comes first. `None` unless every
+/// the source recorded of each do. The body the join leaves comes first, and its slot is given
+/// with the names; one the record shows unchanged takes no part. `None` unless every
 /// participant fits exactly one replayed body, each another, and where the stated names are
 /// the same ones.
 pub(super) fn replayed_targets(
@@ -1056,7 +1057,7 @@ pub(super) fn replayed_targets(
     history: &History,
     params: &[Value],
     check: &mut Check<'_>,
-) -> Option<Vec<String>> {
+) -> Option<(i64, Vec<String>)> {
     let consumed = consumed_slots(feature);
     if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
         || super::operation_kind(feature) != Some("extrude")
@@ -1065,16 +1066,28 @@ pub(super) fn replayed_targets(
     {
         return None;
     }
-    let before = super::recovered_pool::bodies(ctx, feature.get("id")?.as_str()?, true);
+    let id = feature.get("id")?.as_str()?;
+    let before = super::recovered_pool::bodies(ctx, id, true);
     let state = before.first()?.pointer("/state/identifier")?;
     if before.iter().any(|body| body.pointer("/state/identifier") != Some(state)) {
         return None;
     }
-    let mut slots: Vec<i64> = before.iter().map(|body| super::recovered_pool::slot(body)).collect::<Option<_>>()?;
+    let after = super::recovered_pool::bodies(ctx, id, false);
+    let unchanged = |body: &Value| {
+        after.iter().any(|left| {
+            super::recovered_pool::slot(left) == super::recovered_pool::slot(body)
+                && super::recovered_profile::same_faces(body, left)
+        })
+    };
+    let mut slots: Vec<i64> = before
+        .iter()
+        .filter(|body| !unchanged(body))
+        .map(|body| super::recovered_pool::slot(body))
+        .collect::<Option<_>>()?;
     let gone: Vec<i64> = consumed.iter().map(|slot| slot.parse().ok()).collect::<Option<_>>()?;
     slots.retain(|slot| !gone.contains(slot));
     // One body stays; which of several would is not recorded.
-    let [_] = slots.as_slice() else { return None };
+    let [kept] = *slots.as_slice() else { return None };
     slots.extend(gone);
     let stored: Vec<crate::verify::StoredBody> = slots
         .into_iter()
@@ -1104,7 +1117,7 @@ pub(super) fn replayed_targets(
     // name of the result, and the known order keeps it.
     let known = stated_targets(feature, ctx)
         .is_some_and(|stated| stated.len() == names.len() && stated.iter().all(|name| names.contains(name)));
-    (!known).then_some(names)
+    (!known).then_some((kept, names))
 }
 
 /// The one body a join extrude's output names, when the source stores as many bodies right
@@ -1528,6 +1541,7 @@ mod tests {
     fn a_join_names_the_pieces_of_a_split_as_the_replay_does() {
         // A cut left two pieces of one body; the join after it merges both and leaves a third
         // body that it touches alone.
+        // The join names that third body among those it affects, though it left it as it was.
         let recorded = |slot: i64, size: f64| {
             let mut body = crate::history::recovered_profile::tests::block("cut", size, size, size);
             body["id"] = json!(format!("nest-{slot}"));
@@ -1537,7 +1551,10 @@ mod tests {
         };
         let mut before = recorded(2, 2.0);
         before["consumed_by"] = json!("join");
-        let model = json!({"history_bodies": [before, recorded(3, 2.0), recorded(4, 3.0)],
+        let (mut apart, mut left_alone) = (recorded(4, 3.0), recorded(4, 3.0));
+        apart["consumed_by"] = json!("join");
+        left_alone["produced_by"] = json!("join");
+        let model = json!({"history_bodies": [before, recorded(3, 2.0), apart, left_alone],
             "features": [
                 {"id": "cut", "source_properties": {"body_centers": "2:0,0,0;3:30,0,0;4:15,0,0",
                     "body_centers_exact": "2,3,4"}},
@@ -1549,6 +1566,10 @@ mod tests {
         let names = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
             let history = super::History::default();
             super::replayed_targets(&model["features"][1], &ctx, &history, &[], &mut Replayed(bodies))
+                .map(|(kept, names)| {
+                    assert_eq!(kept, 2);
+                    names
+                })
         };
         let (left, right, middle) = ([0.0; 3], [30.0, 0.0, 0.0], [15.0, 0.0, 0.0]);
         // The slot that stays is the piece SolidCraft numbered, and comes first.
