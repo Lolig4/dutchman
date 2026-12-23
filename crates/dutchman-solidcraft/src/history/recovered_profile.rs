@@ -1115,9 +1115,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     let mut fitting: Vec<V3> = Vec::new();
     for axis in axes {
         let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
-        // A face the feature only reshaped need not run along the axis: a cut bounds it
-        // wherever it passes, whatever its surface is.
-        let fits = changed.iter().filter(|(.., change)| *change != Change::Reshaped).all(|(face, ..)| {
+        // Only a face the feature made has to run along the axis or lie square to it. One it
+        // reshaped is bounded wherever the feature passes, and one that is gone was filled
+        // or taken away, whatever its surface is.
+        let fits = changed.iter().filter(|(.., change)| *change == Change::Added).all(|(face, ..)| {
             face.parallel_to(axis)
                 || face.plane.is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
         });
@@ -3816,6 +3817,27 @@ pub(in crate::history) mod tests {
             let sketch = cut_between(before.clone(), chamfered(None, side), 2.0).unwrap();
             assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4, "side {side}");
         }
+    }
+
+    #[test]
+    fn a_join_over_a_slanted_face_may_fill_it() {
+        // The plate with its end chamfered off is joined up to a box one higher: the slanted
+        // face is gone, and no face the join made runs across the axis any other way.
+        let mut before = chamfered(None, 3);
+        let mut after = polyhedron(&[
+            (1, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [0.0, 6.0, 0.0]]]),
+            (20, vec![vec![[0.0, 0.0, 3.0], [10.0, 0.0, 3.0], [10.0, 6.0, 3.0], [0.0, 6.0, 3.0]]]),
+            (3, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 3.0], [0.0, 0.0, 3.0]]]),
+            (5, vec![vec![[10.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.0, 6.0, 3.0], [10.0, 6.0, 3.0]]]),
+            (6, vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 6.0, 3.0], [0.0, 6.0, 0.0]]]),
+            (21, vec![vec![[10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [10.0, 6.0, 3.0], [10.0, 0.0, 3.0]]]),
+        ]);
+        before["consumed_by"] = json!("join");
+        after["produced_by"] = json!("join");
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        map(&json!({"id": "join"}), &blind(3.0, "join"), &mut ctx).unwrap();
+        assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
     }
 
     #[test]
