@@ -731,3 +731,97 @@ fn a_hole_in_a_body_named_by_its_feature_maps_like_the_resolved_body() {
         "{by_feature}"
     );
 }
+
+/// The projected hole and its report, for a hole whose target body the source leaves unread.
+/// `change` edits the design's features: the block, then the hole.
+fn unread_target(change: impl FnOnce(&mut Vec<Value>)) -> (Value, Report) {
+    let active = |mut row: Value| {
+        row["suppressed"] = lit(json!(false));
+        row
+    };
+    let mut features = vec![
+        active(feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )),
+        active(feature(
+            2,
+            "Hole",
+            hole(bore(4.0), |hole| {
+                hole["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+                    "picks": {"kind": "unread"}});
+            }),
+        )),
+    ];
+    change(&mut features);
+    let ir = design_only(features, vec![square_sketch(1, 1), hole_sketch()], None);
+    let mut report = Report::default();
+    super::super::project(&ir, &mut report);
+    let row = crate::ir_wire::to_value(&ir).unwrap()["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Hole")
+        .unwrap()["definition"]["value"]
+        .clone();
+    (row, report)
+}
+
+fn inferred(report: &Report) -> bool {
+    report.losses().iter().any(|loss| {
+        loss.subject == "Hole" && loss.code.as_deref() == Some(super::super::CODE_INFERRED_TARGET)
+    })
+}
+
+#[test]
+fn an_unread_target_is_the_only_body_before_the_hole() {
+    let (row, report) = unread_target(|_| {});
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(row["value"]["infer_target_body"], true);
+    assert!(inferred(&report));
+}
+
+#[test]
+fn an_unread_target_stays_unread_with_two_bodies() {
+    let (row, report) = unread_target(|features| {
+        let mut other = features[0].clone();
+        other["id"] = json!(feature_id(3));
+        other["name"] = json!("Other");
+        features.insert(1, other);
+    });
+    assert_eq!(row["kind"], "native");
+    assert!(!inferred(&report));
+}
+
+#[test]
+fn an_unread_target_stays_unread_when_an_earlier_step_may_be_inactive() {
+    for state in [None, Some(json!(true))] {
+        let (row, report) = unread_target(|features| {
+            let block = features[0].as_object_mut().unwrap();
+            match state {
+                Some(state) => block.insert("suppressed".into(), lit(state)),
+                None => block.remove("suppressed"),
+            };
+        });
+        assert_eq!(row["kind"], "native");
+        assert!(!inferred(&report));
+    }
+}
+
+#[test]
+fn an_unread_target_stops_when_another_component_builds_a_body() {
+    let (row, report) = unread_target(|features| {
+        let mut other = features[0].clone();
+        other["id"] = json!(feature_id(3));
+        other["name"] = json!("Other");
+        other["component"] = json!("test:design:product-definition#3");
+        features.insert(1, other);
+    });
+    assert_eq!(row["kind"], "native");
+    assert!(!inferred(&report));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.subject == "Hole" && loss.detail.contains("a body of another component")));
+}

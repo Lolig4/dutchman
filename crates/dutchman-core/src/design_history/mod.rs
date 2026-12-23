@@ -177,6 +177,8 @@ const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
+/// A target body that the source leaves unread, taken from a timeline that holds only one.
+pub const CODE_INFERRED_TARGET: &str = "design-history/target-body-inferred";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
@@ -330,6 +332,27 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
+    }
+    plan.split_out = ir.fragment;
+    plan.saves_sheet = ir
+        .geometry
+        .bodies
+        .iter()
+        .any(|body| body.kind == cadmpeg_ir::topology::BodyKind::Sheet);
+    if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
+        plan.final_body_count = Some(
+            ir.geometry
+                .bodies
+                .iter()
+                .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+                .count(),
+        );
+        plan.saved_general_count = ir
+            .geometry
+            .bodies
+            .iter()
+            .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::General)
+            .count();
     }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
@@ -684,6 +707,15 @@ struct Plan {
     target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
+    /// How many solids the source saves, where one component builds them all.
+    final_body_count: Option<usize>,
+    /// How many bodies the source saves that are not proven to be a solid or a sheet, where
+    /// `final_body_count` is stated.
+    saved_general_count: usize,
+    /// The design is a part cut out of a larger one, whose other components it does not hold.
+    split_out: bool,
+    /// The source saves a sheet body.
+    saves_sheet: bool,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -837,6 +869,10 @@ impl Plan {
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
+            final_body_count: None,
+            saved_general_count: 0,
+            split_out: false,
+            saves_sheet: false,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1181,6 +1217,14 @@ impl Plan {
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_INFERRED_TARGET,
+                    "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history",
+                );
+            }
             for option in ignored {
                 report.push_coded(
                     Severity::Info,

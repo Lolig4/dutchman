@@ -65,6 +65,15 @@ pub(super) fn project(
     if let Some(targets) = operation.get("targets").filter(|targets| {
         !design_body && !infer_target && !infer_body && super::ops::stated(targets)
     }) {
+        if unread_input(targets)
+            && !plan
+                .input_topologies
+                .iter()
+                .any(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+            && super::ops::other_components_may_build(plan)
+        {
+            return Err(super::ops::OTHER_COMPONENTS.into());
+        }
         super::ops::all_input_bodies(targets, feature, plan)?;
     }
     let mut row = Map::new();
@@ -1026,15 +1035,13 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
 #[cfg(test)]
 mod tests;
 
-/// Unread body operands may use only the one body of a unique stored input state.
+/// An unread body operand may use only the one body before the hole. A stored input state
+/// decides; without one, the timeline must prove it.
 fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<bool, String> {
     let Some(targets) = targets else {
         return Ok(false);
     };
-    if targets.pointer("/kind").and_then(Value::as_str) != Some("selected")
-        || targets.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("unread")
-    {
+    if !unread_input(targets) {
         return Ok(false);
     }
     let mut states = plan
@@ -1042,7 +1049,7 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
         .iter()
         .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
     let Some(state) = states.next() else {
-        return Ok(false);
+        return Ok(super::ops::sole_body_without_state(feature, plan));
     };
     if states.next().is_some() {
         return Err(
@@ -1053,6 +1060,21 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
         Some([body]) if body.is_string() => Ok(true),
         _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
     }
+}
+
+/// Whether the hole picks bodies before it that the source doesn't state.
+fn unread_input(targets: &Value) -> bool {
+    kind(targets) == Some("selected")
+        && targets.get("at").and_then(kind) == Some("input")
+        && targets.get("picks").and_then(kind) == Some("unread")
+}
+
+/// Whether the hole takes its body from the timeline, which the report has to say.
+pub(super) fn takes_timeline_body(operation: &Value, feature: &str, plan: &Plan) -> bool {
+    operation
+        .pointer("/value/targets")
+        .is_some_and(unread_input)
+        && super::ops::sole_body_without_state(feature, plan)
 }
 
 #[cfg(test)]

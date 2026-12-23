@@ -643,6 +643,185 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
+/// Why a target stays unread in a design that can hold bodies of other components.
+pub(super) const OTHER_COMPONENTS: &str =
+    "its target body isn't stated in the file, and a body of another component could be the target";
+
+/// Whether all steps that can build a body belong to one component. A sketch or datum
+/// of another component builds none, so it does not hide whose the saved bodies are.
+pub(super) fn one_component_builds(plan: &Plan) -> bool {
+    let mut builders = plan.owners.iter().filter(|(id, _)| {
+        !matches!(
+            step_operation(id, plan).and_then(kind),
+            Some("sketch" | "datum")
+        )
+    });
+    let first = builders.next().map(|(_, owner)| owner);
+    builders.all(|(_, owner)| Some(owner) == first)
+}
+
+/// Whether a body of another component can exist beside the feature's own. The component that
+/// owns a step does not say whose body the step changes, so such a body can be its target.
+pub(super) fn other_components_may_build(plan: &Plan) -> bool {
+    plan.split_out || !one_component_builds(plan)
+}
+
+/// Whether the timeline alone proves one body before a feature whose source stores no input
+/// state. A stored state always decides over the timeline.
+///
+/// After a possible split the saved bodies confirm one body only if no piece went missing
+/// later. The feature itself may remove a piece: it then took that piece as a target, and the
+/// writer still requires exactly one rebuilt body before a hole. A later hole may remove a
+/// piece that a cut or join left. Where only holes could have split the body, this assumes
+/// that no later hole removes one of the pieces completely.
+pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
+    let Some(position) = plan.positions.get(feature) else {
+        return false;
+    };
+    if other_components_may_build(plan)
+        || plan
+            .input_topologies
+            .iter()
+            .any(|state| text(state, "input_of") == Some(feature))
+    {
+        return false;
+    }
+    let Some(before) = stated_bodies(plan, Some(*position)) else {
+        return false;
+    };
+    if before.count != 1 {
+        return false;
+    }
+    // After a possible split a saved sheet may come from a step that states no result form
+    // and is counted as a body, so the saved solids no longer show how many pieces there are.
+    if before.may_split && plan.saves_sheet && !every_result_states_solid(plan) {
+        return false;
+    }
+    // The saved bodies only contradict or confirm the timeline. They never say how many
+    // bodies an earlier step met.
+    let all = stated_bodies(plan, None);
+    // A general body is not proven to be a solid or a sheet, so it can be one more solid.
+    // It never confirms a count: after a possible split it may be one of the pieces.
+    let general = plan.saved_general_count;
+    match (plan.final_body_count, all) {
+        (Some(saved), Some(all)) if before.may_split => {
+            general == 0
+                && saved == all.count
+                && later_steps_keep_pieces(*position, !before.split_by_boolean, plan)
+        }
+        (Some(saved), Some(all)) => saved
+            .checked_add(general)
+            .is_some_and(|possible| possible <= all.count),
+        _ => !before.may_split,
+    }
+}
+
+/// Whether every step that starts a body states that the body is a solid.
+fn every_result_states_solid(plan: &Plan) -> bool {
+    plan.positions.keys().all(|id| {
+        step_operation(id, plan).is_none_or(|operation| {
+            operation.pointer("/value/output/boolean").and_then(kind) != Some("new_body")
+                || operation.pointer("/value/output/body").and_then(kind) == Some("solid")
+        })
+    })
+}
+
+/// Whether no step after `position` can join two pieces of a body or remove a whole piece, so
+/// the saved bodies also count the pieces that a step before `position` left. A hole can remove
+/// a small piece, so a later hole counts as safe only where `holes_only` could split the body.
+fn later_steps_keep_pieces(position: usize, holes_only: bool, plan: &Plan) -> bool {
+    plan.positions
+        .iter()
+        .filter(|(_, at)| **at > position)
+        .all(|(id, _)| {
+            let Some(operation) = step_operation(id, plan) else {
+                return false;
+            };
+            match kind(operation) {
+                Some("sketch" | "datum" | "fillet" | "chamfer") => true,
+                Some("hole") => {
+                    holes_only
+                        || plan
+                            .features
+                            .get(id)
+                            .is_some_and(|row| matches!(super::suppressed(row), Ok(Some(true))))
+                }
+                Some("extrude" | "revolve") => {
+                    operation.pointer("/value/output/boolean").and_then(kind) == Some("new_body")
+                        || plan
+                            .features
+                            .get(id)
+                            .is_some_and(|row| matches!(super::suppressed(row), Ok(Some(true))))
+                }
+                _ => false,
+            }
+        })
+}
+
+/// The bodies that the steps of a timeline state.
+struct StatedBodies {
+    count: usize,
+    /// A join, cut, or hole can leave its one body in separate pieces.
+    may_split: bool,
+    /// A join, cut, or intersection could have done it, not only holes.
+    split_by_boolean: bool,
+}
+
+/// The bodies that the steps before `end`, or all steps, state. `None` where a step's effect on
+/// the bodies is not known, or the source doesn't say whether the step is active.
+fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
+    let mut steps: Vec<_> = plan
+        .positions
+        .iter()
+        .filter(|(_, position)| end.is_none_or(|end| **position < end))
+        .collect();
+    steps.sort_by_key(|(_, position)| **position);
+    let mut bodies = StatedBodies {
+        count: 0,
+        may_split: false,
+        split_by_boolean: false,
+    };
+    for (id, _) in steps {
+        let operation = step_operation(id, plan)?;
+        // Sketches and datums cannot add a body, suppressed or not.
+        if matches!(kind(operation), Some("sketch" | "datum")) {
+            continue;
+        }
+        if super::suppressed(plan.features.get(id)?).ok()?? {
+            continue;
+        }
+        match kind(operation)? {
+            "extrude" | "revolve" if operation.pointer("/value/profile").is_some() => {
+                // A sheet is not a body that a solid cut or a hole can take, and the saved
+                // count holds solids only.
+                if operation
+                    .pointer("/value/output/body")
+                    .is_some_and(|body| kind(body) != Some("solid"))
+                {
+                    return None;
+                }
+                let boolean = operation.pointer("/value/output/boolean")?;
+                match (kind(boolean)?, boolean.get("op").and_then(kind)) {
+                    ("new_body", _) => bodies.count = bodies.count.checked_add(1)?,
+                    ("apply", Some("join" | "cut" | "intersect")) if bodies.count == 1 => {
+                        bodies.may_split = true;
+                        bodies.split_by_boolean = true;
+                    }
+                    _ => return None,
+                }
+            }
+            "fillet" | "chamfer" if bodies.count == 1 => {}
+            "hole" if bodies.count == 1 => bodies.may_split = true,
+            _ => return None,
+        }
+    }
+    Some(bodies)
+}
+
+fn step_operation<'p>(id: &str, plan: &'p Plan) -> Option<&'p Value> {
+    plan.features.get(id)?.pointer("/definition/operation")
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -3651,5 +3830,150 @@ mod base_mesh_tests {
             .unwrap_err()
             .contains("no resolved input edge or witness"));
         assert!(blend_edges(&selection, "blend", &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod timeline_body_tests {
+    use super::*;
+
+    fn step(operation: Value) -> Value {
+        json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":operation}})
+    }
+
+    fn extrude(boolean: Value) -> Value {
+        step(json!({"kind":"extrude","value":{"profile":{},"output":{"boolean":boolean}}}))
+    }
+
+    /// A plan of `earlier` steps and a hole after them, in one component.
+    fn plan(earlier: Vec<Value>) -> Plan {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+        .unwrap();
+        let hole = step(json!({"kind":"hole","value":{}}));
+        let rows = earlier.into_iter().enumerate();
+        for (at, (id, row)) in rows
+            .map(|(at, row)| (format!("step{at}"), row))
+            .chain([("hole".to_owned(), hole)])
+            .enumerate()
+        {
+            plan.positions.insert(id.clone(), at);
+            plan.owners.insert(id.clone(), None);
+            plan.features.insert(id, row);
+        }
+        plan
+    }
+
+    fn block() -> Value {
+        extrude(json!({"kind":"new_body"}))
+    }
+
+    #[test]
+    fn a_stored_state_and_the_saved_bodies_decide_over_the_timeline() {
+        let mut one = plan(vec![block()]);
+        assert!(sole_body_without_state("hole", &one));
+        one.final_body_count = Some(2);
+        assert!(!sole_body_without_state("hole", &one));
+        one.final_body_count = Some(1);
+        assert!(sole_body_without_state("hole", &one));
+        one.input_topologies = vec![json!({"input_of":"hole","bodies":["a","b"]})];
+        assert!(!sole_body_without_state("hole", &one));
+        assert!(!sole_body_without_state("hole", &plan(Vec::new())));
+        assert!(!sole_body_without_state(
+            "hole",
+            &plan(vec![block(), block()])
+        ));
+    }
+
+    #[test]
+    fn a_cut_that_may_split_the_body_needs_the_saved_count() {
+        let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
+        let mut design = plan(vec![block(), cut]);
+        assert!(!sole_body_without_state("hole", &design));
+        design.final_body_count = Some(1);
+        assert!(sole_body_without_state("hole", &design));
+        design.final_body_count = Some(2);
+        assert!(!sole_body_without_state("hole", &design));
+        let round = step(json!({"kind":"fillet"}));
+        assert!(sole_body_without_state("hole", &plan(vec![block(), round])));
+    }
+
+    #[test]
+    fn a_later_step_that_joins_or_removes_a_piece_leaves_the_split_open() {
+        let apply = |op: &str| extrude(json!({"kind":"apply","op":{"kind":op}}));
+        let behind = |earlier: Vec<Value>, later: Value| {
+            let mut design = plan(earlier);
+            design.final_body_count = Some(1);
+            let at = design.positions.len();
+            design.positions.insert("later".to_owned(), at);
+            design.owners.insert("later".to_owned(), None);
+            design.features.insert("later".to_owned(), later);
+            sole_body_without_state("hole", &design)
+        };
+        // Two pieces before the hole can be one body again, or one of them can be gone.
+        for op in ["join", "cut", "intersect"] {
+            assert!(!behind(vec![block(), apply("cut")], apply(op)), "{op}");
+            // One body before the hole stays one, whatever follows.
+            assert!(behind(vec![block()], apply(op)), "{op}");
+        }
+        let unknown = step(json!({"kind":"native"}));
+        assert!(!behind(vec![block(), apply("cut")], unknown));
+        // These neither join pieces nor remove one.
+        for kind in ["fillet", "chamfer", "sketch"] {
+            let later = step(json!({ "kind": kind }));
+            assert!(behind(vec![block(), apply("cut")], later), "{kind}");
+        }
+        // A later hole can remove a piece that a cut or join left. Holes alone are assumed
+        // not to leave a piece that another hole removes.
+        let hole = || step(json!({"kind":"hole","value":{}}));
+        for op in ["join", "cut", "intersect"] {
+            assert!(!behind(vec![block(), apply(op)], hole()), "{op}");
+        }
+        assert!(behind(vec![block(), hole()], hole()));
+        assert!(!behind(vec![block(), apply("cut"), hole()], hole()));
+        let mut skipped = hole();
+        skipped["suppressed"]["value"] = json!(true);
+        assert!(behind(vec![block(), apply("cut")], skipped));
+        let mut inactive = apply("join");
+        inactive["suppressed"]["value"] = json!(true);
+        assert!(behind(vec![block(), apply("cut")], inactive));
+    }
+
+    #[test]
+    fn an_unknown_step_or_a_part_cut_out_of_a_design_proves_nothing() {
+        let unknown = step(json!({"kind":"native"}));
+        assert!(!sole_body_without_state(
+            "hole",
+            &plan(vec![block(), unknown])
+        ));
+        let mut sheet = block();
+        sheet["definition"]["operation"]["value"]["output"]["body"] = json!({"kind":"sheet"});
+        // A surface is no body, before the hole or after it.
+        assert!(!sole_body_without_state("hole", &plan(vec![sheet.clone()])));
+        let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
+        for later in [sheet, block()] {
+            let mut design = plan(vec![block(), cut.clone()]);
+            let at = design.positions.len();
+            design.positions.insert("later".to_owned(), at);
+            design.owners.insert("later".to_owned(), None);
+            design.features.insert("later".to_owned(), later);
+            design.final_body_count = Some(2);
+            design.saves_sheet = true;
+            assert!(!sole_body_without_state("hole", &design));
+        }
+        // A general body can be a solid the steps do not explain, or a piece of a split one.
+        let mut general = plan(vec![block()]);
+        general.final_body_count = Some(0);
+        general.saved_general_count = 1;
+        assert!(sole_body_without_state("hole", &general));
+        general.final_body_count = Some(1);
+        assert!(!sole_body_without_state("hole", &general));
+        let mut split = plan(vec![block(), cut.clone()]);
+        split.final_body_count = Some(1);
+        split.saved_general_count = 1;
+        assert!(!sole_body_without_state("hole", &split));
+        let mut part = plan(vec![block()]);
+        part.split_out = true;
+        assert!(!sole_body_without_state("hole", &part));
     }
 }
