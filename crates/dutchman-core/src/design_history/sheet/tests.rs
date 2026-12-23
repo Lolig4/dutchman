@@ -137,6 +137,19 @@ fn flange_uses_only_its_own_input_edges() {
     assert_eq!(row["value"]["thickness"], 1.5);
     assert_eq!(row["value"]["bend_radius"], 1.0);
     assert_eq!(row["value"]["edges"]["value"]["state"], "before");
+    // A radius of 0 the flange states itself is no reason to use its rule's.
+    let mut sharp = value.clone();
+    sharp["kind"]["value"]["bend"] = json!({"radius_side":"inside"});
+    sharp["native_options"]["f3d:bend_radius"] =
+        json!({"kind":"length","value":{"kind":"parameter","value":"test:design:parameter#1"}});
+    let refused = project(
+        &sharp,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    );
+    assert!(refused.unwrap_err().contains("sharp bend"));
     plan.input_topologies[0]["input_of"] = json!(feature_id(1));
     assert!(project(
         &value,
@@ -232,6 +245,11 @@ fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
     let mut operands = json!({"thickness":2.0,"bend_radius":2.0});
     rule(&data, &mut operands, &plan, &Binder::new(&d)).unwrap();
     assert_eq!(operands["neutral_factor"], 0.4);
+    // The operation's own radius is used in place of the rule's.
+    let mut own = json!({"thickness":2.0,"bend_radius":5.0});
+    rule(&data, &mut own, &plan, &Binder::new(&d)).unwrap();
+    assert_eq!(own["bend_radius"], 5.0);
+    assert_eq!(own["neutral_factor"], 0.4);
     operands["thickness"] = json!(3.0);
     assert!(rule(&data, &mut operands, &plan, &Binder::new(&d))
         .unwrap_err()

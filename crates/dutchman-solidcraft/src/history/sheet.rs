@@ -55,7 +55,7 @@ pub(super) fn typed(
                 if let Some(fields) = mapped.as_object_mut() {
                     fields.insert(
                         "rule".into(),
-                        json!(ctx.sheet_rule_of(thickness, radius, factor)),
+                        json!(ctx.sheet_rule_of(thickness, bendable(radius), factor)),
                     );
                 }
             }
@@ -86,6 +86,12 @@ pub(super) fn typed(
                 return Err("its flange radius is not identified as an inside radius".into());
             }
             fields.insert("bend_radius".into(), json!(radius));
+            if let Some((thickness, _, factor)) = defaults {
+                fields.insert("thickness".into(), json!(thickness));
+                if let Some(factor) = factor {
+                    fields.insert("neutral_factor".into(), json!(factor));
+                }
+            }
             edge_flange(feature, &legacy, ctx, preceding).map(super::Mapped::Feature)
         }
         _ => Err("this typed sheet-metal construction is not supported yet".into()),
@@ -130,6 +136,13 @@ fn rule_values(rule: &Value) -> Result<(f64, Option<f64>, Option<f64>), String> 
     Ok((thickness, radius, factor))
 }
 
+/// The bend radius a flat sheet's rule can hold. SolidCraft 0.45 and later refuse a radius of 0, a
+/// sharp bend. The sheet itself has no bend, so its rule keeps SolidCraft's own radius then, and a
+/// flange that needs the radius of 0 is refused.
+fn bendable(radius: Option<f64>) -> Option<f64> {
+    radius.filter(|radius| *radius != 0.0)
+}
+
 /// Maps a base flange whose operation is `definition`.
 pub(super) fn base_flange(
     feature: &Value,
@@ -161,7 +174,7 @@ pub(super) fn base_flange(
         } else {
             ctx.sheet_rule_of(
                 thickness,
-                number(definition.get("bend_radius")),
+                bendable(number(definition.get("bend_radius"))),
                 number(definition.get("neutral_factor")),
             )
         };
@@ -436,8 +449,11 @@ pub(super) fn edge_flange(
         .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
         .ok_or("a flange angle outside zero to 180 degrees is not supported yet")?;
     let radius = number(definition.get("bend_radius"))
-        .filter(|v| *v > 0.0)
+        .filter(|v| *v >= 0.0)
         .ok_or("its flange bend radius is not given")?;
+    if radius == 0.0 {
+        return Err("its flange has a sharp bend (radius 0); this is not supported yet".to_owned());
+    }
     let base = base_edges(ctx, preceding, false)?;
     if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
         return Err(
@@ -445,8 +461,11 @@ pub(super) fn edge_flange(
                 .into(),
         );
     }
-    if definition.get("neutral_factor").is_some() {
-        return Err("its flange rule k_factor is not supported yet: SolidCraft's edge flange has no K-factor override".into());
+    // SolidCraft's edge flange bends with the K-factor of the sheet it is on.
+    if definition.get("neutral_factor").is_some_and(|factor| {
+        number(Some(factor)).is_none_or(|factor| (factor - base.k_factor).abs() > 1e-9)
+    }) {
+        return Err("its flange rule K-factor differs from the base sheet's; this is not supported yet: SolidCraft's edge flange has no K-factor of its own".into());
     }
     let picks: Vec<V3> = prove_picks(state, selected, &base)?
         .into_iter()
@@ -636,6 +655,8 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
 struct Base {
     edges: Vec<(V3, V3)>,
     thickness: f64,
+    /// The K-factor of its SolidCraft rule.
+    k_factor: f64,
     /// Unit direction the sheet grows from its sketch face.
     growth: V3,
     /// A point on the sketch face.
@@ -695,12 +716,12 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         rectangular_ring(sketch, curves, reason)?
     };
     let rule = base.get("rule").and_then(Value::as_str).ok_or(reason)?;
-    let thickness = ctx
+    let rule = ctx
         .sheet_rules
         .iter()
         .find(|known| known.name == rule)
-        .map(|known| known.thickness)
         .ok_or(reason)?;
+    let thickness = rule.thickness;
     let sign = if base.get("flip").and_then(Value::as_bool) == Some(true) {
         -1.0
     } else {
@@ -742,6 +763,7 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     Ok(Base {
         edges,
         thickness,
+        k_factor: rule.k_factor.unwrap_or(DEFAULT_K_FACTOR),
         growth,
         origin: sketch.origin,
         perimeter,
@@ -1236,6 +1258,9 @@ impl SheetRule {
     }
 }
 
+/// The K-factor of a rule whose source states none: SolidCraft's own.
+const DEFAULT_K_FACTOR: f64 = 0.44;
+
 /// A SolidCraft sheet rule of `thickness` mm, named after it, with SolidCraft's own defaults
 /// for everything else but the bend radius, K-factor, relief width and gap, where given. The
 /// corner relief is a notch unless `tear_corner` says the source corner is proved to be a tear.
@@ -1252,7 +1277,7 @@ pub(super) fn rule(
         "name": name,
         "thickness": format!("{thickness} mm"),
         "bend_radius": radius.map_or_else(|| "Thickness".to_owned(), |r| format!("{r} mm")),
-        "k_factor": k_factor.map_or_else(|| "0.44".to_owned(), |k| k.to_string()),
+        "k_factor": k_factor.unwrap_or(DEFAULT_K_FACTOR).to_string(),
         "relief_width": relief_width.map_or_else(|| "Thickness".to_owned(), |w| format!("{w} mm")),
         "relief_depth": "Thickness * 0.5",
         "corner_relief": "Thickness * 4.0",

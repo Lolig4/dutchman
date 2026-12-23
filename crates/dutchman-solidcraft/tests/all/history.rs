@@ -11619,6 +11619,84 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
     }
 }
 
+/// [`input_edge_flange`] with the sheet under a rule of `radius` bends and K-factor 0.4, and the
+/// flange under one of `radius` bends and `k_factor`. `own` is the radius the flange states.
+fn ruled_edge_flange(radius: f64, k_factor: f64, own: Option<f64>) -> Model {
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let literal = |value: f64| json!({"kind": "literal", "value": value});
+    let design = &mut wire["design"];
+    let scope = design["scopes"][0]["definition"].clone();
+    let id = |name: &str| format!("test:design:sheet-metal-rule#{name}");
+    design["sheet_metal_rules"] = [("wall", 0.4), ("flange", k_factor)]
+        .into_iter()
+        .map(|(name, factor)| {
+            json!({
+                "id": id(name), "scope": scope, "thickness": literal(1.0),
+                "bend": {"radius": literal(radius), "radius_side": "inside"},
+                "allowance": {"kind": "k_factor", "value": literal(factor)},
+                "native_options": {}, "source_settings": {},
+            })
+        })
+        .collect();
+    let mut ruled = 0;
+    for feature in design["features"].as_array_mut().unwrap() {
+        let Some(sheet) = feature.pointer_mut("/definition/operation/value/kind") else {
+            continue;
+        };
+        let name = sheet["kind"].as_str().unwrap_or_default().to_owned();
+        if !["wall", "flange"].contains(&name.as_str()) {
+            continue;
+        }
+        let data = &mut sheet["value"];
+        data["rule"] = json!(id(&name));
+        if name == "flange" {
+            data["bend"] = json!({"radius_side": "inside"});
+            if let Some(own) = own {
+                data["bend"]["radius"] = literal(own);
+            }
+        }
+        ruled += 1;
+    }
+    assert_eq!(ruled, 2);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn an_edge_flange_takes_its_rules_values_unless_it_states_its_own() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (own, radius) in [(None, "3 mm"), (Some(5.0), "5 mm")] {
+        let (document, report) = convert(&ruled_edge_flange(3.0, 0.4, own), &writer);
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"][2]["radius"], radius);
+        assert_eq!(document["sheet"]["rules"][0]["k_factor"], "0.4");
+    }
+    // SolidCraft bends a flange with the K-factor of its sheet.
+    let (_, report) = convert(&ruled_edge_flange(3.0, 0.3, None), &writer);
+    assert!(
+        history_line(&report).contains("K-factor differs from the base sheet's"),
+        "{}",
+        history_line(&report)
+    );
+    // SolidCraft has no rule with a sharp bend: the flat sheet stays, a flange needs a radius.
+    let (document, report) = convert(&ruled_edge_flange(0.0, 0.4, None), &writer);
+    assert!(
+        history_line(&report).contains("2 of 3 features rebuilt")
+            && history_line(&report).contains("sharp bend"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["sheet"]["rules"][0]["bend_radius"], "Thickness");
+    let (document, _) = convert(&ruled_edge_flange(0.0, 0.4, Some(5.0)), &writer);
+    assert_eq!(document["features"][2]["radius"], "5 mm");
+}
+
 #[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();

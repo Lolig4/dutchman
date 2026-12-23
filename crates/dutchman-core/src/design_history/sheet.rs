@@ -159,6 +159,10 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Resu
         ("bend_radius", "bend_radius"),
         ("k_factor", "neutral_factor"),
     ] {
+        // An operation can state a bend radius of its own in place of its rule's.
+        if source == "bend_radius" && row.get(target).is_some() {
+            continue;
+        }
         if let Some(value) = rule.get(source).filter(|v| !v.is_null()) {
             let value = binder
                 .number(value)
@@ -673,6 +677,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             return Err("its flange inside radius is not stated".into());
         }
         row.insert("bend_radius".into(), json!(binder.number(radius)?));
+    } else if sheet.pointer("/native_options/f3d:bend_radius").is_some() {
+        // cadmpeg names a radius of the flange's own here when it is 0. The rule's isn't used.
+        return Err("its flange has a sharp bend (radius 0); this is not supported yet".into());
     }
     let mut row = Value::Object(row);
     rule(data, &mut row, plan, binder)?;
