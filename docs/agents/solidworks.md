@@ -37,14 +37,19 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
 ## Steps
 
 1. **Read the issue.** Its **Known**, **Unknown**, and **How to verify** sections are the brief.
-   Read the cadmpeg issue it depends on; its first lines give the public file, the feature and
+   Read the cadmpeg issue it depends on; its first lines give the test file, the feature and
    what `cadmpeg query item` shows for it.
-2. **Get the public repro.** The public SolidWorks fixture set is CC0 and listed at
-   <https://progress.dutchmancad.xyz/scoreboard/public-files.json>; each file downloads from
-   `https://progress.dutchmancad.xyz/scoreboard/files/<name>` (for example
-   `solidworks-2023_P03a.sldprt`). The recipe each file was made from, with its dimensions, is in
-   the booklet at <https://fixtures.dutchmancad.xyz/booklet.pdf>. For an assembly, download its
-   part files into the same folder.
+2. **Get the test parts.** Our own copies aren't public at the moment, because SolidWorks saved
+   their authors' folder names inside them. A file name in an issue, such as
+   `solidworks-2023_P03a.sldprt`, names the SolidWorks release and the recipe (P03a). Make the
+   same part yourself:
+   - With SolidWorks, run our [SolidWorks builder](https://fixtures.dutchmancad.xyz/builders/solidworks/),
+     or build the recipe by hand. Every recipe, with its dimensions, is on the
+     [recipes page](https://fixtures.dutchmancad.xyz/recipes) and in the
+     [booklet](https://fixtures.dutchmancad.xyz/booklet.pdf). Save a STEP file beside the part.
+     For an assembly, keep its part files in the same folder.
+   - Without SolidWorks, work with synthetic models (step 6), and ask in the issue for a run on
+     the real files.
 3. **See what cadmpeg gives you.** Convert the repro with
    `dutchman convert <file> -o out.sc --json` and read the `history.features` rows: each has a
    `kind`, a `status`, and a `reason`. The first `blocked` row is the target. A reason that names
@@ -62,16 +67,16 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
 6. **Test with synthetic models.** Add a test to `crates/dutchman-solidcraft/tests/all/history.rs`
    (assemblies: `tests/all/assembly.rs`) that builds the CADIR operation in code (see the helpers
    near the top, such as `cube_with_history`, `loft_history`, `sweep_history`), converts it and
-   checks the mapped feature. Never commit a SolidWorks file or a private design, not even a
-   public fixture.
+   checks the mapped feature. Never commit a SolidWorks file or a private design, not even
+   one you made from a recipe.
 7. **Verify in SolidCraft.** With a SolidCraft release's `solidcraft-cli` at `SOLIDCRAFT_CLI`,
    the history tests replay the written design and compare volume and shape:
    `SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test all history::`.
-8. **Verify on the public repro.** Convert it again with `solidcraft-cli` installed: the target
+8. **Verify on the real part.** Convert it again with `solidcraft-cli` installed: the target
    row is `mapped` and `verification.status` is `verified` (Dutchman replays the history in
    SolidCraft and compares it with the part's own shape). Put the before/after numbers
-   (`history.rebuilt` out of `history.needing`, and the status) for every public file the issue
-   lists in the pull request.
+   (`history.rebuilt` out of `history.needing`, and the status) for every file the issue lists
+   that you have in the pull request.
 9. **Open the pull request.** Docs for the change (`docs/sldprt.md` and, if a row changes,
    `docs/formats.md`), a `changelog.d/` fragment, "Part of #866" and "Closes #N" in the
    description. CI runs the full matrix, including the SolidCraft round trips.
