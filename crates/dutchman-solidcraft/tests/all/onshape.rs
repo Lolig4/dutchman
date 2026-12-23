@@ -1591,7 +1591,7 @@ fn derived_boolean_requires_captured_results() {
     source
         .ir
         .native
-        .namespace_mut(cadmpeg_ir::codec_id!("onshape"))
+        .namespace_any_mut(cadmpeg_ir::codec_id!("onshape"))
         .arenas_mut()
         .retain(|name, _| name.as_str() != "feature_result_topologies");
     let mut bytes = Vec::new();

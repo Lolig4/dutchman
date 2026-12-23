@@ -3763,10 +3763,10 @@ mod tests {
             Some(ir.geometry.faces[0].id.to_string()),
             Some(format!("{}/definition/operation/profile", feature_id(3))),
         ] {
-            use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+            use cadmpeg_ir::report::check::{Check, Finding};
             let finding = Finding {
                 check: Check::ParameterDomain,
-                rule: RuleName::from_static("selection.anchor"),
+                rule: cadmpeg_ir::rule_name!("selection.anchor"),
                 severity: CadmpegSeverity::Error,
                 entity,
                 related: Vec::new(),
@@ -4175,11 +4175,11 @@ mod tests {
 
     #[test]
     fn unattributed_check_does_not_remove_bodies() {
-        use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+        use cadmpeg_ir::report::check::{Check, Finding};
         let ir = two_checked_bodies();
         let finding = Finding {
             check: Check::ParameterDomain,
-            rule: RuleName::from_static("eval.parameter-domain"),
+            rule: cadmpeg_ir::rule_name!("eval.parameter-domain"),
             severity: CadmpegSeverity::Error,
             entity: None,
             related: Vec::new(),
@@ -4239,7 +4239,7 @@ mod tests {
         );
         let findings = vec![Finding {
             check: Check::ParameterDomain,
-            rule: cadmpeg_ir::report::check::RuleName::from_static("eval.parameter-domain"),
+            rule: cadmpeg_ir::rule_name!("eval.parameter-domain"),
             severity: CadmpegSeverity::Error,
             entity: Some(model.ir.geometry.coedges[0].id.to_string()),
             related: Vec::new(),

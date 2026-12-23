@@ -114,7 +114,7 @@ fn design_kinds(model: &Model) -> Vec<String> {
 
 /// A bundle the codec decodes leaves no rows in the in-tree reader's `onshape` namespace.
 fn read_by_codec(model: &Model) -> bool {
-    model.ir.native.namespace("onshape").is_none()
+    model.ir.native.namespace_any("onshape").is_none()
 }
 
 fn in_tree_note(report: &Report) -> Option<String> {
@@ -182,7 +182,7 @@ fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
     let (model, _) = read(&bytes);
     let model = model.unwrap();
     assert_eq!(model.ir.design, codec.ir.design);
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(model.ir.native.namespace_any("onshape").is_some());
     assert!(cadmpeg_ir::validate_neutral(&model.ir).unwrap().is_ok());
 }
 
@@ -254,7 +254,7 @@ fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
     use dutchman_core::parts;
     let (result, _) = read(&fixture("plate-fillet"));
     let model = result.unwrap();
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(model.ir.native.namespace_any("onshape").is_some());
     let whole = mapped_features(&model);
     assert_eq!(whole.len(), 3, "{whole:?}");
     assert_eq!(parts::history_length(&model), whole.len());
