@@ -139,6 +139,111 @@ impl Entities<'_> {
     }
 }
 
+/// One oriented edge of a face's loop: the loop, the edge and the `.T.`/`.F.` it is used with.
+#[derive(Clone, Copy)]
+struct Use<'a> {
+    id: u64,
+    contour: u64,
+    edge: u64,
+    sense: &'a str,
+}
+
+/// `step` with a face that uses two identical edges, one each way, using one of them twice.
+///
+/// An edge that more than two faces use, as where a hole touches a wall along a line, is
+/// written as one edge for each pair of its uses. Pairing the face's two uses with two other
+/// faces leaves it with coincident edges, which SolidCraft's kernel check refuses; the face
+/// takes one edge as its seam instead, and the two other faces share the other.
+pub(super) fn paired(step: String) -> String {
+    let entities = Entities::new(&step);
+    // Each oriented edge a face uses, and the edges that are written alike.
+    let mut faces: BTreeMap<u64, Vec<Use>> = BTreeMap::new();
+    for (&face, &(kind, args)) in &entities.0 {
+        if kind != "ADVANCED_FACE" {
+            continue;
+        }
+        let mut bounds: Vec<u64> = refs(args).collect();
+        bounds.pop();
+        let uses = faces.entry(face).or_default();
+        for bound in bounds {
+            let Some(contour) = entities
+                .nth(bound, "FACE_BOUND", 0)
+                .or_else(|| entities.nth(bound, "FACE_OUTER_BOUND", 0))
+            else {
+                continue;
+            };
+            for id in refs(entities.of(contour, "EDGE_LOOP").unwrap_or_default()) {
+                let Some(args) = entities.of(id, "ORIENTED_EDGE") else {
+                    continue;
+                };
+                let sense = if args.contains(".T.") { ".T." } else { ".F." };
+                if let Some(edge) = refs(args).last() {
+                    uses.push(Use {
+                        id,
+                        contour,
+                        edge,
+                        sense,
+                    });
+                }
+            }
+        }
+    }
+    let written = |edge: u64| entities.of(edge, "EDGE_CURVE");
+    let mut moved: BTreeMap<u64, u64> = BTreeMap::new();
+    for (&face, uses) in &faces {
+        for (i, first) in uses.iter().enumerate() {
+            let Some(second) = uses.iter().skip(i + 1).find(|second| {
+                second.contour == first.contour
+                    && second.edge != first.edge
+                    && second.sense != first.sense
+                    && written(second.edge).is_some()
+                    && written(second.edge) == written(first.edge)
+            }) else {
+                continue;
+            };
+            // The other face's use of the first edge changes places with the second use.
+            let mut others =
+                faces
+                    .iter()
+                    .filter(|(&other, _)| other != face)
+                    .flat_map(|(_, uses)| {
+                        uses.iter()
+                            .filter(|u| u.edge == first.edge && u.sense == second.sense)
+                    });
+            let (Some(other), None) = (others.next(), others.next()) else {
+                continue;
+            };
+            if [first.id, second.id, other.id]
+                .iter()
+                .any(|id| moved.contains_key(id))
+            {
+                continue;
+            }
+            moved.insert(second.id, first.edge);
+            moved.insert(other.id, second.edge);
+        }
+    }
+    if moved.is_empty() {
+        return step;
+    }
+    let mut out = String::with_capacity(step.len());
+    for line in step.split_inclusive('\n') {
+        let id = line
+            .strip_prefix('#')
+            .and_then(|rest| rest.split_once('='))
+            .and_then(|(id, _)| id.trim().parse::<u64>().ok());
+        if let Some(to) = id.and_then(|id| moved.get(&id)) {
+            if let Some((head, tail)) = line.rsplit_once('#') {
+                let rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+                out.push_str(&format!("{head}#{to}{rest}"));
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// `step` with the closed circles of each chain of whole periodic faces starting at one angle
 /// about their axis. A vertex another edge also uses stays; a chain with two such at
 /// different angles is left as it is.
@@ -317,6 +422,43 @@ mod tests {
     fn circles_already_at_one_angle_are_written_as_they_were() {
         let step = tube([2.0, 0.0, 5.0], "");
         assert_eq!(aligned(step.clone()), step);
+    }
+
+    /// A hole's face bounded by two identical lines, each shared with its own wall face.
+    const TANGENT: &str = "DATA;
+#1 = EDGE_CURVE('',#101,#102,#103,.T.);
+#2 = EDGE_CURVE('',#101,#102,#103,.T.);
+#11 = ORIENTED_EDGE('',*,*,#1,.T.);
+#12 = ORIENTED_EDGE('',*,*,#2,.F.);
+#13 = ORIENTED_EDGE('',*,*,#1,.F.);
+#14 = ORIENTED_EDGE('',*,*,#2,.T.);
+#21 = EDGE_LOOP('',(#11,#12));
+#22 = EDGE_LOOP('',(#13));
+#23 = EDGE_LOOP('',(#14));
+#31 = FACE_BOUND('',#21,.T.);
+#32 = FACE_BOUND('',#22,.T.);
+#33 = FACE_BOUND('',#23,.T.);
+#41 = ADVANCED_FACE('',(#31),#201,.F.);
+#42 = ADVANCED_FACE('',(#32),#202,.T.);
+#43 = ADVANCED_FACE('',(#33),#202,.T.);
+ENDSEC;
+";
+
+    #[test]
+    fn a_face_with_two_identical_edges_takes_one_as_its_seam() {
+        let out = paired(TANGENT.to_owned());
+        let entities = Entities::new(&out);
+        let edge = |id: u64| entities.nth(id, "ORIENTED_EDGE", 0).unwrap();
+        // The first face uses one edge both ways, and the two walls share the other.
+        assert_eq!((edge(11), edge(12)), (1, 1), "{out}");
+        assert_eq!((edge(13), edge(14)), (2, 2), "{out}");
+        assert_eq!(out.lines().count(), TANGENT.lines().count());
+        // Edges on different curves are two edges.
+        let apart = TANGENT.replace(
+            "#2 = EDGE_CURVE('',#101,#102,#103",
+            "#2 = EDGE_CURVE('',#101,#102,#104",
+        );
+        assert_eq!(paired(apart.clone()), apart);
     }
 
     #[test]
