@@ -3841,6 +3841,22 @@ pub(in crate::history) mod tests {
     }
 
     #[test]
+    fn a_profile_left_open_is_offered_once_for_each_reading() {
+        let mut before = chamfered(Some([2.0, 2.0]), 3);
+        let mut after = chamfered(None, 3);
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after]});
+        let ctx = Context::testing(&model);
+        let feature = json!({"id": "cut", "definition": {"kind": "operation",
+            "value": {"kind": "extrude", "value": blind(2.0, "cut")}}});
+        let readings = super::super::infer::readings_of(feature, &ctx);
+        let choices: Vec<_> = readings.iter().map(|one| one["recovered_choice"].as_u64()).collect();
+        assert!(choices.len() > 1, "{choices:?}");
+        assert!(choices.iter().enumerate().all(|(at, choice)| *choice == Some(at as u64)));
+    }
+
+    #[test]
     fn a_new_slanted_wall_edge_is_still_refused() {
         // The cut lowers a sloping boss top to another slope: its walls keep their faces and
         // get slanted edges that neither body had before.

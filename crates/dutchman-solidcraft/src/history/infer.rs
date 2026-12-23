@@ -186,7 +186,7 @@ pub(super) fn map(
             *profile = json!({"kind": "planar", "value": {"kind": "native"}});
             if let Some(fields) = piece.as_object_mut() {
                 fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
-                candidates.push(piece);
+                candidates.extend(readings_of(piece, ctx));
             }
         }
     }
@@ -1044,6 +1044,22 @@ fn unchanged_join_targets(
     (after.len() == before.len()).then_some(targets)
 }
 
+/// A feature whose profile is read from the recorded bodies, once for each profile they
+/// leave open, for the replay to measure; unchanged when they leave one or none.
+pub(super) fn readings_of(feature: Value, ctx: &Context) -> Vec<Value> {
+    let count = super::recovered_profile::choices(&feature, super::operation(&feature), ctx);
+    if count <= 1 {
+        return vec![feature];
+    }
+    (0..count)
+        .filter_map(|choice| {
+            let mut reading = feature.clone();
+            reading.as_object_mut()?.insert("recovered_choice".to_owned(), json!(choice));
+            Some(reading)
+        })
+        .collect()
+}
+
 /// Try the selected neutral curve identities first, then the whole carrier sketch. Native
 /// strings are opaque: only exact matches to mapped entity ids can supply curve identities.
 /// There are at most two trials, including when a loft has several unresolved sections.
@@ -1059,15 +1075,9 @@ fn candidates(feature: &Value, ctx: &Context) -> Vec<Value> {
             .as_deref()
             == Some("native");
         if native && super::recovered_profile::has_body(feature, ctx) {
-            let count = super::recovered_profile::choices(feature, definition, ctx);
-            if count > 1 {
-                return (0..count)
-                    .filter_map(|choice| {
-                        let mut candidate = feature.clone();
-                        candidate.as_object_mut()?.insert("recovered_choice".to_owned(), json!(choice));
-                        Some(candidate)
-                    })
-                    .collect();
+            let readings = readings_of(feature.clone(), ctx);
+            if readings.len() > 1 {
+                return readings;
             }
         }
     }
