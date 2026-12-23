@@ -2218,29 +2218,34 @@ struct Tables<'a> {
     points: Rows<'a>,
 }
 
-impl<'a> Tables<'a> {
-    fn new(body: &'a Value, why: &str) -> Result<Self, String> {
-        let topology = body.get("topology").ok_or(why.to_owned())?;
-        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-        // A body with no transform lies where the model does; one with a transform has to
-        // be the identity.
-        let placed = match topology.pointer("/body/transform") {
-            None | Some(Value::Null) => true,
-            Some(transform) => transform.as_array().is_some_and(|rows| {
-                rows.iter().enumerate().all(|(i, row)| {
-                    row.as_array().is_some_and(|row| {
-                        row.iter().enumerate().all(|(j, v)| {
-                            v.as_f64().is_some_and(|v| {
-                                identity
-                                    .get(i)
-                                    .and_then(|r| r.get(j))
-                                    .is_some_and(|w| (v - w).abs() <= NEAR)
-                            })
+/// Whether a body with this transform lies where the model does: it has none, or the identity.
+pub(super) fn unmoved(transform: Option<&Value>) -> bool {
+    let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    match transform {
+        None | Some(Value::Null) => true,
+        Some(transform) => transform.as_array().is_some_and(|rows| {
+            rows.iter().enumerate().all(|(i, row)| {
+                row.as_array().is_some_and(|row| {
+                    row.iter().enumerate().all(|(j, v)| {
+                        v.as_f64().is_some_and(|v| {
+                            identity
+                                .get(i)
+                                .and_then(|r| r.get(j))
+                                .is_some_and(|w| (v - w).abs() <= NEAR)
                         })
                     })
                 })
-            }),
-        };
+            })
+        }),
+    }
+}
+
+impl<'a> Tables<'a> {
+    fn new(body: &'a Value, why: &str) -> Result<Self, String> {
+        let topology = body.get("topology").ok_or(why.to_owned())?;
+        // A body with no transform lies where the model does; one with a transform has to
+        // be the identity.
+        let placed = unmoved(topology.pointer("/body/transform"));
         if !placed {
             return Err(format!("{why}: a recorded body is placed by a transform"));
         }

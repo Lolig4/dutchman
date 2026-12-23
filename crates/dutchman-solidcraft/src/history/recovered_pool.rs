@@ -57,7 +57,12 @@ pub(super) fn merged(bodies: &[&Value], why: &str) -> Result<Value, String> {
         let one = body.get("topology").ok_or(why.to_owned())?;
         let placed = one.pointer("/body/transform");
         // Every body of the state is placed alike, or no joint reading means anything.
-        if first.is_some_and(|first| first.pointer("/body/transform") != placed) {
+        // One that says it is not moved is placed as one that says nothing.
+        if first.is_some_and(|first| {
+            let other = first.pointer("/body/transform");
+            other != placed
+                && !(super::recovered_profile::unmoved(other) && super::recovered_profile::unmoved(placed))
+        }) {
             return Err(format!("{why}: the recorded bodies of one state are not placed alike"));
         }
         first.get_or_insert(one);
@@ -107,4 +112,22 @@ pub(super) fn measures(
             .and_then(|faces| u64::try_from(faces.len()).ok()),
         super::recovered_profile::merged_faces(body),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_body_at_the_identity_is_placed_as_one_with_no_transform() {
+        let body = |transform: Value| json!({"topology": {"body": {"transform": transform}}});
+        let identity = json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let moved = json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let (none, unmoved) = (body(Value::Null), body(identity));
+        assert!(merged(&[&unmoved, &none], "why").is_ok());
+        assert!(merged(&[&none, &unmoved], "why").is_ok());
+        assert!(merged(&[&none, &body(moved)], "why").is_err());
+    }
 }
