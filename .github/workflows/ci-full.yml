@@ -5,24 +5,30 @@ name: CI full
 # required ci-result check from a commit's newest CI run: a run started by some other label, with
 # every job skipped, would block the pull request for good.
 #
-# pull_request_target, because a fork's pull request otherwise gets a read-only token that cannot
-# start a run. It is safe here: the checkout is main, and nothing from the pull request is run or read
-# besides its number, state, labels, and commit. The CI run it repeats keeps its own read-only token.
+# A plain pull_request trigger: GitHub refuses pull_request_target on public repositories unless an
+# Actions policy allows it. A fork's pull request gets a read-only token here, so for one a maintainer
+# runs this workflow by hand with the pull request's number. Either way the checkout is main.
 on:
-  pull_request_target:
+  pull_request:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pull:
+        description: The number of the pull request that has the ci-full label
+        required: true
+        type: number
 
 permissions:
   contents: read
 
 # The label is in the group, so another label added right after it does not stop a restart.
 concurrency:
-  group: ci-full-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  group: ci-full-${{ github.event.pull_request.number || inputs.pull }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 jobs:
   restart-ci:
-    if: github.event.label.name == 'ci-full'
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci-full' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -37,5 +43,5 @@ jobs:
       - name: Start CI again with the slow checks
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL: ${{ github.event.pull_request.number }}
+          PULL: ${{ github.event.pull_request.number || inputs.pull }}
         run: python3 -I scripts/restart-ci.py

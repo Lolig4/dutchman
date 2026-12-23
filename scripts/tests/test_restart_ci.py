@@ -106,10 +106,15 @@ class RestartTests(unittest.TestCase):
 
 class WorkflowTests(unittest.TestCase):
     def test_only_the_ci_full_label_restarts_ci(self):
-        self.assertIn("  pull_request_target:\n    types: [labeled]\n", WORKFLOW)
+        self.assertIn("  pull_request:\n    types: [labeled]\n", WORKFLOW)
+        # GitHub refuses the whole workflow on a public repository (a startup failure).
+        self.assertNotRegex(WORKFLOW, r"(?m)^  pull_request_target:")
         found = dict(jobs(WORKFLOW))
         self.assertEqual(list(found), ["restart-ci"])
-        self.assertEqual(condition(found["restart-ci"]), f"github.event.label.name == '{module.LABEL}'")
+        # A fork's pull request gets a read-only token, so only a run by hand starts CI for one.
+        self.assertEqual(condition(found["restart-ci"]),
+                         f"github.event_name == 'workflow_dispatch' || github.event.label.name == '{module.LABEL}'"
+                         " && github.event.pull_request.head.repo.full_name == github.repository")
         # Another label must not cancel a restart that is under way.
         self.assertRegex(WORKFLOW, r"(?m)^  group: .*pull_request\.number.*github\.event\.label\.name")
 

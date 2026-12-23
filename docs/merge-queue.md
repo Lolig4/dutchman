@@ -22,7 +22,8 @@ joined change needs it:
 An ordinary pull request does not run these. It does (except the WebAssembly builds) when its base
 is a release branch (`release-*`), when it changes `.github/`, a script CI uses, `Cargo.lock`, or any
 `Cargo.toml`, or when it has the `ci-full` label; adding the label starts CI again
-(`ci-full.yml`), and other labels leave CI's results as they are. The `changes` job
+(`ci-full.yml`; for a fork's pull request a maintainer runs that workflow by hand with the number),
+and other labels leave CI's results as they are. The `changes` job
 decides this once, with `scripts/ci-needed-jobs.py`, and passes it on as `queue_checks`. On such a
 pull request the placements run for assembly code or the pin only. The queue cannot see labels, so
 `windows` and `plugin-size` count only on a pull request that also has a reason to run the slow checks.
