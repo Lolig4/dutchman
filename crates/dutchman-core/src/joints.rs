@@ -112,6 +112,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                     }
                 }
                 match state.get("grounded") {
+                    Some(Value::Bool(true)) if grounded_to_parent(id) => (),
                     Some(Value::Bool(true)) => out.push(json!({"id":format!("{id}:ground"),
                         "suppressed":false,"operands":{"kind":"grounded","value":{
                             "connector":{"frame":IDENTITY,"operand":{"container":{
@@ -127,6 +128,13 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         }
         Ok(out)
     })
+}
+
+/// Whether an occurrence's grounding holds it where it is in the component it is in, as
+/// Fusion's does. [`crate::Assembly::held`] carries that. A joint to the design would say
+/// something else: it would hold a nested part back when its component moves.
+pub(crate) fn grounded_to_parent(occurrence: &str) -> bool {
+    occurrence.starts_with("f3d:")
 }
 
 /// The joint rows of one feature. An error says why that feature could not be read.
@@ -299,7 +307,9 @@ pub(crate) fn unread(document: &Value, definition: &str, reason: &str) -> Vec<Va
         .filter(|scope| scope.get("definition").and_then(Value::as_str) == Some(definition))
         .filter_map(|scope| scope.get("occurrences").and_then(Value::as_object))
         .flatten()
-        .filter(|(_, state)| state.get("grounded").and_then(Value::as_bool) == Some(true))
+        .filter(|(id, state)| {
+            state.get("grounded").and_then(Value::as_bool) == Some(true) && !grounded_to_parent(id)
+        })
         .take(MAX_ROWS)
         .map(|(id, _)| left_out(&format!("{id}:ground"), None, &grounded))
         .collect();

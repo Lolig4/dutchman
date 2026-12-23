@@ -69,7 +69,7 @@ pub struct Assembly {
     pub left_out: Vec<LeftOut>,
     /// The placements (paths, as [`Joint::a`]) held where they are in what holds them: a
     /// design's own root component, which Fusion holds to its document, or to the occurrence
-    /// that inserts the design.
+    /// that inserts the design, and a component Fusion grounds to the one it is in.
     pub held: Vec<Vec<usize>>,
     /// Why each joint the file records was left out or changed, for the writer to report: a
     /// writer that builds that joint some other way leaves its note out.
@@ -1511,7 +1511,8 @@ fn local_components_in_document(
         None
     };
     // A design's root component is held by what holds the design: the document, or the
-    // occurrence that inserts it. cadmpeg names its occurrence `root-…`.
+    // occurrence that inserts it. cadmpeg names its occurrence `root-…`. A Fusion component
+    // grounded to the one it is in is held there too.
     let mut held: Vec<Vec<usize>> = occurrences
         .iter()
         .filter(|row| is_root_component(row))
@@ -1519,6 +1520,19 @@ fn local_components_in_document(
         .filter_map(|id| tree.paths.get(id))
         .map(|located| located.path.clone())
         .collect();
+    held.extend(
+        model
+            .ir
+            .design
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.occurrences.iter())
+            .filter(|(id, state)| {
+                state.grounded == Some(true) && crate::joints::grounded_to_parent(id.as_str())
+            })
+            .filter_map(|(id, _)| tree.paths.get(id.as_str()))
+            .map(|located| located.path.clone()),
+    );
     held.sort();
     held.dedup();
     // Occurrences the file places at the pose it shows them in: their joints are checked
@@ -10358,15 +10372,11 @@ mod tests {
         );
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(assembly.joints.len(), 1);
-        let ground = &assembly.joints[0];
-        assert!(ground.a.is_empty());
-        assert_eq!(ground.b, [0, 1]);
-        assert_eq!(ground.motion, Motion::Rigid);
+        // Held in the component it is in, which can still move: not joined to the design.
+        assert!(assembly.joints.is_empty(), "{:?}", assembly.joints);
+        assert_eq!(assembly.held, [vec![0, 1]]);
         let world = at([130.0, 0.0, 0.0], 0.0);
-        assert_eq!(world_at(&assembly, &ground.b), Some(world));
-        assert_eq!(ground.frame_a, world);
-        assert_eq!(ground.frame_b, FACING);
+        assert_eq!(world_at(&assembly, &[0, 1]), Some(world));
     }
 
     #[test]

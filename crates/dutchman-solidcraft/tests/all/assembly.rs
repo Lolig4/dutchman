@@ -1801,17 +1801,13 @@ fn grounded_hinge() -> Model {
 }
 
 #[test]
-fn a_grounded_joint_fixes_its_occurrence_and_keeps_the_revolute_joint() {
+fn a_grounded_component_is_held_and_keeps_its_revolute_joint() {
     let _integration_test = crate::parallel_test();
     let model = grounded_hinge();
     let assembly = model.assembly.as_ref().unwrap();
     assert!(assembly.left_out.is_empty(), "{:?}", assembly.left_out);
-    assert_eq!(assembly.joints.len(), 2);
-    let ground = &assembly.joints[0];
-    assert!(ground.a.is_empty());
-    assert_eq!(ground.b, [0]);
-    assert_eq!(ground.motion, dutchman_core::Motion::Rigid);
-    assert_eq!(ground.frame_a, assembly.placements[0].transform);
+    assert_eq!(assembly.joints.len(), 1);
+    assert_eq!(assembly.held, [vec![0]]);
 
     let (bytes, report) = written(&model);
     assert!(
@@ -1841,14 +1837,21 @@ fn a_grounded_joint_fixes_its_occurrence_and_keeps_the_revolute_joint() {
         ])
     );
     let joints = document["assembly"]["joints"].as_array().unwrap();
-    assert_eq!(joints.len(), 2);
-    assert_eq!(joints[0]["kind"], "rigid");
-    assert_eq!(joints[0]["a"]["occurrence"], 0);
-    assert_eq!(joints[0]["b"]["occurrence"], occurrences[0]["id"]);
-    assert_eq!(joints[1]["kind"], "revolute");
-    assert_eq!(joints[1]["a"]["occurrence"], occurrences[0]["id"]);
-    assert_eq!(joints[1]["b"]["occurrence"], occurrences[1]["id"]);
-    assert_eq!(report.joints().get("rigid"), Some(&1));
+    assert_eq!(joints.len(), 1);
+    assert_eq!(joints[0]["kind"], "revolute");
+    assert_eq!(joints[0]["a"]["occurrence"], occurrences[0]["id"]);
+    assert_eq!(joints[0]["b"]["occurrence"], occurrences[1]["id"]);
+    // The source's own ground holds the hinge: its other part isn't grounded as well.
+    assert_eq!(occurrences[0]["grounded"], true);
+    assert_eq!(occurrences[1]["grounded"], false);
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("is grounded, inferred")),
+        "{report:?}"
+    );
+    assert_eq!(report.joints().get("rigid"), None);
     assert_eq!(report.joints().get("revolute"), Some(&1));
 }
 

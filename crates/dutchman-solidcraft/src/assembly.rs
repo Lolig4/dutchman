@@ -1466,10 +1466,11 @@ impl Builder<'_> {
     }
 
     /// Grounds one occurrence in each set of occurrences the joints tie together but none
-    /// ties to the design: the second side of the set's first joint, the side a joint moves
-    /// the other towards. A source that grounds nothing leaves SolidCraft's solver free to
-    /// move the whole set; holding that side keeps every part where the source places it.
-    /// `joints` leaves out those the source suppresses, which tie nothing together.
+    /// ties to the design and none of which is held already: the second side of the set's
+    /// first joint, the side a joint moves the other towards. A source that grounds nothing
+    /// leaves SolidCraft's solver free to move the whole set; holding that side keeps every
+    /// part where the source places it. `joints` leaves out those the source suppresses,
+    /// which tie nothing together.
     fn ground(&mut self, joints: &[&Value]) {
         let side = |row: &Value, key: &str| row.pointer(&format!("/{key}/occurrence"))?.as_u64();
         // Union-find over the occurrences the joints name, 0 being the design.
@@ -1498,7 +1499,15 @@ impl Builder<'_> {
                 parent.insert(join, keep);
             }
         }
-        let mut grounded = BTreeSet::new();
+        // A set the source holds a part of already is held.
+        let mut grounded: BTreeSet<u64> = self
+            .occurrences
+            .iter()
+            .filter(|row| row.get("grounded").and_then(Value::as_bool) == Some(true))
+            .filter_map(|row| row.get("id").and_then(Value::as_u64))
+            .filter(|id| parent.contains_key(id))
+            .map(|id| root(&parent, id))
+            .collect();
         for row in joints {
             let (Some(a), Some(b)) = (side(row, "a"), side(row, "b")) else {
                 continue;
