@@ -995,6 +995,9 @@ impl SolidCraftWriter {
                 match walked.differs {
                     Some((source, why)) => ("history/body-mismatch", source, why),
                     None => {
+                        if !history.measures_walked {
+                            report_joined_faces(history, report);
+                        }
                         history.measures_walked = true;
                         return false;
                     }
@@ -1056,6 +1059,8 @@ impl SolidCraftWriter {
         const EDIT_WHY: &str = "the body this edit gives, replayed on the history before it,";
         const STALE_WHY: &str =
             "its selection names curves its sketch no longer has, and the feature as read";
+        const REMOVAL_WHY: &str =
+            "the removal written for a cut that empties a body, replayed on the history before it,";
         const WALL_WHY: &str = "the flat region of the cylinder wall it extrudes, replayed on the history before it,";
         for history::Recovered {
             id,
@@ -1064,9 +1069,12 @@ impl SolidCraftWriter {
             edit,
             wall,
             stale,
+            removed,
         } in history.recovered()
         {
-            let why_prefix = if stale {
+            let why_prefix = if removed.is_some() {
+                REMOVAL_WHY
+            } else if stale {
                 STALE_WHY
             } else if wall {
                 WALL_WHY
@@ -1077,6 +1085,18 @@ impl SolidCraftWriter {
             };
             let prefix = through_last(history, &[id]);
             let prefix = prefix.as_ref().unwrap_or(history);
+            if let Some(gone) = removed {
+                if let Some(why) = self.not_removed(model, prefix, id, gone, step) {
+                    return Some((
+                        source,
+                        format!("the removal written for a cut that empties a body {why}"),
+                    ));
+                }
+                // The source may record no body beside the one removed.
+                if stored.is_none() {
+                    continue;
+                }
+            }
             let fit = match &stored {
                 Some(stored) => self.bounded_profile_check(
                     model,
@@ -1091,7 +1111,7 @@ impl SolidCraftWriter {
             };
             let why = match fit {
                 Fit::Matches(_) => continue,
-                Fit::Differs(why) if edit || wall => {
+                Fit::Differs(why) if edit || wall || removed.is_some() => {
                     format!("{why_prefix} is not the body the source recorded after it: {why}")
                 }
                 Fit::Differs(why) => format!("{why_prefix} does not rebuild it: {why}"),
@@ -1101,6 +1121,39 @@ impl SolidCraftWriter {
             return Some((source, why));
         }
         None
+    }
+
+    /// Why replaying `prefix`, which ends in the removal `id`, does not show it taking away
+    /// the recorded body and nothing else.
+    fn not_removed(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        id: u64,
+        gone: history::Emptied,
+        step: &str,
+    ) -> Option<String> {
+        const UNCHECKED: &str = "could not be checked in SolidCraft";
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return Some(UNCHECKED.to_owned());
+        };
+        let bodies = |history: &history::History| {
+            let design = self
+                .history_design(model, history, step, Live::History, false)
+                .ok()?;
+            match verify::replay(cli.as_ref(), self.timeout, &design) {
+                (verify::Outcome::Matches, bodies) => bodies,
+                _ => None,
+            }
+        };
+        let mut without = prefix.clone();
+        without
+            .features
+            .retain(|feature| feature.get("id").and_then(Value::as_u64) != Some(id));
+        let (Some(before), Some(after)) = (bodies(&without), bodies(prefix)) else {
+            return Some(UNCHECKED.to_owned());
+        };
+        verify::not_only_removed(&before, &after, gone.volume, gone.bound, gone.faces)
     }
 
     /// Count evaluator calls across original, replay and surface measurements.
@@ -1701,7 +1754,7 @@ impl SolidCraftWriter {
         budget: Duration,
         report: &mut Report,
         walk: Walk,
-        compared: &mut std::collections::BTreeSet<u64>,
+        compared: &mut std::collections::BTreeMap<u64, u64>,
     ) -> Option<Option<(usize, String)>> {
         let past_unchecked = walk != Walk::Strict;
         if history.stored_bodies.is_empty() {
@@ -1737,7 +1790,7 @@ impl SolidCraftWriter {
                 (source, format!("{CHECKPOINT_UNVERIFIED}; {cause}"))
             };
             if walk == Walk::Measures
-                && (compared.contains(&id) || !history.records_measures_after(id))
+                && (compared.contains_key(&id) || !history.records_measures_after(id))
             {
                 continue;
             }
@@ -1851,7 +1904,10 @@ impl SolidCraftWriter {
                     "a rebuilt body has no center or box to compare",
                 )));
             }
-            compared.insert(id);
+            compared.insert(
+                id,
+                verify::merged_joints(Some(stored), bodies.as_deref()),
+            );
         }
         Some(None)
     }
@@ -2613,8 +2669,38 @@ enum Walk {
 /// What the walk over the recorded volumes and face counts found.
 struct Measured {
     differs: Option<(usize, String)>,
-    /// The features whose rebuilt bodies were compared with the recorded ones and agree.
-    compared: std::collections::BTreeSet<u64>,
+    /// The features whose rebuilt bodies were compared with the recorded ones and agree,
+    /// with the joints [`verify::merged_joints`] counts there.
+    compared: std::collections::BTreeMap<u64, u64>,
+}
+
+/// Name each feature whose bodies first lack a face boundary the source recorded: the two
+/// faces lie in one plane and SolidCraft shows them as one.
+fn report_joined_faces(history: &history::History, report: &mut Report) {
+    let mut before = 0;
+    for feature in &history.features {
+        let joints = feature
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| history.compared.get(&id));
+        let Some(&joints) = joints else {
+            continue;
+        };
+        if joints > before {
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            report.push_coded(
+                Severity::Info,
+                name,
+                "history/coplanar-faces-joined",
+                &format!(
+                    "SolidCraft joins coplanar faces the source keeps apart: {} face \
+                     boundaries fewer after this feature, with the same volume and place",
+                    joints - before
+                ),
+            );
+        }
+        before = joints;
+    }
 }
 
 fn partial_summary(history: &history::History) -> String {

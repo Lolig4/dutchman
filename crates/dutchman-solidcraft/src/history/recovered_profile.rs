@@ -2227,6 +2227,91 @@ impl<'a> Tables<'a> {
     }
 }
 
+/// The faces of the recorded `body` when those that share an edge and lie in one plane with
+/// their material on one side count as one; `None` when none do. Faces are joined only
+/// while the plane of one of the joined faces holds every one of them, over its whole
+/// boundary, within the coordinate tolerance of the face proof. SolidCraft 0.69.1 shows
+/// walls of one outline as one face up to a looser limit (extrudes of an outline with one
+/// side drawn as two lines at a growing angle: joined at 6e-5 rad, apart from 2e-4 rad).
+pub(super) fn merged_faces(body: &Value) -> Option<u64> {
+    let tables = Tables::new(body, WHY).ok()?;
+    let faces = tables.faces(WHY).ok()?;
+    let boundaries: Vec<Option<Vec<Edge>>> = faces
+        .iter()
+        .map(|face| tables.boundary(face.row).ok())
+        .collect();
+    let mut users: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+    for (at, face) in faces.iter().enumerate() {
+        let loops = face.row.pointer("/loops/loops").and_then(Value::as_array)?;
+        for id in loops.iter().filter_map(Value::as_str) {
+            let coedges = tables
+                .loops
+                .get(id)
+                .and_then(|row| row.pointer("/boundary/coedges"))
+                .and_then(Value::as_array)?;
+            for coedge in coedges.iter().filter_map(Value::as_str) {
+                let edge = tables.coedges.get(coedge)?.get("edge")?.as_str()?;
+                users.entry(edge).or_default().push(at);
+            }
+        }
+    }
+    let mut shared: Vec<(usize, usize)> = users
+        .values()
+        .filter_map(|found| match found.as_slice() {
+            [a, b] if a != b => Some((*a.min(b), *a.max(b))),
+            _ => None,
+        })
+        .collect();
+    shared.sort_unstable();
+    let mut groups: Vec<usize> = (0..faces.len()).collect();
+    let mut joined = 0u64;
+    for (a, b) in shared {
+        let (Some(&first), Some(&second)) = (groups.get(a), groups.get(b)) else {
+            continue;
+        };
+        if first == second {
+            continue;
+        }
+        let members: Vec<usize> = (0..faces.len())
+            .filter(|at| matches!(groups.get(*at), Some(&group) if group == first || group == second))
+            .collect();
+        let in_one = members.iter().any(|host| {
+            let Some((normal, origin)) = faces.get(*host).and_then(|face| face.plane) else {
+                return false;
+            };
+            members.iter().all(|other| {
+                let towards = faces.get(*other).and_then(|face| face.plane);
+                towards.is_some_and(|(other, _)| dot(normal, other) > 0.0)
+                    && boundaries.get(*other).and_then(Option::as_ref).is_some_and(|edges| {
+                        edges.iter().all(|edge| off_plane(edge, normal, origin) <= NEAR)
+                    })
+            })
+        });
+        if in_one {
+            for group in &mut groups {
+                if *group == second {
+                    *group = first;
+                }
+            }
+            joined += 1;
+        }
+    }
+    let count = u64::try_from(faces.len()).ok()?;
+    (joined > 0).then(|| count.saturating_sub(joined))
+}
+
+/// The farthest `edge` gets from the plane through `origin` square to `normal`.
+fn off_plane(edge: &Edge, normal: V3, origin: V3) -> f64 {
+    let from = |p: V3| dot(sub(p, origin), normal).abs();
+    match edge {
+        Edge::Line { start, end } => from(*start).max(from(*end)),
+        // The whole circle of an arc, which holds the arc.
+        Edge::Circle { center, radius, axis, .. } | Edge::Arc { center, radius, axis, .. } => {
+            from(*center) + radius * norm(cross(normal, *axis))
+        }
+    }
+}
+
 /// One boundary edge of a cap, with its ends in space.
 #[derive(Clone, Debug)]
 enum Edge {
@@ -3427,6 +3512,53 @@ pub(in crate::history) mod tests {
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].ends(), ([4.0, 2.0, 0.0], [-2.0, 2.0, 0.0]));
         assert_eq!(parts[1].ends(), ([-2.0, 2.0, 0.0], [4.0, 2.0, 0.0]));
+    }
+
+    /// A block 10 by 6 by 4 whose side along y = 0 is drawn as two walls meeting at
+    /// `middle`.
+    fn split_side(middle: f64) -> Value {
+        prism(&[
+            ([0.0, 0.0], 11),
+            ([5.0, middle], 12),
+            ([10.0, 0.0], 13),
+            ([10.0, 6.0], 14),
+            ([0.0, 6.0], 15),
+        ])
+    }
+
+    #[test]
+    fn walls_in_one_plane_that_share_an_edge_count_as_one_face() {
+        // Seven faces are recorded; the two walls of the side lie in one plane.
+        assert_eq!(merged_faces(&split_side(0.0)), Some(6));
+        assert_eq!(merged_faces(&split_side(4e-6)), Some(6));
+        // Two walls just past the limit keep apart.
+        assert_eq!(merged_faces(&split_side(1e-5)), None);
+        // A block whose side a notch splits: its parts share no edge.
+        let notched = prism(&[
+            ([0.0, 0.0], 11),
+            ([3.0, 0.0], 12),
+            ([3.0, 1.0], 13),
+            ([6.0, 1.0], 14),
+            ([6.0, 0.0], 15),
+            ([10.0, 0.0], 16),
+            ([10.0, 6.0], 17),
+            ([0.0, 6.0], 18),
+        ]);
+        assert_eq!(merged_faces(&notched), None);
+    }
+
+    #[test]
+    fn a_run_of_walls_is_joined_only_while_one_plane_holds_them_all() {
+        // Each wall is close enough to its neighbor, the ends of the run are not.
+        let bowed = prism(&[
+            ([0.0, 0.0], 11),
+            ([3.0, 0.0], 12),
+            ([6.0, 4e-6], 13),
+            ([9.0, 6e-5], 14),
+            ([10.0, 6.0], 15),
+            ([0.0, 6.0], 16),
+        ]);
+        assert_eq!(merged_faces(&bowed), Some(7));
     }
 
     #[test]

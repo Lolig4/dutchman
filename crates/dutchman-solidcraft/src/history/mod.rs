@@ -32,6 +32,7 @@ mod modify;
 mod move_body;
 mod move_face;
 mod new_piece;
+pub(crate) use new_piece::Emptied;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
@@ -72,6 +73,9 @@ pub(crate) const EDIT_KIND: &str = "edit of a recorded body";
 /// What `History::measured` holds for an extrude of a cylinder wall: its flat region is no face
 /// of the body, so only the body recorded after it can confirm it.
 pub(crate) const WALL_KIND: &str = "flat region of a cylinder wall";
+
+/// The label of a removal written for a cut that left nothing of a body.
+pub(crate) const REMOVAL_KIND: &str = "removal of the body a cut empties";
 
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
@@ -145,14 +149,17 @@ pub(crate) struct History {
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
     pub(crate) measured: BTreeMap<u64, &'static str>,
+    /// The body each removal written for an emptying cut has to take away.
+    pub(crate) removals: BTreeMap<u64, new_piece::Emptied>,
     /// Extrudes whose selection names curves their sketch no longer has, each with the number
     /// of bodies the source records it as making. Such a feature stays only when all of those
     /// bodies, with their volumes and face counts, are rebuilt.
     pub(crate) stale: BTreeMap<u64, usize>,
     /// Whether the recorded volumes and face counts have been walked over to the end.
     pub(crate) measures_walked: bool,
-    /// The kept features whose rebuilt bodies agreed with a recorded volume or face count.
-    pub(crate) compared: BTreeSet<u64>,
+    /// The kept features whose rebuilt bodies agreed with a recorded volume or face count,
+    /// each with the face boundaries between coplanar faces its bodies do without.
+    pub(crate) compared: BTreeMap<u64, u64>,
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
@@ -434,6 +441,8 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
                 volume: None,
                 volume_bound: 0.0,
                 faces: None,
+                merged: None,
+                complete: false,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -471,7 +480,8 @@ fn stored_body_volumes(
             let measures = entry
                 .rsplit_once(':')
                 .and_then(|(key, _)| recovered_pool::measures(ctx, id, key));
-            if let Some((volume, faces)) = measures {
+            if let Some((volume, faces, merged)) = measures {
+                center.merged = merged;
                 center.volume = volume.map(|found| found.volume);
                 center.volume_bound = volume.map_or(0.0, |found| found.bound);
                 center.faces = faces;
@@ -489,6 +499,7 @@ fn stored_body_volumes(
         let volume = recovered_profile::volume(body);
         center.volume = volume.map(|found| found.volume);
         center.volume_bound = volume.map_or(0.0, |found| found.bound);
+        center.merged = recovered_profile::merged_faces(body);
         center.faces = body
             .pointer("/topology/faces")
             .and_then(Value::as_array)
@@ -520,7 +531,8 @@ pub(super) fn attach_recorded_result(
         return;
     }
     for (key, center) in keys.iter().zip(centers) {
-        if let Some((volume, faces)) = recovered_pool::measures(ctx, id, key) {
+        if let Some((volume, faces, merged)) = recovered_pool::measures(ctx, id, key) {
+            center.merged = merged;
             center.volume = volume.map(|found| found.volume);
             center.volume_bound = volume.map_or(0.0, |found| found.bound);
             center.faces = faces;
@@ -560,6 +572,15 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
         });
         if let (Some(nest), None) = (matches.next(), matches.next()) {
             center.faces = u64::try_from(nest.topology.faces.len()).ok();
+            let mut rows = ctx.arena("history_bodies").iter().filter(|row| {
+                row.get("produced_by").and_then(Value::as_str) == Some(feature_id)
+                    && row.pointer("/topology/body/id").and_then(Value::as_str)
+                        == Some(nest.topology.body.id.as_str())
+            });
+            center.merged = match (rows.next(), rows.next()) {
+                (Some(row), None) => recovered_profile::merged_faces(row),
+                _ => None,
+            };
         }
     }
 }
@@ -597,12 +618,19 @@ impl History {
                     Some(&recovered_profile::KIND) => (false, false),
                     Some(&EDIT_KIND) => (true, false),
                     Some(&WALL_KIND) => (false, true),
+                    Some(&REMOVAL_KIND) => (false, false),
                     _ if made.is_some() => (false, false),
                     _ => return None,
                 };
                 // A selection that lost curves needs every body the feature made measured.
                 let needed = made.unwrap_or(1).max(1);
+                let removed = self.removals.get(&id).copied();
                 let stored = self.stored_bodies.get(&id).filter(|stored| {
+                    // A removal is proven by the replay around it; the bodies it leaves need
+                    // no record of their own.
+                    if removed.is_some() {
+                        return !stored.is_empty();
+                    }
                     let measured = stored
                         .iter()
                         .filter(|body| body.volume.is_some() && body.faces.is_some());
@@ -619,6 +647,7 @@ impl History {
                     stored: stored.cloned(),
                     edit,
                     wall,
+                    removed,
                     stale: made.is_some()
                         && self.measured.get(&id) != Some(&recovered_profile::KIND),
                 })
@@ -694,7 +723,7 @@ impl History {
                     && built
                         .get(at + 1)
                         .is_some_and(|next| self.sources.get(next) == row);
-                !helper && !self.compared.contains(id)
+                !helper && !self.compared.contains_key(id)
             })
             .count()
     }
@@ -711,7 +740,10 @@ impl History {
                      profiles, and SolidCraft's check could not confirm which it takes"
                 )
             } else {
-                let kind = self.measured.get(&id).filter(|kind| **kind != EDIT_KIND)?;
+                let kind = self
+                    .measured
+                    .get(&id)
+                    .filter(|kind| ![EDIT_KIND, REMOVAL_KIND].contains(kind))?;
                 format!(
                     "feature \"{name}\": its {kind} was inferred by measurement, and \
                      the complete replay does not match the source"
@@ -755,6 +787,8 @@ pub(crate) struct Recovered {
     pub(crate) wall: bool,
     /// An extrude mapped from a selection that names curves its sketch no longer has.
     pub(crate) stale: bool,
+    /// The body a removal has to take away, leaving every other one as it was.
+    pub(crate) removed: Option<new_piece::Emptied>,
 }
 
 /// Looks and explicit names for bodies carried by an Import, independent of feature history.
@@ -1303,6 +1337,8 @@ pub(crate) struct Context<'a> {
     recovered_among: usize,
     /// Set by the recovery when the profile it wrote draws the one it read another way.
     redrawn: Option<recovered_profile::Redrawn>,
+    /// Set with `measured` by a removal written for an emptying cut.
+    emptied: Option<new_piece::Emptied>,
 }
 
 impl<'a> Context<'a> {
@@ -1367,6 +1403,7 @@ impl<'a> Context<'a> {
             assumed: false,
             recovered_among: 0,
             redrawn: None,
+            emptied: None,
         }
     }
 
@@ -2541,6 +2578,7 @@ fn map_into(
             }
         }
         let mut measured = ctx.measured.take();
+        let emptied = ctx.emptied.take();
         // A face or body edit that the source recorded bodies around is checked against them
         // one feature at a time, as a recovered profile is.
         if measured.is_none()
@@ -2562,6 +2600,9 @@ fn map_into(
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
+                }
+                if let Some(gone) = emptied {
+                    history.removals.insert(id, gone);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 // However it was read, a selection that lost curves is only as good as the
@@ -2598,7 +2639,12 @@ fn map_into(
                         if stale
                             || matches!(
                                 measured,
-                                Some(recovered_profile::KIND | EDIT_KIND | WALL_KIND)
+                                Some(
+                                    recovered_profile::KIND
+                                        | EDIT_KIND
+                                        | WALL_KIND
+                                        | REMOVAL_KIND
+                                )
                             )
                         {
                             stored_body_volumes(feature, &ctx, &mut centers);
@@ -2606,6 +2652,11 @@ fn map_into(
                         // Every kept feature is held to what the source recorded of its
                         // bodies, however it was read.
                         attach_recorded_result(feature, &ctx, &mut centers);
+                        if new_piece::gone(feature, &ctx) == Some(true) {
+                            for center in &mut centers {
+                                center.complete = true;
+                            }
+                        }
                         history.stored_bodies.insert(id, centers);
                     }
                 }
@@ -3706,6 +3757,16 @@ fn map_feature(
         Some("sketch") => sketch::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("spatial_sketch") => {
             spatial::map(feature, definition, ctx, report).map(Mapped::Feature)
+        }
+        Some("extrude") if new_piece::emptied(feature, ctx).is_some() => {
+            let mapped = modify::remove_emptied(feature, ctx)?;
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/cut-removes-body",
+                "The source records this cut leaving nothing of one body, so it was written as the removal of that body instead of an extrude; SolidCraft's check compares the bodies before and after.",
+            );
+            Ok(Mapped::Feature(mapped))
         }
         Some("extrude") => {
             let targets = infer::stated_targets(feature, ctx);
@@ -5311,6 +5372,37 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_is_checked_without_measures_of_the_bodies_it_leaves() {
+        let left = crate::verify::StoredBody {
+            center: [0.0; 3],
+            exact: true,
+            volume: None,
+            volume_bound: 0.0,
+            faces: None,
+            merged: None,
+            complete: false,
+        };
+        let mut history = History {
+            features: vec![json!({"id": 1, "type": "remove"})],
+            sources: [(1, 10)].into_iter().collect(),
+            ..History::default()
+        };
+        history.measured.insert(1, REMOVAL_KIND);
+        history.removals.insert(
+            1,
+            Emptied {
+                volume: 25.0,
+                bound: 0.0,
+                faces: 6,
+            },
+        );
+        history.stored_bodies.insert(1, vec![left]);
+        let checked = history.recovered();
+        assert!(checked.iter().all(|one| one.removed.is_some()));
+        assert_eq!(checked.first().and_then(|one| one.stored.as_ref()).map(Vec::len), Some(1));
+    }
+
+    #[test]
     fn a_history_that_ends_past_the_last_stated_bodies_names_the_tail() {
         let mut history = History {
             features: vec![
@@ -5429,6 +5521,8 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
+                    complete: false,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
@@ -5436,6 +5530,8 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
+                    complete: false,
                 },
             ])
         );
@@ -5456,6 +5552,8 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
+                    complete: false,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
@@ -5463,6 +5561,8 @@ mod tests {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
+                    complete: false,
                 },
             ])
         );
@@ -5621,6 +5721,8 @@ mod consumed_slot_tests {
             "body_centers": "2:0,0,0;3:5,0,0;4:9,9,9", "body_centers_exact": "2,3,4"}});
         let stored = |center: f64| StoredBody {
             center: [center, 0.0, 0.0], exact: true, volume: None, volume_bound: 0.0, faces: None,
+            merged: None,
+            complete: false,
         };
         let mut centers = vec![stored(0.0), stored(5.0), stored(9.0)];
         attach_recorded_result(&feature, &ctx, &mut centers);
@@ -5637,6 +5739,7 @@ mod consumed_slot_tests {
                     size: Some(1.0),
                     volume: Some(1.0),
                     faces: Some(faces),
+                    kernel_faces: None,
                 })
                 .to_vec()
         };

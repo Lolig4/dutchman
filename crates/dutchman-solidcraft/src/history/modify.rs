@@ -832,6 +832,29 @@ fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Valu
     Value::Object(out)
 }
 
+/// Writes the removal of the body a cut or intersect left nothing of.
+pub(super) fn remove_emptied(source: &Value, ctx: &mut Context) -> Result<Value, String> {
+    if !crate::VersionGate::RemoveBody.supported(ctx.target_version) {
+        return Err(format!(
+            "removing a body is written for SolidCraft 0.40 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let (_, gone) = super::new_piece::emptied(source, ctx)
+        .ok_or("the source does not show this cut removing a body")?;
+    let (_, name) = match native_body(source, ctx) {
+        Ok(found) => found,
+        Err(why) => import_native_body(source, ctx)?.ok_or(why)?,
+    };
+    let out = feature(source, ctx, "remove", json!({"bodies": [name.clone()]}));
+    ctx.named_bodies.retain(|(_, held)| *held != name);
+    ctx.generated_bodies.retain(|(_, held)| *held != name);
+    ctx.imported_slots.retain(|(_, held)| *held != name);
+    ctx.measured = Some(super::REMOVAL_KIND);
+    ctx.emptied = Some(gone);
+    Ok(out)
+}
+
 /// Builds the stored custom plane, whose in-plane axes do not affect a reflection.
 fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
     let normal = unit(normal).ok_or("its plane normal is not resolved")?;

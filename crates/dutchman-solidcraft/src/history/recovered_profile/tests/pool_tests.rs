@@ -122,9 +122,9 @@ fn too_many_bodies_in_one_state_are_not_read_together() {
 fn the_pieces_pair_with_stored_bodies_by_slot() {
     let model = split_model([2, 7]);
     let ctx = Context::testing(&model);
-    let (volume, faces) = recovered_pool::measures(&ctx, "cut", "7").unwrap();
+    let (volume, faces, merged) = recovered_pool::measures(&ctx, "cut", "7").unwrap();
     assert!(volume.is_some_and(|v| (v.volume - 88.0).abs() < 1e-9 && v.bound == 0.0), "{volume:?}");
-    assert_eq!(faces, Some(10));
+    assert_eq!((faces, merged), (Some(10), None));
     // A slot the feature recorded no body for has nothing to pair with.
     assert_eq!(recovered_pool::measures(&ctx, "cut", "9"), None);
     // Two bodies of one slot are no pairing.

@@ -100,6 +100,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/cut-removes-body",
+        "A cut removed a whole body, so it was kept as removing that body instead of as a cut.",
+        Shown::Yes,
+    ),
+    coded(
         "history/profile-region-measured",
         "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
         Shown::Yes,
