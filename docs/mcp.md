@@ -567,7 +567,7 @@ be carried through STEP. Compare the named part with the source design when revi
 `formats` lists all recognized formats, their status `words`,
 and what Dutchman converts. Inputs without geometry support or a codec in this build
 return a failure describing the reader's current capability. Creo and NX `.prt` inputs
-are distinguished by contents. CATIA, Creo, NX, Creo View, Alibre Design, Rhino, ACIS, and STEP use the geometry
+are distinguished by contents. CATIA, Creo, NX, Creo View, eDrawings, Alibre Design, Rhino, ACIS, and STEP use the geometry
 path. Each conversion report's `input` also carries `words`, `program`, and `extension`.
 Status words are `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`,
 or `open it in SolidCraft directly` for IGES (`.igs`, `.iges`). IGES is recognized and

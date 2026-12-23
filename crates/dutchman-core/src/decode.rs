@@ -565,6 +565,20 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
 
+/// Says in the report that an eDrawings file converts to shapes only: it stores a display mesh
+/// and no feature history.
+fn edrawings_note(format: Format, report: &mut Report) {
+    if !matches!(format, Format::EdrawingsPart | Format::EdrawingsAssembly) {
+        return;
+    }
+    report.push_at(
+        Stage::Decode,
+        Severity::Degraded,
+        "feature history",
+        "eDrawings support is new; compare the result with the original. eDrawings files hold shapes without history: flat-faceted solids are written, with no exact curved surfaces, features, sketches, or parameters",
+    );
+}
+
 /// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
 /// produced no feature rows for it. A part with history rows reports what stopped per feature.
 fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
@@ -1129,6 +1143,7 @@ fn decode_native(
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
+    edrawings_note(format, report);
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
