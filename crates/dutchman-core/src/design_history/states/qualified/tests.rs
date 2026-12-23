@@ -77,6 +77,10 @@ fn inherited_and_given_away_bodies_are_named() {
             format!("the states after its timeline items hold the current bodies {ids} as the current geometry does, also before the item that places them: they lie in other documents of the archive."),
         ),
         (
+            "f3d/history.state-body-consumer-unresolved",
+            format!("the states after its timeline items keep the bodies {ids} whose removal has no one known timeline item: the head of {STREAM} holds them, and the consuming scopes record 7 of Design/BulkStream.dat, record 9 of Design/BulkStream.dat select them."),
+        ),
+        (
             "f3d/history.state-owner-assumed",
             format!("the states after its timeline items give the bodies {ids} of {STREAM} the owner {SCOPE} of the current bodies of that history; the file states no owner for them."),
         ),
@@ -90,10 +94,25 @@ fn inherited_and_given_away_bodies_are_named() {
 }
 
 #[test]
+fn the_bodies_of_several_losses_of_one_scope_are_collected() {
+    let code = "f3d/history.state-body-consumer-unresolved";
+    let loss = |body: &str| {
+        format!("scope {SCOPE}: the states after its timeline items keep the bodies {body} whose removal has no one known timeline item: the head of {STREAM} holds them, and the consuming scopes record 7 of Design/BulkStream.dat select them.")
+    };
+    let (one, two) = (loss("test:model:body#1"), loss("test:model:body#2"));
+    let found = read(&[(code, &one), (code, &two)], true).of(SCOPE, |_| true);
+    assert_eq!(
+        found.unwrap().bodies,
+        set(&["test:model:body#1", "test:model:body#2"])
+    );
+}
+
+#[test]
 fn omitted_bodies_leave_only_the_count_unusable() {
     for text in [
         format!("the states after its timeline items omit the bodies test:model:body#9 of the head of {STREAM}: the owner of their body-map pairs is not known."),
         format!("the states after its timeline items join no body to the body-map pairs 4:2 of {STREAM}: their keys select no body of its head."),
+        format!("the states after its timeline items omit the states of {STREAM}, whose head names no body: its stored states contradict each other."),
     ] {
         let found = of("f3d/history.state-body-omitted", &text).unwrap();
         // The omitted body is in no state, so it need not be one the document holds.
