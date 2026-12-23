@@ -958,10 +958,15 @@ transform, and each component as a product definition.
   to the same occurrence, as a rigid group holding both does, the part's joint is left out
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A component empty in its source becomes an empty
-  SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
-  Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
-  another design, names its parts by way of the assembly they are in (not supported yet), or
-  grounds a part inside a component placed more than once (grounding it would ground every copy).
+  SolidCraft component, so the joints to it are kept. A joint to a part inside a component that
+  isn't written, such as a linked design whose file is missing, holds the whole component where the
+  part is, and the report says so. This needs the design to say where the part is; otherwise the
+  joint is left out. A grounded part that isn't written, and a part named only by a key that
+  nothing in the design has, still hold the component around them without a note. A joint is left out, and reported as
+  Dropped (`joints`), when it is of another kind, joins a component to itself, to one in
+  another design or to one this design does not place, names its parts by way of the assembly
+  they are in (not supported yet), or grounds a part inside a component placed more than once
+  (grounding it would ground every copy).
 
 ### Upstream gaps
 

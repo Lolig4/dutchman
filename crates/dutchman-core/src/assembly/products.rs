@@ -304,6 +304,30 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The placed rows that are a source occurrence: that occurrence, or it again in another copy of
+/// the component that holds it (see `Products::fresh_id`).
+pub(super) struct Uses<'a> {
+    original: &'a str,
+    /// What the ids of its other uses start with.
+    again: String,
+}
+
+impl<'a> Uses<'a> {
+    pub(super) fn of(original: &'a str) -> Self {
+        Self {
+            original,
+            again: format!("[{},", json!(original)),
+        }
+    }
+
+    pub(super) fn include(&self, id: &str) -> bool {
+        id == self.original
+            || id.starts_with(&self.again)
+                // A joint alias is such an id with a native key after it.
+                && id.rsplit_once("]:").is_some_and(|(_, key)| !key.contains('#'))
+    }
+}
+
 /// Marks a placed row whose occurrence states no transform, its overrides included.
 pub(super) const UNSTATED: &str = "placement_unstated";
 
@@ -520,6 +544,28 @@ impl Products<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_occurrence_used_again_is_known_by_its_source_id() {
+        for original in ["f3d:model:occurrence#a", "x#q\"]:b", "[\"x\",1]:x"] {
+            let mut tree = Products {
+                definitions: &BTreeMap::new(),
+                rows: &BTreeMap::new(),
+                overrides: BTreeMap::new(),
+                used: BTreeSet::new(),
+                seen: BTreeSet::new(),
+                out: Vec::new(),
+                path: Vec::new(),
+                level: 0,
+            };
+            let (first, second) = (tree.fresh_id(original), tree.fresh_id(original));
+            assert_ne!(first, second);
+            let uses = Uses::of(original);
+            assert!(uses.include(&first) && uses.include(&second));
+            assert!(!uses.include(&format!("{second}#GUID")));
+            assert!(!Uses::of("f3d:model:occurrence#b").include(&second));
+        }
+    }
 
     #[test]
     fn assembly_xref_document_with_two_top_components_composes_the_instance_pose() {
