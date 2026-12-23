@@ -8536,70 +8536,13 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
             report.losses()
         );
         assert!(types(&document).iter().any(|(kind, _)| kind == "pattern"));
-        let model = if file == "P08b.FCStd" {
-            assert_eq!(document["features"][4]["pattern"]["count"], "7");
-            assert_eq!(document["features"][4]["pattern"]["angle"], "360 deg");
-            // The pinned decoder resolves Z_Axis as +Z now (it resolved it as -Y before cadmpeg
-            // main 4062d266) and still includes a duplicate endpoint where the recipe has eight
-            // distinct holes. Never repair native decoding in the mapper: expose the gap and
-            // isolate it in this neutral test model.
-            assert!(
-                (document["features"][4]["pattern"]["axis"][2]
-                    .as_f64()
-                    .unwrap()
-                    - 1.0)
-                    .abs()
-                    < 1e-9
-            );
-            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            for feature in wire["model"]["features"].as_array_mut().unwrap() {
-                if feature["name"] == "PolarPattern" {
-                    feature["definition"]["value"]["operation"]["value"]["pattern"]["axis_dir"] =
-                        json!({"x": 0.0, "y": 0.0, "z": 1.0});
-                }
-            }
-            if let Some(cli) = cli.clone() {
-                let axis_only = Model {
-                    ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-                    ..model.clone()
-                };
-                let (_, report) = convert(
-                    &axis_only,
-                    &SolidCraftWriter::new().verification(Verification::With(cli)),
-                );
-                // A measured difference removes the unconfirmed body-building recipe.
-                assert_eq!(report.outcome().unwrap().mode, Mode::Import);
-                assert!(
-                    history_line(&report).contains("replay differs"),
-                    "{}",
-                    history_line(&report)
-                );
-                assert!(history_line(&report).contains("volume"));
-            }
-            // The writer reads design history first. Editing the projected legacy
-            // angles leaves the design run authoritative and repeats the endpoint.
-            let mut corrected = 0;
-            for feature in wire["design"]["features"].as_array_mut().unwrap() {
-                if feature["name"] == "PolarPattern" {
-                    let layout = &mut feature["definition"]["operation"]["value"]["layout"];
-                    assert_eq!(layout["kind"], "circular");
-                    layout["value"]["angular"]["spacing"] = json!({
-                        "kind": "pitch", "value": {
-                            "count": {"kind": "literal", "value": 8},
-                            "pitch": {"kind": "literal", "value": std::f64::consts::TAU / 8.0}
-                        }
-                    });
-                    corrected += 1;
-                }
-            }
-            assert_eq!(corrected, 1);
-            Model {
-                ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
-                ..model
-            }
-        } else {
-            model
-        };
+        if file == "P08b.FCStd" {
+            // A full turn of eight distinct holes about +Z.
+            let pattern = &document["features"][4]["pattern"];
+            assert_eq!(pattern["count"], "8");
+            assert_eq!(pattern["angle"], "360 deg");
+            assert!((pattern["axis"][2].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        }
         if let Some(cli) = cli {
             let (design, report) = written_with(
                 &model,
