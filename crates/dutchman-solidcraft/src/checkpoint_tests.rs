@@ -103,7 +103,9 @@ impl SolidCraftEvaluator for Host {
             }
             results.push(measured);
         }
-        assert_eq!(ids, [2, 3, 4]); // The import helper at 1 is not a source checkpoint.
+        // The import helper at 1 is not a source checkpoint, and 3 is left out where it
+        // records a volume.
+        assert!(ids == [2, 3, 4] || ids == [2, 4]);
         if matches!(self.fault, Fault::MissingResult) {
             results.pop();
         }
@@ -141,6 +143,7 @@ fn fixture() -> (Model, String, history::History) {
                     volume: None,
                     volume_bound: 0.0,
                     faces: None,
+                    merged: None,
                     complete: false,
                 }],
             );
@@ -196,6 +199,33 @@ fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
             }
             _ => {}
         }
+    }
+}
+
+#[test]
+fn a_recorded_volume_is_not_passed_by_a_batch_that_measures_only_boxes() {
+    let (model, step, mut history) = fixture();
+    for body in history.stored_bodies.get_mut(&3).unwrap() {
+        body.volume = Some(900.0);
+    }
+    for batch in [false, true] {
+        let host = Host {
+            batch,
+            fault: Fault::None,
+            calls: Mutex::new((0, 0)),
+        };
+        let stop = SolidCraftWriter::default()
+            .target_version(Some(SolidCraftVersion::default()))
+            .checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+                &mut Report::default(),
+            );
+        // The batch may still take the checkpoints that record only centers.
+        assert_eq!(stop.unwrap().unwrap().0, 1, "batch {batch}");
     }
 }
 
@@ -391,6 +421,7 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            merged: None,
             complete: false,
         });
     let host = Host {
@@ -455,6 +486,7 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
                 volume: None,
                 volume_bound: 0.0,
                 faces: None,
+                merged: None,
                 complete: false,
             });
         }
@@ -730,11 +762,11 @@ fn a_replay_that_cannot_be_measured_keeps_the_history_and_counts_nothing_as_comp
     };
     let measured = walk(Some((1000.0, 6)), None);
     assert_eq!(measured.differs, None);
-    assert!(measured.compared.contains(&3));
+    assert!(measured.compared.contains_key(&3));
     // No answer, and no budget to ask: neither ends the history, neither counts.
     for measured in [walk(None, None), walk(Some((990.0, 7)), Some(Duration::ZERO))] {
         assert_eq!(measured.differs, None);
-        assert!(!measured.compared.contains(&3));
+        assert!(!measured.compared.contains_key(&3));
         let mut kept = history.clone();
         kept.compared = measured.compared;
         assert!(kept.uncompared() > 0);

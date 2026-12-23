@@ -992,9 +992,14 @@ impl SolidCraftWriter {
                     return false;
                 };
                 history.compared = walked.compared;
+                // Each kept removal has passed `not_removed` above.
+                history.confirmed_removals = history.removals.keys().copied().collect();
                 match walked.differs {
                     Some((source, why)) => ("history/body-mismatch", source, why),
                     None => {
+                        if !history.measures_walked {
+                            report_joined_faces(history, report);
+                        }
                         history.measures_walked = true;
                         return false;
                     }
@@ -1582,6 +1587,13 @@ impl SolidCraftWriter {
                 return Check::Unverified(why);
             }
         };
+        // Face sides and blend edges are only known on SolidCraft's replay, as in a part's
+        // main history.
+        if let Err(err) = self.prove_blends(model, mapping, "", None) {
+            let why = err.to_string();
+            mapping.result = Err(why.clone());
+            return Check::Unverified(why);
+        }
         let calls = work::Budget::calls(self.timeout, "own-history evaluator calls");
         let work = work::Budget::new(64, "own-history verification");
         while mapping.result.is_ok() {
@@ -1751,7 +1763,7 @@ impl SolidCraftWriter {
         budget: Duration,
         report: &mut Report,
         walk: Walk,
-        compared: &mut std::collections::BTreeSet<u64>,
+        compared: &mut std::collections::BTreeMap<u64, u64>,
     ) -> Option<Option<(usize, String)>> {
         let past_unchecked = walk != Walk::Strict;
         if history.stored_bodies.is_empty() {
@@ -1787,7 +1799,7 @@ impl SolidCraftWriter {
                 (source, format!("{CHECKPOINT_UNVERIFIED}; {cause}"))
             };
             if walk == Walk::Measures
-                && (compared.contains(&id) || !history.records_measures_after(id))
+                && (compared.contains_key(&id) || !history.records_measures_after(id))
             {
                 continue;
             }
@@ -1901,7 +1913,10 @@ impl SolidCraftWriter {
                     "a rebuilt body has no center or box to compare",
                 )));
             }
-            compared.insert(id);
+            compared.insert(
+                id,
+                verify::merged_joints(Some(stored), bodies.as_deref()),
+            );
         }
         Some(None)
     }
@@ -1944,6 +1959,11 @@ impl SolidCraftWriter {
             }
             if !history.stored_bodies.contains_key(&id) {
                 break;
+            }
+            // A batch gives only boxes: where the source records a volume or face count the
+            // walk replays the prefix, which measures them.
+            if history.records_measures_after(id) {
+                continue;
             }
             ids.push(id);
             if ids.len() == verify::checkpoints::LIMIT {
@@ -2663,8 +2683,38 @@ enum Walk {
 /// What the walk over the recorded volumes and face counts found.
 struct Measured {
     differs: Option<(usize, String)>,
-    /// The features whose rebuilt bodies were compared with the recorded ones and agree.
-    compared: std::collections::BTreeSet<u64>,
+    /// The features whose rebuilt bodies were compared with the recorded ones and agree,
+    /// with the joints [`verify::merged_joints`] counts there.
+    compared: std::collections::BTreeMap<u64, u64>,
+}
+
+/// Name each feature whose bodies first lack a face boundary the source recorded: the two
+/// faces lie in one plane and SolidCraft shows them as one.
+fn report_joined_faces(history: &history::History, report: &mut Report) {
+    let mut before = 0;
+    for feature in &history.features {
+        let joints = feature
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| history.compared.get(&id));
+        let Some(&joints) = joints else {
+            continue;
+        };
+        if joints > before {
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            report.push_coded(
+                Severity::Info,
+                name,
+                "history/coplanar-faces-joined",
+                &format!(
+                    "SolidCraft joins coplanar faces the source keeps apart: {} face \
+                     boundaries fewer after this feature, with the same volume and place",
+                    joints - before
+                ),
+            );
+        }
+        before = joints;
+    }
 }
 
 fn partial_summary(history: &history::History) -> String {

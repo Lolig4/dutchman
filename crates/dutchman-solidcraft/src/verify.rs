@@ -2422,6 +2422,9 @@ pub(crate) struct StoredBody {
     /// How far `volume` may be from the stored body's, counted as part of any difference.
     pub volume_bound: f64,
     pub faces: Option<u64>,
+    /// The faces left when those of the recorded body that share an edge and lie in one plane
+    /// are one face, as SolidCraft shows them; `None` when the body has no such faces.
+    pub merged: Option<u64>,
     /// The source records a body gone at this point, so a replay holding more bodies than it
     /// lists still has one that should be gone.
     pub complete: bool,
@@ -2444,7 +2447,7 @@ pub(crate) fn bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
 ) -> Option<String> {
-    stored_bodies_differ(stored, replayed, false)
+    stored_bodies_differ(stored, replayed, false).err()
 }
 
 /// Whether `body` has the face count the source records. The source records faces as a kernel
@@ -2501,25 +2504,34 @@ pub(crate) fn profile_bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
 ) -> Option<String> {
-    stored_bodies_differ(stored, replayed, true)
+    stored_bodies_differ(stored, replayed, true).err()
+}
+
+/// How many face boundaries of the recorded bodies the replayed ones do without, when
+/// [`profile_bodies_differ`] finds no difference between them.
+pub(crate) fn merged_joints(stored: Option<&[StoredBody]>, replayed: Option<&[Placed]>) -> u64 {
+    stored_bodies_differ(stored, replayed, true).unwrap_or(0)
 }
 
 fn stored_bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
     measures: bool,
-) -> Option<String> {
-    let (stored, replayed) = (stored?, replayed?);
+) -> Result<u64, String> {
+    let (Some(stored), Some(replayed)) = (stored, replayed) else {
+        return Ok(0);
+    };
+    let mut joints = 0u64;
     let bodies = |count: usize| format!("{count} bod{}", if count == 1 { "y" } else { "ies" });
     if stored.len() > replayed.len() {
-        return Some(format!(
+        return Err(format!(
             "the retained features give {} where the source has {} at the same point",
             bodies(replayed.len()),
             bodies(stored.len())
         ));
     }
     if replayed.len() > stored.len() && stored.iter().any(|body| body.complete) {
-        return Some(format!(
+        return Err(format!(
             "the retained features give {} where the source, having removed one, has {}",
             bodies(replayed.len()),
             bodies(stored.len())
@@ -2527,7 +2539,10 @@ fn stored_bodies_differ(
     }
     let mut free = Vec::new();
     for body in replayed {
-        free.push((body.center?, body.size?, body));
+        let (Some(center), Some(size)) = (body.center, body.size) else {
+            return Ok(0);
+        };
+        free.push((center, size, body));
     }
     let distance = |a: &[f64; 3], b: &[f64; 3]| {
         a.iter()
@@ -2552,37 +2567,50 @@ fn stored_bodies_differ(
                     (size * share).max(minimum),
                 )
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some(nearest) = nearest else {
+            return Ok(0);
+        };
         if nearest.1 > nearest.2 {
-            return Some(format!(
+            return Err(format!(
                 "a retained body sits {:.1} mm from where the source has it at the same point",
                 nearest.1
             ));
         }
         if measures {
-            let (_, _, got) = free.get(nearest.0)?;
+            let Some((_, _, got)) = free.get(nearest.0) else {
+                return Ok(0);
+            };
             if let (Some(want), Some(got)) = (body.volume, got.volume) {
                 if !within(
                     (want - got).abs() + body.volume_bound,
                     VOLUME_TOLERANCE * want.abs().max(got.abs()),
                 ) {
-                    return Some(format!("a retained body's volume is {got:.6} mm³, the source's {want:.6} mm³ at the same point"));
+                    return Err(format!("a retained body's volume is {got:.6} mm³, the source's {want:.6} mm³ at the same point"));
                 }
             }
             // The source records faces as a kernel holds them: two on one surface may be
             // apart there and one in what SolidCraft shows, or the other way about.
-            let kernel = free.get(nearest.0).and_then(|(_, _, body)| body.kernel_faces);
+            let kernel = got.kernel_faces;
+            // The record with its coplanar faces joined is the fully joined form, which only
+            // the shown count can be, and stands only beside a volume that agreed.
+            let measured = body.volume.is_some() && got.volume.is_some();
             if let (Some(want), Some(shown)) = (body.faces, got.faces) {
                 if !has_face_count(got, want) {
+                    if measured && body.merged == Some(shown) {
+                        joints = joints.saturating_add(want.saturating_sub(shown));
+                        free.remove(nearest.0);
+                        continue;
+                    }
                     let got = shown;
                     let held = kernel.map_or_else(String::new, |n| format!(" ({n} in its kernel)"));
-                    return Some(format!("a retained body's face count is {got}{held}, the source's {want} at the same point"));
+                    return Err(format!("a retained body's face count is {got}{held}, the source's {want} at the same point"));
                 }
             }
         }
         free.remove(nearest.0);
     }
-    None
+    Ok(joints)
 }
 
 /// Whether the replay positively matches the bodies the source stores at the same point: the
@@ -3942,6 +3970,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            merged: None,
             complete: false,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
@@ -3995,6 +4024,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            merged: None,
             complete: false,
         }];
         assert_eq!(
@@ -4052,6 +4082,7 @@ mod tests {
             volume: Some(1000.0),
             volume_bound: 0.0,
             faces: Some(29),
+            merged: None,
             complete: false,
         }];
         let differs = |shown, kernel| {
@@ -4077,6 +4108,40 @@ mod tests {
     }
 
     #[test]
+    fn the_record_with_its_coplanar_faces_joined_agrees_only_with_the_shown_count() {
+        let differs = |volume: Option<f64>, shown, kernel| {
+            let stored = [StoredBody {
+                center: [0.0; 3],
+                exact: true,
+                volume,
+                volume_bound: 0.0,
+                faces: Some(94),
+                merged: Some(93),
+                complete: false,
+            }];
+            let replayed = [Placed {
+                center: Some([0.0; 3]),
+                size: Some(10.0),
+                volume: Some(1000.0),
+                faces: Some(shown),
+                kernel_faces: Some(kernel),
+            }];
+            (
+                profile_bodies_differ(Some(&stored), Some(&replayed)).is_some(),
+                merged_joints(Some(&stored), Some(&replayed)),
+            )
+        };
+        assert_eq!(differs(Some(1000.0), 93, 96), (false, 1));
+        // The kernel count is not the joined one, and nothing near either count agrees.
+        for (shown, kernel) in [(92, 93), (95, 93), (92, 96)] {
+            assert_eq!(differs(Some(1000.0), shown, kernel), (true, 0));
+        }
+        // Another volume, or none recorded.
+        assert_eq!(differs(Some(990.0), 93, 96), (true, 0));
+        assert_eq!(differs(None, 93, 96), (true, 0));
+    }
+
+    #[test]
     fn the_bound_of_a_stored_volume_counts_as_part_of_the_difference() {
         let stored = |volume_bound| {
             [StoredBody {
@@ -4085,6 +4150,7 @@ mod tests {
                 volume: Some(1000.0),
                 volume_bound,
                 faces: None,
+                merged: None,
                 complete: false,
             }]
         };
@@ -4107,6 +4173,7 @@ mod tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            merged: None,
             complete: false,
         }];
         let replayed = |offset: f64| {
@@ -6954,6 +7021,7 @@ mod removal_tests {
             volume: None,
             volume_bound: 0.0,
             faces: None,
+            merged: None,
             complete: false,
         });
         assert!(profile_bodies_differ(Some(&stored), Some(&[body(0.0, 500.0)])).is_some());
@@ -6971,6 +7039,7 @@ mod removal_tests {
                 volume: None,
                 volume_bound: 0.0,
                 faces: None,
+                merged: None,
                 complete,
             }]
         };

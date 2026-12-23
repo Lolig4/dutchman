@@ -4932,10 +4932,16 @@ fn edit_feature(
     {
         drop_foreign_slots(&mut feature.source_properties, foreign);
     }
+    // A list two components share is the one's that owns every body in it, or nobody's.
+    let definition = feature
+        .product_definition
+        .as_ref()
+        .map(cadmpeg_ir::ids::ProductDefinitionId::as_str);
     if feature
         .source_properties
         .get("body_centers")
-        .is_some_and(|centers| slices.shared_centers.contains(centers.as_str()))
+        .and_then(|centers| slices.shared_centers.get(centers.as_str()))
+        .is_some_and(|owner| owner.is_none() || owner.as_deref() != definition)
     {
         feature.source_properties.remove("body_centers");
     }
@@ -7407,6 +7413,29 @@ mod tests {
                 centers(part)
             );
         }
+
+        // The component that changed both bodies first owns them, so the list is its own.
+        for (at, ordinal) in [(0, 0), (1, 1)] {
+            wire["model"]["features"][at]["ordinal"] = json!(ordinal);
+            wire["model"]["features"][at]["source_properties"] =
+                json!({"affected_bodies": "1,2", "body_centers": shared});
+        }
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let kept: Vec<Vec<Value>> = assembly.parts.iter().map(centers).collect();
+        assert_eq!(kept[0], [json!(shared)]);
+        assert!(kept[1].iter().all(Value::is_null), "{:?}", kept[1]);
 
         // A list only one component carries is that component's, and stays.
         wire["model"]["features"][1]["source_properties"] = json!({"body_centers": "1:0,0,3"});

@@ -307,6 +307,7 @@ pub(super) fn map(
     let faces = tables.faces(WHY)?;
     // Where the profile lies, which way the extrude travels, and the cap whose boundary it is.
     let assumed = std::cell::Cell::new(false);
+    let mut touching = false;
     let (boundary_cap, plane_origin, travel, shift) = if op == "new_body" {
         // The two end caps: opposite outward normals, the extrude length apart.
         let mut caps = Vec::new();
@@ -360,6 +361,7 @@ pub(super) fn map(
             "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
         )?;
         ctx.recovered_among = 0;
+        ctx.redrawn = None;
         // The bodies the source says a join merged into its target were material before it.
         let consumed = super::infer::consumed_slots(feature);
         let joined = if op == "join" && !consumed.is_empty() {
@@ -418,14 +420,14 @@ pub(super) fn map(
                 ctx.recovered_among = 1;
                 found
             }
-            Err((first, (candidates, readings))) => {
+            Err((first, (candidates, redrawn))) => {
                 ctx.recovered_among = candidates.len();
                 // Every candidate is one the faces fit; the replay's comparison with the
                 // source tells them apart, so a feature offered without a choice is refused.
                 let index = match (candidates.len(), feature.get("recovered_choice").and_then(Value::as_u64)) {
                     (1, _) => 0,
                     (_, Some(choice)) => usize::try_from(choice).unwrap_or(usize::MAX),
-                    (_, None) if readings == 1 => 0,
+                    (_, None) if redrawn.iter().filter(|how| how.is_none()).count() == 1 => 0,
                     (many, None) => {
                         return Err(format!(
                             "{first}; read from the faces it changed instead, {many} profiles fit them, and only the replay's comparison with the source can tell them apart"
@@ -433,6 +435,10 @@ pub(super) fn map(
                     }
                 };
                 let candidate = candidates.get(index).ok_or("it has no such profile candidate")?;
+                // Outlines that touch at points are each closed, though more than two edges
+                // then end at those points.
+                touching = even_ends(&candidate.3);
+                ctx.redrawn = redrawn.get(index).copied().flatten();
                 place(&given, candidate)?
             }
         }
@@ -455,7 +461,7 @@ pub(super) fn map(
         }],
         _ => boundary_cap,
     };
-    if !closed(&boundary_cap) {
+    if !(closed(&boundary_cap) || touching && even_ends(&boundary_cap)) {
         return Err(format!(
             "{WHY}: the boundary found in the recorded body does not close into loops; part of the profile lay inside material that was already there"
         ));
@@ -621,7 +627,14 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
         .collect::<Vec<_>>()});
     let wanted: Vec<usize> = (0..loops.len()).collect();
     let refs: Vec<&Value> = entities.iter().collect();
-    let Some(nesting) = super::crossing::nesting(&row, &refs, &wanted) else {
+    // Loops that touch have no nesting tree. Those last in the list are then regions of
+    // their own beside the tree of the others: an outline touching another at points is
+    // written after it.
+    let nested = (1..=wanted.len()).rev().find_map(|count| {
+        let nesting = super::crossing::nesting(&row, &refs, wanted.get(..count)?)?;
+        Some((nesting, wanted.get(count..)?.to_vec()))
+    });
+    let Some((nesting, apart)) = nested else {
         return Ok(json!({"type": "all"}));
     };
     let ring = |index: usize| -> Result<Vec<String>, String> {
@@ -633,12 +646,56 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
         let curves = mapped.boundaries(vec![ids])?.pop().unwrap_or_default();
         Ok(super::profile::canonical_loop(curves, mapped))
     };
+    // Where an arc leaves a line a hair off tangent, SolidCraft does not take the region by
+    // its whole boundaries; it does by the curves of its outer loop, its holes following.
+    if grazes(entities) || !apart.is_empty() {
+        let outers = nesting.iter().map(|(outer, _)| *outer).chain(apart.iter().copied());
+        let loops = outers.map(&ring).collect::<Result<Vec<_>, _>>()?;
+        return Ok(json!({"type": "curves", "loops": loops}));
+    }
     let mut whole = Vec::with_capacity(nesting.len());
     for (outer, holes) in nesting {
         let holes = holes.into_iter().map(ring).collect::<Result<Vec<_>, _>>()?;
         whole.push(json!({"outer": ring(outer)?, "holes": holes}));
     }
     super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
+}
+
+/// Whether a line and an arc of `entities` meet at a point they both end at, running nearly
+/// but not exactly the same way there.
+fn grazes(entities: &[Value]) -> bool {
+    const EXACT: f64 = 1e-6;
+    const NEARLY: f64 = 2e-3;
+    let at = |point: Option<&Value>| Some([point?.get("u")?.as_f64()?, point?.get("v")?.as_f64()?]);
+    let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    // Each end of an arc with the direction of the circle there.
+    let mut ends: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    for geometry in entities.iter().filter_map(|entity| entity.get("geometry")) {
+        match geometry.get("kind").and_then(Value::as_str) {
+            Some("line") => lines.extend(at(geometry.get("start")).zip(at(geometry.get("end")))),
+            Some("arc") => {
+                let (Some([u, v]), Some(radius)) =
+                    (at(geometry.get("center")), geometry.get("radius").and_then(Value::as_f64))
+                else {
+                    continue;
+                };
+                for angle in ["start_angle", "end_angle"].iter().filter_map(|key| geometry.get(*key)?.as_f64()) {
+                    let (sin, cos) = angle.sin_cos();
+                    ends.push(([u + radius * cos, v + radius * sin], [-sin, cos]));
+                }
+            }
+            _ => {}
+        }
+    }
+    lines.iter().any(|&(a, b)| {
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        let length = x.hypot(y);
+        ends.iter().any(|&(point, way)| {
+            let meets = [a, b].iter().any(|end| (end[0] - point[0]).hypot(end[1] - point[1]) <= EXACT);
+            let sine = (x * way[1] - y * way[0]).abs() / length;
+            meets && sine > EXACT && sine < NEARLY
+        })
+    })
 }
 
 /// The other bodies recorded in the state `body` was taken from, each once: a join can merge
@@ -1053,7 +1110,7 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
 /// it and within the slab the extrude sweeps, are the profile when they close into loops. The
 /// slab lies from the new end face the feature adds, or from a face of the body before it
 /// that the feature consumed (the extrude starts where it dug in), by the extrude length.
-fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String> {
+fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Redrawn>>), String> {
     let Given { op, span, tables, faces, before, before_faces, change, .. } = *given;
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
@@ -1113,9 +1170,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
     let mut fitting: Vec<V3> = Vec::new();
     for axis in axes {
         let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
-        // A face the feature only reshaped need not run along the axis: a cut bounds it
-        // wherever it passes, whatever its surface is.
-        let fits = changed.iter().filter(|(.., change)| *change != Change::Reshaped).all(|(face, ..)| {
+        // Only a face the feature made has to run along the axis or lie square to it. One it
+        // reshaped is bounded wherever the feature passes, and one that is gone was filled
+        // or taken away, whatever its surface is.
+        let fits = changed.iter().filter(|(.., change)| *change == Change::Added).all(|(face, ..)| {
             face.parallel_to(axis)
                 || face.plane.is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
         });
@@ -1132,9 +1190,12 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
     let pool: Vec<&Edge> = before_edges.iter().flatten().collect();
     let left: Vec<&Edge> = after_edges.iter().flatten().collect();
     let mut found: Vec<(V3, f64, f64, Vec<Edge>)> = Vec::new();
+    // The outlines of the faces the feature left at an end of a slab.
+    let mut capped: Vec<Candidate> = Vec::new();
     // Other readings of a cut that sweep the same solid, offered after the profiles as read.
     let mut wider: Vec<Candidate> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
+    let mut slants = false;
     for axis in fitting {
         // The rims of the walls the feature made or consumed, and the new rims of those it
         // reshaped, with their heights.
@@ -1161,6 +1222,8 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
             }
         }
         if let Some(why) = slanted {
+            // A rim that slants about an axis the faces fit is not explained by their caps.
+            slants = true;
             failures.push(why);
             continue;
         }
@@ -1290,16 +1353,7 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
                     };
                     match outcome {
                         classify::Outcome::Profile(edges) => {
-                            // The same slab run from the other end sweeps the same solid.
-                            let known = solved.iter().any(|(a, b, other)| {
-                                (a.min(*b) - start.min(end)).abs() <= NEAR
-                                    && (a.max(*b) - start.max(end)).abs() <= NEAR
-                                    && other.len() == edges.len()
-                                    && edges.iter().all(|edge| {
-                                        other.iter().any(|o| same_edge(&o.clone().moved(scale(axis, end - b)), edge))
-                                    })
-                            });
-                            if !known {
+                            if !solved.iter().any(|known| same_sweep(known, start, end, &edges, axis)) {
                                 solved.push((start, end, edges));
                             }
                             continue;
@@ -1329,15 +1383,13 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
                 }
                 // Overlapping collinear rims, as where a wall of the body before lies along a wall
                 // of the feature, are split at each other's ends and read as one loop.
-                let readings = if closed(&rim) { vec![rim] } else { loops(&rim, axis, length, change) };
+                let readings = if closed(&rim) {
+                    vec![rim]
+                } else {
+                    loops(&rim, axis, length, change)
+                };
                 for reading in readings {
-                    let known = solved.iter().any(|(a, b, other)| {
-                        (a - start).abs() <= NEAR
-                            && (b - end).abs() <= NEAR
-                            && other.len() == reading.len()
-                            && reading.iter().all(|edge| other.iter().any(|o| same_edge(o, edge)))
-                    });
-                    if !known {
+                    if !solved.iter().any(|known| same_sweep(known, start, end, &reading, axis)) {
                         solved.push((start, end, reading));
                     }
                 }
@@ -1355,6 +1407,17 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
             ));
         }
         found.extend(solved.into_iter().map(|(start, end, rim)| (axis, start, end, rim)));
+        for &(a, b) in &slabs {
+            for (start, end) in [(a, b), (b, a)] {
+                for edges in [false, true].into_iter().flat_map(|continued| caps_outlines(&changed, before_faces, op, axis, (start, end), continued)) {
+                    if !capped.iter().any(|(other, from, to, known)| {
+                        norm(sub(*other, axis)) <= ANGLE && same_sweep(&(*from, *to, known.clone()), start, end, &edges, axis)
+                    }) {
+                        capped.push((axis, start, end, edges));
+                    }
+                }
+            }
+        }
         if op == "cut" {
             let then = classify::Solid { faces: before_faces, edges: &before_edges };
             let now = classify::Solid { faces, edges: &after_edges };
@@ -1369,11 +1432,23 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
             seated(edges, *axis, before_faces).map(|edges| (*axis, *start, *end, edges))
         })
         .collect();
-    // How many different profiles were read: the rest only draw one of them another way.
-    let readings = found.len();
-    let mut others = seated.into_iter().chain(wider);
+    // The profiles past the ones as read only draw one of them another way.
+    let mut redrawn = vec![None; found.len()];
+    let mut others = seated
+        .into_iter()
+        .map(|c| (c, Redrawn::Seated))
+        .chain(wider.into_iter().map(|c| (c, Redrawn::Widened)));
     if found.is_empty() {
-        found.extend(others.next());
+        if let Some((candidate, how)) = others.next() {
+            found.push(candidate);
+            redrawn.push(Some(how));
+        }
+    }
+    // Where the walls give no profile, or more than can be measured, the faces left at the
+    // ends of a slab give their outlines themselves.
+    if (found.is_empty() || found.len() > CANDIDATES) && !slants && !capped.is_empty() && capped.len() <= CANDIDATES {
+        redrawn = vec![None; capped.len()];
+        found = capped;
     }
     if found.is_empty() {
         failures.dedup();
@@ -1383,14 +1458,17 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, usize), String
         )));
     }
     let room = CANDIDATES.saturating_sub(found.len());
-    found.extend(others.take(room));
+    for (candidate, how) in others.take(room) {
+        found.push(candidate);
+        redrawn.push(Some(how));
+    }
     if found.len() > CANDIDATES {
         return Err(own(&format!(
             "the faces it changed fit {} profiles (axis, slab and region), more than the {CANDIDATES} the replay measures",
             found.len()
         )));
     }
-    Ok((found, readings))
+    Ok((found, redrawn))
 }
 
 /// The profile with each straight side that runs along a flat face of the body before, within
@@ -1448,6 +1526,65 @@ fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
     moved.then_some(out)
 }
 
+/// The edges around the faces a join or cut left at the `end` of the slab that began at
+/// `start`, none of them on a surface the body already had; an edge two of them share is
+/// inside what they cover and left out. Faces that share no edge may still touch at a point,
+/// where no single profile runs round them: the outline of each connected group is given too.
+fn caps_outlines(
+    changed: &[(&Face, &[Edge], Change)],
+    before: &[Face],
+    op: &str,
+    axis: V3,
+    (start, end): (f64, f64),
+    continued: bool,
+) -> Vec<Vec<Edge>> {
+    // A join's end looks along its travel, the floor of a cut back against it.
+    let travel = (end - start).signum() * if op == "join" { 1.0 } else { -1.0 };
+    let mut groups: Vec<Vec<&Edge>> = Vec::new();
+    for (face, edges, change) in changed {
+        let cap = *change != Change::Gone
+            && (continued || !before.iter().any(|old| face.continues(old)))
+            && face.plane.is_some_and(|(normal, origin)| {
+                norm(sub(normal, scale(axis, travel))) <= ANGLE && (dot(origin, axis) - end).abs() <= NEAR
+            });
+        if !cap {
+            continue;
+        }
+        let (joined, apart): (Vec<_>, Vec<_>) = groups.into_iter().partition(|group| {
+            group.iter().any(|known| edges.iter().any(|edge| same_edge(known, edge)))
+        });
+        groups = apart;
+        groups.push(joined.into_iter().flatten().chain(edges.iter()).collect());
+    }
+    let outline = |edges: &[&Edge]| -> Vec<Edge> {
+        edges
+            .iter()
+            .filter(|edge| edges.iter().filter(|other| same_edge(edge, other)).count() == 1)
+            .map(|edge| (*edge).clone())
+            .collect()
+    };
+    // The largest first: where two outlines touch, the loops are walked in this order.
+    let mut outlines: Vec<Vec<Edge>> = groups.iter().map(|group| outline(group)).collect();
+    outlines.sort_by_key(|edges| std::cmp::Reverse(edges.len()));
+    outlines.retain(|edges| !edges.is_empty() && closed(edges));
+    if outlines.len() > 1 {
+        outlines.insert(0, outlines.concat());
+    }
+    outlines
+}
+
+/// Whether the profile `edges`, swept from `start` to `end`, gives the solid `known` gives:
+/// the same loops over the same slab, run from either end of it.
+fn same_sweep(known: &(f64, f64, Vec<Edge>), start: f64, end: f64, edges: &[Edge], axis: V3) -> bool {
+    let (a, b, other) = known;
+    (a.min(*b) - start.min(end)).abs() <= NEAR
+        && (a.max(*b) - start.max(end)).abs() <= NEAR
+        && other.len() == edges.len()
+        && edges.iter().all(|edge| {
+            other.iter().any(|o| same_edge(&o.clone().moved(scale(axis, end - b)), edge))
+        })
+}
+
 /// The most profiles read from the changed faces that are offered to the replay's comparison,
 /// as many as it measures regions for an inferred selection.
 const CANDIDATES: usize = super::infer::MAX_CANDIDATES;
@@ -1455,6 +1592,15 @@ const CANDIDATES: usize = super::infer::MAX_CANDIDATES;
 /// One profile read from the changed faces: its axis, the slab it sweeps (where it starts and
 /// where it ends along the axis) and its loops in the plane the slab ends in.
 type Candidate = (V3, f64, f64, Vec<Edge>);
+
+/// How a candidate that draws a profile as read another way does so.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Redrawn {
+    /// Straight sides set into the planes of the faces they run along.
+    Seated,
+    /// The outline drawn past the body, round the material the cut leaves.
+    Widened,
+}
 
 /// Whether the profile `found` of a cut takes nothing from the body before it: the bodies
 /// agree over every region of it.
@@ -1608,6 +1754,20 @@ fn closed(edges: &[Edge]) -> bool {
     ends.iter().all(|p| {
         ends.iter().filter(|q| norm(sub(*p, **q)) <= NEAR).count() == 2
     })
+}
+
+/// Whether an even number of the lines and arcs of `edges` end at every point they end at.
+fn even_ends(edges: &[Edge]) -> bool {
+    let ends: Vec<V3> = edges
+        .iter()
+        .filter(|edge| !matches!(edge, Edge::Circle { .. }))
+        .flat_map(|edge| {
+            let (a, b) = edge.ends();
+            [a, b]
+        })
+        .collect();
+    ends.iter()
+        .all(|p| ends.iter().filter(|q| norm(sub(*p, **q)) <= NEAR).count() % 2 == 0)
 }
 
 /// A piece of the arrangement: a line, or an arc counter-clockwise about the extrude axis from
@@ -2011,7 +2171,8 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
     Some(out)
 }
 
-/// Whether two edges are one: the same kind of curve between the same ends.
+/// Whether two edges are one: the same kind of curve between the same ends, and for arcs
+/// through the same points between them.
 fn same_edge(a: &Edge, b: &Edge) -> bool {
     let near = |p: V3, q: V3| norm(sub(p, q)) <= NEAR;
     let (pa, pb) = (a.ends(), b.ends());
@@ -2022,7 +2183,10 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
             near(*c, *d) && (r - s).abs() <= NEAR
         }
         (Edge::Arc { center: c, radius: r, .. }, Edge::Arc { center: d, radius: s, .. }) => {
-            ends && near(*c, *d) && (r - s).abs() <= NEAR
+            // Both halves of a circle run between the same two points about one centre.
+            ends && near(*c, *d)
+                && (r - s).abs() <= NEAR
+                && matches!((arc_middle(a), arc_middle(b)), (Some(m), Some(n)) if near(m, n))
         }
         _ => false,
     }
@@ -2203,6 +2367,91 @@ impl<'a> Tables<'a> {
                 &self.points,
             ),
         )
+    }
+}
+
+/// The faces of the recorded `body` when those that share an edge and lie in one plane with
+/// their material on one side count as one; `None` when none do. Faces are joined only
+/// while the plane of one of the joined faces holds every one of them, over its whole
+/// boundary, within the coordinate tolerance of the face proof. SolidCraft 0.69.1 shows
+/// walls of one outline as one face up to a looser limit (extrudes of an outline with one
+/// side drawn as two lines at a growing angle: joined at 6e-5 rad, apart from 2e-4 rad).
+pub(super) fn merged_faces(body: &Value) -> Option<u64> {
+    let tables = Tables::new(body, WHY).ok()?;
+    let faces = tables.faces(WHY).ok()?;
+    let boundaries: Vec<Option<Vec<Edge>>> = faces
+        .iter()
+        .map(|face| tables.boundary(face.row).ok())
+        .collect();
+    let mut users: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+    for (at, face) in faces.iter().enumerate() {
+        let loops = face.row.pointer("/loops/loops").and_then(Value::as_array)?;
+        for id in loops.iter().filter_map(Value::as_str) {
+            let coedges = tables
+                .loops
+                .get(id)
+                .and_then(|row| row.pointer("/boundary/coedges"))
+                .and_then(Value::as_array)?;
+            for coedge in coedges.iter().filter_map(Value::as_str) {
+                let edge = tables.coedges.get(coedge)?.get("edge")?.as_str()?;
+                users.entry(edge).or_default().push(at);
+            }
+        }
+    }
+    let mut shared: Vec<(usize, usize)> = users
+        .values()
+        .filter_map(|found| match found.as_slice() {
+            [a, b] if a != b => Some((*a.min(b), *a.max(b))),
+            _ => None,
+        })
+        .collect();
+    shared.sort_unstable();
+    let mut groups: Vec<usize> = (0..faces.len()).collect();
+    let mut joined = 0u64;
+    for (a, b) in shared {
+        let (Some(&first), Some(&second)) = (groups.get(a), groups.get(b)) else {
+            continue;
+        };
+        if first == second {
+            continue;
+        }
+        let members: Vec<usize> = (0..faces.len())
+            .filter(|at| matches!(groups.get(*at), Some(&group) if group == first || group == second))
+            .collect();
+        let in_one = members.iter().any(|host| {
+            let Some((normal, origin)) = faces.get(*host).and_then(|face| face.plane) else {
+                return false;
+            };
+            members.iter().all(|other| {
+                let towards = faces.get(*other).and_then(|face| face.plane);
+                towards.is_some_and(|(other, _)| dot(normal, other) > 0.0)
+                    && boundaries.get(*other).and_then(Option::as_ref).is_some_and(|edges| {
+                        edges.iter().all(|edge| off_plane(edge, normal, origin) <= NEAR)
+                    })
+            })
+        });
+        if in_one {
+            for group in &mut groups {
+                if *group == second {
+                    *group = first;
+                }
+            }
+            joined += 1;
+        }
+    }
+    let count = u64::try_from(faces.len()).ok()?;
+    (joined > 0).then(|| count.saturating_sub(joined))
+}
+
+/// The farthest `edge` gets from the plane through `origin` square to `normal`.
+fn off_plane(edge: &Edge, normal: V3, origin: V3) -> f64 {
+    let from = |p: V3| dot(sub(p, origin), normal).abs();
+    match edge {
+        Edge::Line { start, end } => from(*start).max(from(*end)),
+        // The whole circle of an arc, which holds the arc.
+        Edge::Circle { center, radius, axis, .. } | Edge::Arc { center, radius, axis, .. } => {
+            from(*center) + radius * norm(cross(normal, *axis))
+        }
     }
 }
 
@@ -3408,6 +3657,53 @@ pub(in crate::history) mod tests {
         assert_eq!(parts[1].ends(), ([-2.0, 2.0, 0.0], [4.0, 2.0, 0.0]));
     }
 
+    /// A block 10 by 6 by 4 whose side along y = 0 is drawn as two walls meeting at
+    /// `middle`.
+    fn split_side(middle: f64) -> Value {
+        prism(&[
+            ([0.0, 0.0], 11),
+            ([5.0, middle], 12),
+            ([10.0, 0.0], 13),
+            ([10.0, 6.0], 14),
+            ([0.0, 6.0], 15),
+        ])
+    }
+
+    #[test]
+    fn walls_in_one_plane_that_share_an_edge_count_as_one_face() {
+        // Seven faces are recorded; the two walls of the side lie in one plane.
+        assert_eq!(merged_faces(&split_side(0.0)), Some(6));
+        assert_eq!(merged_faces(&split_side(4e-6)), Some(6));
+        // Two walls just past the limit keep apart.
+        assert_eq!(merged_faces(&split_side(1e-5)), None);
+        // A block whose side a notch splits: its parts share no edge.
+        let notched = prism(&[
+            ([0.0, 0.0], 11),
+            ([3.0, 0.0], 12),
+            ([3.0, 1.0], 13),
+            ([6.0, 1.0], 14),
+            ([6.0, 0.0], 15),
+            ([10.0, 0.0], 16),
+            ([10.0, 6.0], 17),
+            ([0.0, 6.0], 18),
+        ]);
+        assert_eq!(merged_faces(&notched), None);
+    }
+
+    #[test]
+    fn a_run_of_walls_is_joined_only_while_one_plane_holds_them_all() {
+        // Each wall is close enough to its neighbor, the ends of the run are not.
+        let bowed = prism(&[
+            ([0.0, 0.0], 11),
+            ([3.0, 0.0], 12),
+            ([6.0, 4e-6], 13),
+            ([9.0, 6e-5], 14),
+            ([10.0, 6.0], 15),
+            ([0.0, 6.0], 16),
+        ]);
+        assert_eq!(merged_faces(&bowed), Some(7));
+    }
+
     #[test]
     fn a_cut_out_of_two_sides_is_refused() {
         // The corner at 10, 6 is gone: a straight edge between the open ends would keep half.
@@ -3763,6 +4059,7 @@ pub(in crate::history) mod tests {
         let mut feature = json!({"id": "cut", "recovered_choice": 1});
         map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
         assert!(ctx.recovered_among > 1);
+        assert_eq!(ctx.redrawn, Some(Redrawn::Widened));
         // It reaches 1 past both bodies, whose widths are 10 and 6.
         let points = ctx.extra.remove(0)["sketch"]["points"].clone();
         let spans: Vec<f64> = (0..2)
@@ -3780,6 +4077,7 @@ pub(in crate::history) mod tests {
         // Without a choice the profile as read is the one taken.
         feature = json!({"id": "cut"});
         map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
+        assert_eq!(ctx.redrawn, None);
         assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
     }
 
@@ -3794,6 +4092,43 @@ pub(in crate::history) mod tests {
             let sketch = cut_between(before.clone(), chamfered(None, side), 2.0).unwrap();
             assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4, "side {side}");
         }
+    }
+
+    #[test]
+    fn a_join_over_a_slanted_face_may_fill_it() {
+        // The plate with its end chamfered off is joined up to a box one higher: the slanted
+        // face is gone, and no face the join made runs across the axis any other way.
+        let mut before = chamfered(None, 3);
+        let mut after = polyhedron(&[
+            (1, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [0.0, 6.0, 0.0]]]),
+            (20, vec![vec![[0.0, 0.0, 3.0], [10.0, 0.0, 3.0], [10.0, 6.0, 3.0], [0.0, 6.0, 3.0]]]),
+            (3, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 3.0], [0.0, 0.0, 3.0]]]),
+            (5, vec![vec![[10.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.0, 6.0, 3.0], [10.0, 6.0, 3.0]]]),
+            (6, vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 6.0, 3.0], [0.0, 6.0, 0.0]]]),
+            (21, vec![vec![[10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [10.0, 6.0, 3.0], [10.0, 0.0, 3.0]]]),
+        ]);
+        before["consumed_by"] = json!("join");
+        after["produced_by"] = json!("join");
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        map(&json!({"id": "join"}), &blind(3.0, "join"), &mut ctx).unwrap();
+        assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_profile_left_open_is_offered_once_for_each_reading() {
+        let mut before = chamfered(Some([2.0, 2.0]), 3);
+        let mut after = chamfered(None, 3);
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after]});
+        let ctx = Context::testing(&model);
+        let feature = json!({"id": "cut", "definition": {"kind": "operation",
+            "value": {"kind": "extrude", "value": blind(2.0, "cut")}}});
+        let readings = super::super::infer::readings_of(feature, &ctx);
+        let choices: Vec<_> = readings.iter().map(|one| one["recovered_choice"].as_u64()).collect();
+        assert!(choices.len() > 1, "{choices:?}");
+        assert!(choices.iter().enumerate().all(|(at, choice)| *choice == Some(at as u64)));
     }
 
     #[test]
@@ -3891,9 +4226,12 @@ pub(in crate::history) mod tests {
     fn arcs_and_circles_are_split_where_they_cross_lines() {
         let axis = [0.0, 0.0, 1.0];
         let circle = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis };
-        // A circle cut by a line through it: the two half discs, the whole disc and all together.
+        // A circle cut by a line through it has three simple loops: each half disc (an arc
+        // and the chord) and the whole disc (both arcs). All their edges together are both
+        // arcs and the chord, three edges at each end of it, which outlines nothing: the
+        // union of the half discs is the whole disc, already there.
         let found = loops(&[circle.clone(), line((-2.0, 0.0), (2.0, 0.0))], axis, 1.0, Some(0.0));
-        assert_eq!(found.len(), 4, "{}", found.len());
+        assert_eq!(found.len(), 3, "{}", found.len());
         assert!(found.iter().all(|one| closed(one)));
         // The half discs sweep half of the whole one.
         assert_eq!(found.first().map(Vec::len), Some(2));
@@ -3914,6 +4252,87 @@ pub(in crate::history) mod tests {
         assert!(closed(one));
         // The half disc holds 1.57 and no more.
         assert!(loops(&[one.clone()].concat(), axis, 1.0, Some(1.6)).is_empty());
+    }
+
+    #[test]
+    fn the_two_halves_of_a_circle_between_the_same_points_are_two_edges() {
+        let half = |from: V3, to: V3, axis: V3| Edge::Arc {
+            center: [0.0; 3],
+            radius: 2.0,
+            axis,
+            from,
+            to,
+            sweep: std::f64::consts::PI,
+        };
+        let (east, west, up) = ([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(!same_edge(&half(east, west, up), &half(west, east, up)));
+        // The same half, run the other way about the reversed axis.
+        assert!(same_edge(&half(east, west, up), &half(west, east, [0.0, 0.0, -1.0])));
+    }
+
+    #[test]
+    fn caps_that_touch_at_points_are_outlined_alone_and_together() {
+        let axis = [0.0, 0.0, 1.0];
+        let square = |x: f64, y: f64| {
+            vec![
+                line((x, y), (x + 1.0, y)),
+                line((x + 1.0, y), (x + 1.0, y + 1.0)),
+                line((x + 1.0, y + 1.0), (x, y + 1.0)),
+                line((x, y + 1.0), (x, y)),
+            ]
+        };
+        // Two faces that share an edge make one group; a third touches it at a corner.
+        let (one, two, corner) = (square(0.0, 0.0), square(1.0, 0.0), square(2.0, 1.0));
+        let row = json!({});
+        let face = Face { row: &row, plane: Some((axis, [0.0; 3])), cylinder: None, round: None };
+        let changed = [
+            (&face, one.as_slice(), Change::Added),
+            (&face, two.as_slice(), Change::Added),
+            (&face, corner.as_slice(), Change::Added),
+        ];
+        let found = caps_outlines(&changed, &[], "join", axis, (-1.0, 0.0), false);
+        assert_eq!(found.iter().map(Vec::len).collect::<Vec<_>>(), [10, 6, 4]);
+        assert!(found.iter().all(|outline| even_ends(outline)));
+        assert!(!closed(&found[0]) && closed(&found[1]) && closed(&found[2]));
+        // Faces on a surface the body already had count only where they are asked for.
+        let old = [Face { row: &row, plane: Some((axis, [0.0; 3])), cylinder: None, round: None }];
+        assert!(caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), false).is_empty());
+        assert_eq!(caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), true).len(), 3);
+        // Nothing looks out of the other end.
+        assert!(caps_outlines(&changed, &[], "join", axis, (1.0, 0.0), false).is_empty());
+    }
+
+    #[test]
+    fn a_line_an_arc_leaves_a_hair_off_tangent_grazes_it() {
+        let arc = |start: f64| {
+            json!({"geometry": {"kind": "arc", "center": {"u": 0.0, "v": 0.0}, "radius": 2.0,
+                "start_angle": start, "end_angle": start + 1.0}})
+        };
+        let line = |from: [f64; 2]| {
+            json!({"geometry": {"kind": "line", "start": {"u": from[0], "v": from[1]},
+                "end": {"u": from[0], "v": from[1] - 5.0}}})
+        };
+        let at = |angle: f64| [2.0 * angle.cos(), 2.0 * angle.sin()];
+        let off = std::f64::consts::PI - 4e-4;
+        // The line runs straight down from where the arc starts, a hair before its leftmost point.
+        assert!(grazes(&[arc(off), line(at(off))]));
+        // Tangent, and a clear corner.
+        let tangent = std::f64::consts::PI;
+        assert!(!grazes(&[arc(tangent), line(at(tangent))]));
+        assert!(!grazes(&[arc(2.0), line(at(2.0))]));
+        // A line that ends elsewhere says nothing about the arc.
+        assert!(!grazes(&[arc(off), line([5.0, 0.0])]));
+    }
+
+    #[test]
+    fn the_same_loops_swept_from_either_end_are_one_solid() {
+        let axis = [0.0, 0.0, 1.0];
+        let edges = vec![line((0.0, 0.0), (1.0, 0.0))];
+        let up: Vec<Edge> = edges.iter().map(|edge| edge.clone().moved([0.0, 0.0, 2.0])).collect();
+        let known = (0.0, 2.0, up);
+        assert!(same_sweep(&known, 2.0, 0.0, &edges, axis));
+        assert!(!same_sweep(&known, 3.0, 1.0, &edges, axis));
+        assert!(!same_sweep(&known, 2.0, 0.0, &[line((0.0, 0.0), (2.0, 0.0))], axis));
     }
 
     #[test]
