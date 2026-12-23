@@ -129,7 +129,7 @@ pub(super) fn pick(
                 return Err(
                     "an extrude face boundary other than lines and circles is not supported yet"
                         .to_owned(),
-                )
+                );
             }
         }
     }
@@ -213,7 +213,7 @@ pub(super) fn end_pick(
         Some(kind) => {
             return Err(format!(
                 "an extrude ending on a {kind} surface is not supported yet"
-            ))
+            ));
         }
         None => return Err(why),
     }
@@ -584,6 +584,47 @@ fn pbr(properties: Option<&Value>) -> Option<Value> {
     }))
 }
 
+/// The PBR response that a source appearance schema defines, with the source
+/// properties it is read from. Glossiness is the complement of roughness. A
+/// metal reflects its base color, so its index of refraction has no effect.
+/// Roughness is kept at SolidCraft's floor or above.
+fn source_response(appearance: &Value) -> Option<(Value, &'static [&'static str])> {
+    let properties = appearance.get("properties")?;
+    let get = |key: &str, min: f64, max: f64| {
+        properties
+            .get(key)?
+            .as_f64()
+            .filter(|v| v.is_finite() && (min..=max).contains(v))
+    };
+    let (metallic, roughness, dielectric_ior, used): (_, _, _, &[&str]) =
+        match appearance.get("schema")?.as_str()? {
+            "GenericSchema" => {
+                let metal = get("generic_is_metal", 0.0, 1.0).filter(|v| v.fract() == 0.0)?;
+                (
+                    metal,
+                    1.0 - get("generic_glossiness", 0.0, 1.0)?,
+                    get("refraction_index", 1.0, 3.0)?,
+                    &["generic_is_metal", "generic_glossiness", "refraction_index"],
+                )
+            }
+            "PrismMetalSchema" => (
+                1.0,
+                get("surface_roughness", 0.0, 1.0)?,
+                1.5,
+                &["surface_roughness"],
+            ),
+            _ => return None,
+        };
+    Some((
+        json!({
+            "metallic": metallic,
+            "roughness": roughness.max(0.045),
+            "dielectric_ior": dielectric_ior,
+        }),
+        used,
+    ))
+}
+
 fn asset_look(appearance: &Value) -> Option<Value> {
     let mut look = super::extrude::look(appearance.get("base_color")?)?;
     let name = appearance
@@ -620,7 +661,9 @@ fn asset_look(appearance: &Value) -> Option<Value> {
         .as_ref()
         .or_else(|| appearance.get("properties"));
     let response = (look.get("opacity").and_then(Value::as_f64) == Some(1.0))
-        .then(|| pbr(properties))
+        .then(|| {
+            pbr(properties).or_else(|| source_response(appearance).map(|(response, _)| response))
+        })
         .flatten();
     if let (Some(response), Some(fields)) = (response, look.as_object_mut()) {
         fields.insert("pbr".to_owned(), response);
@@ -631,10 +674,14 @@ fn asset_look(appearance: &Value) -> Option<Value> {
 /// Describe each source field we cannot carry, even when its base color survives.
 fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
     let mut fields = Vec::new();
+    let used = source_response(appearance)
+        .filter(|(response, _)| look.get("pbr") == Some(response))
+        .map_or(&[][..], |(_, used)| used);
     if let Some(properties) = appearance.get("properties").and_then(Value::as_object) {
         for key in properties.keys() {
             if !(look.get("pbr").is_some()
-                && matches!(key.as_str(), "metallic" | "roughness" | "dielectric_ior"))
+                && matches!(key.as_str(), "metallic" | "roughness" | "dielectric_ior")
+                || used.contains(&key.as_str()))
             {
                 fields.push(format!("property {key}"));
             }
@@ -1432,6 +1479,49 @@ mod tests {
         assert_eq!(look["opacity"], 0.4);
         assert!(look.get("pbr").is_none());
         assert_eq!(dropped_fields(&asset, &look).len(), 3);
+    }
+
+    #[test]
+    fn source_schemas_give_their_response_and_keep_what_they_do_not_use() {
+        let mut asset = json!({
+            "schema": "GenericSchema",
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {
+                "generic_is_metal": 0.0, "generic_glossiness": 0.75,
+                "refraction_index": 1.4, "generic_bump_amount": 0.3
+            }
+        });
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(
+            look["pbr"],
+            json!({"metallic": 0.0, "roughness": 0.25, "dielectric_ior": 1.4})
+        );
+        assert_eq!(
+            dropped_fields(&asset, &look),
+            vec!["property generic_bump_amount", "schema"]
+        );
+        // A polished metal rests on the floor.
+        asset["properties"]["generic_is_metal"] = json!(1.0);
+        asset["properties"]["generic_glossiness"] = json!(1.0);
+        assert_eq!(
+            asset_look(&asset).unwrap()["pbr"],
+            json!({"metallic": 1.0, "roughness": 0.045, "dielectric_ior": 1.4})
+        );
+        // Without the metal switch nothing says which response it is.
+        asset["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("generic_is_metal");
+        assert!(asset_look(&asset).unwrap().get("pbr").is_none());
+        let metal = json!({
+            "schema": "PrismMetalSchema",
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"surface_roughness": 0.25}
+        });
+        assert_eq!(
+            asset_look(&metal).unwrap()["pbr"],
+            json!({"metallic": 1.0, "roughness": 0.25, "dielectric_ior": 1.5})
+        );
     }
 
     #[test]

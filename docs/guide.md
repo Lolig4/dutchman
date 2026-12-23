@@ -565,11 +565,14 @@ left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
 
 We retain resolved body and face base colors, alpha opacity, and appearance names as
-copied look labels. We carry an opaque PBR response only when the decoded appearance
-states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
-`dielectric_ior` (1–3). We do not invent missing values or clamp native source values. Parts-package parts
-and overlays keep their format defaults: IOR 1.5 and a minimum roughness of 0.045.
-Native shader properties, textures, library identities, and physical material tokens
+copied look labels. We carry an opaque PBR response when the decoded appearance states
+all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
+`dielectric_ior` (1–3), or when it is a Fusion generic or metal appearance. A generic
+appearance gives its metal switch, its glossiness (roughness is one minus glossiness)
+and its refraction index; a metal appearance gives its surface roughness. Such a
+roughness is kept at SolidCraft's minimum of 0.045 or above. Parts-package parts
+and overlays keep their format defaults: IOR 1.5 and the same minimum roughness.
+Other shader properties, textures, library identities, and physical material tokens
 have no exact mapping yet; the appearance loss names the omitted fields. A library
 name is a label, not a request to substitute a similarly named SolidCraft recipe.
 We cannot create a physical material from an appearance without a stated density.
