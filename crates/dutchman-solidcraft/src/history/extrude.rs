@@ -299,7 +299,7 @@ pub(crate) fn map(
         return Err("an extrude of a face to or from an object is not mapped yet".to_owned());
     }
     // The blind distance of the first side keeps the parameter that sets it, so editing the
-    // parameter lengthens the extrude.
+    // parameter lengthens that side.
     let same_side = same_side_span(definition.get("extent"), forward)?;
     if same_side.is_none()
         && !extent.contains_key("through_all")
@@ -330,7 +330,11 @@ pub(crate) fn map(
                         .flatten()
                 })
         }) {
-            extent.insert("distance".to_owned(), json!(expression));
+            // `distance` runs along the sketch normal, so a two-sided extrude against it
+            // holds its first side in `distance2`.
+            let swapped = !forward && extent.contains_key("distance2");
+            let field = if swapped { "distance2" } else { "distance" };
+            extent.insert(field.to_owned(), json!(expression));
         }
     }
     if let Some(expression) = thin
@@ -1376,6 +1380,82 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    /// The extent `map` writes for a 10 x 10 square extruded as `reversed` and `extent` say. The
+    /// extrude owns the parameter `Depth` of `value` mm, which `source_kind` says sets it.
+    fn mapped_with_depth(reversed: bool, extent: Value, value: f64, source_kind: &str) -> Value {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "sketch": "sketch", "construction": false, "geometry": {
+                "kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let entities = [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("b", [10.0, 0.0], [10.0, 10.0]),
+            line("c", [10.0, 10.0], [0.0, 10.0]),
+            line("d", [0.0, 10.0], [0.0, 0.0]),
+        ];
+        let model = json!({
+            "sketches": [{"id": "sketch"}],
+            "sketch_entities": entities,
+            "parameters": [{"id": "depth", "owner": "block", "name": "Depth",
+                "value": {"kind": "length", "value": value},
+                "properties": {"source_kind": source_kind}}],
+        });
+        let mut ctx = Context::testing(&model);
+        ctx.params.insert("depth".to_owned(), "Depth".to_owned());
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let (_, sketch) = super::super::sketch::synthesized(1, "Base", frame, &entities).unwrap();
+        ctx.sketches.insert("sketch".to_owned(), sketch);
+        let direction = if reversed {
+            "reversed_profile_normal"
+        } else {
+            "profile_normal"
+        };
+        let definition = json!({
+            "profile": {"kind": "planar", "value": {"kind": "sketch", "value": "sketch"}},
+            "direction": {"kind": direction}, "extent": extent, "op": "new_body",
+        });
+        map(&json!({"id": "block"}), &definition, &mut ctx, &[]).unwrap()["extent"].clone()
+    }
+
+    #[test]
+    fn the_first_sides_parameter_stays_with_the_first_side() {
+        // Unequal sides, then equal ones: those look right until the parameter is edited.
+        for second in [2.0, 7.0] {
+            let extent = json!({"kind": "two_sided", "first": blind(7.0), "second": blind(second)});
+            let plain = format!("{second} mm");
+            assert_eq!(
+                mapped_with_depth(false, extent.clone(), 7.0, "AlongDistance"),
+                json!({"direction": "positive", "distance": "Depth", "distance2": plain})
+            );
+            // Against the normal the first side is in `distance2`.
+            assert_eq!(
+                mapped_with_depth(true, extent.clone(), 7.0, "AlongDistance"),
+                json!({"direction": "positive", "distance": plain, "distance2": "Depth"})
+            );
+            assert_eq!(
+                mapped_with_depth(true, extent, -7.0, "AlongDistance"),
+                json!({"direction": "positive", "distance": plain, "distance2": "abs(Depth)"})
+            );
+        }
+    }
+
+    #[test]
+    fn one_length_keeps_its_parameter_in_either_direction() {
+        for (reversed, direction) in [(false, "positive"), (true, "negative")] {
+            let one = json!({"kind": "one_sided", "side": blind(7.0)});
+            assert_eq!(
+                mapped_with_depth(reversed, one, 7.0, "AlongDistance"),
+                json!({"direction": direction, "distance": "Depth"})
+            );
+            let symmetric = json!({"kind": "symmetric", "side": blind(7.0)});
+            assert_eq!(
+                mapped_with_depth(reversed, symmetric, 7.0, "TotalDistance"),
+                json!({"direction": "symmetric", "convention": "total_distance",
+                       "distance": "Depth"})
+            );
+        }
     }
 
     #[test]

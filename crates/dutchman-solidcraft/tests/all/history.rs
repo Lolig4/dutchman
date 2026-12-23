@@ -14809,6 +14809,58 @@ fn a_negative_second_extent_adds_to_a_start_offset() {
     assert_eq!(document["features"][1]["extent"]["distance"], "4 mm");
 }
 
+/// The design states the parameter of the first side only. SolidCraft measures the body as written
+/// and again after the parameter is edited, which has to move that side and no other.
+#[test]
+fn editing_the_first_sides_parameter_moves_only_that_side() {
+    let _integration_test = crate::parallel_test();
+    // With equal sides the body as written looks right even with the parameter on the wrong side.
+    for (reversed, second) in [(false, 2.0), (true, 2.0), (false, 7.0), (true, 7.0)] {
+        let extent = json!({"kind": "two_sided",
+            "first": {"termination": {"kind": "blind", "length": 7.0,
+                "length_parameter": {"kind": "parameter", "value": "f3d:model:parameter#1"}}},
+            "second": {"termination": {"kind": "blind", "length": second}}});
+        let mut wire = cube_wire_with_history(7.0, whole_sketch(), Some(extent));
+        if reversed {
+            wire["model"]["features"][1]["definition"]["value"]["value"]["direction"] =
+                json!({"kind": "reversed_profile_normal"});
+        }
+        let model = cube_model(&wire);
+        let (document, _) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let plain = format!("{second} mm");
+        let (along, against) = if reversed {
+            (plain.as_str(), "d1")
+        } else {
+            ("d1", plain.as_str())
+        };
+        assert_eq!(
+            document["features"][1]["extent"],
+            json!({"direction": "positive", "distance": along, "distance2": against})
+        );
+        let Some(cli) = solidcraft() else { continue };
+        let written = written(&model).0;
+        for (bytes, first) in [
+            (written.clone(), 7.0),
+            (with_param(&written, "d1", "17 mm"), 17.0),
+        ] {
+            let boxes = bounds(&cli, &bytes);
+            assert_eq!(boxes.len(), 1, "{boxes:?}");
+            let (low, high) = if reversed {
+                (-first, second)
+            } else {
+                (-second, first)
+            };
+            assert!(
+                (boxes[0].0[2] - low).abs() < 1e-6 && (boxes[0].1[2] - high).abs() < 1e-6,
+                "reversed {reversed}, first {first}, second {second}: {boxes:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn positive_two_sided_extents_keep_their_distance2() {
     let _integration_test = crate::parallel_test();
