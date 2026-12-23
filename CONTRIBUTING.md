@@ -177,8 +177,9 @@ error line, with a link.
 
 All of these except `wasm` run on the pull request itself, under similar conditions, when its
 base is a release branch (`release-*`), when it changes `.github/`, a script CI uses, `Cargo.lock`,
-or any `Cargo.toml`, or when it has the `ci-full` label. Adding that label starts a new run, and later
-pushes keep running them while it stays. Use it when you expect trouble in one of them.
+or any `Cargo.toml`, or when it has the `ci-full` label. Adding that label starts CI again on
+the same commit, and later pushes keep running them while it stays. Use it when you expect trouble in
+one of them. Other labels start no CI run and leave the results you have.
 
 Platform code means added or removed lines that touch platform conditions, process
 spawning, or Windows-relevant path or file handling, the listed platform modules, and Windows

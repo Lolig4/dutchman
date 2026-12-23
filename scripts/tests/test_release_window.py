@@ -235,15 +235,6 @@ jobs:
         # A run started by hand on main neither waits for them nor replaces one.
         manual = [render(group, 'workflow_dispatch', run=run) for run in ('1', '2')]
         self.assertEqual(len({*manual, render(group, 'push')}), 3)
-        # The ci-full label replaces a pull request's run; any other label leaves it alone.
-        def labeled(label, run):
-            context = {'github.event_name': 'pull_request', 'github.ref': 'refs/pull/1/merge',
-                       'github.event.action': 'labeled', 'github.event.label.name': label,
-                       'github.run_id': run, 'github.workflow': 'CI'}
-            return re.sub(r'\$\{\{(.*?)\}\}', lambda m: str(evaluate(m[1], context)), group)
-        pushed = render(group, 'pull_request', ref='refs/pull/1/merge')
-        self.assertEqual(labeled('ci-full', '7'), pushed)
-        self.assertEqual(len({pushed, labeled('docs', '7'), labeled('docs', '8')}), 3)
         # Elsewhere a newer push still cancels the older run of the same ref only.
         self.assertEqual(render(cancel, 'pull_request', ref='refs/pull/1/merge'), 'True')
         self.assertNotEqual(render(group, 'pull_request', ref='refs/pull/1/merge'),

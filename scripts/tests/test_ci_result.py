@@ -92,7 +92,7 @@ class CiResultTests(unittest.TestCase):
                     with self.subTest(event=event, code=code, plugin=plugin, label=label, slow=slow):
                         expression = condition
                         values = {
-                            "contains(github.event.pull_request.labels.*.name, 'plugin-size')": label,
+                            "contains(fromJSON(steps.labels.outputs.labels || '[]'), 'plugin-size')": label,
                             "github.event_name": event,
                             "steps.slow.outputs.queue_checks": str(slow).lower(),
                             "steps.diff.outputs.code": str(code).lower(),

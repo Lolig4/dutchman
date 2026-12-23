@@ -232,22 +232,35 @@ class ResultTests(unittest.TestCase):
 
 
 class LabelTests(unittest.TestCase):
-    def test_only_the_ci_full_label_starts_checks(self):
-        self.assertIn("types: [opened, synchronize, reopened, labeled]", WORKFLOW)
-        name = re.search(r"(?m)^    name: \$\{\{ (.+) \}\}$", JOBS["ci-result"])[1]
-        for event, action, label, runs in (("pull_request", "opened", "", True), ("merge_group", "checks_requested", "", True),
-                                           ("push", "", "", True), ("pull_request", "labeled", "ci-full", True),
-                                           ("pull_request", "labeled", "documentation", False)):
-            context = {"github.event_name": event, "github.event.action": action, "github.event.label.name": label}
-            # The jobs that start without waiting for `changes`, and the one that always runs.
-            for job in ("changes", "release-notes", "ci-result"):
-                self.assertEqual(bool(evaluate(condition(JOBS[job]), context)), runs, (job, label))
-            for job, block in JOBS.items():
-                if "needs:" not in block.split("steps:")[0] and job not in ("changes", "release-notes"):
-                    self.assertFalse(evaluate(condition(block), context), job)
-            # GitHub counts a skipped required check as passed, so a skipped one must not have its name.
-            quoted = re.sub(r"'ci-result \(label only\)'", "'label-only'", name)
-            self.assertEqual(evaluate(quoted, context), "ci-result" if runs else "label-only")
+    def test_a_label_starts_no_ci_run(self):
+        # GitHub reads ci-result from the commit's newest CI run, so a label must not start one.
+        self.assertIn("    types: [opened, synchronize, reopened]\n", WORKFLOW)
+        self.assertNotRegex(WORKFLOW, r"github\.event\.(label|action)\b")
+
+    def test_the_required_check_always_reports_under_its_own_name(self):
+        head = JOBS["ci-result"].split("steps:")[0]
+        self.assertNotRegex(head, r"(?m)^    name:")
+        for event in ("pull_request", "merge_group", "push"):
+            self.assertTrue(evaluate(condition(JOBS["ci-result"]), {"github.event_name": event}), event)
+
+    def test_every_reader_sees_the_current_labels(self):
+        # A repeated run keeps its first event, which lacks a label added since.
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            if path.name in ("ci.yml", "pin-corpus.yml", "placements.yml"):
+                self.assertNotIn("pull_request.labels", path.read_text(), path.name)
+        steps = JOBS["changes"].split("    steps:\n")[1]
+        self.assertLess(steps.index("id: labels"), steps.index("steps.labels.outputs.labels"))
+        self.assertIn("LABELS: ${{ steps.labels.outputs.labels }}", steps)
+        self.assertIn("LABELS: ${{ needs.changes.outputs.labels }}", JOBS["ci-result"])
+        self.assertIn("      labels: ${{ steps.labels.outputs.labels }}\n", JOBS["changes"])
+        self.assertIn("      pull-requests: read\n", JOBS["changes"])
+
+    def test_no_other_workflow_has_a_job_with_the_required_name(self):
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            if path.name != "ci.yml":
+                text = path.read_text()
+                self.assertNotIn("ci-result", dict(workflow_jobs(text)), path.name)
+                self.assertNotRegex(text, r"(?m)^    name:.*ci-result", path.name)
 
 
 if __name__ == "__main__":

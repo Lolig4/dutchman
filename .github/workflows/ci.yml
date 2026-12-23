@@ -5,9 +5,10 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    # `labeled` is for the `ci-full` label, which runs the slow checks on the pull request. Any other
-    # label starts a run whose jobs are all skipped, in its own concurrency group.
-    types: [opened, synchronize, reopened, labeled]
+    # Never `labeled`: GitHub reads the required ci-result from a commit's newest CI run, so a run
+    # that a label started with nothing to check would block the pull request. ci-full.yml starts this
+    # workflow again for the `ci-full` label.
+    types: [opened, synchronize, reopened]
   schedule:
     - cron: "0 6 * * *"
   # The merge queue runs the slow checks that ordinary pull requests leave to it
@@ -30,7 +31,7 @@ permissions:
 # that waits, and it covers that commit's changes too. The run that started always finishes, and every
 # job has a time limit, so it cannot hold up main for good. A run started by hand has its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || github.event.action == 'labeled' && github.event.label.name != 'ci-full' && github.run_id || github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_id || 'run' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_id || 'run' }}
   # A started run on main finishes; a newer push cancels an older one elsewhere.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -76,14 +77,18 @@ jobs:
   # Decides what this run includes. Pull requests run the quick checks, the merge queue adds the slow
   # ones, and other runs always exercise the full matrix after merge.
   changes:
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event.action != 'labeled' || github.event.label.name == 'ci-full')
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
       # pick-runners.sh reads the repository's queued and running jobs.
       actions: read
+      # The pull request's current labels.
+      pull-requests: read
     outputs:
+      # The pull request's labels when this run (or its latest repeat) started, as a JSON list.
+      labels: ${{ steps.labels.outputs.labels }}
       # 'true' when our Mac runner is idle (scripts/pick-runners.sh); otherwise macOS jobs use GitHub's.
       mac: ${{ steps.runners.outputs.mac }}
       # The whole matrix (ARM and macOS too): every run that is not a pull request or a queue group.
@@ -120,7 +125,7 @@ jobs:
       # The shipping plugin size check: every push to main; a pull request or queue group only when
       # it touches the plugin, its packaging or the cadmpeg pin. The plugin-size label asks for it on a
       # pull request that runs the slow checks.
-      plugin_size: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(github.event.pull_request.labels.*.name, 'plugin-size'))) }}
+      plugin_size: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(fromJSON(steps.labels.outputs.labels || '[]'), 'plugin-size'))) }}
       platform: ${{ steps.platform.outputs.platform }}
       # A pull request that touches macOS-specific code or packaging runs the macOS test; others
       # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
@@ -150,12 +155,30 @@ jobs:
           FLYER_PLACES: ${{ vars.FLYER_PLACES }}
           FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
+      # Not the event's labels: a repeated run keeps the event it was first started with, and
+      # ci-full.yml repeats a run because a label was added since.
+      - name: Read the pull request's current labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: |
+          for wait in 5 15 0; do
+            if labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq '[.labels[].name] | tojson'); then
+              echo "labels=$labels" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep "$wait"
+          done
+          echo "::error::The pull request's labels could not be read. Run this job again."
+          exit 1
       - name: Decide whether the slow checks run here
         id: slow
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS: ${{ steps.labels.outputs.labels }}
         run: python3 scripts/ci-needed-jobs.py decide --base 'HEAD^1' >> "$GITHUB_OUTPUT"
       # A pull request is checked out merged into main, so its first parent is main as it is now.
       # The event's own base stays the commit an older pull request was opened on, and everything
@@ -280,7 +303,7 @@ jobs:
         id: platform
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
-          WINDOWS_LABEL: ${{ steps.slow.outputs.queue_checks == 'true' && contains(github.event.pull_request.labels.*.name, 'windows') }}
+          WINDOWS_LABEL: ${{ steps.slow.outputs.queue_checks == 'true' && contains(fromJSON(steps.labels.outputs.labels || '[]'), 'windows') }}
         run: |
           args=()
           if [ "$WINDOWS_LABEL" = true ]; then args+=(--windows-label); fi
@@ -305,7 +328,7 @@ jobs:
           CODE: ${{ steps.diff.outputs.code }}
           LOCKFILE: ${{ steps.diff.outputs.lockfile }}
           PLUGIN: ${{ steps.diff.outputs.plugin }}
-          PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(github.event.pull_request.labels.*.name, 'plugin-size'))) }}
+          PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(fromJSON(steps.labels.outputs.labels || '[]'), 'plugin-size'))) }}
           PLATFORM: ${{ steps.platform.outputs.platform }}
           QUEUE_PASSED: ${{ steps.queue.outputs.queue_passed }}
         run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
@@ -387,7 +410,7 @@ jobs:
       - run: cargo fmt --all --check
 
   release-notes:
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event.action != 'labeled' || github.event.label.name == 'ci-full')
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
@@ -1404,11 +1427,8 @@ jobs:
   # accepts a skipped job only when the changes job's outputs say this change doesn't need it, so an
   # unexpectedly skipped job never turns a partial run green.
   ci-result:
-    # A label other than ci-full checks nothing. Its skipped job must not carry the required name,
-    # because GitHub counts a skipped required check as passed.
-    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'ci-full' && 'ci-result (label only)' || 'ci-result' }}
     needs: [pin-corpus, changes, fmt, release-notes, clippy, wasm, plugin-size, plugin-host, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-full'))
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -1422,7 +1442,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS: ${{ needs.changes.outputs.labels }}
           RESULTS: ${{ toJSON(needs) }}
           RELEASE_BUILDS: ${{ inputs.release-builds }}
         run: python3 scripts/ci-needed-jobs.py check

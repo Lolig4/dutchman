@@ -1,0 +1,41 @@
+name: CI full
+
+# The `ci-full` label runs the slow checks on a pull request: this starts its CI run again, and that
+# run reads the labels. CI (ci.yml) must not listen for labels itself, because GitHub reads the
+# required ci-result check from a commit's newest CI run: a run started by some other label, with
+# every job skipped, would block the pull request for good.
+#
+# pull_request_target, because a fork's pull request otherwise gets a read-only token that cannot
+# start a run. It is safe here: the checkout is main, and nothing from the pull request is run or read
+# besides its number, state, labels, and commit. The CI run it repeats keeps its own read-only token.
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# The label is in the group, so another label added right after it does not stop a restart.
+concurrency:
+  group: ci-full-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  restart-ci:
+    if: github.event.label.name == 'ci-full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Start CI again with the slow checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: python3 -I scripts/restart-ci.py

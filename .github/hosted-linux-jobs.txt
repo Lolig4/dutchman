@@ -2,6 +2,7 @@
 # fails when a job is pinned to ubuntu-latest without a line here, or when a line matches no
 # such job. A `*` covers every job of a workflow that no pull request or merge group waits for.
 # Format: workflow.yml job: reason
+ci-full.yml restart-ci: starts CI runs with write access, kept off shared machines
 ci.yml docker: builds and runs containers; our runners give jobs no Docker
 placements.yml build: runs in a debian:bookworm container so its programs match the Docker image's glibc; our runners give jobs no Docker
 release-build.yml *: shipped programs need GitHub's older glibc; moving them needs matching builds from both first (docs/releasing.md)
