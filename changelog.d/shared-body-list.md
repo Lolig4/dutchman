@@ -1,0 +1,1 @@
+- Fusion: history is checked against recorded bodies also where another component's features list the same bodies.

@@ -162,7 +162,7 @@ pub(super) struct Index<'a> {
     pub bindings: BTreeMap<&'a str, Vec<&'a Value>>,
     /// `body_centers` lists that features of more than one definition carry. Such a list
     /// can't be the state of each owning component, so a component's slice leaves it out.
-    pub shared_centers: BTreeSet<&'a str>,
+    pub shared_centers: BTreeMap<&'a str, Option<String>>,
     /// For each definition, the body slots its feature states list that another definition
     /// owns. Definitions whose states list the same slot at the same place share one body
     /// namespace; a slot there belongs to the definition whose feature first affects it. A
@@ -216,10 +216,13 @@ impl<'a> Index<'a> {
                     .insert(feature.get("product_definition").and_then(Value::as_str));
             }
         }
+        let (foreign_slots, owned_slots) = foreign_slots(document);
         let shared_centers = owners
             .into_iter()
             .filter(|(_, definitions)| definitions.len() > 1)
-            .map(|(centers, _)| centers)
+            .map(|(centers, definitions)| {
+                (centers, sole_owner(centers, &definitions, &owned_slots))
+            })
             .collect();
         Self {
             document,
@@ -227,7 +230,7 @@ impl<'a> Index<'a> {
             children: BTreeMap::new(),
             bindings,
             shared_centers,
-            foreign_slots: foreign_slots(document),
+            foreign_slots,
             nests: BTreeMap::new(),
         }
     }
@@ -362,9 +365,31 @@ impl<'a> Index<'a> {
     }
 }
 
-/// The body slots each definition lists in its feature states but another one owns; see
-/// [`Index::foreign_slots`].
-fn foreign_slots(document: &Value) -> BTreeMap<String, BTreeSet<String>> {
+/// Body slots by definition.
+type Slots = BTreeMap<String, BTreeSet<String>>;
+
+/// The one definition of those listing `centers` that owns every body listed there.
+fn sole_owner(
+    centers: &str,
+    definitions: &BTreeSet<Option<&str>>,
+    owned: &Slots,
+) -> Option<String> {
+    let mut owners = definitions.iter().flatten().filter(|definition| {
+        owned.get(**definition).is_some_and(|slots| {
+            centers
+                .split(';')
+                .filter_map(|entry| entry.rsplit_once(':'))
+                .all(|(slot, _)| slots.contains(slot.trim()))
+        })
+    });
+    let owner = owners.next()?;
+    let unknown = definitions.contains(&None) || owners.next().is_some();
+    (!unknown).then(|| (*owner).to_owned())
+}
+
+/// The body slots each definition lists in its feature states but another one owns (see
+/// [`Index::foreign_slots`]), and those it owns where definitions share one set of slots.
+fn foreign_slots(document: &Value) -> (Slots, Slots) {
     struct Row<'a> {
         ordinal: u64,
         definition: &'a str,
@@ -441,7 +466,8 @@ fn foreign_slots(document: &Value) -> BTreeMap<String, BTreeSet<String>> {
             .or_default()
             .push(row);
     }
-    let mut foreign: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut foreign = Slots::new();
+    let mut owned = Slots::new();
     for members in namespaces.values_mut() {
         let definitions: BTreeSet<&str> = members.iter().map(|r| r.definition).collect();
         if definitions.len() < 2 {
@@ -470,9 +496,15 @@ fn foreign_slots(document: &Value) -> BTreeMap<String, BTreeSet<String>> {
             if !others.is_empty() {
                 foreign.insert(definition.to_owned(), others);
             }
+            let own = owner
+                .iter()
+                .filter(|(_, by)| **by == definition)
+                .map(|(slot, _)| (*slot).to_owned())
+                .collect();
+            owned.insert(definition.to_owned(), own);
         }
     }
-    foreign
+    (foreign, owned)
 }
 
 #[cfg(test)]
@@ -492,7 +524,7 @@ mod foreign_slot_tests {
             feature("b", 1, "2", "1:0,0,0;2:5,5,5"),
             feature("a", 2, "2", "1:0,0,0;2:6,6,6"),
         ]}});
-        let foreign = foreign_slots(&document);
+        let foreign = foreign_slots(&document).0;
         assert_eq!(
             foreign
                 .get("a")
@@ -537,7 +569,7 @@ mod foreign_slot_tests {
             feature("b", 1, "1", "1:0,0,0;2:5,5,5"),
             feature("b", 2, "2", "1:2,0,0;2:6,6,6"),
         ]}});
-        let foreign = foreign_slots(&document);
+        let foreign = foreign_slots(&document).0;
         let key = |text: &str| cadmpeg_core::text::NonBlankString::new(text).unwrap();
         // The slot is the first definition's, so the other loses it only where it leaves it be.
         for (affected, centers, kept) in [
@@ -563,7 +595,7 @@ mod foreign_slot_tests {
             feature("a", 0, "1", "1:0,0,0"),
             feature("b", 1, "1", "1:9,9,9"),
         ]}});
-        assert!(foreign_slots(&document).is_empty());
+        assert!(foreign_slots(&document).0.is_empty());
     }
 
     #[test]
@@ -572,6 +604,6 @@ mod foreign_slot_tests {
             feature("a", 0, "1", "1:0,0,0"),
             feature("b", 1, "", "1:0,0,0;2:5,5,5"),
         ]}});
-        assert!(foreign_slots(&document).is_empty());
+        assert!(foreign_slots(&document).0.is_empty());
     }
 }
