@@ -361,6 +361,29 @@ impl Bundle {
             }
         }
     }
+    /// Gives each Part Studio's sketches the geometry of its solved sketches, where captured.
+    pub(super) fn apply_solved_sketches(&mut self, report: &mut crate::Report) {
+        let studios: Vec<(String, String)> = self
+            .json
+            .keys()
+            .filter_map(|path| {
+                let folder = path.strip_suffix("features.json")?;
+                let solved = format!("{folder}sketches.json");
+                self.json
+                    .contains_key(&solved)
+                    .then(|| (path.clone(), solved))
+            })
+            .collect();
+        for (path, solved) in studios {
+            let Some(mut history) = self.json.remove(&path) else {
+                continue;
+            };
+            if let Some(response) = self.json.get(&solved) {
+                super::solved::apply(&mut history, response, report);
+            }
+            self.json.insert(path, history);
+        }
+    }
     pub(super) fn report_losses(&self, report: &mut crate::Report) {
         for (path, reason) in &self.failures {
             report.push_coded(

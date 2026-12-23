@@ -2451,6 +2451,10 @@ written as its evaluated value with a Degraded `onshape/history.variable-evaluat
 loss at stage `map` naming the value. Suppressed features, including parent-suppressed
 features, do not produce these losses. Report fields and schema versions are unchanged.
 
+`onshape/sketch.solution-unread` is a Degraded loss at stage `map` with the sketch as its
+subject. It names the sketch entities that keep the geometry of the last manual edit
+because the solved sketch does not state them in a usable form.
+
 `onshape/member.not-supported` identifies a skipped member, body topology table or
 sketch-information record, with that record as its subject. `onshape/design.operation-native`
 identifies a native design timeline member whose decoded operation remains in model history.

@@ -11,6 +11,7 @@ mod intersection;
 mod query;
 mod regions;
 mod sketch;
+mod solved;
 mod topology;
 
 use serde_json::{json, Value};
@@ -471,6 +472,7 @@ pub(super) fn read(
     bundle.admit_topology(ctx)?;
     bundle.admit_records();
     bundle.report_losses(report);
+    bundle.apply_solved_sketches(report);
     let manifest = bundle.json("manifest.json")?;
     if rows(manifest, "elements")
         .map_err(Error::Decode)?
