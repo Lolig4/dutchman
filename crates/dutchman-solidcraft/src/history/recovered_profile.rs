@@ -2032,7 +2032,8 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
     Some(out)
 }
 
-/// Whether two edges are one: the same kind of curve between the same ends.
+/// Whether two edges are one: the same kind of curve between the same ends, and for arcs
+/// through the same points between them.
 fn same_edge(a: &Edge, b: &Edge) -> bool {
     let near = |p: V3, q: V3| norm(sub(p, q)) <= NEAR;
     let (pa, pb) = (a.ends(), b.ends());
@@ -2043,7 +2044,10 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
             near(*c, *d) && (r - s).abs() <= NEAR
         }
         (Edge::Arc { center: c, radius: r, .. }, Edge::Arc { center: d, radius: s, .. }) => {
-            ends && near(*c, *d) && (r - s).abs() <= NEAR
+            // Both halves of a circle run between the same two points about one centre.
+            ends && near(*c, *d)
+                && (r - s).abs() <= NEAR
+                && matches!((arc_middle(a), arc_middle(b)), (Some(m), Some(n)) if near(m, n))
         }
         _ => false,
     }
@@ -4083,9 +4087,12 @@ pub(in crate::history) mod tests {
     fn arcs_and_circles_are_split_where_they_cross_lines() {
         let axis = [0.0, 0.0, 1.0];
         let circle = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis };
-        // A circle cut by a line through it: the two half discs, the whole disc and all together.
+        // A circle cut by a line through it has three simple loops: each half disc (an arc
+        // and the chord) and the whole disc (both arcs). All their edges together are both
+        // arcs and the chord, three edges at each end of it, which outlines nothing: the
+        // union of the half discs is the whole disc, already there.
         let found = loops(&[circle.clone(), line((-2.0, 0.0), (2.0, 0.0))], axis, 1.0, Some(0.0));
-        assert_eq!(found.len(), 4, "{}", found.len());
+        assert_eq!(found.len(), 3, "{}", found.len());
         assert!(found.iter().all(|one| closed(one)));
         // The half discs sweep half of the whole one.
         assert_eq!(found.first().map(Vec::len), Some(2));
@@ -4106,6 +4113,22 @@ pub(in crate::history) mod tests {
         assert!(closed(one));
         // The half disc holds 1.57 and no more.
         assert!(loops(&[one.clone()].concat(), axis, 1.0, Some(1.6)).is_empty());
+    }
+
+    #[test]
+    fn the_two_halves_of_a_circle_between_the_same_points_are_two_edges() {
+        let half = |from: V3, to: V3, axis: V3| Edge::Arc {
+            center: [0.0; 3],
+            radius: 2.0,
+            axis,
+            from,
+            to,
+            sweep: std::f64::consts::PI,
+        };
+        let (east, west, up) = ([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(!same_edge(&half(east, west, up), &half(west, east, up)));
+        // The same half, run the other way about the reversed axis.
+        assert!(same_edge(&half(east, west, up), &half(west, east, [0.0, 0.0, -1.0])));
     }
 
     #[test]

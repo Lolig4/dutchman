@@ -473,11 +473,7 @@ pub(super) fn traces<'a>(boundaries: impl Iterator<Item = &'a Edge>, axis: V3, h
                 Edge::Arc { center: lift(*center), radius: *radius, axis: *a, from: lift(*from), to: lift(*to), sweep: *sweep }
             }
         };
-        // Two arcs of one circle share their ends: they are one only on the same side.
-        let again = |known: &Edge| {
-            same_edge(known, &flat) && arc_middle(known).zip(arc_middle(&flat)).is_none_or(|(p, q)| norm(sub(p, q)) <= NEAR)
-        };
-        if !out.iter().any(again) {
+        if !out.iter().any(|known| same_edge(known, &flat)) {
             out.push(flat);
             if out.len() > MOST {
                 return None;
