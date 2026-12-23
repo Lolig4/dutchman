@@ -224,6 +224,8 @@ pub(super) struct Input {
     /// Authoritative closed source circle, from its input edge's own carrier, and its owning
     /// replay body when the input topology holds exactly one body that is a unique earlier name.
     circle: Option<(Circle, Option<String>)>,
+    /// The exact source arc of an elliptical edge.
+    ellipse: Option<Ellipse>,
 }
 
 impl Input {
@@ -1045,6 +1047,7 @@ fn stored_inputs(
                 length: std::f64::consts::TAU * circle.radius,
                 straight: false,
                 circle: Some((circle, owner.clone())),
+                ellipse: None,
             }
         } else if on_segment(point, ends) {
             if !parallel(sub(ends.1, ends.0), tangent) {
@@ -1057,6 +1060,7 @@ fn stored_inputs(
                 length: distance(ends.0, ends.1),
                 straight: true,
                 circle: None,
+                ellipse: None,
             }
         } else {
             let length = arc_length(point, ends, tangent)
@@ -1073,6 +1077,7 @@ fn stored_inputs(
                 length,
                 straight: false,
                 circle: None,
+                ellipse: Ellipse::stored(sample, ends),
             }
         };
         // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
@@ -1204,6 +1209,7 @@ fn generated(selection: &Value, ctx: &Context) -> Result<(Vec<Input>, Vec<V3>), 
             length: distance(ends.0, ends.1),
             straight: true,
             circle: None,
+            ellipse: None,
         });
         points.push(point);
     }
@@ -1388,7 +1394,9 @@ pub(crate) fn prove(
                 let hit = if straight(edge) {
                     on_segment(input.point, (edge.start, edge.end))
                 } else {
-                    near(input.point, edge.mid) || measured_open_arc(input, edge)
+                    near(input.point, edge.mid)
+                        || measured_open_arc(input, edge)
+                        || on_recorded_ellipse(input, edge)
                 };
                 if hit {
                     on.push((b, e));
@@ -1452,11 +1460,13 @@ pub(crate) fn prove(
             return Err("its input edge selection repeats a rebuilt edge".to_owned());
         }
         chosen.push((*b, *e));
-        picks.push(if measured_open_arc(input, edge) {
-            edge.mid
-        } else {
-            input.point
-        });
+        picks.push(
+            if measured_open_arc(input, edge) || on_recorded_ellipse(input, edge) {
+                edge.mid
+            } else {
+                input.point
+            },
+        );
     }
     if chosen.is_empty() {
         return Err(INPUT.to_owned());
@@ -1493,6 +1503,17 @@ pub(crate) fn prove(
         }
     }
     Ok(selections)
+}
+
+/// Whether a rebuilt edge is the recorded elliptical arc, though its midpoint is not the
+/// recorded one: the two have the same ends, the rebuilt midpoint lies on the recorded arc,
+/// and the rebuilt length fits it. A midpoint by parameter need not agree on an ellipse.
+fn on_recorded_ellipse(input: &Input, edge: &ReplayedEdge) -> bool {
+    input.ellipse.as_ref().is_some_and(|ellipse| {
+        same(input.ends, (edge.start, edge.end))
+            && ellipse.holds(edge.mid)
+            && rebuilt_length(edge, input)
+    })
 }
 
 /// A measured carrier can prove an arc even when its display samples use another parameter.
@@ -2573,41 +2594,79 @@ fn arc_length(point: V3, ends: Segment, tangent: V3) -> Option<f64> {
 /// How closely a coarse and a fine quadrature of an edge length have to agree, relative.
 const LENGTH_AGREE: f64 = 1e-9;
 
+/// The arc of an ellipse a sample's carrier stores, running from one vertex to the other.
+#[derive(Clone, Debug)]
+struct Ellipse {
+    center: V3,
+    major: V3,
+    minor: V3,
+    /// The major and minor radii.
+    radii: (f64, f64),
+    /// The carrier's parameters at the two ends, ascending.
+    range: (f64, f64),
+}
+
+impl Ellipse {
+    /// `None` when the carrier is no ellipse or its range does not run from one vertex to
+    /// the other.
+    fn stored(sample: &Value, ends: Segment) -> Option<Self> {
+        let curve = sample.pointer("/carrier/curve")?;
+        if curve.get("kind")?.as_str()? != "ellipse" {
+            return None;
+        }
+        let center = v3(curve.get("center"))?;
+        let axis = unit(v3(curve.get("axis"))?)?;
+        let major = unit(v3(curve.get("major_direction"))?)?;
+        let (a, b) = (
+            curve.get("major_radius")?.as_f64()?,
+            curve.get("minor_radius")?.as_f64()?,
+        );
+        let range = sample.pointer("/carrier/range")?.as_array()?;
+        let (from, to) = (range.first()?.as_f64()?, range.get(1)?.as_f64()?);
+        if !(a > 0.0 && b > 0.0 && from.is_finite() && to.is_finite() && from < to) {
+            return None;
+        }
+        let ellipse = Self {
+            center,
+            major,
+            minor: unit(cross(axis, major))?,
+            radii: (a, b),
+            range: (from, to),
+        };
+        // The range is the arc between the two vertices, in either order.
+        same((ellipse.at(from), ellipse.at(to)), ends).then_some(ellipse)
+    }
+
+    fn at(&self, t: f64) -> V3 {
+        let (a, b) = self.radii;
+        add(
+            self.center,
+            add(
+                scale(self.major, a * t.cos()),
+                scale(self.minor, b * t.sin()),
+            ),
+        )
+    }
+
+    /// Whether `point` lies on the arc: it is as near the arc's point at its own parameter
+    /// as two points of one edge may be.
+    fn holds(&self, point: V3) -> bool {
+        let (a, b) = self.radii;
+        let from_center = sub(point, self.center);
+        let t = (dot(from_center, self.minor) / b).atan2(dot(from_center, self.major) / a);
+        let (from, to) = self.range;
+        (t - from).rem_euclid(std::f64::consts::TAU) <= to - from + ANGLE && near(point, self.at(t))
+    }
+}
+
 /// The length of an elliptical arc a sample's carrier stores, between its two vertices: the
 /// integral of the speed of the ellipse over the carrier's range, taken span by span with two
-/// Gauss-Legendre refinements. `None` when the carrier is no ellipse, when the range does not
-/// run from one vertex to the other, or when the two refinements disagree.
+/// Gauss-Legendre refinements. `None` when the carrier stores no such arc, or when the two
+/// refinements disagree.
 fn ellipse_length(sample: &Value, ends: Segment) -> Option<f64> {
-    let curve = sample.pointer("/carrier/curve")?;
-    if curve.get("kind")?.as_str()? != "ellipse" {
-        return None;
-    }
-    let center = v3(curve.get("center"))?;
-    let axis = unit(v3(curve.get("axis"))?)?;
-    let major = unit(v3(curve.get("major_direction"))?)?;
-    let (a, b) = (
-        curve.get("major_radius")?.as_f64()?,
-        curve.get("minor_radius")?.as_f64()?,
-    );
-    let range = sample.pointer("/carrier/range")?.as_array()?;
-    let (from, to) = (range.first()?.as_f64()?, range.get(1)?.as_f64()?);
-    if !(a > 0.0 && b > 0.0 && from.is_finite() && to.is_finite() && from < to) {
-        return None;
-    }
-    let minor = unit(cross(axis, major))?;
-    let at = |t: f64| {
-        add(
-            center,
-            add(scale(major, a * t.cos()), scale(minor, b * t.sin())),
-        )
-    };
-    // The range is the arc between the two vertices, in either order.
-    let there = near(at(from), ends.0) && near(at(to), ends.1);
-    let back = near(at(from), ends.1) && near(at(to), ends.0);
-    if !(there || back) {
-        return None;
-    }
-    quadrature(|t| (a * t.sin()).hypot(b * t.cos()), from, to)
+    let Ellipse { radii, range, .. } = Ellipse::stored(sample, ends)?;
+    let (a, b) = radii;
+    quadrature(|t| (a * t.sin()).hypot(b * t.cos()), range.0, range.1)
 }
 
 /// The length of an edge whose carrier is a NURBS curve running between the two vertices, from
@@ -2787,6 +2846,7 @@ mod tests {
             length: 10.0,
             straight: true,
             circle: None,
+            ellipse: None,
         }
     }
 
@@ -2819,6 +2879,7 @@ mod tests {
                 },
                 Some("Rim".to_owned()),
             )),
+            ellipse: None,
         }
     }
 
@@ -3360,6 +3421,7 @@ mod tests {
             length: 3.5,
             straight: true,
             circle: None,
+            ellipse: None,
         };
         let bodies = vec![("B".to_owned(), vec![long.clone(), short.clone()])];
         let found = super::candidates(&proof(vec![between]), &bodies, 24).unwrap();
@@ -3631,6 +3693,7 @@ mod tests {
         let mut curved = proof(vec![super::Input {
             straight: false,
             circle: None,
+            ellipse: None,
             length: 12.0,
             ..a.clone()
         }]);
@@ -3681,6 +3744,7 @@ mod tests {
             length,
             straight: false,
             circle: None,
+            ellipse: None,
         };
         let polyline = 24.0 * (std::f64::consts::PI / 16.0).sin();
         let edge = |length: f64| crate::verify::ReplayedEdge {
@@ -3715,6 +3779,7 @@ mod tests {
             length: 3.0 * std::f64::consts::PI,
             straight: false,
             circle: None,
+            ellipse: None,
         };
         let line = super::Input {
             point: [6.0, -4.0, 0.0],
@@ -3723,6 +3788,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            ellipse: None,
         };
         let mut replayed_arc = rebuilt(&arc);
         replayed_arc.length = 48.0 * (std::f64::consts::PI / 16.0).sin();
@@ -3787,6 +3853,47 @@ mod tests {
                 "major_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
                 "major_radius": a, "minor_radius": b},
             "range": [0.0, to]}})
+    }
+
+    #[test]
+    fn an_elliptical_edge_is_accepted_by_its_recorded_arc_not_its_midpoint() {
+        // The quarter from (2,0,0) to (0,1,0); SolidCraft's midpoint is another of its points.
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        let sample = ellipse_sample(2.0, 1.0, half_pi);
+        let ends = ([2.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let on = |t: f64| [2.0 * t.cos(), t.sin(), 0.0];
+        let mut input = circle_input();
+        input.ends = ends;
+        input.point = on(half_pi / 2.0);
+        input.length = super::ellipse_length(&sample, ends).unwrap();
+        input.circle = None;
+        input.ellipse = super::Ellipse::stored(&sample, ends);
+        let mut edge = rebuilt(&input);
+        (edge.start, edge.end) = ends;
+        edge.mid = on(0.9);
+        edge.length = input.length - 1e-9;
+        edge.circle = None;
+        let bodies =
+            |edge: &crate::verify::ReplayedEdge| vec![("B".to_owned(), vec![edge.clone()])];
+        let pending = proof(vec![input.clone()]);
+        let chosen = super::prove(&pending, &bodies(&edge), &[]).unwrap();
+        assert_eq!(chosen[0].points, vec![edge.mid]);
+        // Off the ellipse, on the rest of it, with other ends or too long: refused.
+        type Change = fn(&mut crate::verify::ReplayedEdge);
+        let changes: [Change; 4] = [
+            |e| e.mid[2] = 1e-5,
+            |e| e.mid = [-2.0, 0.0, 0.0],
+            |e| e.end = [0.0, -1.0, 0.0],
+            |e| e.length += 1.0,
+        ];
+        for change in changes {
+            let mut other = edge.clone();
+            change(&mut other);
+            assert!(
+                super::prove(&pending, &bodies(&other), &[]).is_err(),
+                "{other:?}"
+            );
+        }
     }
 
     #[test]
@@ -4607,6 +4714,7 @@ mod tests {
             length: std::f64::consts::PI,
             straight: false,
             circle: None,
+            ellipse: None,
         };
         let along = |end: [f64; 3], direction: [f64; 3]| {
             super::end_tangent(&quarter, end).is_some_and(|t| super::parallel(t, direction))
@@ -4749,6 +4857,7 @@ mod tests {
             length: 10.0,
             straight: true,
             circle: None,
+            ellipse: None,
         }
     }
 
@@ -4914,6 +5023,7 @@ mod tests {
                 },
                 Some("A".to_owned()),
             )),
+            ellipse: None,
         }
     }
 
@@ -5251,6 +5361,7 @@ mod tests {
             length: std::f64::consts::PI,
             straight: false,
             circle: None,
+            ellipse: None,
         }
     }
 
@@ -5358,6 +5469,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            ellipse: None,
         };
         let edge = crate::verify::ReplayedEdge {
             name: "F1:+z|F1:-y".to_owned(),
@@ -5388,6 +5500,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            ellipse: None,
         }
     }
 
