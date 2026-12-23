@@ -8,6 +8,29 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.6.3 (2026-12-22)
+
+### Known issues
+
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+- Fusion, also in 0.6.2: files saved with Fusion's newest version (2707) come over without their body names and colors, and the report doesn't say so yet. The shapes are right. A fix is on its way.
+- Onshape, also in 0.6.2: when a variable was changed after a sketch was last edited, Dutchman can use the sketch's old size. With SolidCraft installed, no such design is reported as matching, but a partial history can keep its first step in the old size. Without SolidCraft, wrong sizes are written and marked as not checked.
+
+### History
+
+- Rebuild rectangles from SolidWorks files that store the corners in another order than the outline runs. They came out as two triangles. When the sketch's own horizontal and vertical lines don't settle the order, the history stops there, the part keeps its exact geometry, and the report says why.
+- Some Onshape extrudes landed in the wrong place: a start offset was ignored when the Part
+  Studio also held a step Dutchman can't read. Such an extrude now keeps its original shape,
+  and the report says why.
+- The same now goes for other Onshape options that were ignored: a chosen extrude direction, a
+  second or non-blind revolve end, asymmetric, width-controlled, or smooth-corner fillets, and
+  chamfers measured from the original corner.
+- A partial history now stops with a reason when the rebuilt body lies entirely outside the
+  original shape, even if a later feature that builds material could not be read. Before, an
+  extrude that ran the wrong way could stay in the file as rebuilt.
+- Features kept before a hole that could not be rebuilt are now compared with the original shape.
+- When a history stops early, say how many rebuilt features couldn't be confirmed against the original, instead of saying that they match it. They could be in the wrong place. The JSON report counts them in `history.unchecked` and marks each with `body_unchecked`.
+
 ## 0.6.2 (2026-12-18)
 
 ### Known issues

@@ -2,7 +2,7 @@
 # Repackages the release archive; nothing is compiled. After a release, run
 # packaging/arch/update.sh <version> to set pkgver and the checksums (see docs/releasing.md).
 pkgname=dutchman-bin
-pkgver=0.6.0
+pkgver=0.6.3
 pkgrel=1
 pkgdesc='Converts CAD designs from other programs into editable SolidCraft designs (prebuilt release)'
 arch=('x86_64' 'aarch64')
@@ -22,8 +22,8 @@ source_aarch64=("dutchman-$pkgver-aarch64-unknown-linux-gnu.tar.gz::$url/release
 sha256sums=('90fabfb61237df80a1a28f752999834e6769978044470621b8b75c65ab48bdf1'
             '904c8d8ef916b46fd136eca1054a970318d63a3376b069d2571835245af36420'
             '855e620cf5b519766efddc15081d41efc4aaf297939cd3774e572c8fdc33d856')
-sha256sums_x86_64=('4c56c7aa1a05c1664b6192be92667136ca72e2689cac4e423e2a4bc0014b9d72' '0e3a8a7583e43a1232115317ded55720fad45be8f9c11280e68339031bd51fb0')
-sha256sums_aarch64=('58a5add8e0b9f220401ac14052e102affb9c98e27475251babe70c4d2bf50060' 'f2e7e69bc3c96446de8ac1e0ec64ac8f2e2e030e00c61706bbcedc6d566c90b5')
+sha256sums_x86_64=('c1bcf647002380c5ba6accf139270fab8ffc49c198404dd88f55fe70a7461714' '0e3a8a7583e43a1232115317ded55720fad45be8f9c11280e68339031bd51fb0')
+sha256sums_aarch64=('e4586c8a74dedcc39cca153850262b59c28dbdaba9258be439f0209d2eeda82f' 'f2e7e69bc3c96446de8ac1e0ec64ac8f2e2e030e00c61706bbcedc6d566c90b5')
 
 package() {
   local dir="$srcdir/dutchman-$pkgver-$CARCH-unknown-linux-gnu"
