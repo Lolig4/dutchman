@@ -2747,6 +2747,17 @@ the first two receive identical edge records. The repaired blob is rechecked bef
 feature is omitted; source faces, curves, vertices, body names, and placements stay unchanged.
 Only an import that still fails after available repairs may be reported as MISSING.
 
+A Degraded loss `geometry/empty-body-surfaces` names a body SolidCraft showed no geometry for,
+written instead as one open surface for each face, with how many of its faces show when
+SolidCraft says. It is not a solid, and the result stays incomplete. A Dropped loss
+`geometry/empty-body-left-out` names a body that is left out: SolidCraft shows nothing of it, as
+written or as surfaces, or its STEP holds no face. A Degraded loss `geometry/body-not-measured` names a body SolidCraft
+can't measure, kept as written; nothing confirms that it matches the source. A Degraded loss
+`geometry/body-without-shape` names a body SolidCraft shows only as a point or a line, or without
+faces, kept as written. All of these have the body's name as the subject. A Degraded loss
+`geometry/empty-body-search-stopped`, with the subject `geometry`, says that the search for such
+bodies stopped at its import or time limit.
+
 When no final source shape exists, `history/rebuild-failed` also describes retaining the
 editable prefix alone. Its reason names the failed feature, the omitted dependent features,
 and the rebuild error. The remaining design is checked again before writing.

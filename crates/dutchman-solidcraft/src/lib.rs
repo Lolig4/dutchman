@@ -17,6 +17,7 @@ pub mod compare;
 mod container;
 mod document;
 pub mod drawing;
+mod empty_bodies;
 mod evaluator;
 mod linked;
 mod mesh;
@@ -2276,6 +2277,7 @@ impl SolidCraftWriter {
                 solids: solid_bodies(model),
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
+                surfaced: 0,
             },
             progress,
             model,
@@ -2327,6 +2329,7 @@ impl SolidCraftWriter {
                 solids: solid_bodies(model),
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
+                surfaced: 0,
             },
             progress,
             &model.name,
@@ -2922,6 +2925,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         solids: solid_bodies(model).max(single_body_regions(model)),
         sheets: sheet_bodies(model),
         single_body_regions: single_body_regions(model),
+        surfaced: 0,
     }
 }
 
@@ -2952,7 +2956,8 @@ fn single_body_regions(model: &Model) -> usize {
 impl SolidCraftWriter {
     /// Opens geometry written as an import in SolidCraft, when a SolidCraft CLI is found, and
     /// reports it as Degraded when SolidCraft shows less of it than the model holds: geometry
-    /// that is wrong but opens would otherwise go unnoticed.
+    /// that is wrong but opens would otherwise go unnoticed. Returns the design rewritten,
+    /// when it held a body without any geometry ([`empty_bodies`]).
     fn check_import(
         &self,
         model: &Model,
@@ -2960,19 +2965,46 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
-    ) {
-        let opened = self.check_geometry(
+    ) -> Option<Vec<u8>> {
+        let expected = expected_bodies(model);
+        let mut notes = Report::default();
+        let mut opened = self.check_geometry(
             design,
-            expected_bodies(model),
-            report,
+            expected,
+            &mut notes,
             progress,
             &model.name,
             evaluator,
         );
+        let filled = evaluator
+            .filter(|_| opened.as_ref().is_some_and(|opened| opened.empty > 0))
+            .and_then(|cli| empty_bodies::fill(cli.as_ref(), self.opening_budget(), design));
+        match filled
+            .as_ref()
+            .and_then(|filled| Some((filled, filled.bytes.as_ref()?)))
+        {
+            // What was said of the empty bodies no longer holds: check the design again.
+            Some((filled, bytes)) => {
+                filled.report(report);
+                let expected = verify::Expected {
+                    surfaced: filled.surfaced_solids(),
+                    ..expected
+                };
+                opened =
+                    self.check_geometry(bytes, expected, report, progress, &model.name, evaluator);
+            }
+            None => {
+                report.append(notes);
+                if let Some(filled) = &filled {
+                    filled.report(report);
+                }
+            }
+        }
         match opened {
             Some(opened) => missing::opened(model, &opened, report),
             None => missing::unchecked(model, report),
         }
+        filled.and_then(|filled| filled.bytes)
     }
 
     /// Judges a part's history that SolidCraft verified. It matches the original, and the
@@ -3037,7 +3069,16 @@ impl SolidCraftWriter {
                 .and_then(|step| self.import_design(part, &step, None, &mut notes));
             match design {
                 Ok(design) => {
-                    match verify::opened(cli.as_ref(), self.timeout.min(remaining), &design) {
+                    let limit = self.timeout.min(remaining);
+                    let mut opened = verify::opened(cli.as_ref(), limit, &design);
+                    // Measure the part as it is written: without empty bodies.
+                    if opened.as_ref().is_some_and(|opened| opened.empty > 0) {
+                        let filled = empty_bodies::fill(cli.as_ref(), limit, &design);
+                        if let Some(bytes) = filled.and_then(|filled| filled.bytes) {
+                            opened = verify::opened(cli.as_ref(), limit, &bytes);
+                        }
+                    }
+                    match opened {
                         Some(opened) => missing::opened(part, &opened, report),
                         None => missing::unchecked(part, report),
                     }
@@ -3182,10 +3223,12 @@ impl SolidCraftWriter {
             } else {
                 mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
             };
-            let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes =
+                self.check_opening_recording(bytes, report, final_evaluator.as_ref(), false)?;
             // Each part is placed any number of times, so only SolidCraft's own warnings count.
             let expected = verify::Expected {
                 sheets: placed_sheets(assembly, 0),
+                surfaced: empty_bodies::surfaced(report),
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(
@@ -3435,6 +3478,8 @@ impl SolidCraftWriter {
                     // appear in SolidCraft's numerical eval result.
                     let original =
                         self.history_design(model, history, &step, Live::Original, false)?;
+                    // The written design embeds the same original, which the final check
+                    // rewrites the same way when it holds an empty body.
                     self.check_import(model, &original, report, progress, final_evaluator.as_ref());
                     (
                         written,
@@ -3556,8 +3601,13 @@ impl SolidCraftWriter {
             (bytes, outcome)
         };
         drop(step);
+        let mut bytes = bytes;
         if outcome.mode == Mode::Import {
-            self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
+            if let Some(filled) =
+                self.check_import(model, &bytes, report, progress, final_evaluator.as_ref())
+            {
+                bytes = filled;
+            }
         } else if outcome.check == Check::Verified {
             self.check_verified(model, &bytes, report, final_evaluator.as_ref());
         } else if matches!(outcome.check, Check::Unverified(_)) {

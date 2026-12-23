@@ -1028,6 +1028,7 @@ mod tests {
             b"written",
             b"source",
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,
@@ -1482,6 +1483,7 @@ mod tests {
             &replay,
             &source,
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,

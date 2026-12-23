@@ -492,6 +492,17 @@ refused with that reason rather than written as an empty design; the conversion 
 other refused one.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
 affected regions. Intended surface bodies are not reported as degraded for being open.
+When SolidCraft states that a body has no faces and gives it no bounding box, or gives it a box
+that is only a point or a line, Dutchman writes its faces as separate open surfaces and opens the
+design again. A flat surface is not such a body. The report names the body and how many of its
+faces show, and the result stays partial: surfaces are not a whole solid. A body that is stated to
+show nothing as surfaces either is left out and named. A body SolidCraft only can't measure is
+never taken away: a solid stays as written and is named, and a surface model is written face by
+face only when that shows more of it. These need SolidCraft to check the design. Without it, only
+a solid or surface body whose written STEP holds no face at all is left out and named. When
+leaving bodies out leaves a design with nothing that has a shape (at most sketches), the file is refused instead of written
+empty. In each case the report or the message says what to do: export STEP from the source
+program and convert that.
 Doctor includes these findings and the assembly's placement counts.
 
 Mirrored assembly placements use a shared mirrored copy of the component's geometry;

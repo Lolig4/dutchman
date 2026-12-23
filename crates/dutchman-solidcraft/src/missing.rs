@@ -310,6 +310,7 @@ mod tests {
             faces: Some(faces),
             volume: 1000.0,
             omitted: false,
+            empty: 0,
         }
     }
 

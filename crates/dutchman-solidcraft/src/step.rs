@@ -2,7 +2,10 @@
 
 mod bounds;
 mod split;
+mod surfaces;
 pub(crate) use split::split_sheet_edges;
+pub(crate) use surfaces::Item;
+pub(crate) use surfaces::{bare_items, holds_geometry, items, restate_items, MARK};
 
 use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::EncodeInput;
