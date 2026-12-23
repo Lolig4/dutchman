@@ -1135,15 +1135,17 @@ fn export_joint(
             *slot(slot(&mut legacy, range)?, bound)? = json!(literal(field(value, "value")?)?);
         }
     }
-    let alignment = joint
-        .pointer("/alignment/kind")
-        .and_then(Value::as_str)
-        .unwrap_or("opposed");
+    let stated = joint.pointer("/alignment/kind").and_then(Value::as_str);
+    let alignment = stated.unwrap_or("opposed");
     if family == "insert" {
         *slot(&mut legacy, "sense")? = json!(alignment);
     }
     let mut row = json!({"id":id,"name":name,"suppressed":suppressed,"operands":{"kind":"pair",
         "value":{"connectors":connectors,"kind":legacy,"frame_sense":alignment}}});
+    // With `nearest`, the source itself leaves the facing open.
+    if !matches!(stated, Some("aligned" | "opposed" | "nearest")) {
+        *slot(&mut row, "facing_assumed")? = json!(true);
+    }
     if !written_notes.is_empty() {
         *slot(&mut row, "written_notes")? = json!(written_notes);
     }

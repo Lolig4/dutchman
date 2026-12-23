@@ -96,7 +96,7 @@ impl<'a> Skeleton<'a> {
             .cloned()
             .collect();
         let ordered = joints_in_timeline_order(&framed, arena("features"));
-        let (joints, _) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
+        let (joints, _, _) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
         assembly.joints = joints;
         assembly.held = rows
             .iter()

@@ -907,7 +907,9 @@ transform, and each component as a product definition.
   joint use the same relation. Slider translation offsets also apply to the second snap;
   their distance is expressed along the first snap's z, with its sign reversed for aligned
   frames. With no offsets, opposed frames meet face to face: the same origin and opposite
-  z axes; aligned frames meet with their axes pointing the same way. Fusion can store a joined
+  z axes; aligned frames meet with their axes pointing the same way. When cadmpeg states neither,
+  Dutchman takes the frames as opposed, and a note names each such joint that placed a part.
+  Fusion can store a joined
   part where it was before its joints were solved, so Dutchman places joined parts where their
   joints put them: from the design's own root, each joint places the part at its other end; a
   joint neither of whose parts is placed yet normally moves its first part to its second,
