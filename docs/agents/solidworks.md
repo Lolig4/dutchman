@@ -79,7 +79,8 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
    that you have in the pull request.
 9. **Open the pull request.** Docs for the change (`docs/sldprt.md` and, if a row changes,
    `docs/formats.md`), a `changelog.d/` fragment, "Part of #866" and "Closes #N" in the
-   description. CI runs the full matrix, including the SolidCraft round trips.
+   description. The SolidCraft round trips run later, in the merge queue; the `ci-full` label
+   runs them on the pull request.
 
 ## Paste into your agent
 

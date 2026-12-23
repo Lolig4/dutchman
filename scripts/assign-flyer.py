@@ -18,15 +18,17 @@ def wanted(env):
     event = env.get("EVENT", "")
     on = lambda key: env.get(key) == "true"
     full, code, pr = on("FULL"), on("CODE"), event == "pull_request"
+    # The slow checks run everywhere but on a pull request that leaves them to the merge queue.
+    slow = not pr or on("QUEUE_CHECKS")
     jobs = [
         # PLATFORM includes the Windows label and changed-line selection, even for packaging.
-        ("test", code or (pr and on("PLATFORM"))),
+        ("test", code or (slow and event in ("pull_request", "merge_group") and on("PLATFORM"))),
         ("clippy", code),
-        ("plugin-host", code and (full or on("PLUGIN"))),
-        ("plugin-size", on("PLUGIN_SIZE")),
-        ("msrv", (full and code) or on("LOCKFILE")),
-        ("solidcraft-roundtrip newest", code),
-        ("solidcraft-roundtrip 0.18.2", code),
+        ("plugin-host", slow and code and (full or on("PLUGIN"))),
+        ("plugin-size", slow and on("PLUGIN_SIZE")),
+        ("msrv", slow and ((full and code) or on("LOCKFILE"))),
+        ("solidcraft-roundtrip newest", slow and code),
+        ("solidcraft-roundtrip 0.18.2", slow and code),
         ("wasm", full and code),
         ("docs", not code),
         ("fmt", code),

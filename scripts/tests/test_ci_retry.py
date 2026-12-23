@@ -112,3 +112,12 @@ class ArmRetryTests(unittest.TestCase):
                 if re.search(r"^    runs-on:", block, flags=re.M):
                     with self.subTest(workflow=name, job=job):
                         self.assertRegex(block, r"(?m)^    timeout-minutes: ")
+
+    def test_the_queues_slow_jobs_have_room_for_a_slow_run(self):
+        # About twice the measured 90th percentile. A timeout in the queue ejects the pull request.
+        for name, job in (("ci.yml", "solidcraft-roundtrip"), ("placements.yml", "placements")):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            block = re.split(r"^  [\w-]+:\n", workflow.split("\njobs:\n", 1)[1].split(f"  {job}:\n", 1)[1],
+                             maxsplit=1, flags=re.M)[0]
+            with self.subTest(job=job):
+                self.assertEqual(re.search(r"(?m)^    timeout-minutes: (.+)$", block)[1], "45")

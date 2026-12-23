@@ -155,33 +155,55 @@ The offline documentation check verifies relative file links and GitHub heading 
 `README.md`, `CONTRIBUTING.md`, `docs/`, and `release-notes/`. Run
 `python3 scripts/check-doc-anchors.py` after editing those documents.
 
-Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
-focused docs tests), release notes, changelog and version gates. Code merge groups also build
-the shared Linux CLI/server programs and run the small railcore and robot-arm placement checks.
-Pull requests run Windows when added or removed lines touch platform conditions, process
-spawning, or Windows-relevant path or file handling, when listed platform modules or Windows
-installer files change, or when labeled `windows`. Test-only, Python, workflow, and docs
-changes do not select Windows on their own. Cargo manifests and locks select it only for
-platform-specific dependency changes. Unreadable diffs select Windows conservatively.
-Every code change runs the
-SolidCraft round trips, in 0.18.2 and the newest release. Mock servers use `accept_blocking` from
+Your pull request runs the quick checks: `changes` (which picks the rest), formatting, Linux
+Clippy and x86_64 tests (or the focused docs tests), the release notes, changelog, and version
+gates, screenshots when the desktop app changes, and the macOS tests when macOS code changes.
+The slow checks run in the [merge queue](docs/merge-queue.md), which tests every pull request
+again on top of `main` before it merges:
+
+| Check | Runs in the queue when |
+|---|---|
+| `solidcraft-roundtrip`, in 0.18.2 and the newest release | any code changes |
+| `test (windows-latest)` | platform code changes (see below) |
+| `placements` (the small railcore and robot-arm assemblies) | conversion code or the cadmpeg pin changes |
+| `pin-corpus` | the cadmpeg pin changes |
+| `plugin-size` and `plugin-host` | the plugin, its packaging, or the cadmpeg pin changes |
+| `msrv` (Rust 1.89) | a Cargo file changes |
+| `wasm` | any code changes |
+
+The summary of the `ci-result` job on your pull request names the ones that will run for your
+change. If one fails in the queue, a comment on the pull request names the job and its first
+error line, with a link.
+
+All of these except `wasm` run on the pull request itself, under similar conditions, when its
+base is a release branch (`release-*`), when it changes `.github/`, a script CI uses, `Cargo.lock`,
+or any `Cargo.toml`, or when it has the `ci-full` label. Adding that label starts a new run, and later
+pushes keep running them while it stays. Use it when you expect trouble in one of them.
+
+Platform code means added or removed lines that touch platform conditions, process
+spawning, or Windows-relevant path or file handling, the listed platform modules, and Windows
+installer files. Test-only, Python, workflow, and docs changes do not select Windows on their own.
+Cargo manifests and locks select it only for platform-specific dependency changes. Unreadable diffs
+select Windows conservatively. Together with `ci-full`, the `windows` label runs the Windows tests
+for any change, and the `plugin-size` label the plugin size check; alone they start nothing.
+
+Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
-Windows, macOS, ARM64, Rust 1.89, WebAssembly,
-Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
 The Unix web integration test `concurrent_uploads_keep_their_results_and_queue_the_third`
 wraps the real web conversion worker in a bounded barrier. It verifies that the default two
 conversion slots can run together, a third upload waits, and each job keeps its own result
 page, report, design download, and ZIP archive. It uses the existing synthetic cube fixture
 and requests different output formats to detect crossed downloads.
 
-Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
-Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
-Platform-only breaks are caught on main right after merge instead of before.
+The full matrix runs after merge on main, nightly, on tags, and by hand: everything above for
+every change, except the pin corpus, plus ARM64, macOS, Voron placements, and Docker images. A
+break that only those show is caught on main right after merge instead of before.
 ARM CI links test programs with LLD and records link durations in the job summary.
-The required `ci-result` enforces the Linux set before merge and the full matrix elsewhere;
-unexpected skips fail it. A failing main check opens or updates one main CI issue, which closes
+The required `ci-result` passes only when every check the run needs has succeeded; a skipped check
+fails it unless the change doesn't need that check. (On main, `plugin-host` only reports.) A failing
+main check opens or updates one main CI issue, which closes
 when a newer main run is green. Reports follow the newest completed push run of this workflow;
 moving main ahead while a run is still running does not discard its result. Release tags must
 pass the full CI matrix on their exact commit before packaging or creating a release. To run

@@ -1,0 +1,42 @@
+name: Merge queue failure
+
+# When a merge queue run fails, writes one comment on the pull request it tested: the failed job, its
+# first error line, and a link. It starts after the run has ended, so all results are final, and
+# merge-queue-cleanup.yml cannot cancel it with the group. A run canceled because the queue was
+# reordered is not reported. It uses main's copy of the script, never the tested change's.
+# Not a required check.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: merge-queue-failure-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'merge_group' && (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out')
+    permissions:
+      actions: read
+      pull-requests: write
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
+      # The repository is public, so this needs no `contents` permission.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: python3 scripts/queue-failure-comment.py

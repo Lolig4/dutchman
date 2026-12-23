@@ -8,17 +8,30 @@ squash-merges it only if the required checks pass.
 
 ## What runs in the queue
 
-Pull requests and merge groups run formatting, Clippy, Linux x86_64 tests (or focused docs
-tests), release notes, changelog, and version gates. Code merge groups also build the shared
-Linux command, MCP, and web programs in Bookworm and check the small railcore and robot-arm
-assemblies. They do not build Docker images or run Voron.
+Merge groups run what the pull request ran: formatting, Clippy, the Linux x86_64 tests (or focused
+docs tests), release notes, changelog, and version gates. They add the slow checks, each when the
+joined change needs it:
 
-Windows, ARM64, macOS, MSRV, WebAssembly, SolidCraft round trips (including the 0.18.2 floor),
-full placements run on main after merge, nightly, on tags and by hand. The Docker image build
+- the SolidCraft round trips in 0.18.2 and the newest release, and the WebAssembly builds, for any code
+- the Windows tests, when platform code changes
+- the small railcore and robot-arm placements, for conversion code or the cadmpeg pin
+- the pin corpus comparison, for the cadmpeg pin
+- the plugin size and host checks, for the plugin, its packaging, or the pin
+- the Rust 1.89 build, for Cargo files
+
+An ordinary pull request does not run these. It does (except the WebAssembly builds) when its base
+is a release branch (`release-*`), when it changes `.github/`, a script CI uses, `Cargo.lock`, or any
+`Cargo.toml`, or when it has the `ci-full` label; adding the label starts a run. The `changes` job
+decides this once, with `scripts/ci-needed-jobs.py`, and passes it on as `queue_checks`. On such a
+pull request the placements run for assembly code or the pin only. The queue cannot see labels, so
+`windows` and `plugin-size` count only on a pull request that also has a reason to run the slow checks.
+
+ARM64, macOS, and Voron placements run on main after merge, nightly, on tags, and by hand, along with
+every check above except the pin corpus. The Docker image build
 (reported only, 70 to 95 minutes) runs on a main merge only when the image's own inputs change
 (`Dockerfile`, `docker/`, `crates/dutchman-web/`, `docs/docker.md`, `ci.yml`), and always in
 the daily run, on tags and by hand. The daily run cancels itself when a push to main already
-started a run for the same commit within the last day. Platform-only
+started a run for the same commit within the last day. ARM64 and macOS
 breaks are caught on main right after merge instead of before. Main failures open or update
 one CI issue, closed when current main is green. Main runs one CI run at a time: while it runs,
 only the newest commit's run waits, and it covers the commits in between. It does not repeat the
@@ -94,14 +107,19 @@ gh api repos/dutchman-cad/dutchman/rulesets -X POST --input ruleset.json
 - Repository admins bypass the rule (role id 5), so an emergency fix can merge directly.
 - The one required check is `ci-result`, a job in `ci.yml` that always runs, needs every other
   required CI job (not the reported-only Docker image build), including the reusable placement checks in the queue and release builds when explicitly requested. It checks explicit
-  expected results for the event and paths, rejecting failures, cancellations, and unexpected
-  skips. Requiring the test jobs by
+  expected results for the event and paths (`scripts/ci-needed-jobs.py`). A failed, canceled, or
+  missing job is red, and so is a skipped one, unless the `changes` job said this change doesn't need
+  it. On a pull request its summary names the checks that run later in the queue. Requiring the test jobs by
   name doesn't work: a docs-only change skips the test matrix, and a skipped matrix job reports
   once under its bare name (`test`), so `test (ubuntu-latest)` and the others never appear and
-  the pull request waits forever. Heavy jobs are intentionally skipped on PRs and required in
-  main, nightly, tags, and manual runs, including `solidcraft-roundtrip`. Main runs the full matrix, less what the queue passed on the same commit. On tags, release builds report independently from `ci-result`. CodeQL checks
+  the pull request waits forever. The `plugin-host` job counts before a merge; on main it only reports. Main runs the full matrix, less what the queue passed on the same commit. On tags, release builds report independently from `ci-result`. CodeQL checks
   do not run in the queue.
-- Linux checks and the shared tool build determine the queue critical path; platform tests run after merge.
+- The slowest job a change needs sets the time in the queue: usually the Linux tests or, for platform
+  code, the Windows tests. A timeout costs a pull request its place, so time limits leave room for a
+  slow run (about twice the 90th percentile for the round trips and the placements).
+- When a run in the queue fails, `merge-queue-failure.yml` writes one comment on the pull request with
+  each failed job, its first error line, and a link (`scripts/queue-failure-comment.py`). A run
+  canceled because the queue was reordered gets no comment.
 - GitHub's ARM runners are sometimes shut down mid-job (exit code 143, "The runner has received
   a shutdown signal"). The ARM tests run as their own job, `test (ubuntu-24.04-arm)`; when it
   times out or fails, `test (ubuntu-24.04-arm, again)` checks its conclusion and annotations.

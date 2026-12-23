@@ -30,7 +30,10 @@ class AssignFlyer(unittest.TestCase):
                          ["test", "clippy", "plugin-host", "plugin-size", "msrv"])
 
     def test_jobs_that_will_not_run_take_no_slot(self):
-        self.assertEqual(self.assign(CODE="true", FREE="9", **OWN),
+        self.assertEqual(self.assign(CODE="true", FREE="9", **OWN), ["test", "clippy", "fmt"])
+        # A pull request that leaves the slow checks to the queue holds no place for them.
+        self.assertEqual(self.assign(FREE="99", **OWN, **{**ALL, "FULL": "false"}), ["test", "clippy", "fmt", "gui-shots"])
+        self.assertEqual(self.assign(CODE="true", QUEUE_CHECKS="true", FREE="9", **OWN),
                          ["test", "clippy", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.18.2", "fmt"])
         self.assertEqual(self.assign(CODE="false", FREE="9", **OWN), ["docs"])
 

@@ -136,8 +136,9 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     # The two small checks need only python3 and curl, no root.
     runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), format('placements {0}', matrix.name)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
-    # RailCore takes about 2 min hosted but up to 5 on flyer: a 5 min cap cut finished runs off.
-    timeout-minutes: 12
+    # RailCore takes about 2 min hosted but longer on a loaded flyer, where a 12 min cap cut runs
+    # off in the merge queue. A timeout there costs the pull request its place.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

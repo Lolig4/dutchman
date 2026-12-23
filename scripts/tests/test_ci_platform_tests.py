@@ -1,5 +1,6 @@
-"""Select platform-sensitive PRs without expanding the merge queue."""
+"""Select platform-sensitive changes for the Windows tests."""
 import importlib.util
+import itertools
 from pathlib import Path
 import re
 import subprocess
@@ -92,12 +93,14 @@ class PlatformTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         for event in ('pull_request', 'merge_group', 'push'):
             # `again`: the merge queue passed the Linux set on this commit, which only a push to main sees.
-            for selected, again in ((False, False), (True, False), (False, True)):
-                if again and event != 'push':
+            # `slow`: the run includes the slow checks, which an ordinary pull request leaves to the queue.
+            for selected, again, slow in itertools.product((False, True), repeat=3):
+                if (again and (event != 'push' or selected)) or (not slow and event != 'pull_request'):
                     continue
                 values = {'github.event_name': event, 'needs.changes.outputs.full': str(event == 'push').lower(),
                           'needs.changes.outputs.code': 'true', 'needs.changes.outputs.rust': 'true',
                           'needs.changes.outputs.platform': str(selected).lower(),
+                          'needs.changes.outputs.queue_checks': str(slow).lower(),
                           'needs.changes.outputs.macos': str(selected).lower(),
                           'needs.changes.outputs.test_passed': str(again).lower(),
                           'needs.changes.outputs.roundtrip_passed': str(again).lower()}
@@ -110,12 +113,11 @@ class PlatformTests(unittest.TestCase):
                     return next(line[8:] for line in block.splitlines() if line.startswith('    if: '))
                 self.assertEqual(evaluate(condition('test-macos')),
                                  event == 'push' or (event == 'pull_request' and selected))
-                # Pull requests replay code changes in SolidCraft too, so a failure stays out of the queue.
-                self.assertEqual(evaluate(condition('solidcraft-roundtrip')), not again)
+                self.assertEqual(evaluate(condition('solidcraft-roundtrip')), slow and not again)
                 test = workflow.split('  test:\n', 1)[1].split('  test-arm:', 1)[0]
                 expression = re.search(r'fromJSON\((.*)\)', test).group(1)
                 self.assertEqual('windows-latest' in evaluate(expression),
-                                 event == 'push' or (event == 'pull_request' and selected))
+                                 event == 'push' or (slow and selected))
                 self.assertEqual('ubuntu-latest' in evaluate(expression), not again)
                 roundtrip = workflow.split('  solidcraft-roundtrip:\n', 1)[1].split('  placements:', 1)[0]
                 self.assertIn('- version: "0.18.2"', roundtrip)
