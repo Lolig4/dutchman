@@ -37,6 +37,83 @@ fn measure(body: &Value) -> Option<(f64, usize)> {
     ))
 }
 
+/// A join whose result is a new slot holding another, unchanged body with material added: the
+/// source copied that body into the slot and joined onto the copy.
+pub(super) struct Copied<'a> {
+    /// The slot the join names, empty before it.
+    pub slot: i64,
+    /// The slot of the body that was copied.
+    pub from: i64,
+    /// That body as the record last states it.
+    pub body: &'a Value,
+}
+
+/// The [`Copied`] a join is, when the records show it and exactly one body fits: the one slot
+/// the join affects had no body before it, and its body after it is grown from one body of
+/// another slot that the feature leaves where it was ([`recovered_profile::grown_from`]).
+pub(super) fn copied<'a>(feature: &Value, ctx: &Context<'a>) -> Option<Copied<'a>> {
+    if super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+    {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    let slot: i64 = feature
+        .pointer("/source_properties/affected_bodies")?
+        .as_str()?
+        .trim()
+        .parse()
+        .ok()?;
+    let now = centers(feature)?;
+    let before = previous_centers(feature, ctx)?;
+    if before.iter().any(|(at, _)| *at == slot) {
+        return None;
+    }
+    let faces = |body: &Value| body.pointer("/topology/faces")?.as_array().map(Vec::len);
+    let of_slot = |body: &&Value| recovered_pool::slot(body) == Some(slot);
+    let had = recovered_pool::bodies(ctx, id, true)
+        .into_iter()
+        .filter(of_slot)
+        .any(|body| faces(body) != Some(0));
+    let mut made = recovered_pool::bodies(ctx, id, false)
+        .into_iter()
+        .filter(of_slot);
+    let after = made.next().filter(|_| made.next().is_none())?;
+    if had || faces(after).is_none_or(|count| count == 0) {
+        return None;
+    }
+    let until = state(after)?;
+    let scope = feature.get("product_definition");
+    let same_scope = |body: &Value| {
+        ["produced_by", "consumed_by"].iter().any(|key| {
+            body.get(*key)
+                .and_then(Value::as_str)
+                .and_then(|by| ctx.row("features", by))
+                .is_some_and(|row| row.get("product_definition") == scope)
+        })
+    };
+    let mut found = now.iter().filter_map(|(from, center)| {
+        if *from == slot || !before.contains(&(*from, *center)) {
+            return None;
+        }
+        let body = ctx
+            .arena("history_bodies")
+            .iter()
+            .filter(|body| recovered_pool::slot(body) == Some(*from) && same_scope(body))
+            .filter(|body| faces(body).is_some_and(|count| count > 0))
+            .filter_map(|body| Some((state(body).filter(|at| *at <= until)?, body)))
+            .max_by_key(|(at, _)| *at)?
+            .1;
+        recovered_profile::grown_from(body, after).then_some(Copied {
+            slot,
+            from: *from,
+            body,
+        })
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
 /// The new slots of a join that leaves every body it could have joined unchanged: `None` for
 /// any other feature, and when the records do not show it. An error when the source records a
 /// join that both adds a separate body and changes a target, which one extrude cannot write.
@@ -44,6 +121,10 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>
     if super::operation_kind(feature) != Some("extrude")
         || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
     {
+        return Ok(None);
+    }
+    // A grown copy of a body is a join, not a piece of its own.
+    if copied(feature, ctx).is_some() {
         return Ok(None);
     }
     let (Some(id), Some(ordinal), Some(now)) = (
@@ -296,7 +377,7 @@ pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(i64, Emptied)> 
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{changed, emptied, gone, separate, Context};
+    use super::{changed, copied, emptied, gone, separate, Context};
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
@@ -455,5 +536,92 @@ mod tests {
         assert_eq!(gone_of(&removal("cut", "1:5,5,5", false)), Some(true));
         assert_eq!(gone_of(&removal("join", "1:5,5,5", true)), Some(true));
         assert_eq!(gone_of(&removal("cut", "1:5,5,5;2:1,1,1", true)), None);
+    }
+
+    /// The block's rows with their own identities, shifted along x.
+    fn shifted(value: &mut Value, by: f64) {
+        match value {
+            Value::String(text) => {
+                if text
+                    .rsplit_once('-')
+                    .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    text.push('9');
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| shifted(item, by)),
+            Value::Object(fields) => {
+                for (key, item) in fields.iter_mut() {
+                    if matches!(key.as_str(), "position" | "origin") {
+                        if let Some(x) = item.get("x").and_then(Value::as_f64) {
+                            item["x"] = json!(x + by);
+                        }
+                    }
+                    shifted(item, by);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Slot 3 is empty before the join and then holds the cube of slot 1 with a small block
+    /// added to it.
+    fn copy_model(others: &[i64], center: &str) -> Value {
+        let row = |id: &str, ordinal: u64, affected: &str, centers: String| {
+            json!({"id": id, "ordinal": ordinal, "product_definition": "part",
+                "definition": {"kind": "operation", "value": {"kind": "extrude",
+                    "value": {"op": "join"}}},
+                "source_properties": {"affected_bodies": affected, "body_centers": centers}})
+        };
+        let mut before = "1:5,5,5".to_owned();
+        let mut bodies = Vec::new();
+        for slot in std::iter::once(&1).chain(others) {
+            bodies.push(body("produced_by", "f:first", *slot, 7, 10.0));
+        }
+        for slot in others {
+            before.push_str(&format!(";{slot}:5,5,5"));
+        }
+        let after = format!("{};3:11,5,5", before.replace("1:5,5,5", center));
+        let mut added = block("tab", 2.0, 2.0, 2.0);
+        shifted(&mut added, 20.0);
+        let mut made = body("produced_by", "f:join", 3, 9, 10.0);
+        for kind in ["faces", "loops", "coedges", "edges", "curves", "vertices", "points", "surfaces"] {
+            let rows = added["topology"][kind].as_array().cloned().unwrap_or_default();
+            if let Some(into) = made["topology"][kind].as_array_mut() {
+                into.extend(rows);
+            }
+        }
+        bodies.push(made);
+        json!({"features": [
+            row("f:first", 1, "1", before),
+            row("f:join", 2, "3", after),
+        ], "history_bodies": bodies})
+    }
+
+    fn copy_of(model: &Value) -> Option<i64> {
+        let ctx = Context::testing(model);
+        copied(&model["features"][1], &ctx).map(|found| found.from)
+    }
+
+    #[test]
+    fn a_grown_copy_of_the_one_unchanged_body_that_fits_is_found() {
+        let model = copy_model(&[], "1:5,5,5");
+        assert_eq!(copy_of(&model), Some(1));
+        // It is a join onto the copy, not a piece of its own.
+        let ctx = Context::testing(&model);
+        assert_eq!(separate(&model["features"][1], &ctx), Ok(None));
+    }
+
+    #[test]
+    fn no_copy_is_read_where_two_bodies_fit_or_the_body_moved() {
+        assert_eq!(copy_of(&copy_model(&[2], "1:5,5,5")), None);
+        assert_eq!(copy_of(&copy_model(&[], "1:6,5,5")), None);
+    }
+
+    #[test]
+    fn a_piece_that_holds_none_of_the_other_body_is_no_copy() {
+        let mut model = copy_model(&[], "1:5,5,5");
+        model["history_bodies"][1] = body("produced_by", "f:join", 3, 9, 2.0);
+        assert_eq!(copy_of(&model), None);
     }
 }

@@ -1,0 +1,1 @@
+- Fusion: a join whose result is an unchanged body with material added, in a slot that was empty, is written as a copy of that body and the join onto it, with a note that the copy was read from the recorded bodies.
