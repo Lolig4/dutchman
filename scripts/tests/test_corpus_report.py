@@ -55,6 +55,20 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(by_id["3-c"]["owner"], "cadmpeg")
         self.assertEqual(by_id["5-e"]["status"], "needs_memory")
 
+    def test_rows_hold_what_the_daily_check_compares(self):
+        d = self.build()
+        write(d, meta("6-f", "owner/beta", "f.f3d", "failed", not_run=True, note="could not fetch the file"))
+        write(d, meta("7-g", "owner/beta", "g.f3d", "needs_memory", exit_code=137))
+        write(d, meta("8-h", "owner/beta", "h.f3d", "converted", solids=0, parts=3), {"ok": True})
+        by_id = {r["id"]: r for r in corpus_report.collect(d)}
+        self.assertTrue(by_id["6-f"]["not_run"])
+        self.assertEqual(by_id["6-f"]["error"]["message"], "could not fetch the file")
+        self.assertIn("20.0 GB", by_id["5-e"]["error"]["message"])
+        self.assertIn("ran out of memory", by_id["7-g"]["error"]["message"])
+        self.assertEqual((by_id["8-h"]["solids"], by_id["8-h"]["parts"]), (0, 3))
+        self.assertIsNone(by_id["1-a"]["solids"])
+        corpus_report.build_report(list(by_id.values()), None)
+
     def test_report_sections(self):
         rows = corpus_report.collect(self.build())
         text = corpus_report.build_report(rows, {"sources": [{"repo": "owner/gone", "status": "skipped", "reason": "licence is MIT, listed as GPL-3.0"}]})

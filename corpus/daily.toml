@@ -1,0 +1,143 @@
+# The designs the "Public regressions" workflow (.github/workflows/public-regressions.yml)
+# converts every day, chosen from the sources in corpus/public.toml: no other source is read.
+#
+# Each [[format]] takes the `largest` files that match its globs, then goes round the sources,
+# taking the largest file left in each, until it has `files`. The choice is made once: the last
+# green run keeps the exact commits and files, and the next run converts those again. Editing
+# this file or corpus/public.toml makes a new choice, at the same commits for known sources.
+#
+# Fields of a [[format]]:
+#   name     shown when the sources hold no file of this format
+#   globs    matched case-insensitively against the path
+#   files    how many files to convert
+#   largest  how many of them are simply the largest
+#   with     optional; globs of the part files an assembly reads, fetched from its folder
+
+# Files over this size are converted one at a time; smaller ones, one per processor core.
+light_mb = 4
+# Files in a job that converts one at a time, and in one that converts several.
+heavy_files = 3
+light_files = 24
+
+[[format]]
+name = "Fusion design"
+globs = ["*.f3d"]
+files = 20
+largest = 5
+
+[[format]]
+name = "Fusion design with linked designs"
+globs = ["*.f3z"]
+files = 5
+largest = 3
+
+[[format]]
+name = "STEP"
+globs = ["*.step", "*.stp"]
+files = 14
+largest = 4
+
+[[format]]
+name = "FreeCAD"
+globs = ["*.fcstd"]
+files = 5
+largest = 2
+
+[[format]]
+name = "Inventor part"
+globs = ["*.ipt"]
+files = 5
+largest = 2
+
+[[format]]
+name = "Inventor assembly"
+globs = ["*.iam"]
+files = 3
+largest = 2
+with = ["*.ipt", "*.iam"]
+
+[[format]]
+name = "SolidWorks part"
+globs = ["*.sldprt"]
+files = 5
+largest = 2
+
+[[format]]
+name = "SolidWorks assembly"
+globs = ["*.sldasm"]
+files = 3
+largest = 2
+with = ["*.sldprt", "*.sldasm"]
+
+[[format]]
+name = "Solid Edge"
+globs = ["*.par", "*.psm", "*.asm"]
+files = 4
+largest = 1
+
+[[format]]
+name = "Creo or NX part"
+globs = ["*.prt", "*.prt.[0-9]*"]
+files = 4
+largest = 1
+
+[[format]]
+name = "Creo View"
+globs = ["*.pvz"]
+files = 3
+largest = 1
+
+[[format]]
+name = "CATIA part"
+globs = ["*.catpart"]
+files = 4
+largest = 1
+
+[[format]]
+name = "Alibre Design part"
+globs = ["*.ad_prt", "*.ad_smp"]
+files = 4
+largest = 1
+
+[[format]]
+name = "Alibre Design assembly"
+globs = ["*.ad_asm"]
+files = 3
+largest = 1
+with = ["*.ad_prt", "*.ad_smp", "*.ad_asm"]
+
+[[format]]
+name = "Rhino"
+globs = ["*.3dm"]
+files = 4
+largest = 1
+
+[[format]]
+name = "ACIS"
+globs = ["*.sat", "*.sab", "*.smt", "*.smb"]
+files = 4
+largest = 1
+
+[[format]]
+name = "Onshape bundle"
+globs = ["*.onshape-bundle"]
+files = 3
+largest = 1
+
+[[format]]
+name = "OpenSCAD"
+globs = ["*.scad"]
+files = 4
+largest = 1
+
+[[format]]
+name = "eDrawings part"
+globs = ["*.eprt"]
+files = 3
+largest = 1
+
+[[format]]
+name = "eDrawings assembly"
+globs = ["*.easm"]
+files = 3
+largest = 1

@@ -79,6 +79,8 @@ def summarize(meta, report, err_tail):
         "unplaced": completeness.get("unplaced") or {},
         "placed": completeness.get("placed"), "placements": completeness.get("placements"),
         "losses": len(report.get("losses") or []),
+        "solids": meta.get("solids"), "parts": meta.get("parts"),
+        "not_run": bool(meta.get("not_run")),
     }
     if meta["status"] == "converted":
         row["history"] = history_class(row)
@@ -106,6 +108,12 @@ def summarize(meta, report, err_tail):
             note = meta.get("note") or (f"crashed or exited {meta.get('exit_code')} with no report: {last}"[:300])
             row["error"] = {"message": note, "stage": None, "upstream": None}
             row["owner"] = "Dutchman"
+    elif meta["status"] == "needs_memory":
+        message = (report.get("error") or {}).get("message")
+        row["error"] = {"message": message or f"ran out of memory (exit {meta.get('exit_code')})",
+                        "stage": (report.get("error") or {}).get("stage"), "upstream": None}
+    elif meta.get("note"):
+        row["error"] = {"message": meta["note"], "stage": None, "upstream": None}
     return row
 
 

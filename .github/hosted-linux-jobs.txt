@@ -15,6 +15,7 @@ docker.yml *: builds container images; our runners give jobs no Docker
 nightly.yml *: scheduled; builds shipped programs against GitHub's older glibc and no merge waits for it
 corpus-sweep.yml *: started by hand or on a schedule; its shards would take every flyer slot
 fixture-score.yml *: started by hand or on a schedule; its shards would take every flyer slot
+public-regressions.yml *: scheduled; times and memory need the same kind of runner every day, and no merge waits for it
 gate.yml *: started by hand or on a gate branch; its shards would take every flyer slot
 solidcraft-window.yml *: scheduled; no merge waits for it
 doc-links.yml report: scheduled; updates an issue after the weekly check

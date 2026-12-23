@@ -1,4 +1,5 @@
 # Public corpus for the "Public corpus sweep" workflow (.github/workflows/corpus-sweep.yml).
+# The daily "Public regressions" check converts a selection of the same sources (corpus/daily.toml).
 #
 # Only public repositories under an open licence are listed. The workflow reads each
 # repository's licence from the GitHub API and skips a source whose licence differs from the

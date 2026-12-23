@@ -542,6 +542,55 @@ memory; then the top failure causes with an example and the layer that owns each
 Dutchman or SolidCraft), and the top reasons history stopped. `scripts/corpus_report.py` is tested
 by `scripts/tests/test_corpus_report.py`.
 
+## Public regressions
+
+The **Public regressions** workflow (`.github/workflows/public-regressions.yml`) turns red the day
+a public design stops converting. Each day at 11:37 UTC, unless main is still at the commit of the
+last green run, it builds main, converts a fixed selection of the public corpus, and compares the
+results with the last green run's. `scripts/public-regressions.py` fails the run when a design
+
+- gave a file and gives none now, or an empty one (no solids and no parts),
+- wrote a file that can't be read, where the last one could,
+- needs more than 1.5 times the peak memory it did, and more than 2 GB,
+- takes more than twice as long as it did, and more than 60 seconds, or
+- could not be tried, so a lost job or a failed download never passes for a good result.
+
+Designs with fewer rebuilt steps are listed; they fail the run only with the `fail_on_lost_steps`
+input. Designs with fewer solids or parts than before, or whose peak memory was not measured, are
+listed and never fail it: the counts come from the written design's stored shapes, or from its
+features when it stores none, so they can drop without a loss. Read those lines, because the next
+run compares with the lower numbers. The run summary has one line per design: its source and file,
+what changed, and the error it gives now. Its last line counts every planned design once (gave a
+file, failed, timed out, needs memory, or not tried), and the run fails if they don't add up. A red run opens or updates one issue, labeled `public-regressions`, and a green run on
+main closes it. Each later run compares with the last green one, so a red check stays red until the
+cause is fixed or accepted.
+
+The last green results are kept for 90 days. A run without them compares nothing and says so. If an
+issue is open then, the run stays red, records nothing, and leaves the issue open: check the designs
+the issue names, then close it by hand, and the next run records new results. Because every green run
+becomes the new reference, memory or time that grows by less than the limit each day is not reported.
+
+A scheduled run does nothing while the `RELEASE_WINDOW` variable is `1`, including the jobs not yet
+started when it is set. A run started by hand ignores the window on purpose.
+
+To accept a change on purpose, add a line to `corpus/accepted-regressions.txt`: the design (source
+and path), the reason, and the date. After the next green run the check reports the line as unused.
+Remove it then, because it would accept the design's next regression too.
+
+`corpus/daily.toml` says how many files of each format to take. Only the sources in
+`corpus/public.toml` are used, and the run names the formats they hold no file of. The commits and
+files are chosen once and kept with the last green results (the `public-regressions-green`
+artifact, kept for 90 days), so every run converts the same files. Editing either file makes a new
+choice. Large files convert one at a time and small ones one per processor core, each for at most
+15 minutes, and peak memory comes from `/usr/bin/time -v`.
+
+To check a branch against main's last green run, start the workflow on it. That changes neither the
+issue nor the results later runs are compared with:
+
+```
+gh workflow run public-regressions.yml --ref <branch>
+```
+
 For report fix notices, include the portal's `fixes_reports` hashes in release notes
 as the hidden `dutchman-release` JSON comment documented in [json.md](json.md).
 Use hashes of the exact diagnostic report ids, including their existing prefix.

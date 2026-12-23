@@ -1,0 +1,7 @@
+# Changes for the worse that the "Public regressions" check accepts, one line per design:
+#
+#   owner/name/path/to/file.f3d | why it is accepted | YYYY-MM-DD
+#
+# The next run that is green with the line in place becomes the one later runs are compared with,
+# and the check then reports the line as no longer needed. Remove it then: left in place, it would
+# accept that design's next regression too.

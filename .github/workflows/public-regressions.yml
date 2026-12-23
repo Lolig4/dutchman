@@ -1,0 +1,290 @@
+name: Public regressions
+
+# Every day main changed, converts a fixed selection of public designs (corpus/daily.toml, from
+# the sources in corpus/public.toml) with main's code, and compares the results with the last
+# green run's: a design that gave a file and gives none now, or needs far more memory or time,
+# fails the run. One tracking issue (label `public-regressions`) is opened or updated then, and
+# closed when a run is green again. A run is skipped when the last green run was of the same
+# commit. On demand it also runs on a branch, compared with main's last green run; that changes
+# neither the issue nor what later runs are compared with.
+#
+# The last green results are the newest `public-regressions-green` artifact of a run on main.
+# Without them, a run compares nothing, and while the issue is open it fails and records nothing.
+# Nothing is published besides the artifacts and the issue.
+
+on:
+  schedule:
+    - cron: "37 11 * * *"
+  workflow_dispatch:
+    inputs:
+      fail_on_lost_steps:
+        description: Also fail when a design has fewer rebuilt steps than before
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-regressions-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Finding the last green run's artifact.
+      actions: read
+    outputs:
+      run: ${{ steps.last.outputs.run }}
+      green: ${{ steps.last.outputs.green }}
+    steps:
+      - name: Find the last green run
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=public-regressions-green&per_page=100" \
+            --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main")]
+              | sort_by(.created_at) | last // empty | "\(.id) \(.workflow_run.head_sha)"')
+          read -r id sha <<<"$last" || true
+          echo "green=${id:-}" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "${sha:-}" = "$GITHUB_SHA" ]; then
+            echo "Main has not changed since the last green run; nothing to check."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The nightly's program is not used even when it is of the same commit: it is usually built on
+  # cadmpeg's main, so a change there would look like a change in Dutchman.
+  build:
+    needs: changes
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.run == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    container: debian:bookworm
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config python3
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # The cache placements.yml saves on main, for the same programs and settings; never saved here.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-ci-tools-bookworm
+          save-if: false
+      - name: Build Dutchman
+        # Three compile jobs, for the reason placements.yml gives.
+        env:
+          CARGO_BUILD_JOBS: 3
+        run: |
+          cargo build --release --locked -p dutchman -p dutchman-web --bins \
+            --config profile.release.lto=false --config profile.release.codegen-units=16
+      - run: target/release/dutchman --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dutchman-bin
+          path: target/release/dutchman
+          if-no-files-found: error
+          retention-days: 7
+
+  plan:
+    needs: changes
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.run == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Downloading the last green run's artifact.
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch the last green results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GREEN: ${{ needs.changes.outputs.green }}
+        run: |
+          mkdir -p plan
+          if [ -z "$GREEN" ]; then
+            echo "::notice::There is no earlier green run: this one only records its results."
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${GREEN}/zip" > green.zip
+          unzip -q green.zip -d green
+          cp green/results.json plan/before.json
+          cp green/plan.json plan/before-plan.json
+      - name: Choose the designs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/corpus_plan.py --corpus corpus/public.toml --daily corpus/daily.toml \
+            --previous plan/before-plan.json --out plan/plan.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plan
+          path: plan/
+          if-no-files-found: error
+          retention-days: 14
+
+  convert:
+    name: convert ${{ matrix.chunk }} ${{ matrix.label }}
+    needs: [build, plan]
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # The organization has 20 hosted jobs at once, for every workflow.
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dutchman-bin
+          path: bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: plan
+          path: plan
+      - name: Convert
+        run: |
+          chmod +x bin/dutchman
+          command -v /usr/bin/time > /dev/null || sudo apt-get install -y --no-install-recommends time
+          python3 scripts/corpus_convert.py --plan plan/plan.json --chunk "${{ matrix.chunk }}" \
+            --dutchman "$PWD/bin/dutchman" --out out --file-timeout 900 --budget 3180
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: out/
+          retention-days: 14
+
+  # Runs when a convert job failed too: its designs then count as not tried. Not when the release
+  # window skipped them.
+  compare:
+    needs: [changes, build, plan, convert]
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (!cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' && needs.convert.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Looking for an open tracking issue when there is nothing to compare with.
+      issues: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: chunk-*
+          path: chunks
+      - uses: actions/download-artifact@v8
+        with:
+          name: plan
+          path: plan
+      - name: Collect the results
+        run: |
+          mkdir -p chunks result
+          python3 scripts/corpus_report.py --results chunks --plan plan/plan.json \
+            --report result/SWEEP.md --json result/results.json --inputs "{\"dutchman\": \"$GITHUB_SHA\"}"
+          cp plan/plan.json result/plan.json
+      - name: Compare with the last green run
+        env:
+          LOST_STEPS: ${{ inputs.fail_on_lost_steps }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          args=()
+          [ ! -f plan/before.json ] || args+=(--before plan/before.json)
+          [ "$LOST_STEPS" != true ] || args+=(--fail-on-lost-steps)
+          status=0
+          python3 scripts/public-regressions.py "${args[@]}" --after result/results.json \
+            --plan plan/plan.json --accepted corpus/accepted-regressions.txt \
+            --report result/REPORT.md --issue result/issue.md --run-url "$RUN_URL" || status=$?
+          # With the last green results gone, an open issue can't be checked: a green run here
+          # would record the worse results and let the next one close it.
+          if [ ! -f plan/before.json ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            number=$(gh issue list --repo "$GITHUB_REPOSITORY" --label public-regressions \
+              --state open --json number -q '.[0].number')
+            if [ -n "$number" ]; then
+              text="There was nothing to compare with: there are no green results from the last 90 days. This run is not recorded and this issue stays open. Check the designs it names, then close it by hand: the next run records the results later runs are compared with."
+              echo "::error::$text"
+              printf '\n%s\n\nRun: %s\n' "$text" "$RUN_URL" >> result/issue.md
+              [ "$status" != 0 ] || status=1
+            fi
+          fi
+          [ ! -f result/REPORT.md ] || cat result/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: public-regressions-result
+          path: result/
+          if-no-files-found: warn
+          retention-days: 30
+      # Only a green run on main becomes what later runs are compared with.
+      - uses: actions/upload-artifact@v7
+        if: success() && github.ref == 'refs/heads/main'
+        with:
+          name: public-regressions-green
+          path: |
+            result/results.json
+            result/plan.json
+          if-no-files-found: error
+          retention-days: 90
+
+  # One tracking issue (label `public-regressions`): opened or updated when a run on main is red
+  # or could not finish, closed when one is green. A run the release window held back says nothing.
+  report:
+    needs: [changes, build, plan, convert, compare]
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.ref == 'refs/heads/main' && needs.changes.result != 'skipped' && needs.changes.outputs.run != 'false' && !(needs.changes.result == 'success' && (needs.build.result == 'skipped' || needs.plan.result == 'skipped' || (needs.build.result == 'success' && needs.plan.result == 'success' && needs.convert.result == 'skipped'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # No checkout in this job, so gh needs the repository named.
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      RESULT: ${{ needs.compare.result }}
+    steps:
+      # Missing when the run stopped before the comparison.
+      - uses: actions/download-artifact@v8
+        if: needs.compare.result == 'failure'
+        continue-on-error: true
+        with:
+          name: public-regressions-result
+          path: result
+      - name: Open, update or close the tracking issue
+        run: |
+          number=$(gh issue list --label public-regressions --state open --json number -q '.[0].number')
+          if [ "$RESULT" = success ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment "Every public design converts as well as before again: $RUN_URL"
+            fi
+            exit 0
+          fi
+          if [ -s result/issue.md ]; then
+            cp result/issue.md body.md
+          else
+            echo "The daily check of public designs could not finish, so nothing was compared. The run shows the failing job: $RUN_URL" > body.md
+          fi
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh label create public-regressions --description "A public design converts worse than before" --color B60205 2>/dev/null || true
+            gh issue create --title "Public designs convert worse than before" --label public-regressions --body-file body.md
+          fi

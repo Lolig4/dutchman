@@ -15,6 +15,12 @@
   "fixture-score.yml:build": "true",
   "nightly.yml:changes": "true",
   "nightly.yml:report": "always() && needs.changes.result != 'skipped'",
+  "public-regressions.yml:changes": "true",
+  "public-regressions.yml:build": "needs.changes.outputs.run == 'true'",
+  "public-regressions.yml:plan": "needs.changes.outputs.run == 'true'",
+  "public-regressions.yml:convert": "true",
+  "public-regressions.yml:compare": "!cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' && needs.convert.result != 'skipped'",
+  "public-regressions.yml:report": "always() && github.ref == 'refs/heads/main' && needs.changes.result != 'skipped' && needs.changes.outputs.run != 'false' && !(needs.changes.result == 'success' && (needs.build.result == 'skipped' || needs.plan.result == 'skipped' || (needs.build.result == 'success' && needs.plan.result == 'success' && needs.convert.result == 'skipped')))",
   "solidcraft-window.yml:refresh": "true",
   "ci.yml:schedule-skip": "github.event_name == 'schedule'"
 }
