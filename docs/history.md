@@ -192,6 +192,14 @@ error is above 1e-4 can show a difference but can't confirm a shape. When only t
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
 
+A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
+table can show. So the states on both sides of such a step are compared with each other too. When
+the step leaves every rebuilt body as it was (volumes within 1e-7, boxes within 1e-6 mm) and the
+source's states show a body's volume changed by more than 1e-6 of it plus the errors stated for
+both volumes, the history stops at that step, and the reason gives the two volumes. The replay must
+also hold that body as it was before the step. A step that changes nothing in the source either
+stays. Nothing is said where either state is missing or the body's volume isn't known in both.
+
 The stored states of a design are measured once, the first time a partial history or an
 unresolved profile needs them. A history that maps and matches without them doesn't measure them.
 

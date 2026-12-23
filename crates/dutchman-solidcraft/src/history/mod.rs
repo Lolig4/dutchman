@@ -691,6 +691,28 @@ impl History {
         Some(!after.contains(&Growth::Rounds))
     }
 
+    /// What the features written for source row `row` do to the bodies before them, in a word for
+    /// a message, when they join, cut or intersect.
+    pub(crate) fn boolean_of(&self, row: usize) -> Option<&'static str> {
+        self.features.iter().rev().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            if self.sources.get(&id) != Some(&row) {
+                return None;
+            }
+            match (
+                feature.get("type").and_then(Value::as_str)?,
+                feature.get("operation").and_then(Value::as_str),
+            ) {
+                ("sketch", _) => None,
+                ("hole", _) => Some("hole"),
+                (_, Some("join")) => Some("join"),
+                (_, Some("cut")) => Some("cut"),
+                (_, Some("intersect")) => Some("intersection"),
+                _ => None,
+            }
+        })
+    }
+
     /// Where the source stores the bodies at the point this history ends, when its last
     /// feature that isn't a sketch says. An earlier feature's count can't speak for a later one.
     pub(crate) fn stored_bodies_at_end(&self) -> Option<&[crate::verify::StoredBody]> {
