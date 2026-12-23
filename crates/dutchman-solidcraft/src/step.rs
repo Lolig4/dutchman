@@ -552,7 +552,7 @@ fn restate_with_limit(
             ),
         );
     }
-    let text = seams::aligned(component_product_name(text, &model.name));
+    let text = seams::aligned(seams::paired(component_product_name(text, &model.name)));
     if text.len() > limit {
         if !splittable {
             return Err(step_too_large(model, text.len(), limit));

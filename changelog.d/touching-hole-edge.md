@@ -1,0 +1,1 @@
+- A body where a hole touches a wall along a line now passes SolidCraft's kernel check after import.
