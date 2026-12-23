@@ -1951,6 +1951,11 @@ impl SolidCraftWriter {
             if !history.stored_bodies.contains_key(&id) {
                 break;
             }
+            // A batch gives only boxes: where the source records a volume or face count the
+            // walk replays the prefix, which measures them.
+            if history.records_measures_after(id) {
+                continue;
+            }
             ids.push(id);
             if ids.len() == verify::checkpoints::LIMIT {
                 break;

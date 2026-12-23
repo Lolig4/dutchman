@@ -103,7 +103,9 @@ impl SolidCraftEvaluator for Host {
             }
             results.push(measured);
         }
-        assert_eq!(ids, [2, 3, 4]); // The import helper at 1 is not a source checkpoint.
+        // The import helper at 1 is not a source checkpoint, and 3 is left out where it
+        // records a volume.
+        assert!(ids == [2, 3, 4] || ids == [2, 4]);
         if matches!(self.fault, Fault::MissingResult) {
             results.pop();
         }
@@ -197,6 +199,33 @@ fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
             }
             _ => {}
         }
+    }
+}
+
+#[test]
+fn a_recorded_volume_is_not_passed_by_a_batch_that_measures_only_boxes() {
+    let (model, step, mut history) = fixture();
+    for body in history.stored_bodies.get_mut(&3).unwrap() {
+        body.volume = Some(900.0);
+    }
+    for batch in [false, true] {
+        let host = Host {
+            batch,
+            fault: Fault::None,
+            calls: Mutex::new((0, 0)),
+        };
+        let stop = SolidCraftWriter::default()
+            .target_version(Some(SolidCraftVersion::default()))
+            .checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+                &mut Report::default(),
+            );
+        // The batch may still take the checkpoints that record only centers.
+        assert_eq!(stop.unwrap().unwrap().0, 1, "batch {batch}");
     }
 }
 
