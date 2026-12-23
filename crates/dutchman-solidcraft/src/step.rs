@@ -506,11 +506,15 @@ fn restate_with_limit(
         } else {
             "solid regions converted to open sheets"
         };
-        report.push_at(
+        report.push_coded_at(
             Stage::Write,
             Severity::Degraded,
             "geometry",
-            format!("{reduced} {what}: solid shells are incomplete or open"),
+            "geometry/solid-written-open",
+            format!(
+                "{reduced} {what} in part \"{}\": solid shells are incomplete or open in the STEP text. If the part opens incomplete in SolidCraft, export STEP from the source application and convert that instead",
+                model.name
+            ),
         );
     }
     crate::missing::written(model, reduced, report);
@@ -1198,6 +1202,50 @@ mod tests {
         assert!(!report.losses().iter().any(|loss| loss
             .detail
             .contains("closed shell(s) in the STEP restatement")));
+    }
+
+    #[test]
+    fn an_unknown_surface_opens_a_closed_input_and_names_the_part() {
+        assert_unwritten_surface_names_part(serde_json::json!({
+            "kind": "solved", "value": {"kind": "unknown"}
+        }));
+    }
+
+    #[test]
+    fn an_unresolved_procedural_surface_names_the_part_written_open() {
+        assert_unwritten_surface_names_part(serde_json::json!({
+            "kind": "procedural",
+            "value": {"construction": "synthetic:cover:procedural_surface#missing"}
+        }));
+    }
+
+    fn assert_unwritten_surface_names_part(surface: serde_json::Value) {
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        wire["geometry"]["surfaces"][0]["geometry"] = surface;
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            fidelity: None,
+            name: "Synthetic cover".into(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            assembly: None,
+        };
+        let mut report = Report::default();
+        let text = restate(&model, &mut report).unwrap();
+        assert!(text.contains("OPEN_SHELL"));
+        assert!(!text.contains("MANIFOLD_SOLID_BREP"));
+        assert_eq!(text.matches("ADVANCED_FACE(").count(), 5);
+        assert!(report.losses().iter().any(|loss| {
+            loss.stage == Stage::Write
+                && loss.severity == Severity::Degraded
+                && loss.code.as_deref() == Some("geometry/solid-written-open")
+                && loss.detail.contains("in part \"Synthetic cover\"")
+                && loss.detail.contains("converted to an open sheet")
+        }));
     }
 
     #[test]
