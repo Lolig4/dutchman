@@ -123,7 +123,7 @@ pub(super) fn map(
 
 /// The copy a move makes of its one selected body: the feature's one output that no earlier
 /// feature named, under the source's own name for it when that name is free.
-fn copy_name(
+pub(super) fn copy_name(
     feature: &Value,
     bodies: &[String],
     ctx: &Context,

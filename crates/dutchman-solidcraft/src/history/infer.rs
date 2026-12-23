@@ -179,7 +179,9 @@ pub(super) fn map(
                 [slot] => Some(*slot),
                 _ => None,
             },
-            Ok(None) => super::new_piece::changed(feature, ctx),
+            Ok(None) => super::new_piece::copied(feature, ctx)
+                .map(|copied| copied.slot)
+                .or_else(|| super::new_piece::changed(feature, ctx)),
             Err(why) => return Some(Err(why)),
         };
         let mut piece = feature.clone();

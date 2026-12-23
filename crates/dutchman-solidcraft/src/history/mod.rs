@@ -2601,7 +2601,11 @@ fn map_into(
             .find_map(|emitted| emitted.get("id").and_then(Value::as_u64));
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
-                if let Some(kind) = measured {
+                // A copy made for the feature to join onto is not the feature's result: the
+                // join after it is what the recorded bodies confirm.
+                let copy_helper = Some(id) != last_emitted
+                    && emitted.get("copy").and_then(Value::as_bool) == Some(true);
+                if let Some(kind) = measured.filter(|_| !copy_helper) {
                     history.measured.insert(id, kind);
                 }
                 if let Some(gone) = emptied {
@@ -3773,7 +3777,20 @@ fn map_feature(
         }
         Some("extrude") => {
             let targets = infer::stated_targets(feature, ctx);
+            let copy = modify::copy_for_join(feature, ctx)?;
             let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
+            if let Some((copy, name)) = copy {
+                if let Some(fields) = mapped.as_object_mut() {
+                    fields.insert("targets".to_owned(), json!([name]));
+                }
+                ctx.extra.push(copy);
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/body-copy-inferred",
+                    "The source records no step that copies a body, but this join's result is an unchanged body with material added, in a slot that was empty: a copy of that body was written for the join, read from the recorded bodies; SolidCraft's check compares the rebuilt bodies.",
+                );
+            }
             if let Some(targets) = targets {
                 for written in std::iter::once(&mut mapped).chain(ctx.extra.iter_mut()) {
                     if written.get("type").and_then(Value::as_str) == Some("extrude")

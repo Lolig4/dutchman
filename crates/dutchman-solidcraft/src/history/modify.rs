@@ -268,6 +268,44 @@ pub(super) fn native_body(source: &Value, ctx: &Context) -> Result<(u64, String)
         .ok_or_else(|| refused("its affected body slot is not one body an earlier feature named"))
 }
 
+/// The copy of a body that a join onto a copy needs ([`super::new_piece::copied`]), with its
+/// name. None for any other feature; an error when the copied body has no one name.
+pub(super) fn copy_for_join(
+    source: &Value,
+    ctx: &mut Context,
+) -> Result<Option<(Value, String)>, String> {
+    let Some(copied) = super::new_piece::copied(source, ctx) else {
+        return Ok(None);
+    };
+    let from = copied.from.to_string();
+    // The bodies earlier features made that the record gives the copied slot.
+    let mut names = std::collections::BTreeSet::new();
+    for (id, name) in &ctx.named_bodies {
+        let slot = id.rsplit_once('-').map(|(_, slot)| slot);
+        if slot == Some(from.as_str()) && !ctx.body_name_shared(id, name) {
+            names.insert(name.clone());
+        }
+    }
+    let mut names = names.into_iter();
+    let (Some(body), None) = (names.next(), names.next()) else {
+        return Err(
+            "its result is a copy of a body with material added, and that body is not one body an \
+             earlier feature named"
+                .to_owned(),
+        );
+    };
+    let (output, name) = super::move_body::copy_name(source, std::slice::from_ref(&body), ctx)?;
+    let copy = feature(
+        source,
+        ctx,
+        "move",
+        json!({"bodies": [body], "translate": ["0 mm", "0 mm", "0 mm"], "copy": true,
+            "body_names": [name.clone()]}),
+    );
+    ctx.named_bodies.push((output, name.clone()));
+    Ok(Some((copy, name)))
+}
+
 /// The one body a native selection names when it is a body of another component's history that
 /// no feature here made: imported from the source's recorded body, as `import_recorded_slot`
 /// does. None when the selection is anything else.

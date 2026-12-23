@@ -357,9 +357,13 @@ pub(super) fn map(
         // The profile plane is `before` from the cap the extrude starts from.
         (from, add(origin, scale(travel, span.before)), travel, [0.0; 3])
     } else {
-        let before_body = find(true)?.ok_or(
-            "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
-        )?;
+        let before_body = match super::new_piece::copied(feature, ctx) {
+            // The slot was empty before: the material before is the body that was copied.
+            Some(copied) => std::borrow::Cow::Borrowed(copied.body),
+            None => find(true)?.ok_or(
+                "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
+            )?,
+        };
         ctx.recovered_among = 0;
         ctx.redrawn = None;
         // The bodies the source says a join merged into its target were material before it.
@@ -534,6 +538,80 @@ pub(super) fn map(
     ctx.measured = Some(KIND);
     ctx.assumed = assumed.get();
     Ok((key, selection))
+}
+
+/// A face as the record states it: its surface, side and vertex positions, rounded.
+fn face_print(tables: &Tables, face: &Face) -> Option<String> {
+    fn round(value: &Value, out: &mut String) {
+        match value {
+            Value::Number(number) => {
+                let number = number.as_f64().unwrap_or(f64::NAN);
+                // Adding zero turns a negative zero into zero.
+                out.push_str(&format!("{:.6},", (number * 1e6).round() / 1e6 + 0.0));
+            }
+            Value::Array(items) => items.iter().for_each(|item| round(item, out)),
+            Value::Object(fields) => fields.iter().for_each(|(key, item)| {
+                out.push_str(key);
+                round(item, out);
+            }),
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let surface = face.row.get("surface")?.as_str()?;
+    let mut print = face.row.get("sense").map(Value::to_string).unwrap_or_default();
+    round(tables.surfaces.get(surface)?.pointer("/geometry/value")?, &mut print);
+    let mut points = Vec::new();
+    for id in face.row.pointer("/loops/loops")?.as_array()? {
+        let coedges = tables.loops.get(id.as_str()?)?.pointer("/boundary/coedges")?;
+        for coedge in coedges.as_array()? {
+            let edge = tables.coedges.get(coedge.as_str()?)?.get("edge")?.as_str()?;
+            let ends = tables.edges.get(edge)?.get("ends")?;
+            for end in ["start", "end"] {
+                let vertex = tables.vertices.get(ends.get(end)?.as_str()?)?;
+                let point = tables.points.get(vertex.get("point")?.as_str()?)?;
+                let mut at = String::new();
+                round(point.get("position")?, &mut at);
+                points.push(at);
+            }
+        }
+    }
+    points.sort();
+    Some(format!("{print}|{}", points.join(";")))
+}
+
+/// Whether `after` is `body` with material added: more than half of the faces of `body` are in
+/// `after` unchanged, and every other one is a flat face whose plane `after` still has, on the
+/// same side. False when a face of either cannot be read.
+pub(super) fn grown_from(body: &Value, after: &Value) -> bool {
+    let read = || {
+        let (old, new) = (Tables::new(body, "").ok()?, Tables::new(after, "").ok()?);
+        let (old_faces, new_faces) = (old.faces("").ok()?, new.faces("").ok()?);
+        let mut left = std::collections::BTreeMap::<String, usize>::new();
+        for face in &new_faces {
+            let held = left.entry(face_print(&new, face)?).or_default();
+            *held = held.saturating_add(1);
+        }
+        let mut same = 0usize;
+        for face in &old_faces {
+            match left.get_mut(&face_print(&old, face)?) {
+                Some(held) if *held > 0 => {
+                    *held = held.saturating_sub(1);
+                    same = same.saturating_add(1);
+                }
+                _ => {
+                    if face.plane.is_none() || !new_faces.iter().any(|other| face.continues(other))
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(same.saturating_mul(2) > old_faces.len())
+    };
+    let grew = volume(body)
+        .zip(volume(after))
+        .is_some_and(|(body, after)| after.volume > body.volume + body.bound + after.bound);
+    grew && read() == Some(true)
 }
 
 /// What attaching an extrude to the body before it needs from both bodies.
