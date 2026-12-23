@@ -1090,6 +1090,84 @@ impl History {
             .collect()
     }
 
+    /// The bodies features work on that no feature before them makes, by the feature's place and
+    /// the operand's place in it. A piece SolidCraft splits off a body counts as made with it.
+    /// `unnamed` leaves out those that may be a body an earlier feature makes without a name.
+    fn unmade_bodies(&self, unnamed: bool) -> BTreeMap<(usize, usize), String> {
+        let mut made: BTreeSet<&str> = BTreeSet::new();
+        let mut open = false;
+        let mut found = BTreeMap::new();
+        for (at, feature) in self.features.iter().enumerate() {
+            let lists = ["bodies", "tools", "targets"]
+                .into_iter()
+                .filter_map(|key| feature.get(key)?.as_array())
+                .flatten();
+            let singles = ["target", "body", "path_body"]
+                .into_iter()
+                .filter_map(|key| feature.get(key));
+            let operands = lists.chain(singles).filter_map(Value::as_str);
+            for (place, name) in operands.enumerate() {
+                let mut body = name;
+                let known = loop {
+                    if made.contains(body) {
+                        break true;
+                    }
+                    let Some((whole, number)) = body.strip_suffix(')').and_then(|b| b.rsplit_once(" (")) else {
+                        break false;
+                    };
+                    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                        break false;
+                    }
+                    body = whole;
+                };
+                if !known && !(unnamed && open) {
+                    found.insert((at, place), name.to_owned());
+                }
+            }
+            match feature.get("body_names").and_then(Value::as_array) {
+                Some(names) => made.extend(names.iter().filter_map(Value::as_str)),
+                None => {
+                    let text = |key: &str| feature.get(key).and_then(Value::as_str);
+                    // These change bodies, and make none but pieces of them.
+                    open |= !matches!(text("type"), Some("sketch" | "fillet" | "chamfer" | "hole" | "remove"))
+                        && !matches!(text("operation"), Some("join" | "cut" | "intersect"));
+                }
+            }
+        }
+        found
+    }
+
+    /// The first source feature that would work on a body nothing before it makes once
+    /// [`Self::rename_bodies`] has run with these arguments, with the reason it can't be
+    /// written: SolidCraft takes such a name without an error, so the step would do nothing or
+    /// something else.
+    pub(crate) fn lost_body(&self, label: &str, taken: &BodyNames) -> Option<(usize, String)> {
+        let mut renamed = self.clone();
+        // An import keeps the names its STEP gives it, which the renaming takes out again.
+        renamed.rename_bodies(label, &mut taken.clone());
+        for (feature, before) in renamed.features.iter_mut().zip(&self.features) {
+            if feature.get("body_names").is_none() && before.get("body_names").is_some() {
+                let names: Vec<String> = renamed.default_bodies.keys().cloned().collect();
+                if let Some(fields) = feature.as_object_mut() {
+                    fields.insert("body_names".to_owned(), json!(names));
+                }
+            }
+        }
+        let before = self.unmade_bodies(false);
+        let certain = renamed.unmade_bodies(true);
+        let ((at, _), name) = renamed
+            .unmade_bodies(false)
+            .into_iter()
+            .find(|(place, _)| certain.contains_key(place) || !before.contains_key(place))?;
+        let feature = self.features.get(at)?;
+        let source = *self.sources.get(&feature.get("id")?.as_u64()?)?;
+        let label = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+        Some((
+            source,
+            format!("feature \"{label}\" works on the body \"{name}\", which no earlier feature makes"),
+        ))
+    }
+
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
@@ -1234,7 +1312,7 @@ impl History {
 
 /// Explicit CADIR names keep their existing component disambiguation; newly
 /// matched default imports use the names previously allocated by SolidCraft.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct BodyNames {
     explicit: BTreeSet<String>,
     all: BTreeSet<String>,
@@ -4619,6 +4697,35 @@ mod tests {
             history.features[4]["targets"],
             json!(["Part (Second)", "Other"])
         );
+    }
+
+    #[test]
+    fn a_step_on_a_body_nothing_makes_is_found_before_it_is_written() {
+        let history = |targets: Value| History {
+            features: vec![
+                json!({"id": 1, "type": "extrude", "operation": "new_body", "body_names": ["Part"]}),
+                json!({"id": 2, "name": "Join", "type": "extrude", "operation": "join", "targets": targets}),
+            ],
+            sources: BTreeMap::from([(1, 4), (2, 7)]),
+            ..History::default()
+        };
+        // "Part" is renamed beside another component's body of that name.
+        let taken: BodyNames = ["Part".to_owned()].into_iter().collect();
+        for fine in ["Part", "Part (1)", "Part (1) (2)"] {
+            assert_eq!(history(json!([fine])).lost_body("Second", &taken), None, "{fine}");
+        }
+        let (source, why) = history(json!(["Part", "Gone (1)"])).lost_body("Second", &taken).unwrap();
+        assert_eq!(source, 7);
+        assert!(why.contains("Join") && why.contains("Gone (1)"), "{why}");
+        // A body made without a name may be the one that is meant.
+        let mut open = history(json!(["Body 3"]));
+        open.features[0].as_object_mut().unwrap().remove("body_names");
+        assert_eq!(open.lost_body("Second", &taken), None);
+        // An import keeps the names of its STEP.
+        let mut import = history(json!(["Part"]));
+        import.features[0]["type"] = json!("import");
+        import.default_bodies = BTreeMap::from([("Part".to_owned(), "Part".to_owned())]);
+        assert_eq!(import.lost_body("Second", &taken), None);
     }
 
     #[test]

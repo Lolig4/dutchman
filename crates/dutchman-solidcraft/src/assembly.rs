@@ -1778,14 +1778,25 @@ impl Builder<'_> {
             return Ok(Replay::None);
         }
         let PreparedHistory {
-            mapping,
+            mut mapping,
             report: mut part_report,
-            checked,
-            partial_check,
+            mut checked,
+            mut partial_check,
         } = match prepared {
             Some(prepared) => prepared,
             None => prepare_history(self.writer, part, step, &self.source_losses, self.progress)?,
         };
+        if self.stop_at_lost_body(&mut mapping, name, &mut part_report) {
+            checked = None;
+            partial_check = mapping
+                .result
+                .is_ok()
+                .then(|| {
+                    self.writer
+                        .partial(part, &mut mapping, step, None, &mut part_report, self.progress)
+                })
+                .transpose()?;
+        }
         let outcome_start = self.outcomes.len();
         self.outcomes
             .extend(mapping.features.iter().cloned().map(|mut feature| {
@@ -2052,6 +2063,32 @@ impl Builder<'_> {
         !self.writer.import_only && faceless_history(part)
     }
 
+    /// Stops a history before the first feature that would work on a body nothing makes once
+    /// the assembly has renamed its bodies, and says whether it did.
+    fn stop_at_lost_body(&self, mapping: &mut history::Mapping, name: &str, report: &mut Report) -> bool {
+        let mut stopped = false;
+        while let Some((source, why)) = mapping
+            .result
+            .as_ref()
+            .ok()
+            .and_then(|history| history.lost_body(name, &self.bodies))
+        {
+            report.push_coded(Severity::Degraded, HISTORY, "history/body-name-lost", &why);
+            let kept = mapping.result.as_ref().map_or(0, |history| history.features.len());
+            history::shorten(mapping, source, why);
+            stopped = true;
+            if let Ok(history) = &mut mapping.result {
+                // They named the bodies of the longer history.
+                history.replayed_bodies = None;
+            }
+            // Every round has to drop a feature.
+            if mapping.result.as_ref().is_ok_and(|history| history.features.len() >= kept) {
+                break;
+            }
+        }
+        stopped
+    }
+
     /// Writes the history of `part`, which has no geometry of its own to compare it with, as
     /// far as the bodies the source stored after each feature confirm the rebuilt ones. The
     /// bodies the features make are removed again, so the part adds no geometry. Its
@@ -2094,8 +2131,15 @@ impl Builder<'_> {
                 .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
         });
         let check = if makes_bodies {
-            self.writer
-                .check_own_history(part, &mut mapping, &mut part_report)
+            let check = self
+                .writer
+                .check_own_history(part, &mut mapping, &mut part_report);
+            if self.stop_at_lost_body(&mut mapping, name, &mut part_report) && mapping.result.is_ok() {
+                self.writer
+                    .check_own_history(part, &mut mapping, &mut part_report)
+            } else {
+                check
+            }
         } else {
             Check::NotApplicable("the part keeps only sketches: no bodies to compare".to_owned())
         };
