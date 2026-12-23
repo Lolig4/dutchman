@@ -959,3 +959,119 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
         assert_eq!(compared.unsure, unsure);
     }
 }
+
+/// Answers every design with this one body.
+#[derive(Debug)]
+struct OneBody(Value);
+impl SolidCraftEvaluator for OneBody {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": [self.0], "timeline": []}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+/// A 10 mm square face with round holes of 1 mm radius, extruded by 10 mm or turned once about
+/// an axis 5 mm beside it. The holes lie symmetrically, so a filled one moves no center and
+/// changes no box: only the volume and the face count tell.
+#[test]
+fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
+    use std::f64::consts::PI;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Known {
+        Shape,
+        VolumeAtTheSteps,
+        VolumeAtTheEnd,
+        PlaceAtTheSteps,
+        PlaceAtTheEnd,
+    }
+    let said = |revolve: bool, holes: u32, filled: bool, known: Known| {
+        let (model, step, mut history) = stated_fixture();
+        // The volume one square millimeter of the face makes, and the faces of a full body.
+        let (kind, high, sweep, sides, area) = if revolve {
+            ("revolve", [10.0, 15.0, 15.0], 20.0 * PI, 4, 800.0 * PI)
+        } else {
+            ("extrude", [10.0; 3], 10.0, 6, 600.0)
+        };
+        let low = if revolve {
+            [0.0, -15.0, -15.0]
+        } else {
+            [0.0; 3]
+        };
+        let center = [0, 1, 2].map(|k: usize| f64::midpoint(low[k], high[k]));
+        let volume = |holes: u32| (100.0 - PI * f64::from(holes)) * sweep;
+        let made = if filled { 0 } else { holes };
+        let body = json!({"volume_mm3": volume(made), "center_of_mass": center,
+            "faces": sides + made, "area_mm2": area, "bbox": {"min": low, "max": high}});
+        for feature in &mut history.features {
+            feature["type"] = json!(kind);
+        }
+        let shape = known == Known::Shape;
+        for state in history.stored_states.values_mut() {
+            let stored = &mut state.bodies[0];
+            let bounds = stored.bounds.as_mut().unwrap();
+            (bounds.outer, bounds.inner) = ((low, high), Some((low, high)));
+            let measured = shape || known == Known::VolumeAtTheSteps;
+            stored.volume = measured.then_some((volume(holes), 0.0));
+            stored.centroid = measured.then_some((center, 0.0));
+            let sides = u64::from(sides + holes);
+            stored.faces = shape.then_some((sides, sides));
+        }
+        if matches!(known, Known::VolumeAtTheEnd | Known::PlaceAtTheEnd) {
+            history.stored_states.clear();
+        }
+        let measured = shape || known == Known::VolumeAtTheEnd;
+        history.stored_bodies.insert(
+            4,
+            vec![verify::StoredBody {
+                lengths: Some([0, 1, 2].map(|k: usize| high[k] - low[k])),
+                center,
+                exact: true,
+                volume: measured.then(|| volume(holes)),
+                faces: measured.then(|| u64::from(sides + holes)),
+            }],
+        );
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(OneBody(body)))
+            .target_version(Some(SolidCraftVersion::default()));
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.result = Ok(history);
+        let check = writer
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+            )
+            .unwrap();
+        format!("{check:?}")
+    };
+    let says_match = |said: &str| said.contains("the bodies they make match the ones");
+    for revolve in [false, true] {
+        for holes in [1, 2] {
+            for known in [
+                Known::Shape,
+                Known::VolumeAtTheSteps,
+                Known::VolumeAtTheEnd,
+                Known::PlaceAtTheSteps,
+                Known::PlaceAtTheEnd,
+            ] {
+                let filled = said(revolve, holes, true, known);
+                assert!(
+                    !says_match(&filled),
+                    "revolve {revolve}, {holes} holes, {known:?}: {filled}"
+                );
+                // The right body is said to match where its shape is known, and only there.
+                let right = said(revolve, holes, false, known);
+                assert_eq!(
+                    says_match(&right),
+                    !matches!(known, Known::PlaceAtTheSteps | Known::PlaceAtTheEnd),
+                    "revolve {revolve}, {holes} holes, {known:?}: {right}"
+                );
+            }
+        }
+    }
+}

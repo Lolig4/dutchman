@@ -2623,6 +2623,24 @@ pub(crate) fn outside_bodies_match(
     Ok(())
 }
 
+/// Whether every stored body states a volume and a face count, and the replay holds exactly
+/// those bodies, in the same places and with the same measures.
+pub(crate) fn whole_shape_matches(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> bool {
+    stored.zip(replayed).is_some_and(|(stored, replayed)| {
+        stored.len() == replayed.len()
+            && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+            && replayed
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+    }) && bodies_match(stored, replayed)
+        && profile_bodies_differ(stored, replayed).is_none()
+}
+
 /// What is wrong with a design's body `volumes` in SolidCraft, for a design with
 /// `bodies.solids` solid bodies (0: not counted): bodies inside out, and solids without a volume.
 ///

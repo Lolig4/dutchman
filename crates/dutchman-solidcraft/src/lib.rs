@@ -1443,14 +1443,8 @@ impl SolidCraftWriter {
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
-                    // A body without a center or box was not compared: that proves nothing.
-                    let measured = confirmed
-                        && stored.is_some_and(|stored| !stored.is_empty())
-                        && bodies.as_ref().is_some_and(|bodies| {
-                            bodies
-                                .iter()
-                                .all(|body| body.center.is_some() && body.size.is_some())
-                        });
+                    // Equal centers prove no shape: a filled hole can keep them.
+                    let whole = verify::whole_shape_matches(stored, bodies.as_deref());
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
@@ -1541,7 +1535,7 @@ impl SolidCraftWriter {
                         history.rest_from = rest;
                     }
                     if let Ok(history) = &mapping.result {
-                        *compared = Compared::of(history, walked.as_ref(), measured);
+                        *compared = Compared::of(history, walked.as_ref(), whole);
                     }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
@@ -2485,9 +2479,9 @@ struct Compared {
 }
 
 impl Compared {
-    /// What `walk` says about the steps `history` keeps. `end`: every body they make matches the
-    /// ones the source stores where the history stops, which confirms all of them but those that
-    /// differ from their own state.
+    /// What `walk` says about the steps `history` keeps. `end`: every body they make has the
+    /// shape of the ones the source stores where the history stops, which confirms all of them
+    /// but those that differ from their own state.
     fn of(history: &history::History, walk: Option<&StateWalk>, end: bool) -> Self {
         // `sources` still lists the features that were cut off.
         let kept: history::Confirmed = history
