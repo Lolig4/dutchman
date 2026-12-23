@@ -894,7 +894,8 @@ transform, and each component as a product definition.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
   A joint's rest position isn't carried over. A joint whose limits can't be read is written
-  without them. The report says both.
+  without them. The report says both. A joint whose position an expression sets is written
+  without the expression, so it can move.
   Each connector frame is in its own part. Offsets apply to the second connector:
   `C0 = C1 * T(offset) * Rz(angle) * F`, where `C0` and `C1` are the stored connector
   world frames. `F` is a half turn about x for `opposed` frame sense (also the default),

@@ -150,6 +150,18 @@ fn flange_uses_only_its_own_input_edges() {
         &Binder::new(&Value::Null),
     );
     assert!(refused.unwrap_err().contains("sharp bend"));
+    // The flip has no typed field: without it, the wall would start at the wrong sheet face.
+    let mut flipped = value.clone();
+    flipped["native_options"]["f3d:flange_flipped"] =
+        json!({"kind":"bool","value":{"kind":"literal","value":true}});
+    let refused = project(
+        &flipped,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    );
+    assert!(refused.unwrap_err().contains("flipped"));
     plan.input_topologies[0]["input_of"] = json!(feature_id(1));
     assert!(project(
         &value,

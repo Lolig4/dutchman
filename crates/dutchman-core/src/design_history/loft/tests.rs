@@ -56,6 +56,43 @@ fn projects_source_operands_and_refuses_unknown_settings() {
 }
 
 #[test]
+fn only_a_plain_loft_end_maps_and_another_is_refused_by_name() {
+    use cadmpeg_ir::design::{ops::swept::PointCondition, options::SectionCondition};
+    let doc = document();
+    let plain = operand(&doc).unwrap();
+    let loft = "/design/features/2/definition/operation/value";
+    let with = |place: &str, value: Value| {
+        let mut doc = doc.clone();
+        *doc.pointer_mut(loft).unwrap().pointer_mut(place).unwrap() = value;
+        operand(&doc)
+    };
+    let section = |condition: &Value| {
+        let _: SectionCondition = serde_json::from_value(condition.clone()).unwrap();
+        let mut section = doc.pointer(loft).unwrap()["sections"][0].clone();
+        section["condition"] = condition.clone();
+        with("/sections/0", section)
+    };
+    // Stating that an end is free is the same as not stating a condition.
+    assert_eq!(section(&json!({"kind":"free","value":{}})).unwrap(), plain);
+    for name in ["tangent", "curvature", "normal_to_profile"] {
+        let refused = section(&json!({"kind":name,"value":{}})).unwrap_err();
+        assert!(refused.contains(&name.replace('_', " ")), "{refused}");
+    }
+    let point = |condition: &Value| {
+        let _: PointCondition = serde_json::from_value(condition.clone()).unwrap();
+        let mut doc = doc.clone();
+        doc.pointer_mut(loft).unwrap()["start"] = json!({"condition":condition,
+            "point":{"resolved":{"x":0.,"y":0.,"z":9.},"resolved_in":{}}});
+        operand(&doc)
+    };
+    let sharp = point(&json!({"kind":"sharp"})).unwrap();
+    assert_eq!(sharp["sections"][0]["kind"], "point");
+    assert!(point(&json!({"kind":"tangent"}))
+        .unwrap_err()
+        .contains("tangent"));
+}
+
+#[test]
 fn unread_topological_edge_rails_keep_the_named_refusal() {
     let mut doc = document();
     let path =

@@ -521,6 +521,15 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             return Err(format!("sheet-metal {key} ({names}) are not supported yet; their construction has no established SolidCraft equivalent"));
         }
     }
+    if sheet
+        .pointer("/native_options/f3d:flange_flipped")
+        .is_some()
+    {
+        return Err(
+            "its flange is flipped to the other side of the sheet; this is not supported yet"
+                .into(),
+        );
+    }
     let data = sheet
         .pointer("/kind/value")
         .ok_or("its flange operands are missing")?;
