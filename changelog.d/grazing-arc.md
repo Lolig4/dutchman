@@ -1,0 +1,1 @@
+- Fusion: a recovered profile whose arc leaves a line slightly off tangent is selected by its curves.

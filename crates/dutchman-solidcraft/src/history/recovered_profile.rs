@@ -646,8 +646,9 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
         let curves = mapped.boundaries(vec![ids])?.pop().unwrap_or_default();
         Ok(super::profile::canonical_loop(curves, mapped))
     };
-    // Touching regions are named by the curves of their outer loops, their holes following.
-    if !apart.is_empty() {
+    // Where an arc leaves a line a hair off tangent, SolidCraft does not take the region by
+    // its whole boundaries; it does by the curves of its outer loop, its holes following.
+    if grazes(entities) || !apart.is_empty() {
         let outers = nesting.iter().map(|(outer, _)| *outer).chain(apart.iter().copied());
         let loops = outers.map(&ring).collect::<Result<Vec<_>, _>>()?;
         return Ok(json!({"type": "curves", "loops": loops}));
@@ -658,6 +659,43 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
         whole.push(json!({"outer": ring(outer)?, "holes": holes}));
     }
     super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
+}
+
+/// Whether a line and an arc of `entities` meet at a point they both end at, running nearly
+/// but not exactly the same way there.
+fn grazes(entities: &[Value]) -> bool {
+    const EXACT: f64 = 1e-6;
+    const NEARLY: f64 = 2e-3;
+    let at = |point: Option<&Value>| Some([point?.get("u")?.as_f64()?, point?.get("v")?.as_f64()?]);
+    let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    // Each end of an arc with the direction of the circle there.
+    let mut ends: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    for geometry in entities.iter().filter_map(|entity| entity.get("geometry")) {
+        match geometry.get("kind").and_then(Value::as_str) {
+            Some("line") => lines.extend(at(geometry.get("start")).zip(at(geometry.get("end")))),
+            Some("arc") => {
+                let (Some([u, v]), Some(radius)) =
+                    (at(geometry.get("center")), geometry.get("radius").and_then(Value::as_f64))
+                else {
+                    continue;
+                };
+                for angle in ["start_angle", "end_angle"].iter().filter_map(|key| geometry.get(*key)?.as_f64()) {
+                    let (sin, cos) = angle.sin_cos();
+                    ends.push(([u + radius * cos, v + radius * sin], [-sin, cos]));
+                }
+            }
+            _ => {}
+        }
+    }
+    lines.iter().any(|&(a, b)| {
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        let length = x.hypot(y);
+        ends.iter().any(|&(point, way)| {
+            let meets = [a, b].iter().any(|end| (end[0] - point[0]).hypot(end[1] - point[1]) <= EXACT);
+            let sine = (x * way[1] - y * way[0]).abs() / length;
+            meets && sine > EXACT && sine < NEARLY
+        })
+    })
 }
 
 /// The other bodies recorded in the state `body` was taken from, each once: a join can merge
@@ -4262,6 +4300,28 @@ pub(in crate::history) mod tests {
         assert_eq!(caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), true).len(), 3);
         // Nothing looks out of the other end.
         assert!(caps_outlines(&changed, &[], "join", axis, (1.0, 0.0), false).is_empty());
+    }
+
+    #[test]
+    fn a_line_an_arc_leaves_a_hair_off_tangent_grazes_it() {
+        let arc = |start: f64| {
+            json!({"geometry": {"kind": "arc", "center": {"u": 0.0, "v": 0.0}, "radius": 2.0,
+                "start_angle": start, "end_angle": start + 1.0}})
+        };
+        let line = |from: [f64; 2]| {
+            json!({"geometry": {"kind": "line", "start": {"u": from[0], "v": from[1]},
+                "end": {"u": from[0], "v": from[1] - 5.0}}})
+        };
+        let at = |angle: f64| [2.0 * angle.cos(), 2.0 * angle.sin()];
+        let off = std::f64::consts::PI - 4e-4;
+        // The line runs straight down from where the arc starts, a hair before its leftmost point.
+        assert!(grazes(&[arc(off), line(at(off))]));
+        // Tangent, and a clear corner.
+        let tangent = std::f64::consts::PI;
+        assert!(!grazes(&[arc(tangent), line(at(tangent))]));
+        assert!(!grazes(&[arc(2.0), line(at(2.0))]));
+        // A line that ends elsewhere says nothing about the arc.
+        assert!(!grazes(&[arc(off), line([5.0, 0.0])]));
     }
 
     #[test]
