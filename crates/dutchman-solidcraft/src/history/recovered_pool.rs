@@ -57,7 +57,12 @@ pub(super) fn merged(bodies: &[&Value], why: &str) -> Result<Value, String> {
         let one = body.get("topology").ok_or(why.to_owned())?;
         let placed = one.pointer("/body/transform");
         // Every body of the state is placed alike, or no joint reading means anything.
-        if first.is_some_and(|first| first.pointer("/body/transform") != placed) {
+        // One that says it is not moved is placed as one that says nothing.
+        if first.is_some_and(|first| {
+            let other = first.pointer("/body/transform");
+            other != placed
+                && !(super::recovered_profile::unmoved(other) && super::recovered_profile::unmoved(placed))
+        }) {
             return Err(format!("{why}: the recorded bodies of one state are not placed alike"));
         }
         first.get_or_insert(one);
@@ -86,6 +91,26 @@ pub(super) fn merged(bodies: &[&Value], why: &str) -> Result<Value, String> {
     Ok(Value::Object(body))
 }
 
+/// The body of `slot` in the recorded `state`, as the feature that made that state stores it:
+/// its place, volume and face count.
+pub(super) fn stored(ctx: &Context<'_>, state: &Value, slot: i64) -> Option<crate::verify::StoredBody> {
+    let maker = ctx.arena("history_bodies").iter().find_map(|body| {
+        (body.pointer("/state/identifier") == Some(state) && self::slot(body) == Some(slot))
+            .then(|| body.get("produced_by")?.as_str())
+            .flatten()
+    })?;
+    let row = ctx.row("features", maker)?;
+    let mut centers = super::stored_body_centers(row)?;
+    super::attach_recorded_result(row, ctx, &mut centers);
+    let at = row
+        .pointer("/source_properties/body_centers")?
+        .as_str()?
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .position(|entry| entry.rsplit_once(':').is_some_and(|(key, _)| key.trim().parse() == Ok(slot)))?;
+    centers.get(at).copied()
+}
+
 /// The volume and face count of the recorded body of the slot `key` that `feature` made, for
 /// the stored body of that slot: a state with several bodies pairs them by slot.
 pub(super) fn measures(
@@ -107,4 +132,22 @@ pub(super) fn measures(
             .and_then(|faces| u64::try_from(faces.len()).ok()),
         super::recovered_profile::merged_faces(body),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_body_at_the_identity_is_placed_as_one_with_no_transform() {
+        let body = |transform: Value| json!({"topology": {"body": {"transform": transform}}});
+        let identity = json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let moved = json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let (none, unmoved) = (body(Value::Null), body(identity));
+        assert!(merged(&[&unmoved, &none], "why").is_ok());
+        assert!(merged(&[&none, &unmoved], "why").is_ok());
+        assert!(merged(&[&none, &body(moved)], "why").is_err());
+    }
 }

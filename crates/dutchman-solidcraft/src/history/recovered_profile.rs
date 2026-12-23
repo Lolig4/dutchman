@@ -1250,9 +1250,11 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
         let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
         // Only a face the feature made has to run along the axis or lie square to it. One it
         // reshaped is bounded wherever the feature passes, and one that is gone was filled
-        // or taken away, whatever its surface is.
+        // or taken away, whatever its surface is. What is left of a face the feature split is
+        // no face it made either, though the pieces have slots of their own.
         let fits = changed.iter().filter(|(.., change)| *change == Change::Added).all(|(face, ..)| {
-            face.parallel_to(axis)
+            before_faces.iter().any(|old| face.continues(old))
+                || face.parallel_to(axis)
                 || face.plane.is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
         });
         if fits && !fitting.iter().any(|known| norm(sub(*known, axis)) <= ANGLE) {
@@ -2296,29 +2298,34 @@ struct Tables<'a> {
     points: Rows<'a>,
 }
 
-impl<'a> Tables<'a> {
-    fn new(body: &'a Value, why: &str) -> Result<Self, String> {
-        let topology = body.get("topology").ok_or(why.to_owned())?;
-        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-        // A body with no transform lies where the model does; one with a transform has to
-        // be the identity.
-        let placed = match topology.pointer("/body/transform") {
-            None | Some(Value::Null) => true,
-            Some(transform) => transform.as_array().is_some_and(|rows| {
-                rows.iter().enumerate().all(|(i, row)| {
-                    row.as_array().is_some_and(|row| {
-                        row.iter().enumerate().all(|(j, v)| {
-                            v.as_f64().is_some_and(|v| {
-                                identity
-                                    .get(i)
-                                    .and_then(|r| r.get(j))
-                                    .is_some_and(|w| (v - w).abs() <= NEAR)
-                            })
+/// Whether a body with this transform lies where the model does: it has none, or the identity.
+pub(super) fn unmoved(transform: Option<&Value>) -> bool {
+    let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    match transform {
+        None | Some(Value::Null) => true,
+        Some(transform) => transform.as_array().is_some_and(|rows| {
+            rows.iter().enumerate().all(|(i, row)| {
+                row.as_array().is_some_and(|row| {
+                    row.iter().enumerate().all(|(j, v)| {
+                        v.as_f64().is_some_and(|v| {
+                            identity
+                                .get(i)
+                                .and_then(|r| r.get(j))
+                                .is_some_and(|w| (v - w).abs() <= NEAR)
                         })
                     })
                 })
-            }),
-        };
+            })
+        }),
+    }
+}
+
+impl<'a> Tables<'a> {
+    fn new(body: &'a Value, why: &str) -> Result<Self, String> {
+        let topology = body.get("topology").ok_or(why.to_owned())?;
+        // A body with no transform lies where the model does; one with a transform has to
+        // be the identity.
+        let placed = unmoved(topology.pointer("/body/transform"));
         if !placed {
             return Err(format!("{why}: a recorded body is placed by a transform"));
         }
@@ -4191,6 +4198,100 @@ pub(in crate::history) mod tests {
         let mut ctx = Context::testing(&model);
         map(&json!({"id": "join"}), &blind(3.0, "join"), &mut ctx).unwrap();
         assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
+    }
+
+    /// A 10 by 6 plate 3 thick with a half-round trough of radius 1 along its top. With `bar`, a
+    /// bar 2 by 4 stands across the trough, 2 higher than the plate, and leaves a piece of the
+    /// trough to either side of it.
+    fn trough(bar: bool) -> Value {
+        let flat = |z: f64, (a, b): (f64, f64), (c, d): (f64, f64)| {
+            vec![[a, c, z], [b, c, z], [b, d, z], [a, d, z]]
+        };
+        let side = |y: f64| vec![[0.0, y, 0.0], [10.0, y, 0.0], [10.0, y, 3.0], [0.0, y, 3.0]];
+        let end = |x: f64| {
+            vec![[x, 0.0, 0.0], [x, 6.0, 0.0], [x, 6.0, 3.0], [x, 4.0, 3.0], [x, 2.0, 3.0], [x, 0.0, 3.0]]
+        };
+        let (mut low, mut high) = (flat(3.0, (0.0, 10.0), (0.0, 2.0)), flat(3.0, (0.0, 10.0), (4.0, 6.0)));
+        let mut faces = vec![
+            (1, vec![flat(0.0, (0.0, 10.0), (0.0, 6.0))]),
+            (4, vec![side(0.0)]),
+            (5, vec![side(6.0)]),
+            (6, vec![end(0.0)]),
+            (7, vec![end(10.0)]),
+        ];
+        if bar {
+            low.splice(3..3, [[6.0, 2.0, 3.0], [6.0, 1.0, 3.0], [4.0, 1.0, 3.0], [4.0, 2.0, 3.0]]);
+            high.splice(1..1, [[4.0, 4.0, 3.0], [4.0, 5.0, 3.0], [6.0, 5.0, 3.0], [6.0, 4.0, 3.0]]);
+            let across = |x: f64| {
+                vec![[x, 1.0, 3.0], [x, 2.0, 3.0], [x, 4.0, 3.0], [x, 5.0, 3.0], [x, 5.0, 5.0], [x, 1.0, 5.0]]
+            };
+            let along = |y: f64| vec![[4.0, y, 3.0], [6.0, y, 3.0], [6.0, y, 5.0], [4.0, y, 5.0]];
+            faces.extend([
+                (20, vec![flat(3.0, (0.0, 4.0), (2.0, 4.0))]),
+                (21, vec![flat(3.0, (6.0, 10.0), (2.0, 4.0))]),
+                (22, vec![across(4.0)]),
+                (23, vec![across(6.0)]),
+                (24, vec![along(1.0)]),
+                (25, vec![along(5.0)]),
+                (26, vec![flat(5.0, (4.0, 6.0), (1.0, 5.0))]),
+            ]);
+        } else {
+            faces.push((8, vec![flat(3.0, (0.0, 10.0), (2.0, 4.0))]));
+        }
+        faces.extend([(2, vec![low]), (3, vec![high])]);
+        let mut body = polyhedron(&faces);
+        let topology = &mut body["topology"];
+        // The faces drawn flat over the trough are its wall, and the lines across it its arcs.
+        for id in ["s-8", "s-20", "s-21"] {
+            for surface in topology["surfaces"].as_array_mut().unwrap() {
+                if surface["id"] == id {
+                    surface["geometry"]["value"] = json!({"kind": "cylinder", "radius": 1.0,
+                        "axis": {"x": 1.0, "y": 0.0, "z": 0.0}, "origin": {"x": 0.0, "y": 3.0, "z": 3.0}});
+                }
+            }
+            for face in topology["faces"].as_array_mut().unwrap() {
+                if face["surface"] == id {
+                    face["sense"] = json!("reversed");
+                }
+            }
+        }
+        let mut bent = Vec::new();
+        for curve in topology["curves"].as_array_mut().unwrap() {
+            let line = &curve["geometry"]["value"];
+            let (origin, way) = (line["origin"].clone(), line["direction"]["y"].as_f64().unwrap());
+            let from = origin["y"].as_f64().unwrap();
+            if origin["z"] == 3.0 && ((from == 2.0 && way > 0.5) || (from == 4.0 && way < -0.5)) {
+                curve["geometry"]["value"] = json!({"kind": "circle", "radius": 1.0,
+                    "center": {"x": origin["x"], "y": 3.0, "z": 3.0},
+                    "axis": {"x": way, "y": 0.0, "z": 0.0},
+                    "ref_direction": {"x": 0.0, "y": -way, "z": 0.0}});
+                bent.push(curve["id"].clone());
+            }
+        }
+        for edge in topology["edges"].as_array_mut().unwrap() {
+            if bent.contains(&edge["carrier"]["curve"]) {
+                edge["carrier"]["param_range"] = json!([0.0, std::f64::consts::PI]);
+            }
+        }
+        body
+    }
+
+    #[test]
+    fn a_join_may_split_a_round_face_that_runs_across_it() {
+        let (mut before, mut after) = (trough(false), trough(true));
+        let half = std::f64::consts::PI / 2.0;
+        assert!(read(&before).is_some_and(|v| (v - (180.0 - 10.0 * half)).abs() < 1e-9));
+        assert!(read(&after).is_some_and(|v| (v - (196.0 - 8.0 * half)).abs() < 1e-9));
+        before["consumed_by"] = json!("join");
+        after["produced_by"] = json!("join");
+        let model = json!({"history_bodies": [before, after]});
+        let mut ctx = Context::testing(&model);
+        map(&json!({"id": "join"}), &blind(5.0, "join"), &mut ctx).unwrap();
+        let sketch = ctx.extra.remove(0);
+        // The bar, drawn on the bottom of the plate, up through the trough.
+        let (height, normal) = plane_of(&sketch);
+        assert!(height.abs() < 1e-9 && normal > 0.0, "{height} {normal}");
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
     }
 
     #[test]
