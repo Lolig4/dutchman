@@ -33,6 +33,13 @@ macro_rules! topology_arenas {
             Topology { $($field: pick($field, keep)),* }
         }
 
+        /// The identity of every row of `topology`, whatever its arena.
+        pub(crate) fn identities(topology: &Topology) -> Vec<&str> {
+            let mut ids = Vec::new();
+            $(ids.extend(topology.$field.iter().map(|row| row.record_identity()));)*
+            ids
+        }
+
         /// `topology` without the rows whose identity `keep` refuses.
         pub(crate) fn retain_geometry(topology: &mut Topology, keep: &dyn Fn(&str) -> bool) {
             $(topology.$field.retain(|row| keep(row.record_identity()));)*

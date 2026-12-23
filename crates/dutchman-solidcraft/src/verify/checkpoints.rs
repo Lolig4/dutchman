@@ -74,3 +74,49 @@ pub(crate) fn replay(
     }
     Some(checkpoints)
 }
+
+/// The replay's bodies after each of `ids`, with the boxes, face counts and volumes a stored
+/// state is compared by. A step SolidCraft can't roll to or measure is left out and costs the
+/// others nothing. `None` when the launch gives no usable answer at all.
+pub(crate) fn states(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    ids: &[u64],
+) -> Option<std::collections::BTreeMap<u64, Vec<states::Replayed>>> {
+    if !cli.supports_measured_rollbacks() || !(1..=LIMIT).contains(&ids.len()) || timeout.is_zero()
+    {
+        return None;
+    }
+    let commands: Vec<Value> = ids
+        .iter()
+        .flat_map(|id| {
+            [
+                serde_json::json!({"command":"timeline.roll_to", "params":{"feature":id}}),
+                serde_json::json!({"command":"document.inspect", "params":{"measure":true}}),
+            ]
+        })
+        .collect();
+    let results = cli.run(design, &commands, timeout, "checkpoints").ok()?;
+    if results.len() != commands.len() {
+        return None;
+    }
+    let failed = |result: &Value| {
+        !result.is_object()
+            || result.get("error").is_some_and(|error| !error.is_null())
+            || result.get("ok") == Some(&Value::Bool(false))
+            || result.get("evaluation_failed").is_some()
+    };
+    let mut found = std::collections::BTreeMap::new();
+    for (id, pair) in ids.iter().zip(results.as_chunks::<2>().0) {
+        let [rolled, measured] = pair;
+        // After a failed roll the measurement is of some other step.
+        if failed(rolled) || failed(measured) {
+            continue;
+        }
+        if let Some(bodies) = parse(measured).ok().and_then(|eval| states::read(&eval)) {
+            found.insert(*id, bodies);
+        }
+    }
+    Some(found)
+}

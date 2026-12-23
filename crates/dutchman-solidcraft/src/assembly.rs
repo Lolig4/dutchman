@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// many times can be reached many ways.
 const MAX_HIDDEN_PATHS: usize = 4096;
 
+use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
 use dutchman_core::{Assembly, Joint, Motion};
 use dutchman_core::{
@@ -197,12 +198,22 @@ pub(crate) fn write(
     if let Some(p) = progress {
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
-    let prepared =
-        prepare_parts(writer, assembly, &repeats, &source_losses, report, progress).into_iter();
+    let stored = DesignStates::new(model, &source_losses, true);
+    let prepared = prepare_parts(
+        writer,
+        &stored,
+        assembly,
+        &repeats,
+        &source_losses,
+        report,
+        progress,
+    )
+    .into_iter();
     let mut builder = Builder {
         progress,
         source_losses,
         writer,
+        design: &stored,
         prepared,
         container: Container::empty(),
         report,
@@ -919,12 +930,22 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
 
 fn prepare_history(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     part: &Model,
     step: &str,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
     let mut part_report = Report::default();
+    // A slice of the design shares the design's states with every other slice. A part read from
+    // a file of its own has its own.
+    let own;
+    let stored = if part.ir.fragment {
+        design
+    } else {
+        own = DesignStates::new(part, source_losses, false);
+        &own
+    };
     let mut mapping = history::map_with_source_profile_check(
         part,
         &mut part_report,
@@ -935,6 +956,7 @@ fn prepare_history(
             model: part,
             step,
             progress,
+            stored,
         },
         progress,
         &own_losses(&part.name, source_losses),
@@ -967,6 +989,7 @@ fn prepare_history(
             checked = Some(verify::Outcome::Matches);
         }
     }
+    writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
         Some(writer.partial(
             part,
@@ -999,6 +1022,7 @@ fn prepare_history(
 
 fn prepare_part(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     part: &Model,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
@@ -1015,6 +1039,7 @@ fn prepare_part(
     let history = match &step {
         Some(step) if !writer.import_only => Some(prepare_history(
             writer,
+            design,
             part,
             step,
             source_losses,
@@ -1039,6 +1064,7 @@ fn prepare_part(
 
 fn prepare_parts(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     assembly: &Assembly,
     repeats: &BTreeMap<PartPath, PartPath>,
     source_losses: &[dutchman_core::Loss],
@@ -1108,7 +1134,7 @@ fn prepare_parts(
         if let Some(hook) = writer.prepare_hook {
             hook(part);
         }
-        let result = prepare_part(writer, part, source_losses, progress);
+        let result = prepare_part(writer, design, part, source_losses, progress);
         if result.is_ok() {
             if let Some(p) = progress {
                 p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
@@ -1125,6 +1151,8 @@ struct Builder<'r> {
     source_losses: Vec<dutchman_core::Loss>,
     prepared: std::vec::IntoIter<Option<PreparedPart>>,
     writer: &'r SolidCraftWriter,
+    /// The states the design stores, which describe all of its components.
+    design: &'r DesignStates<'r>,
     container: Container,
     report: &'r mut Report,
     next_id: u64,
@@ -1694,7 +1722,14 @@ impl Builder<'_> {
             partial_check,
         } = match prepared {
             Some(prepared) => prepared,
-            None => prepare_history(self.writer, part, step, &self.source_losses, self.progress)?,
+            None => prepare_history(
+                self.writer,
+                self.design,
+                part,
+                step,
+                &self.source_losses,
+                self.progress,
+            )?,
         };
         let outcome_start = self.outcomes.len();
         self.outcomes

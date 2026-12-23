@@ -1169,6 +1169,10 @@ construction is unresolved are not supported yet", now followed by what is missi
 source does not say whether the thread is cosmetic or modeled, so Dutchman cannot map it.
 The fix is in the decoder, which has to recognize that thread's record layout.
 
+Where the file doesn't settle which component owns a body, cadmpeg lists the body in a part of
+its own, placed at the origin. Its features keep the sketches of the component they belong to
+where that component has them, since the stored body is in the same coordinates.
+
 Unreadable local and xref positions, including local stored-frame fallbacks and
 positions assumed to be the identity, count
 as unplaced in `completeness.unplaced`, together with children whose world position

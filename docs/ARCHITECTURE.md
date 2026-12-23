@@ -478,7 +478,14 @@ volume is allowed; areas must agree within 1e-3. A mismatch retains the editable
 timeline, then a Remove of its bodies and the original final shape as one Import
 (`partial_history`, verification `partial`). A replay error that identifies a feature shortens the prefix before that
 feature. When a retained prefix fails its body comparison and source checkpoints exist,
-replay checkpoints in order with the stored-body comparison's tolerances. A checkpoint
+replay checkpoints in order with the stored-body comparison's tolerances. The
+states a Fusion design stores are measured by `design_history::states::measures` in
+dutchman-core: once for the whole design, since a component's slice lacks the geometry its
+states build on, and shared by its components. `design_history::states::qualified` reads the
+losses in which cadmpeg says what it assumed about them, by their codes and, only where a code
+can't say which steps or bodies it means, by their texts. Nothing assumed counts as evidence,
+nor does anything a loss it can't read might be about.
+`verify::states` compares the replay with them before the checkpoints are walked. A checkpoint
 passes only on a positive match: every replayed body has a measured center and box, and each
 stored center has its own replayed body within tolerance (extra replayed bodies are allowed,
 as the source's list can leave bodies out). Keep the verified prefix and stop before the first

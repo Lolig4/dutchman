@@ -13,6 +13,7 @@ mod openscad;
 mod parts_package;
 mod preflight;
 mod robustness;
+mod stored_states;
 #[path = "../../../dutchman/tests/support/phase.rs"]
 mod test_phase;
 mod topological_edges;

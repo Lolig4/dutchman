@@ -71,6 +71,12 @@ pub(crate) trait Host {
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
         None
     }
+
+    /// The bodies a Fusion design stores right after the source feature with this id, when all
+    /// of them are known exactly.
+    fn stored(&mut self, _feature: &str) -> Option<Vec<crate::verify::StoredBody>> {
+        None
+    }
 }
 
 /// Planning measures nothing: every candidate is unknown, so the refusal stands.
@@ -176,6 +182,14 @@ pub(super) fn map(
             // topology's measures here too, before the first fit can accept it.
             super::stored_body_faces(feature, ctx, centers);
         }
+    }
+    // A Fusion design stores whole states: a candidate is confirmed by the volume and the faces
+    // there, not only by its place.
+    if stored.is_none() && !final_state {
+        stored = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| check.stored(id));
     }
     let mut mapping_failure = None;
     let mut tried = 0usize;

@@ -120,6 +120,11 @@ pub fn report() -> Value {
             "exact_box_diagonal_relative": STORED_EXACT.1,
             "sampled_box_min_mm": STORED_SAMPLED.0,
             "sampled_box_diagonal_relative": STORED_SAMPLED.1,
+            "step_box": "both corners of each body's box, by the exact box numbers",
+            "step_volume_relative": VOLUME_RELATIVE,
+            "step_volume": "the measuring mesh's allowance applies where it is larger, and the error stated for the stored volume is added",
+            "step_centroid": "the position numbers of `replay`, plus what the allowed difference in volume can shift the center of mass and the error stated for the stored one",
+            "step_face_count": "counting adjacent pieces of one surface once; another count alone is no difference but leaves the step unconfirmed; not compared for a body with a face that is not a plane, cylinder, cone, or sphere",
         },
         "import": {"no_volume_mm3": NO_VOLUME_MM3},
         "edge_proof": {
@@ -203,6 +208,8 @@ mod tests {
             report["stored_bodies"]["sampled_box_diagonal_relative"],
             0.02
         );
+        assert_eq!(report["stored_bodies"]["step_volume_relative"], 1e-4);
+        assert!(report["stored_bodies"]["step_face_count"].is_string());
         assert_eq!(report["edge_proof"]["position_mm"], 1e-6);
         assert_eq!(report["face_proof"]["area_relative_curved"], 0.02);
         assert_eq!(report["cap_proof"]["area_relative"], 0.03);

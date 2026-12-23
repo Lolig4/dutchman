@@ -28,6 +28,7 @@ cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca2
 cadmpeg-codec-onshape = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
 cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
 cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
+cadmpeg-measure = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
 cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300", default-features = false }

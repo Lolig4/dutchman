@@ -393,10 +393,11 @@ that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polyg
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
 
-When a history stops early, Dutchman compares the kept features with the bodies the source stores
-at that point. Many files store only the final shape, so the kept features can't be confirmed. The
-report then says for how many rebuilt features that holds: they replay, but could be in the wrong
-place or have the wrong shape. The imported final shape is not affected.
+When a history stops early, Dutchman compares the kept features with the bodies the source
+stores at that point, and in a Fusion design also with those stored right after each feature.
+Many files store only the final shape, so the kept features can't be confirmed. The report then
+says for how many rebuilt features that holds: they replay, but could be in the wrong place or
+have the wrong shape. The imported final shape is not affected.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no

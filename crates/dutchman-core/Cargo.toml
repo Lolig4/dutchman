@@ -19,6 +19,7 @@ cadmpeg-core.workspace = true
 cadmpeg-codec-f3d.workspace = true
 cadmpeg-codec-onshape = { workspace = true, optional = true }
 cadmpeg-ir.workspace = true
+cadmpeg-measure.workspace = true
 cadmpeg-registry.workspace = true
 roxmltree.workspace = true
 serde.workspace = true

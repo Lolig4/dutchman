@@ -664,6 +664,16 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     Ok(mapped)
 }
 
+/// The source bodies an emitted feature imports as the design ends with them.
+pub(super) fn finished_bodies(feature: &Value) -> impl Iterator<Item = &str> {
+    feature
+        .get(BODIES)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
 /// the history was mapped from; why one cannot be, else.
 pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String> {
