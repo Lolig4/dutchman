@@ -135,7 +135,21 @@ pub fn conversion_estimate_text(
     estimate_text_for_options(estimate, check)
 }
 
+/// Follows the memory figure when keeping history can need far more than the estimate.
+pub const HISTORY_MEMORY_NOTE: &str = " (its history can need much more)";
+
 fn memory_text(estimate: Estimate, band: bool) -> String {
+    if estimate.history_memory_uncertain {
+        // A range would claim an upper end that the history can pass.
+        let figure = memory_text(
+            Estimate {
+                history_memory_uncertain: false,
+                ..estimate
+            },
+            false,
+        );
+        return format!("{figure}{HISTORY_MEMORY_NOTE}");
+    }
     if estimate.peak_bytes < 100_000_000 {
         "under 0.1 GB".to_owned()
     } else if band {
@@ -659,6 +673,71 @@ mod tests {
     }
 
     #[test]
+    fn estimates_say_when_a_solidworks_history_can_need_much_more_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        // Only a file's size is known before it is read: many steps and faces look the same.
+        for (extension, noted) in [
+            ("sldprt", true),
+            ("sldasm", true),
+            ("ipt", false),
+            ("step", false),
+        ] {
+            let input = dir.path().join(format!("synthetic.{extension}"));
+            std::fs::write(&input, vec![0u8; 4 << 20]).unwrap();
+            for no_verify in [false, true] {
+                for import_only in [false, true] {
+                    let options = ConvertOptions {
+                        no_verify,
+                        import_only,
+                        ..Default::default()
+                    };
+                    let expected = noted && !import_only;
+                    let context = format!("{extension}, {no_verify}, {import_only}");
+                    let estimate =
+                        estimate_with_options(&input, &options.choices(), &options).unwrap();
+                    assert_eq!(estimate.history_memory_uncertain, expected, "{context}");
+                    let sizes = read_sizes(&input).unwrap();
+                    let parts = desktop_estimate_parts(sizes, &options, true).unwrap();
+                    for text in [
+                        conversion_estimate_text(&input, &options, estimate),
+                        desktop_estimate_text(parts),
+                    ] {
+                        assert_eq!(
+                            text.contains(HISTORY_MEMORY_NOTE),
+                            expected,
+                            "{context}: {text}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_history_note_replaces_the_range_it_would_contradict() {
+        let measured = Estimate {
+            peak_bytes: 2_500_000_000,
+            seconds: 1,
+            seconds_exact: 1.0,
+            band: 0.3,
+            memory_band: 0.3,
+            time_band: None,
+            history_memory_uncertain: false,
+        };
+        let uncertain = Estimate {
+            history_memory_uncertain: true,
+            ..measured
+        };
+        assert_eq!(memory_text(measured, true), "1.8 to 3.2 GB");
+        for band in [false, true] {
+            assert_eq!(
+                memory_text(uncertain, band),
+                "about 2.5 GB (its history can need much more)"
+            );
+        }
+    }
+
+    #[test]
     fn fitted_fusion_stages_pin_content_member_and_retention_costs() {
         for (format, read_bytes, read_seconds, geometry, history, geometry_check, history_check) in [
             (
@@ -1120,6 +1199,7 @@ mod tests {
             band: 0.5,
             memory_band: 0.5,
             time_band: Some(0.5),
+            history_memory_uncertain: false,
         };
         let check = MemoryCheck::TooBig {
             estimate: Estimate {
@@ -1151,6 +1231,7 @@ mod tests {
                     band: 0.3,
                     memory_band: 0.3,
                     time_band: Some(0.3),
+                    history_memory_uncertain: false,
                 }),
                 expected
             );
@@ -1162,6 +1243,7 @@ mod tests {
             band: 0.25,
             memory_band: 0.25,
             time_band: Some(0.2),
+            history_memory_uncertain: false,
         };
         assert_eq!(
             estimate_text_with_bands(measured),
@@ -1264,6 +1346,7 @@ mod cached_estimate_tests {
             band: 0.5,
             memory_band: 0.5,
             time_band: None,
+            history_memory_uncertain: false,
         };
         for (read, convert, check, expected) in [
             (40.0, 61.0, Some(61.0), "about 3.0 GB, under 5 min"),

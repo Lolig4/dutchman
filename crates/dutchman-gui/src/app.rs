@@ -4,8 +4,9 @@ use dutchman_core::module::layer_role_label;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+use crate::i18n::HISTORY_MEMORY_SENTENCE;
 use dutchman::batch::{Event, Job};
-use dutchman::choices::{estimate_text, Choices, Estimate, Preset};
+use dutchman::choices::{estimate_text, Choices, Estimate, Preset, HISTORY_MEMORY_NOTE};
 use dutchman::present::FileView;
 use dutchman::report_policy::MessageFacts;
 use dutchman::{json, present, ConvertOptions};
@@ -2403,6 +2404,7 @@ impl App {
         total.seconds = 0;
         let mut minutes = 0_u64;
         let mut under = false;
+        let mut history_uncertain = false;
         let mut sentences = Vec::new();
         for (path, estimate) in &estimates {
             total.peak_bytes = total.peak_bytes.max(estimate.peak_bytes);
@@ -2424,16 +2426,24 @@ impl App {
                 minutes = minutes.saturating_add(stage.seconds.div_ceil(60).max(1));
                 under |= stage.seconds < 60;
             }
+            // The command line puts this beside the figure; here it is a sentence of its own.
             let details = self.file_estimate_text(path, *estimate);
+            let noted = details.contains(HISTORY_MEMORY_NOTE);
+            history_uncertain |= noted;
+            let details = details.replacen(HISTORY_MEMORY_NOTE, "", 1);
+            let note = if noted { HISTORY_MEMORY_SENTENCE } else { "" };
             if let Some(details) =
                 details.strip_suffix("; SolidCraft check duration cannot be estimated")
             {
                 if let Some((memory, time)) = details.split_once(", conversion ") {
-                    sentences.push(format!("{} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.", file_name(path)));
+                    sentences.push(format!("{} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.{note}", file_name(path)));
                 }
             } else {
                 let details = details.replacen(", ", " of memory and ", 1);
-                sentences.push(format!("{} needs {details} to convert.", file_name(path)));
+                sentences.push(format!(
+                    "{} needs {details} to convert.{note}",
+                    file_name(path)
+                ));
             }
         }
         let single_file = self.inputs.len() == 1
@@ -2446,6 +2456,7 @@ impl App {
         } else {
             let rounded = estimate_text(Estimate {
                 seconds: minutes.saturating_mul(60),
+                history_memory_uncertain: false,
                 ..total
             });
             let (memory, time) = rounded.split_once(", ")?;
@@ -2469,6 +2480,11 @@ impl App {
             } else {
                 subject
             };
+            let note = if history_uncertain {
+                HISTORY_MEMORY_SENTENCE
+            } else {
+                ""
+            };
             if estimates.iter().any(|(path, _)| {
                 self.sizes
                     .iter()
@@ -2477,9 +2493,11 @@ impl App {
                     .and_then(|sizes| self.desktop_parts(sizes))
                     .is_some_and(|parts| parts.check.is_some())
             }) {
-                format!("{subject} {memory} of memory at peak.")
+                format!("{subject} {memory} of memory at peak.{note}")
             } else {
-                format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+                format!(
+                    "{subject} {memory} of memory at peak and {time} in total to convert.{note}"
+                )
             }
         };
         let mut hover = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
@@ -9566,6 +9584,7 @@ mod tests {
                                         band: 0.3,
                                         memory_band: 0.3,
                                         time_band: None,
+                                        history_memory_uncertain: false,
                                     }),
                                 )
                             })
@@ -9633,6 +9652,7 @@ mod tests {
                 band: 0.3,
                 memory_band: 0.3,
                 time_band: Some(0.3),
+                history_memory_uncertain: false,
             };
             app.estimates = vec![
                 (first, Some(estimate)),
@@ -9664,6 +9684,55 @@ mod tests {
     }
 
     #[test]
+    fn a_solidworks_history_adds_a_sentence_and_other_files_do_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let part = folder.path().join("part.sldprt");
+        let fusion = folder.path().join("part.f3d");
+        let sizes = |format| dutchman::choices::Sizes {
+            format,
+            bytes: 4 << 20,
+            members: 1,
+        };
+        let files = [
+            (part, sizes(dutchman_core::Format::SolidWorksPart)),
+            (fusion, sizes(dutchman_core::Format::FusionArchive)),
+        ];
+        for (count, import_only, no_verify, noted) in [
+            (1, false, false, true),
+            (1, false, true, true),
+            (1, true, false, false),
+            (2, false, false, true),
+            (2, false, true, true),
+            (2, true, true, false),
+        ] {
+            let mut h = egui_kittest::Harness::builder().build_eframe(|cc| {
+                let mut app = App::new(cc);
+                app.options.import_only = import_only;
+                app.options.no_verify = no_verify;
+                app
+            });
+            let app = h.state_mut();
+            let files = &files[..count];
+            app.inputs = files.iter().map(|(path, _)| path.clone()).collect();
+            app.sizes = files
+                .iter()
+                .map(|(path, sizes)| (path.clone(), Some(*sizes)))
+                .collect();
+            app.estimates = files
+                .iter()
+                .map(|(path, sizes)| (path.clone(), app.desktop_parts(*sizes).map(|p| p.total)))
+                .collect();
+            let (text, hover, _) = app.selection_estimate().unwrap();
+            assert_eq!(text.ends_with(HISTORY_MEMORY_SENTENCE), noted, "{text}");
+            assert!(!text.contains(HISTORY_MEMORY_NOTE), "{text}");
+            assert!(!hover.contains(HISTORY_MEMORY_NOTE), "{hover}");
+            for line in hover.lines().filter(|line| line.starts_with("part.f3d")) {
+                assert!(!line.contains(HISTORY_MEMORY_SENTENCE), "{line}");
+            }
+        }
+    }
+
+    #[test]
     fn tiny_estimates_use_lower_bounds() {
         use egui_kittest::kittest::Queryable;
         let mut harness = egui_kittest::Harness::builder()
@@ -9683,6 +9752,7 @@ mod tests {
                         band: 0.3,
                         memory_band: 0.3,
                         time_band: None,
+                        history_memory_uncertain: false,
                     }),
                 )];
                 app
@@ -9720,6 +9790,7 @@ mod tests {
                                 band: 0.3,
                                 memory_band: 0.3,
                                 time_band: Some(0.3),
+                                history_memory_uncertain: false,
                             }),
                         )],
                         available: Some(1_000_000_000),
@@ -9738,6 +9809,7 @@ mod tests {
                                 band: 0.3,
                                 memory_band: 0.3,
                                 time_band: Some(0.3),
+                                history_memory_uncertain: false,
                             }),
                         )],
                         available: Some(4_000_000_000),

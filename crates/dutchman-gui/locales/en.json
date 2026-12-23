@@ -1033,6 +1033,7 @@
   "estimate.roughly": "roughly {value}",
   "estimate.up_to": "up to {value}",
   "estimate.range": "{low} to {high}",
+  "estimate.history": "The design history can need much more memory.",
   "addins.heading": "Export from inside Fusion and Inventor",
   "addins.explain": "These add-ins save the design open in Fusion or Inventor as a SolidCraft design with its feature history.",
   "addins.fusion": "Fusion add-in",

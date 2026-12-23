@@ -17,6 +17,9 @@ pub struct Estimate {
     pub memory_band: f64,
     /// Relative time band, or None when measured timings do not support the current model.
     pub time_band: Option<f64>,
+    /// History is kept and its memory has not been measured well for this format, so
+    /// `peak_bytes` can be far too low and `memory_band` does not cover the gap.
+    pub history_memory_uncertain: bool,
 }
 
 impl Estimate {
@@ -44,7 +47,7 @@ struct Coefficients {
 }
 
 impl Coefficients {
-    fn template(&self) -> Estimate {
+    fn template(&self, choices: &Choices) -> Estimate {
         Estimate {
             peak_bytes: 0,
             seconds: 0,
@@ -52,8 +55,15 @@ impl Coefficients {
             band: self.band,
             memory_band: self.memory_band,
             time_band: self.time_band,
+            history_memory_uncertain: choices.history && history_memory_unmeasured(self.format),
         }
     }
+}
+
+/// Rebuilding a history takes memory for its steps, faces and edges, and a file's size shows
+/// none of them. The SolidWorks fits come from one small part; larger ones need far more.
+fn history_memory_unmeasured(format: Format) -> bool {
+    matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
 }
 
 enum CostModel {
@@ -78,7 +88,14 @@ impl Stages {
             geometry
         };
         ReadConvertSplit {
-            read: self.read.estimate(sizes, template),
+            // Reading costs the same with and without history.
+            read: self.read.estimate(
+                sizes,
+                Estimate {
+                    history_memory_uncertain: false,
+                    ..template
+                },
+            ),
             convert,
         }
     }
@@ -799,6 +816,8 @@ pub fn combine_held_stages(conversion: Estimate, check: Estimate) -> Estimate {
         seconds: seconds_exact.ceil() as u64,
         seconds_exact,
         time_band: None,
+        history_memory_uncertain: conversion.history_memory_uncertain
+            || check.history_memory_uncertain,
         ..conversion
     }
 }
@@ -816,11 +835,11 @@ pub fn check_cost(sizes: Sizes, choices: &Choices, conversion: Estimate) -> Esti
         CostModel::Stages(stages) => {
             let geometry = stages
                 .geometry_check
-                .estimate(sizes, coefficients.template());
+                .estimate(sizes, coefficients.template(choices));
             if choices.history {
                 stages
                     .check
-                    .estimate(sizes, coefficients.template())
+                    .estimate(sizes, coefficients.template(choices))
                     .at_least(geometry)
             } else {
                 geometry
@@ -861,10 +880,12 @@ impl Sizes {
         let coefficients = COEFFICIENTS.iter().find(|c| c.format == self.format)?;
         Some(match &coefficients.model {
             CostModel::Stages(stages) => {
-                let split = stages.split(self, choices, coefficients.template());
+                let split = stages.split(self, choices, coefficients.template(choices));
                 combine_held_stages(split.read, split.convert)
             }
-            CostModel::Legacy(legacy) => legacy.estimate(self, choices, coefficients.template()),
+            CostModel::Legacy(legacy) => {
+                legacy.estimate(self, choices, coefficients.template(choices))
+            }
         })
     }
 }
@@ -941,7 +962,9 @@ pub struct ReadConvertSplit {
 pub fn read_convert_split(sizes: Sizes, choices: &Choices) -> Option<ReadConvertSplit> {
     let coefficients = COEFFICIENTS.iter().find(|c| c.format == sizes.format)?;
     match &coefficients.model {
-        CostModel::Stages(stages) => Some(stages.split(sizes, choices, coefficients.template())),
+        CostModel::Stages(stages) => {
+            Some(stages.split(sizes, choices, coefficients.template(choices)))
+        }
         CostModel::Legacy(_) => None,
     }
 }
@@ -950,6 +973,36 @@ pub fn read_convert_split(sizes: Sizes, choices: &Choices) -> Option<ReadConvert
 #[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_kept_solidworks_history_marks_the_memory_estimate_uncertain() {
+        for format in Format::ALL {
+            let sizes = Sizes {
+                format,
+                bytes: 4 << 20,
+                members: 1,
+            };
+            for history in [false, true] {
+                let choices = Choices { history };
+                let expected = history
+                    && matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly);
+                let conversion = sizes.calculate(&choices);
+                assert_eq!(
+                    conversion.map(|estimate| estimate.history_memory_uncertain),
+                    Some(expected),
+                    "{format:?}"
+                );
+                let checked = conversion.map(|conversion| {
+                    combine_held_stages(conversion, check_cost(sizes, &choices, conversion))
+                });
+                assert_eq!(
+                    checked.map(|estimate| estimate.history_memory_uncertain),
+                    Some(expected),
+                    "{format:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn coefficient_table_covers_each_format_once() {
         assert_eq!(COEFFICIENTS.len(), Format::ALL.len());

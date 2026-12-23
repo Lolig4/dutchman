@@ -28,6 +28,9 @@ Text conversions show `Estimate: about N GB (±R %), about M min (±T %)` before
 unless `--quiet` is set. Estimates below 0.1 GB read `under 0.1 GB`, and times below
 60 seconds read `under a minute`; longer times round up to whole minutes. Where measurements
 don't yet support a time band for the format, the time reads `roughly M min`.
+For SolidWorks parts and assemblies with history on, the memory reads
+`about N GB (its history can need much more)`: rebuilding a history takes memory for its
+steps, faces, and edges, which a file's size doesn't show.
 Estimates use file size and format. A bounded ZIP pre-read counts members and total
 uncompressed content for `.f3d`, `.f3z` and `.FCStd`. Fusion archives also read each
 embedded design’s directory, one design at a time, without decoding it. Separate assembly
@@ -139,7 +142,8 @@ change; changing threads does not invent a measured speedup. Actual worker limit
 buffer budgets are unchanged.
 
 `peak_bytes`, `seconds`, `seconds_exact`, `band`, `memory_band`, and `time_band` keep their
-existing JSON fields. No split fields are added. The estimator never runs SolidCraft or
+existing JSON fields. `history_memory_uncertain` is `true` where the text above says that the
+history can need much more. No split fields are added. The estimator never runs SolidCraft or
 decodes a design. Version discovery before conversion can still run with `--no-verify`;
 a possible probe timeout is not normal conversion work.
 

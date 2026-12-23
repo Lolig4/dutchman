@@ -221,7 +221,7 @@ to keep the default window’s controls in view. Estimates below 0.1 GB show **u
 and times below 60 seconds show **under a minute**, just as in the CLI. **M GB of memory free** appears
 once when the machine's free memory can be read. On a Mac this counts memory the system can give back
 (not in use by apps, system or compression), not only the few pages it keeps empty. These are estimates, not limits or promises; an unavailable estimate
-leaves no label. An estimate of five minutes or more, or of more than half the free memory
+leaves no label. For SolidWorks files with feature history on, the sentence ends with **The design history can need much more memory.** An estimate of five minutes or more, or of more than half the free memory
 (8 GB when that is unknown), is shown in the warning color. Planning and estimation run in the
 background.
 

@@ -3967,6 +3967,10 @@
     "source": "{low} to {high}",
     "text": "{low} bis {high}"
   },
+  "estimate.history": {
+    "source": "The design history can need much more memory.",
+    "text": "Der Feature-Verlauf kann deutlich mehr Arbeitsspeicher benötigen."
+  },
   "send_to_app.design_unreadable": {
     "source": "Cannot read this file as a SolidCraft design. Check that the file exists, is readable, and was saved as a design in SolidCraft, then send it again.",
     "text": "Diese Datei lässt sich nicht als SolidCraft-Entwurf lesen. Prüfe, ob die Datei vorhanden und lesbar ist und in SolidCraft als Entwurf gespeichert wurde, und sende sie dann erneut."
