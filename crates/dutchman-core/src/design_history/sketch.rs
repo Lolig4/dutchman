@@ -2317,6 +2317,80 @@ mod separate_loop_tests {
         assert_eq!(region["hole_boundaries"][0][0]["reversed"], true);
     }
 
+    /// One picked cell of an outline that four lines divide into five cells.
+    #[test]
+    fn one_picked_cell_of_five_selects_only_that_cell() {
+        let line = |id: &str, start: [f64; 2], end: [f64; 2]| {
+            json!({"id":id,"sketch":"s","construction":false,"definition":{"kind":"free","value":{
+                "kind":"line","value":{"start":{"u":start[0],"v":start[1]},
+                    "end":{"u":end[0],"v":end[1]}}}}})
+        };
+        let entities = || {
+            vec![
+                line("bottom", [0., 0.], [50., 0.]),
+                line("right", [50., 0.], [50., 20.]),
+                line("top", [50., 20.], [0., 20.]),
+                line("left", [0., 20.], [0., 0.]),
+                line("d1", [10., 0.], [10., 20.]),
+                line("d2", [20., 0.], [20., 20.]),
+                line("d3", [30., 0.], [30., 20.]),
+                line("d4", [40., 0.], [40., 20.]),
+            ]
+        };
+        let piece = |id: &str, count: u64, ends: Option<[[f64; 2]; 2]>| {
+            let mut fragment = json!({"index":2,"count":count});
+            if let Some([a, b]) = ends {
+                fragment["ends"] = json!([{"u":a[0],"v":a[1]},{"u":b[0],"v":b[1]}]);
+            }
+            json!({"entity":id,"fragment":fragment})
+        };
+        let stated = |count| {
+            [
+                piece("bottom", count, Some([[20., 0.], [30., 0.]])),
+                piece("top", count, Some([[30., 20.], [20., 20.]])),
+            ]
+        };
+        let counted = |count| [piece("bottom", count, None), piece("top", count, None)];
+        let regions = |[bottom, top]: [Value; 2]| {
+            let region = json!({"outer":[bottom,{"entity":"d3"},top,{"entity":"d2"}],"holes":[]});
+            let (design, selection) = design(entities(), region);
+            let sketches = Sketches::new(&design);
+            let selected =
+                whole_loops_as_profiles(sketches.selected_regions(&selection, "s", true));
+            selected["value"]["regions"].as_array().unwrap().clone()
+        };
+        // The stated ends decide the piece, also when the file counts pieces differently.
+        for picks in [stated(5), stated(7), counted(5)] {
+            let regions = regions(picks);
+            assert_eq!(regions.len(), 1, "{regions:?}");
+            assert_eq!(regions[0]["kind"], "trimmed");
+            assert_eq!(regions[0]["hole_boundaries"], json!([]));
+            let outer = regions[0]["outer_boundary"].as_array().unwrap();
+            let expected = [
+                ("bottom", [0.4, 0.6]),
+                ("d3", [0., 1.]),
+                ("top", [0.4, 0.6]),
+                ("d2", [0., 1.]),
+            ];
+            assert_eq!(outer.len(), expected.len());
+            for (edge, (id, range)) in outer.iter().zip(expected) {
+                assert_eq!(edge["entity"], id);
+                for (at, want) in range.into_iter().enumerate() {
+                    let got = edge["parameter_range"][at].as_f64().unwrap();
+                    assert!((got - want).abs() < 1e-9, "{id}: {got} is not {want}");
+                }
+            }
+        }
+        // Without ends, a count the sketch does not give is refused, never widened.
+        let refused = regions(counted(7));
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0]["kind"], "unresolved");
+        assert!(refused[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cut count mismatch"));
+    }
+
     #[test]
     fn stated_holes_are_not_mixed_with_loops_found_in_a_boundary() {
         let entities = || vec![round("a", 0., 9.), round("b", -4., 1.), round("c", 4., 1.)];
