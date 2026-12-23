@@ -2478,6 +2478,10 @@ pub(crate) struct Measuring<'a, 'p> {
 pub(crate) struct MeasuringStored<H>(pub(crate) H);
 
 impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
+    fn bodies(&mut self, prefix: &history::History) -> Option<Vec<(String, verify::Placed)>> {
+        self.0.bodies(prefix)
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
@@ -2581,6 +2585,21 @@ impl history::infer::Host for Measuring<'_, '_> {
             budget,
             self.progress,
         )
+    }
+
+    fn bodies(&mut self, prefix: &history::History) -> Option<Vec<(String, verify::Placed)>> {
+        let writer = self.writer;
+        if writer.memory_refusal().is_some() {
+            return None;
+        }
+        let cli = writer.selected_evaluator(&writer.verification).ok()?;
+        let design = writer.history_design(self.model, prefix, self.step, Live::History, false).ok()?;
+        match verify::replay_named(cli.as_ref(), writer.timeout, &design) {
+            (verify::Outcome::Matches, Some(placed), Some(names)) if placed.len() == names.len() => {
+                Some(names.into_iter().zip(placed).collect())
+            }
+            _ => None,
+        }
     }
 
     fn regions(

@@ -1162,10 +1162,18 @@ impl History {
             .replayed_bodies
             .as_ref()
             .is_some_and(|bodies| bodies.iter().any(|name| !names.contains(name)));
+        // The pieces a split leaves are named by SolidCraft after the body: `Body (1)`.
+        let piece = |name: &str| {
+            let (body, number) = name.strip_suffix(')')?.rsplit_once(" (")?;
+            let counted = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+            let new = renamed.get(body).filter(|_| counted && !names.contains(name))?;
+            Some(format!("{new} ({number})"))
+        };
         let rename = |name: &str| {
             renamed
                 .get(name)
                 .cloned()
+                .or_else(|| piece(name))
                 .unwrap_or_else(|| name.to_owned())
         };
         for feature in &mut self.features {
@@ -1338,6 +1346,8 @@ pub(crate) struct Context<'a> {
     assumed: bool,
     /// How many profiles a recovered extrude's recorded bodies fit; set by the recovery.
     recovered_among: usize,
+    /// The bodies the join being mapped takes part with, named as SolidCraft's replay names them.
+    replayed_targets: Option<Vec<String>>,
     /// Set by the recovery when the profile it wrote draws the one it read another way.
     redrawn: Option<recovered_profile::Redrawn>,
     /// Set with `measured` by a removal written for an emptying cut.
@@ -1405,6 +1415,7 @@ impl<'a> Context<'a> {
             measured: None,
             assumed: false,
             recovered_among: 0,
+            replayed_targets: None,
             redrawn: None,
             emptied: None,
         }
@@ -2327,6 +2338,8 @@ fn map_into(
         {
             Err(reason)
         } else {
+            ctx.replayed_targets =
+                infer::replayed_targets(feature, &ctx, &history, &params, check);
             infer::map(
                 feature,
                 &mut ctx,
@@ -3772,7 +3785,9 @@ fn map_feature(
             Ok(Mapped::Feature(mapped))
         }
         Some("extrude") => {
-            let targets = infer::stated_targets(feature, ctx);
+            let replayed = ctx.replayed_targets.take();
+            let renamed = replayed.is_some();
+            let targets = replayed.or_else(|| infer::stated_targets(feature, ctx));
             let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if let Some(targets) = targets {
                 for written in std::iter::once(&mut mapped).chain(ctx.extra.iter_mut()) {
@@ -3786,6 +3801,12 @@ fn map_feature(
                             fields.entry("targets").or_insert_with(|| json!(targets));
                         }
                     }
+                }
+                // The body the join leaves keeps the name its first target has in SolidCraft.
+                let output = feature.pointer("/outputs/0").and_then(Value::as_str);
+                if let (true, Some(output), Some(name)) = (renamed, output, targets.first()) {
+                    ctx.named_bodies.retain(|(id, known)| id != output && !targets.contains(known));
+                    ctx.named_bodies.push((output.to_owned(), name.clone()));
                 }
             }
             if ctx.measured == Some(recovered_profile::KIND) {
@@ -4562,6 +4583,24 @@ mod tests {
         assert_eq!(
             history.features[4]["targets"],
             json!(["Part (Second)", "Other"])
+        );
+    }
+
+    #[test]
+    fn a_piece_solidcraft_named_follows_the_name_of_its_body() {
+        let mut history = History {
+            features: vec![
+                json!({"body_names": ["Part", "Part (2)"]}),
+                json!({"targets": ["Part (1)", "Part", "Part (2)", "Part (left)"]}),
+            ],
+            ..History::default()
+        };
+        let mut taken = ["Part".to_owned()].into_iter().collect();
+        history.rename_bodies("Second", &mut taken);
+        // A name of its own that only looks like a piece's stays.
+        assert_eq!(
+            history.features[1]["targets"],
+            json!(["Part (Second) (1)", "Part (Second)", "Part (2)", "Part (left)"])
         );
     }
 

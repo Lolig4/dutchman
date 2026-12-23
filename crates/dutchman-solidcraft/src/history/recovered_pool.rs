@@ -91,6 +91,26 @@ pub(super) fn merged(bodies: &[&Value], why: &str) -> Result<Value, String> {
     Ok(Value::Object(body))
 }
 
+/// The body of `slot` in the recorded `state`, as the feature that made that state stores it:
+/// its place, volume and face count.
+pub(super) fn stored(ctx: &Context<'_>, state: &Value, slot: i64) -> Option<crate::verify::StoredBody> {
+    let maker = ctx.arena("history_bodies").iter().find_map(|body| {
+        (body.pointer("/state/identifier") == Some(state) && self::slot(body) == Some(slot))
+            .then(|| body.get("produced_by")?.as_str())
+            .flatten()
+    })?;
+    let row = ctx.row("features", maker)?;
+    let mut centers = super::stored_body_centers(row)?;
+    super::attach_recorded_result(row, ctx, &mut centers);
+    let at = row
+        .pointer("/source_properties/body_centers")?
+        .as_str()?
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .position(|entry| entry.rsplit_once(':').is_some_and(|(key, _)| key.trim().parse() == Ok(slot)))?;
+    centers.get(at).copied()
+}
+
 /// The volume and face count of the recorded body of the slot `key` that `feature` made, for
 /// the stored body of that slot: a state with several bodies pairs them by slot.
 pub(super) fn measures(

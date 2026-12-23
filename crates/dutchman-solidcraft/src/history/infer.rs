@@ -63,6 +63,11 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
+    /// The bodies the replay of `prefix` holds, each with its name in SolidCraft.
+    fn bodies(&mut self, _prefix: &History) -> Option<Vec<(String, crate::verify::Placed)>> {
+        None
+    }
+
     /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
@@ -868,16 +873,8 @@ fn choices(count: usize, picks: usize) -> Result<Vec<Vec<usize>>, String> {
     Ok(choices)
 }
 
-/// Refuse discovery without a proven selection for every region. Do not deduplicate
-/// centroid points: equal points need not identify equal regions.
-fn solidcraft_regions(
-    sketch: &str,
-    ctx: &Context,
-    history: &History,
-    params: &[Value],
-    check: &mut Check<'_>,
-) -> Option<Result<Vec<Value>, String>> {
-    let id = ctx.sketches.get(sketch)?.feature;
+/// The history mapped so far, as it replays.
+fn so_far(ctx: &Context, history: &History, params: &[Value]) -> History {
     let mut prefix = history.clone();
     prefix.params = params.to_vec();
     prefix.next_id = ctx.next_id;
@@ -889,6 +886,20 @@ fn solidcraft_regions(
         .iter()
         .map(super::sheet::SheetRule::value)
         .collect();
+    prefix
+}
+
+/// Refuse discovery without a proven selection for every region. Do not deduplicate
+/// centroid points: equal points need not identify equal regions.
+fn solidcraft_regions(
+    sketch: &str,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Result<Vec<Value>, String>> {
+    let id = ctx.sketches.get(sketch)?.feature;
+    let prefix = so_far(ctx, history, params);
     let remaining = MEASURE_BUDGET;
     let count = check.regions(&prefix, id, remaining)?;
     Some(Err(format!(
@@ -1029,6 +1040,69 @@ pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<Strin
     let mut seen = std::collections::BTreeSet::new();
     names.retain(|name| seen.insert(name.clone()));
     Some(names)
+}
+
+/// As [`stated_targets`], with the names the bodies have in SolidCraft's replay of the history
+/// before the join. A cut that splits a body leaves pieces SolidCraft names itself, so no name
+/// given here says which piece is in which of the source's slots; the place and the measures
+/// the source recorded of each do. The body the join leaves comes first. `None` unless every
+/// participant fits exactly one replayed body, each another, and where the stated names are
+/// the same ones.
+pub(super) fn replayed_targets(
+    feature: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Vec<String>> {
+    let consumed = consumed_slots(feature);
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+        || consumed.is_empty()
+    {
+        return None;
+    }
+    let before = super::recovered_pool::bodies(ctx, feature.get("id")?.as_str()?, true);
+    let state = before.first()?.pointer("/state/identifier")?;
+    if before.iter().any(|body| body.pointer("/state/identifier") != Some(state)) {
+        return None;
+    }
+    let mut slots: Vec<i64> = before.iter().map(|body| super::recovered_pool::slot(body)).collect::<Option<_>>()?;
+    let gone: Vec<i64> = consumed.iter().map(|slot| slot.parse().ok()).collect::<Option<_>>()?;
+    slots.retain(|slot| !gone.contains(slot));
+    // One body stays; which of several would is not recorded.
+    let [_] = slots.as_slice() else { return None };
+    slots.extend(gone);
+    let stored: Vec<crate::verify::StoredBody> = slots
+        .into_iter()
+        .map(|slot| super::recovered_pool::stored(ctx, state, slot))
+        .collect::<Option<_>>()?;
+    let replayed = check.bodies(&so_far(ctx, history, params))?;
+    let mut names: Vec<String> = Vec::new();
+    for body in &stored {
+        let mut fits = replayed.iter().filter(|(_, placed)| {
+            placed.center.is_some()
+                && placed.size.is_some()
+                && crate::verify::profile_bodies_differ(
+                    Some(std::slice::from_ref(body)),
+                    Some(std::slice::from_ref(placed)),
+                )
+                .is_none()
+        });
+        let ((name, _), None) = (fits.next()?, fits.next()) else {
+            return None;
+        };
+        if names.contains(name) || replayed.iter().filter(|(other, _)| other == name).count() != 1 {
+            return None;
+        }
+        names.push(name.clone());
+    }
+    // The same bodies under names already known: which of them comes first is then only the
+    // name of the result, and the known order keeps it.
+    let known = stated_targets(feature, ctx)
+        .is_some_and(|stated| stated.len() == names.len() && stated.iter().all(|name| names.contains(name)));
+    (!known).then_some(names)
 }
 
 /// The one body a join extrude's output names, when the source stores as many bodies right
@@ -1417,6 +1491,73 @@ mod tests {
                 assert_eq!(result, Some(Err(work.reason())));
             }
         }
+    }
+
+    use serde_json::json;
+
+    /// Replays to these bodies: a name, the box center and the volume.
+    struct Replayed(Vec<(&'static str, [f64; 3], f64)>);
+    impl super::Host for Replayed {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            Fit::Unknown
+        }
+        fn bodies(&mut self, _: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
+            let placed = |(name, center, volume): &(&str, [f64; 3], f64)| {
+                let placed = crate::verify::Placed {
+                    center: Some(*center),
+                    size: Some(5.0),
+                    volume: Some(*volume),
+                    faces: Some(6),
+                    kernel_faces: Some(6),
+                };
+                ((*name).to_owned(), placed)
+            };
+            Some(self.0.iter().map(placed).collect())
+        }
+    }
+
+    #[test]
+    fn a_join_names_the_pieces_of_a_split_as_the_replay_does() {
+        // A cut left two pieces of one body; the join after it merges both and leaves a third
+        // body that it touches alone.
+        let recorded = |slot: i64, size: f64| {
+            let mut body = crate::history::recovered_profile::tests::block("cut", size, size, size);
+            body["id"] = json!(format!("nest-{slot}"));
+            body["state"] = json!({"identifier": 7});
+            body["topology"]["body"]["id"] = json!(format!("h#s-{slot}"));
+            body
+        };
+        let mut before = recorded(2, 2.0);
+        before["consumed_by"] = json!("join");
+        let model = json!({"history_bodies": [before, recorded(3, 2.0), recorded(4, 3.0)],
+            "features": [
+                {"id": "cut", "source_properties": {"body_centers": "2:0,0,0;3:30,0,0;4:15,0,0",
+                    "body_centers_exact": "2,3,4"}},
+                {"id": "join", "source_properties": {"consumed_bodies": "3"},
+                    "definition": {"kind": "operation", "value": {"kind": "extrude",
+                        "value": {"op": "join"}}}},
+            ]});
+        let ctx = super::Context::testing(&model);
+        let names = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
+            let history = super::History::default();
+            super::replayed_targets(&model["features"][1], &ctx, &history, &[], &mut Replayed(bodies))
+        };
+        let (left, right, middle) = ([0.0; 3], [30.0, 0.0, 0.0], [15.0, 0.0, 0.0]);
+        // The slot that stays is the piece SolidCraft numbered, and comes first.
+        assert_eq!(
+            names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Other", middle, 27.0)]),
+            Some(vec!["Part (1)".to_owned(), "Part".to_owned()])
+        );
+        // Another volume there, two bodies at one place, or two of one name prove nothing.
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 9.0)]), None);
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Copy", left, 8.0)]), None);
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part", left, 8.0)]), None);
     }
 
     #[test]
