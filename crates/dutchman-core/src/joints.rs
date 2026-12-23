@@ -871,8 +871,15 @@ fn connector_impl(
             "subelements":[]}}),
         );
     };
-    if text(context, "kind")? != "occurrence" {
-        return Err(format!("{LEFT_OUT}it joins a component of another design"));
+    match text(context, "kind")? {
+        "occurrence" => {}
+        // Both sides can be parts of this design: the path starts at the assembly they are in.
+        "in_context" => {
+            return Err(format!(
+                "{LEFT_OUT}its parts are named by way of the assembly they are in, which can't be read yet"
+            ))
+        }
+        _ => return Err(format!("{LEFT_OUT}it joins a component of another design")),
     }
     let path = list(context, "value")?;
     if path.is_empty() {

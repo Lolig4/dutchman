@@ -265,6 +265,23 @@ fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
 }
 
 #[test]
+fn a_joint_named_by_way_of_its_assembly_is_not_blamed_on_another_design() {
+    let mut value = joint(json!({"kind":"rigid"}));
+    for (index, id) in ["a", "b"].into_iter().enumerate() {
+        let step = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+        value["connectors"][index]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+            ["context"] = json!({"kind":"in_context","value":{
+            "assembly":{"definition":"assembly"},"own":step("a"),"target":step(id)}});
+    }
+    let result = read_document(document(vec![feature("named", value)]));
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(
+        result.rows[0]["frame_projection_error"],
+        "its parts are named by way of the assembly they are in, which can't be read yet"
+    );
+}
+
+#[test]
 fn an_empty_occurrence_path_names_the_design_root() {
     let mut value = frame("a");
     value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"] = json!([]);
