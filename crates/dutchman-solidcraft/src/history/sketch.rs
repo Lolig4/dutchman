@@ -88,7 +88,7 @@ impl Mapped {
                 Some(curve)
             }
             Shape::Curve(_) => None,
-            Shape::Point(_) => None,
+            Shape::Point(_) | Shape::Collapsed(_) => None,
         }
     }
 }
@@ -711,6 +711,8 @@ pub(crate) enum Shape {
     Point(usize),
     /// A curve.
     Curve(Curve),
+    /// A construction curve of no length or sweep that was left out: both ends are this point.
+    Collapsed(usize),
 }
 
 /// A SolidCraft curve a source entity became.
@@ -953,6 +955,20 @@ impl Builder {
         self.curves.len()
     }
 
+    /// Leaves out the construction `kind` entity `id` whose ends are both `point`, and says so.
+    /// A constraint on one of its ends moves to `point`; any other constraint on it is dropped
+    /// with its own loss.
+    fn collapse(&mut self, id: &str, point: usize, kind: &str, report: &mut Report) {
+        self.shapes.insert(id.to_owned(), Shape::Collapsed(point));
+        report.push(
+            Severity::Degraded,
+            "sketch",
+            format!(
+                "construction {kind} \"{id}\" has zero length and is left out; constraints on its ends use the point where it sits"
+            ),
+        );
+    }
+
     /// Adds one CADIR sketch entity.
     pub(crate) fn entity(&mut self, entity: &Value, report: &mut Report) -> Result<(), String> {
         let construction = entity
@@ -992,7 +1008,14 @@ impl Builder {
                 let a = self.point(start, refs.first().copied());
                 let b = self.point(end, refs.get(1).copied());
                 if a == b {
-                    return Err(bad());
+                    let Some(id) = source.filter(|_| construction) else {
+                        return Err(
+                            "its line has zero length; give it a length or remove it before converting"
+                                .to_owned(),
+                        );
+                    };
+                    self.collapse(id, a, "line", report);
+                    return Ok(());
                 }
                 self.curve(
                     source,
@@ -1046,6 +1069,18 @@ impl Builder {
                 let start = number(geometry.get("start_angle")).ok_or_else(bad)?;
                 let end = number(geometry.get("end_angle")).ok_or_else(bad)?;
                 let sweep = (end - start).abs();
+                if construction && radius > 0.0 && sweep <= PARALLEL {
+                    if let Some(id) = source {
+                        let here = [
+                            center[0] + radius * start.cos(),
+                            center[1] + radius * start.sin(),
+                        ];
+                        let a = self.point(here, refs.first().copied());
+                        self.point(here, refs.get(1).copied());
+                        self.collapse(id, a, "arc", report);
+                        return Ok(());
+                    }
+                }
                 if radius <= 0.0 || sweep <= PARALLEL || sweep >= std::f64::consts::TAU {
                     return Err("a sketch arc has a nonpositive radius, zero sweep, or at least one full turn; this arc is not supported yet, use a circle for a full turn".to_owned());
                 }

@@ -138,6 +138,8 @@ before construction, including when several midpoints share a sketch.
 | Custom FeatureScript | Named `onshape/history.not-supported` loss explaining the missing per-feature body geometry | Bundle v1 cannot prove a frozen step; history stops here, with the final STEP shape visible and the editable prefix retained where possible. |
 | Other features | Named `onshape/history.not-supported` loss | The shared partial-history path keeps the final STEP shape visible and retains the editable prefix where possible. |
 
+A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a profile line with no length is still refused.
+
 Custom features from a Feature Studio are identified by their non-empty `namespace`,
 even when their feature type has the same name as a built-in feature. An active custom
 feature stops history with the reason: `custom FeatureScript feature <name> is not

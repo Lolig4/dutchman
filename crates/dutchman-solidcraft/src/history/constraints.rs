@@ -438,6 +438,7 @@ impl Mapper<'_, '_> {
     fn shape_points(&self, entity: &Value) -> Option<Vec<usize>> {
         match self.shape(entity)? {
             Shape::Point(p) => Some(vec![*p]),
+            Shape::Collapsed(_) => None,
             Shape::Curve(c) => {
                 let row = self.builder_curve(c.index)?;
                 if c.kind == "compound_spline" {
@@ -1073,6 +1074,7 @@ impl Mapper<'_, '_> {
             ("start", Shape::Curve(c)) => c.start,
             ("end", Shape::Curve(c)) => c.end,
             ("center", Shape::Curve(c)) => c.center,
+            ("start" | "end", Shape::Collapsed(p)) => Some(*p),
             _ => None,
         }
     }
@@ -1699,6 +1701,81 @@ mod tests {
 
     fn locus(kind: &str, entity: &str) -> Value {
         json!({"kind": kind, "value": entity})
+    }
+
+    /// A rectangle plus a construction line `z` whose ends are both at (40, 0), where `b` ends.
+    fn zero_line_sketch(construction: bool) -> (Builder, Report, Result<(), String>) {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut outcome = Ok(());
+        let mut z = line("z", [40.0, 0.0], [40.0, 0.0]);
+        z["construction"] = json!(construction);
+        for e in entities().into_iter().take(4).chain([z]) {
+            if let Err(why) = builder.entity(&e, &mut report) {
+                outcome = Err(why);
+            }
+        }
+        (builder, report, outcome)
+    }
+
+    #[test]
+    fn a_zero_length_construction_line_is_left_out_and_its_ends_move_to_its_point() {
+        let (mut builder, mut report, outcome) = zero_line_sketch(true);
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(builder.curve_count(), 4);
+        let losses: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].contains("\"z\"") && losses[0].contains("zero length"));
+        let rows: Vec<Value> = [
+            json!({"kind": "coincident_loci", "loci": [locus("end", "z"), locus("end", "b")]}),
+            json!({"kind": "point_on_object", "point": locus("start", "z"), "entity": "r"}),
+            json!({"kind": "horizontal", "entity": "z"}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, definition)| {
+            json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
+                   "definition": definition})
+        })
+        .collect();
+        let model = json!({"sketch_constraints": rows});
+        let ctx = Context::testing(&model);
+        let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
+        // The end-to-end coincidence is already true (one point); the end on `r` becomes a
+        // point on that curve; the constraint on the line itself is dropped and named.
+        let types: Vec<&str> = out.iter().map(|c| c["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["point_on_curve"], "{out:?}");
+        let losses = report.losses();
+        assert_eq!(losses.len(), 2, "{losses:?}");
+        assert!(losses[1].detail.contains("#3"), "{:?}", losses[1].detail);
+    }
+
+    #[test]
+    fn a_zero_length_profile_line_still_refuses_and_says_zero_length() {
+        let (_, _, outcome) = zero_line_sketch(false);
+        let why = outcome.unwrap_err();
+        assert!(
+            why.contains("zero length") && !why.contains("malformed"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_zero_sweep_construction_arc_is_left_out_like_a_zero_length_line() {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut arc = entity(
+            "za",
+            json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0}, "radius": 5.0,
+                   "start_angle": 1.0, "end_angle": 1.0}),
+        );
+        arc["construction"] = json!(true);
+        builder.entity(&arc, &mut report).unwrap();
+        assert_eq!(builder.curve_count(), 0);
+        assert_eq!(report.losses().len(), 1);
+        arc["construction"] = json!(false);
+        arc["id"] = json!("zb");
+        assert!(builder.entity(&arc, &mut report).is_err());
     }
 
     #[test]
