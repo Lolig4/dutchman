@@ -687,6 +687,7 @@ fn joint_model() -> Model {
                 },
             ],
             joints: vec![dutchman_core::Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![0],
                 b: vec![1],
@@ -1308,6 +1309,7 @@ fn nested_model() -> Model {
         transform,
     };
     let joint = |a: Vec<usize>, b: Vec<usize>, frame_a, motion| dutchman_core::Joint {
+        conflicting: false,
         as_built_group: false,
         a,
         b,

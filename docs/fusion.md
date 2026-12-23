@@ -893,6 +893,8 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint that is suppressed in the file is written suppressed. It moves no part, and no
+  part is grounded because of it.
   A joint's rest position isn't carried over. A joint whose limits can't be read is written
   without them. The report says both. A joint whose position an expression sets is written
   without the expression, so it can move.

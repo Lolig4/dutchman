@@ -284,7 +284,10 @@ pub(super) fn admit(
         // failure to candidates in the same touching joint island, not only its subtree.
         for pass in 0..MAX_DEPTH {
             let mut added = BTreeSet::new();
-            for joint in &trial.assembly.joints {
+            for (joint, source_off) in trial.assembly.joints.iter().zip(&original_suppressed) {
+                if *source_off {
+                    continue;
+                }
                 if unsafe_paths
                     .iter()
                     .any(|p| affects(p, &joint.a) || affects(p, &joint.b))

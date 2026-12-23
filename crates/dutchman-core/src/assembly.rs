@@ -238,8 +238,11 @@ pub struct Joint {
     pub frame_a: crate::placement::Placement3x4,
     /// The joint's frame on the second side, in that side's own part.
     pub frame_b: crate::placement::Placement3x4,
-    /// Whether the source suppresses it.
+    /// Whether it is suppressed: by the source, or here, when `conflicting`.
     pub suppressed: bool,
+    /// Whether it is suppressed only because it cannot hold its parts where other joints
+    /// place them. The source has it active.
+    pub conflicting: bool,
     /// How the second side moves against the first, and where it is now.
     pub motion: Motion,
     /// Whether the two frames meet with their z axes the same way (the source's frame sense
@@ -2135,6 +2138,15 @@ fn place_by_joints_with(
         lift_identity_joint_side(assembly, &mut joint.b, &mut joint.frame_b, common);
     }
     keep_holders_the_joints_agree_on(assembly, posed, &mut joints);
+    // A joint the source suppresses neither places a part nor holds one. The solve below
+    // suppresses some itself, so this is read before it.
+    let active: Vec<usize> = assembly
+        .joints
+        .iter()
+        .enumerate()
+        .filter(|(_, joint)| !joint.suppressed)
+        .map(|(index, _)| index)
+        .collect();
     let mut notes = Vec::new();
     // A placement is held relative to the common ancestor of the joint that placed
     // it. Internal joints therefore do not anchor their holder in the outer design.
@@ -2151,7 +2163,8 @@ fn place_by_joints_with(
     // file places them, shows both placed in the design: no other joint moves them.
     for (index, row) in assembly.joints.iter().enumerate() {
         let poses_inside = |path: &[usize]| posed.iter().any(|pose| pose.starts_with(path));
-        if row.a.starts_with(&row.b)
+        if row.suppressed
+            || row.a.starts_with(&row.b)
             || row.b.starts_with(&row.a)
             || !poses_inside(&row.a)
             || !poses_inside(&row.b)
@@ -2201,8 +2214,9 @@ fn place_by_joints_with(
             }
         }
     }
-    let prefer_stored: BTreeSet<Vec<usize>> = joints
+    let prefer_stored: BTreeSet<Vec<usize>> = active
         .iter()
+        .filter_map(|&index| joints.get(index))
         .flat_map(|joint| [(&joint.a, &joint.b), (&joint.b, &joint.a)])
         .filter_map(|(side, other)| {
             if side.is_empty() || other.is_empty() {
@@ -2212,7 +2226,7 @@ fn place_by_joints_with(
             (!same(&at, &IDENTITY) && same(&partner, &IDENTITY)).then(|| side.clone())
         })
         .collect();
-    let mut pending: Vec<usize> = (0..joints.len()).collect();
+    let mut pending = active;
     while !pending.is_empty() {
         // Solve the component's joints before using an inner connector to place its
         // holder. Its connector must be measured after those internal joints solve.
@@ -2407,6 +2421,7 @@ fn place_by_joints_with(
                 if !same(&b_frame, &reach) && !joint.suppressed {
                     if let Some(row) = assembly.joints.get_mut(index) {
                         row.suppressed = true;
+                        row.conflicting = true;
                     }
                     notes.push(format!(
                         "joint {}: its parts are placed by other joints where it cannot hold them; \
@@ -2465,12 +2480,32 @@ fn place_by_joints_with(
     for index in conflicts {
         if let Some(joint) = assembly.joints.get_mut(index) {
             joint.suppressed = true;
+            joint.conflicting = true;
         }
         notes.push(format!(
             "joint {}: its parts are placed by other joints where it cannot hold them; \
              it is kept suppressed, so they stay where the file places them",
             index + 1
         ));
+    }
+    // A joint the source suppresses only records where its parts ended up, when it can hold
+    // them there, so that turning it back on moves nothing.
+    for (index, row) in assembly.joints.clone().iter().enumerate() {
+        if !row.suppressed || row.conflicting {
+            continue;
+        }
+        let (Some(a), Some(b)) = (world_at(assembly, &row.a), world_at(assembly, &row.b)) else {
+            continue;
+        };
+        if let Some((motion, frame_b, note)) = as_built(&a, &b, row) {
+            if let Some(row) = assembly.joints.get_mut(index) {
+                row.motion = motion;
+                row.frame_b = frame_b;
+            }
+            if let Some(note) = note {
+                notes.push(format!("joint {}: {note}", index + 1));
+            }
+        }
     }
 
     notes
@@ -2516,7 +2551,8 @@ fn keep_holders_the_joints_agree_on(
     let mut asked: BTreeMap<Vec<usize>, Vec<(usize, bool, Placement3x4)>> = BTreeMap::new();
     let mut reverted: Vec<(usize, bool)> = Vec::new();
     for (index, joint) in joints.iter().enumerate() {
-        let Some(exact) = assembly.joints.get(index) else {
+        // A joint the source suppresses asks a holder for nothing.
+        let Some(exact) = assembly.joints.get(index).filter(|row| !row.suppressed) else {
             continue;
         };
         let (Some(wa), Some(wb)) = (world_at(assembly, &exact.a), world_at(assembly, &exact.b))
@@ -3057,22 +3093,27 @@ fn joints(
             .is_some_and(|text| text.starts_with(WHOLE_COPY))
     };
     // The joints that join two occurrences as they are, not through a whole copy.
-    let direct: Vec<(usize, Vec<usize>, Vec<usize>)> = resolved
+    let direct: Vec<(usize, &Joint)> = resolved
         .iter()
         .enumerate()
         .filter_map(|(index, result)| match result {
-            Ok((joint, changed, _)) if !lifted(changed) => {
-                Some((index, joint.a.clone(), joint.b.clone()))
-            }
+            Ok((joint, changed, _)) if !lifted(changed) => Some((index, joint)),
             _ => None,
         })
         .collect();
+    // A suppressed joint holds nothing, so it stands in for no active one.
+    let stands_in = |other: &Joint, joint: &Joint| !other.suppressed || joint.suppressed;
     let joined_directly = |joint: &Joint| {
         direct
             .iter()
-            .find(|(_, a, b)| (*a == joint.a && *b == joint.b) || (*a == joint.b && *b == joint.a))
+            .find(|(_, other)| {
+                stands_in(other, joint)
+                    && ((other.a == joint.a && other.b == joint.b)
+                        || (other.a == joint.b && other.b == joint.a))
+            })
+            .map(|(index, _)| *index)
     };
-    for (index, (row, result)) in rows.iter().zip(resolved).enumerate() {
+    for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
         let family = family(row);
         let mut note = |text: String| {
             notes.push(JointNote {
@@ -3089,8 +3130,8 @@ fn joints(
             // A joint from a part inside a copy would hold the whole copy; when another joint
             // already joins that copy itself to the same occurrence, it holds the copy, and
             // the part is where the copy puts it.
-            Ok((joint, changed, _)) if lifted(&changed) && joined_directly(&joint).is_some() => {
-                let holder = joined_directly(&joint).map_or(0, |(other, _, _)| other + 1);
+            Ok((joint, changed, _)) if lifted(changed) && joined_directly(joint).is_some() => {
+                let holder = joined_directly(joint).map_or(0, |other| other + 1);
                 note(format!(
                     "it is left out: the copy of the component placed more than once that its \
                      part is in is held by joint {holder} itself"
@@ -3100,22 +3141,25 @@ fn joints(
                 // A component's own joint is stored again in each copy of the component; the
                 // copies hold one component, so they are one joint of it.
                 let again = joints.iter().zip(&copied).any(|(other, other_copy)| {
-                    (copy || *other_copy) && other.a == joint.a && other.b == joint.b
+                    (*copy || *other_copy)
+                        && other.a == joint.a
+                        && other.b == joint.b
+                        && stands_in(other, joint)
                 });
                 if again {
                     continue;
                 }
                 if let Some(changed) = changed {
-                    note(changed);
+                    note(changed.clone());
                 }
                 let kept = row.get("written_notes").and_then(Value::as_array);
                 for kept in kept.into_iter().flatten().filter_map(Value::as_str) {
                     note(kept.to_owned());
                 }
-                joints.push(joint);
-                copied.push(copy);
+                joints.push(joint.clone());
+                copied.push(*copy);
             }
-            Err(reason) => note(reason),
+            Err(reason) => note(reason.clone()),
         }
     }
     (joints, notes)
@@ -3293,6 +3337,7 @@ fn joint(
         // the design as a paired joint to the root, with frames that preserve its placement.
         return Ok((
             Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: Vec::new(),
                 b: located.path,
@@ -3457,6 +3502,7 @@ fn joint(
     };
     Ok((
         Joint {
+            conflicting: false,
             as_built_group: row
                 .get("as_built_group")
                 .and_then(Value::as_bool)
@@ -7956,6 +8002,7 @@ mod tests {
                 (vec![0], vec![0, 0])
             };
             assembly.joints = vec![Joint {
+                conflicting: false,
                 as_built_group: false,
                 a,
                 b,
@@ -8019,6 +8066,36 @@ mod tests {
               its part is in is held by joint 2 itself"
             ]
         );
+    }
+
+    #[test]
+    fn a_suppressed_joint_does_not_stand_in_for_an_active_one() {
+        // As above, but the frame's own joint is suppressed: only the block's joint holds the
+        // frame, so it is kept. With both suppressed, one is enough again.
+        for (block_off, kept) in [(false, vec![false, true]), (true, vec![true])] {
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 0.0),
+                    placed(1, "frame", root(), 100.0),
+                    placed(2, "block", inside(0), 30.0),
+                    placed(3, "block", inside(1), 30.0),
+                ])),
+            );
+            let fixed = json!({"kind": "fixed"});
+            let mut block = joint(1, fixed.clone(), connector(None), connector(Some((3, &[]))));
+            block["suppressed"] = json!(block_off);
+            let mut frame = joint(2, fixed, connector(None), connector(Some((1, &[]))));
+            frame["suppressed"] = json!(true);
+            let model = with_joints(model, json!([block, frame]));
+            let (assembly, _) = local_components(&model).unwrap().unwrap();
+            let suppressed: Vec<bool> = assembly.joints.iter().map(|j| j.suppressed).collect();
+            assert_eq!(suppressed, kept);
+            assert!(assembly
+                .joints
+                .iter()
+                .all(|j| j.a.is_empty() && j.b == vec![1]));
+        }
     }
 
     #[test]
@@ -8162,6 +8239,7 @@ mod tests {
                 );
                 let mut assembly = local_components(&model).unwrap().unwrap().0;
                 let mut joint = Joint {
+                    conflicting: false,
                     as_built_group: false,
                     a: vec![0, 0],
                     b: vec![0, 1],
@@ -8352,6 +8430,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            conflicting: false,
             as_built_group: false,
             a,
             b,
@@ -8388,6 +8467,143 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_the_source_suppresses_moves_and_holds_nothing() {
+        let model = with_mid(nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 10.0),
+                placed(2, "block", root(), 20.0),
+                placed(3, "block", root(), 50.0),
+            ])),
+        ));
+        let rigid = |a, b, x: f64, suppressed| Joint {
+            conflicting: false,
+            as_built_group: false,
+            a,
+            b,
+            frame_a: at([x, 0.0, 0.0], 0.0),
+            frame_b: IDENTITY,
+            motion: Motion::Rigid,
+            flip: true,
+            suppressed,
+        };
+        let solve = |joints| {
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            assembly.joints = joints;
+            assembly.remember_placements();
+            let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+            assert!(notes.is_empty(), "{notes:?}");
+            let x = [1, 2].map(|part| world_at(&assembly, &[part]).unwrap()[0][3]);
+            let suppressed: Vec<bool> = assembly.joints.iter().map(|j| j.suppressed).collect();
+            (x, suppressed)
+        };
+        // The active joint moves its part, so the same joint shows what suppressing it changes.
+        let (moved, _) = solve(vec![rigid(vec![1], vec![2], 5.0, false)]);
+        assert!((moved[1] - moved[0] - 5.0).abs() < 1e-9, "{moved:?}");
+        let (stored, kept) = solve(vec![rigid(vec![1], vec![2], 5.0, true)]);
+        assert_eq!((stored, kept), ([20.0, 50.0], vec![true]));
+        // Beside an active joint it takes no part either, and stays suppressed.
+        let both = solve(vec![
+            rigid(vec![1], vec![2], 9.0, true),
+            rigid(vec![1], vec![2], 5.0, false),
+        ]);
+        assert_eq!(both, (moved, vec![true, false]));
+    }
+
+    #[test]
+    fn a_suppressed_joint_records_where_its_parts_are() {
+        // Block 2 is on the hinge's axis, not at the angle the joint starts from.
+        let model = with_mid(nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 10.0),
+                placed(2, "block", root(), 20.0),
+                placed(3, "block", root(), 50.0),
+            ])),
+        ));
+        let mut assembly = local_components(&model).unwrap().unwrap().0;
+        assembly.joints = vec![Joint {
+            conflicting: false,
+            as_built_group: false,
+            a: vec![1],
+            b: vec![2],
+            frame_a: at([30.0, 0.0, 0.0], 0.0),
+            frame_b: IDENTITY,
+            motion: Motion::Revolute {
+                angle: 1.0,
+                limits: None,
+            },
+            flip: true,
+            suppressed: true,
+        }];
+        assembly.remember_placements();
+        let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+        assert!(notes.is_empty(), "{notes:?}");
+        let x = [1, 2].map(|part| world_at(&assembly, &[part]).unwrap()[0][3]);
+        assert_eq!(x, [20.0, 50.0]);
+        let joint = &assembly.joints[0];
+        assert!(joint.suppressed && !joint.conflicting);
+        assert!(
+            matches!(joint.motion, Motion::Revolute { angle, .. } if angle.abs() < 1e-9),
+            "{:?}",
+            joint.motion
+        );
+    }
+
+    #[test]
+    fn a_suppressed_joint_has_no_say_in_where_a_holder_goes() {
+        // The frame holds two blocks tied to each other. An active joint puts the first where
+        // block 1 is, which carries the frame; a suppressed one would ask for another place.
+        let model = with_mid(nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 10.0),
+                placed(2, "block", inside(0), 30.0),
+                placed(3, "block", root(), 20.0),
+                placed(4, "block", root(), 50.0),
+            ])),
+        ));
+        let rigid = |a, b, x: f64, suppressed| Joint {
+            conflicting: false,
+            as_built_group: false,
+            a,
+            b,
+            frame_a: at([x, 0.0, 0.0], 0.0),
+            frame_b: IDENTITY,
+            motion: Motion::Rigid,
+            flip: true,
+            suppressed,
+        };
+        let active = [
+            rigid(vec![0, 0], vec![0, 1], 20.0, false),
+            rigid(vec![1], vec![0, 0], 5.0, false),
+        ];
+        let off = rigid(vec![2], vec![0, 1], 0.0, true);
+        let [first, second] = active.clone();
+        for joints in [active.to_vec(), vec![off, first, second]] {
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            assembly.joints = joints;
+            assembly.remember_placements();
+            let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+            assert!(notes.is_empty(), "{notes:?}");
+            for (path, x) in [
+                (vec![0], 15.0),
+                (vec![0, 0], 25.0),
+                (vec![0, 1], 45.0),
+                (vec![1], 20.0),
+                (vec![2], 50.0),
+            ] {
+                let world = world_at(&assembly, &path).unwrap();
+                assert!(near(&world, &at([x, 0.0, 0.0], 0.0)), "{path:?} {world:?}");
+            }
+            assert!(assembly.joints.iter().all(|joint| !joint.conflicting));
+        }
+    }
+
+    #[test]
     fn a_joint_carries_a_holder_through_its_only_origin_body_connector() {
         let model = with_mid(nested(
             false,
@@ -8402,6 +8618,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1],
@@ -8445,6 +8662,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            conflicting: false,
             as_built_group: false,
             a,
             b,
@@ -8491,6 +8709,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let to_root = |part, x| Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![],
             b: part,
@@ -8537,6 +8756,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![0, 0],
             b: vec![1],
@@ -8580,6 +8800,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![0],
                 b: vec![1],
@@ -8647,6 +8868,7 @@ mod tests {
             };
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![1],
                 b: vec![0],
@@ -8688,6 +8910,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let to_root = |part, x| Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![],
                 b: part,
@@ -8733,6 +8956,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let rigid = |a, b, frame_a| Joint {
+                conflicting: false,
                 as_built_group: false,
                 a,
                 b,
@@ -9072,6 +9296,7 @@ mod tests {
         let descendant = world_at(&assembly, &[0, 0, 0]).unwrap();
         let frame = at([17.0, 11.0, 4.0], 0.7);
         assembly.joints = vec![Joint {
+            conflicting: false,
             as_built_group: true,
             a: vec![],
             b: vec![0],
