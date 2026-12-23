@@ -824,6 +824,7 @@ mod history_tests {
             stale: Default::default(),
             measures_walked: false,
             compared: Default::default(),
+            confirmed_removals: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             stop: None,

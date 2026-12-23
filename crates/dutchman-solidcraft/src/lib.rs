@@ -992,6 +992,8 @@ impl SolidCraftWriter {
                     return false;
                 };
                 history.compared = walked.compared;
+                // Each kept removal has passed `not_removed` above.
+                history.confirmed_removals = history.removals.keys().copied().collect();
                 match walked.differs {
                     Some((source, why)) => ("history/body-mismatch", source, why),
                     None => {

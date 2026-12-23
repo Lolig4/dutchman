@@ -160,6 +160,9 @@ pub(crate) struct History {
     /// The kept features whose rebuilt bodies agreed with a recorded volume or face count,
     /// each with the face boundaries between coplanar faces its bodies do without.
     pub(crate) compared: BTreeMap<u64, u64>,
+    /// The removals the replay showed taking away the recorded body and nothing else. The
+    /// bodies left have no new measures, so this is their comparison.
+    pub(crate) confirmed_removals: BTreeSet<u64>,
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
@@ -723,7 +726,7 @@ impl History {
                     && built
                         .get(at + 1)
                         .is_some_and(|next| self.sources.get(next) == row);
-                !helper && !self.compared.contains_key(id)
+                !helper && !self.compared.contains_key(id) && !self.confirmed_removals.contains(id)
             })
             .count()
     }
@@ -5384,6 +5387,18 @@ mod tests {
         let checked = history.recovered();
         assert!(checked.iter().all(|one| one.removed.is_some()));
         assert_eq!(checked.first().and_then(|one| one.stored.as_ref()).map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn a_confirmed_removal_counts_as_compared() {
+        let mut history = History {
+            features: vec![json!({"id": 1, "type": "remove"})],
+            sources: [(1, 0)].into_iter().collect(),
+            ..History::default()
+        };
+        assert_eq!(history.uncompared(), 1);
+        history.confirmed_removals.insert(1);
+        assert_eq!(history.uncompared(), 0);
     }
 
     /// A replay that shows one body and runs no commands, so it names no input edges.
