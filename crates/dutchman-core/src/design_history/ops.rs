@@ -371,7 +371,7 @@ fn known_options(value: &Value, known: &[&str]) -> Result<(), String> {
 }
 
 /// The datum features `value` names, each once.
-fn datum_references(
+pub(super) fn datum_references(
     value: &Value,
     features: &std::collections::BTreeMap<String, Value>,
 ) -> std::collections::BTreeSet<String> {

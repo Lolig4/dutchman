@@ -317,8 +317,11 @@ fn sweep_sign(
                 let b = at(p2(geometry.get("end")).ok_or(missing)?);
                 (a.min(b), a.max(b))
             }
-            // A whole carrier disk is a conservative bound even for a trimmed arc.
-            Some("circle" | "arc" | "ellipse") => {
+            // The arc of a dome or a ball section stays on one side of an axis its circle
+            // crosses, so an arc is bounded by what it covers.
+            Some("arc") => arc_bounds(geometry, at).ok_or(missing)?,
+            // A whole carrier disk is a conservative bound even for a trimmed ellipse.
+            Some("circle" | "ellipse") => {
                 let center = at(p2(geometry.get("center")).ok_or(missing)?);
                 let radius = if geometry.get("kind").and_then(Value::as_str) == Some("ellipse") {
                     number(geometry.get("major_radius"))
@@ -355,6 +358,29 @@ fn sweep_sign(
         return Err(missing.to_owned());
     }
     Ok(sign)
+}
+
+/// The least and greatest value over an arc of `at`, which is affine in the sketch point.
+fn arc_bounds(geometry: &Value, at: impl Fn([f64; 2]) -> f64) -> Option<(f64, f64)> {
+    let [u, v] = p2(geometry.get("center"))?;
+    let radius = number(geometry.get("radius")).filter(|radius| *radius > 0.0)?;
+    let start = number(geometry.get("start_angle"))?;
+    let end = number(geometry.get("end_angle"))?;
+    // Angles keep their signed sweep: a clockwise arc covers what its reverse covers.
+    let (from, sweep) = (start.min(end), (end - start).abs());
+    let base = at([u, v]);
+    let x = at([u + radius, v]) - base;
+    let y = at([u, v + radius]) - base;
+    let value = |angle: f64| base + x * angle.cos() + y * angle.sin();
+    let steepest = y.atan2(x);
+    let (mut low, mut high) = (value(start).min(value(end)), value(start).max(value(end)));
+    for angle in [steepest, steepest + std::f64::consts::PI] {
+        if (angle - from).rem_euclid(TAU) <= sweep {
+            low = low.min(value(angle));
+            high = high.max(value(angle));
+        }
+    }
+    Some((low, high))
 }
 
 /// Selections produced by `profile` contain curve ids in bounded nested arrays/objects.
