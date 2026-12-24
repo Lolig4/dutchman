@@ -383,7 +383,11 @@ fn import_history_body(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = nested_model(model, nest, &name, ctx)?;
+    let records = ctx
+        .states()
+        .and_then(|states| states.topology(nest))
+        .ok_or("its stored state does not resolve")?;
+    let part = nested_model(model, records, &name);
     let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.clone())
         .map_err(|why| format!("base feature \"{name}\": its own body {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -622,9 +626,8 @@ pub(super) fn import_recorded_slot(
     }
     let feature_id = ctx.id();
     let label = format!(
-        "{} import of body {slot}{}",
-        name(feature).unwrap_or("Edit"),
-        other_history_origin(feature, slot, ctx)
+        "{} import of body {slot} (recorded shape)",
+        name(feature).unwrap_or("Edit")
     );
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
@@ -655,59 +658,6 @@ pub(super) fn import_recorded_slot(
     }));
     ctx.imported_slots.push((slot, body.clone()));
     Ok(Some(body))
-}
-
-/// Where the body of `slot` came from, for the name of its import: the first feature of
-/// another component's history that makes it, and that component. The import starts as the shape
-/// the source recorded for the body before `feature`; its earlier history stays in that
-/// component. Empty when no such feature is found.
-fn other_history_origin(feature: &Value, slot: u64, ctx: &Context) -> String {
-    let own = feature.get("product_definition").and_then(Value::as_str);
-    // The mapped part's rows hold only its own features: the producing feature of another
-    // component is read from the source model.
-    let rows: Vec<Value> = ctx
-        .source
-        .into_iter()
-        .flat_map(|model| &model.ir.model.features)
-        .filter_map(|row| serde_json::to_value(row).ok())
-        .collect();
-    let maker = rows
-        .iter()
-        .filter(|row| row.get("product_definition").and_then(Value::as_str) != own)
-        .filter(|row| {
-            row.get("outputs")
-                .and_then(Value::as_array)
-                .is_some_and(|outputs| {
-                    outputs
-                        .iter()
-                        .any(|out| out.as_str().and_then(super::recorded::slot) == Some(slot))
-                })
-        })
-        .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
-    let Some(maker) = maker else {
-        return " (recorded shape)".to_owned();
-    };
-    let component = maker
-        .get("product_definition")
-        .and_then(Value::as_str)
-        .and_then(|id| {
-            ctx.source?
-                .ir
-                .model
-                .product_definitions
-                .iter()
-                .filter_map(|row| serde_json::to_value(row).ok())
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-        })
-        .and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_owned))
-        .filter(|name| !name.trim().is_empty());
-    match (name(maker), component) {
-        (Some(by), Some(component)) => {
-            format!(" (recorded shape, made by {by} in the history of {component})")
-        }
-        (Some(by), None) => format!(" (recorded shape, made by {by} in another component)"),
-        _ => " (recorded shape)".to_owned(),
-    }
 }
 
 /// Whether a later feature re-applies to a body that already holds its result without

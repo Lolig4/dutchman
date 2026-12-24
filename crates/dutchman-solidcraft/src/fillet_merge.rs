@@ -4,28 +4,22 @@
 //! SolidCraft blend per group, the first group's round meets the second's edges at a shared corner
 //! and the corner is refused. The merged reading is only a candidate: the caller keeps it when the
 //! complete replay matches the source shape, and never otherwise.
-use dutchman_core::Model;
 use serde_json::Value;
 
-/// The fillets of `model` with more than one group of one size and one input state, each as the
-/// definition with those groups merged into the first of them. Empty when no fillet has any.
-pub(crate) fn candidates(model: &Model) -> Vec<(usize, cadmpeg_ir::features::FeatureDefinition)> {
-    let mut out = Vec::new();
-    for (index, feature) in model.ir.model.features.iter().enumerate() {
-        let Ok(row) = serde_json::to_value(feature) else {
-            continue;
-        };
-        let Some(definition) = row.get("definition") else {
-            continue;
-        };
-        let Some(merged) = merged(definition) else {
-            continue;
-        };
-        if let Ok(definition) = serde_json::from_value(merged) {
-            out.push((index, definition));
+/// Merges in `model`, the JSON view of a design, the groups of each fillet that has more than
+/// one of one size and one input state into the first of them. Says whether any fillet had.
+pub(crate) fn apply(model: &mut Value) -> bool {
+    let mut any = false;
+    let features = model.get_mut("features").and_then(Value::as_array_mut);
+    for feature in features.into_iter().flatten() {
+        if let Some(definition) = feature.get_mut("definition") {
+            if let Some(merged) = merged(definition) {
+                *definition = merged;
+                any = true;
+            }
         }
     }
-    out
+    any
 }
 
 fn merged(definition: &Value) -> Option<Value> {

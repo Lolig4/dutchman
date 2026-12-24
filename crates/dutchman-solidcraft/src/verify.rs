@@ -1714,6 +1714,7 @@ fn placed_bodies(eval: &Eval) -> (Vec<Placed>, Option<Vec<String>>) {
         .map(|(index, body)| {
             let row = rows.and_then(|rows| rows.get(index));
             Placed {
+                lengths: box_lengths(body.bounds),
                 center: body.center,
                 size: body.size,
                 volume: row
@@ -4177,14 +4178,14 @@ mod tests {
 
     #[test]
     fn outside_results_require_the_paired_box_and_body_count() {
-        let stored = [StoredBody {
+        let stored = [StoredBody { complete: false, merged: None, volume_bound: 0.0,
             center: [0.0; 3],
             lengths: Some([10.0; 3]),
             exact: true,
             volume: None,
             faces: None,
         }];
-        let right = Placed {
+        let right = Placed { kernel_faces: None,
             center: Some([0.0; 3]),
             lengths: Some([10.0; 3]),
             size: Some(18.0),
@@ -4354,7 +4355,7 @@ mod tests {
 
     #[test]
     fn a_face_count_agrees_with_what_the_kernel_holds_or_what_is_shown() {
-        let stored = [StoredBody {
+        let stored = [StoredBody { lengths: None,
             center: [0.0; 3],
             exact: true,
             volume: Some(1000.0),
@@ -4364,7 +4365,7 @@ mod tests {
             complete: false,
         }];
         let differs = |shown, kernel| {
-            let replayed = [Placed {
+            let replayed = [Placed { lengths: None,
                 center: Some([0.0; 3]),
                 size: Some(10.0),
                 volume: Some(1000.0),
@@ -4388,7 +4389,7 @@ mod tests {
     #[test]
     fn the_record_with_its_coplanar_faces_joined_agrees_only_with_the_shown_count() {
         let differs = |volume: Option<f64>, shown, kernel| {
-            let stored = [StoredBody {
+            let stored = [StoredBody { lengths: None,
                 center: [0.0; 3],
                 exact: true,
                 volume,
@@ -4397,7 +4398,7 @@ mod tests {
                 merged: Some(93),
                 complete: false,
             }];
-            let replayed = [Placed {
+            let replayed = [Placed { lengths: None,
                 center: Some([0.0; 3]),
                 size: Some(10.0),
                 volume: Some(1000.0),
@@ -4422,7 +4423,7 @@ mod tests {
     #[test]
     fn the_bound_of_a_stored_volume_counts_as_part_of_the_difference() {
         let stored = |volume_bound| {
-            [StoredBody {
+            [StoredBody { lengths: None,
                 center: [0.0; 3],
                 exact: true,
                 volume: Some(1000.0),
@@ -4432,7 +4433,7 @@ mod tests {
                 complete: false,
             }]
         };
-        let replayed = [Placed {
+        let replayed = [Placed { lengths: None,
             center: Some([0.0; 3]),
             size: Some(10.0),
             volume: Some(1000.06),
@@ -7636,7 +7637,7 @@ mod outside_containment_tests {
     fn every_corner_and_every_body_must_be_measured_and_contained() {
         let bounds = serde_json::json!({"origin": [0,0,0], "x": [1,0,0],
             "y": [0,1,0], "low": [-5,-5], "high": [5,5]});
-        let body = Placed {
+        let body = Placed { kernel_faces: None,
             center: Some([0.0; 3]),
             lengths: Some([2.0; 3]),
             size: None,
@@ -7644,7 +7645,7 @@ mod outside_containment_tests {
             faces: None,
         };
         assert!(outside_contained(&bounds, None, Some(&[body]), None).is_ok());
-        let stored = [StoredBody {
+        let stored = [StoredBody { complete: false, merged: None, volume_bound: 0.0,
             center: [0.0; 3],
             lengths: Some([3.0; 3]),
             exact: true,
@@ -7704,7 +7705,7 @@ mod removal_tests {
     use super::{not_only_removed, profile_bodies_differ, Placed, StoredBody};
 
     fn body(at: f64, volume: f64) -> Placed {
-        Placed {
+        Placed { lengths: None,
             center: Some([at, 0.0, 0.0]),
             size: Some(1.0),
             volume: Some(volume),
@@ -7734,7 +7735,7 @@ mod removal_tests {
 
     #[test]
     fn a_kept_body_the_replay_never_built_is_a_mismatch() {
-        let stored = [0.0, 9.0].map(|at| StoredBody {
+        let stored = [0.0, 9.0].map(|at| StoredBody { lengths: None,
             center: [at, 0.0, 0.0],
             exact: true,
             volume: None,
@@ -7752,7 +7753,7 @@ mod removal_tests {
     #[test]
     fn a_body_the_source_removed_may_not_be_left_over() {
         let listed = |complete| {
-            [StoredBody {
+            [StoredBody { lengths: None,
                 center: [0.0; 3],
                 exact: true,
                 volume: None,

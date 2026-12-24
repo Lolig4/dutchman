@@ -299,7 +299,7 @@ mod tests {
     use serde_json::json;
 
     fn body(name: &str, x: f64, volume: f64) -> (String, Placed) {
-        let placed = Placed {
+        let placed = Placed { lengths: None,
             center: Some([x, 0.0, 0.0]),
             size: Some(10.0),
             volume: Some(volume),
@@ -371,7 +371,7 @@ mod tests {
         let steps = replay(&history, true);
         let stored = |count: usize| {
             (0..count)
-                .map(|_| crate::verify::StoredBody {
+                .map(|_| crate::verify::StoredBody { lengths: None,
                     center: [0.0; 3],
                     exact: true,
                     volume: None,

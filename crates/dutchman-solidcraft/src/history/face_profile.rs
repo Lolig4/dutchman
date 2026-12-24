@@ -324,7 +324,7 @@ pub(super) fn map_wall(
     let mut sector = sector;
     sector.area = area(&sector, center, x, y)?;
     let id = ctx.id();
-    let proof = Proof {
+    let proof = Proof { inferred_body: false, inferred_target: false,
         sketch: id,
         name: format!("Face Sketch{id}"),
         origin: center,
@@ -346,7 +346,7 @@ pub(super) fn map_wall(
     );
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
-    ctx.blends.push(super::blend::Pending {
+    ctx.blends.push(super::blend::Pending {  carriers: Vec::new(), chain: false, named_edges: Vec::new(),
         feature: 0,
         outcome: 0,
         subject: String::new(),
@@ -3672,7 +3672,7 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         [0.0, 1.0, 0.0]
     };
     let x = unit(cross(helper, normal)).ok_or("its hole direction is not resolved")?;
-    let proof = Proof {
+    let proof = Proof { solved: Vec::new(), unproven: false,
         sketch: 0,
         name: String::new(),
         origin: *points.first().ok_or("its hole positions are missing")?,

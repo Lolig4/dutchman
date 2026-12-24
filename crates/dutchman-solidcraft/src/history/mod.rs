@@ -697,7 +697,7 @@ fn checkpoint_centers(records: &Value) -> Option<Vec<crate::verify::StoredBody>>
         min.get(1)? * 0.5 + max.get(1)? * 0.5,
         min.get(2)? * 0.5 + max.get(2)? * 0.5,
     ];
-    Some(vec![crate::verify::StoredBody {
+    Some(vec![crate::verify::StoredBody { complete: false, merged: None, volume_bound: 0.0,
         lengths: Some([
             max.first()? - min.first()?,
             max.get(1)? - min.get(1)?,
@@ -1006,6 +1006,8 @@ impl History {
                 _ => None,
             }
         })
+    }
+
     /// The fillets recorded with one result body whose volume Dutchman cannot work out from
     /// the record: each id with its source row.
     pub(crate) fn unmeasured_fillets(&self) -> Vec<(u64, usize)> {
@@ -2788,6 +2790,9 @@ fn map_into(
         recorded::attach(json, &states, &ends, &mut |id| check.step(id));
     }
     if let Some(model) = document.get_mut("model") {
+        if check.merges_fillets() {
+            crate::fillet_merge::apply(model);
+        }
         blocks::expand(model);
         bind_captured_face_outputs(model, source_ir);
         prove_captured_transitions(model, source_ir);
@@ -6111,7 +6116,7 @@ fn describe(feature: &Value) -> String {
 mod tests {
     #[test]
     fn a_refused_fillet_stops_the_history_there_and_keeps_everything_before_it() {
-        let outcome = |name: &str, kind: &str| FeatureOutcome {
+        let outcome = |name: &str, kind: &str| FeatureOutcome { blend_diagnostics: Default::default(), body_unchecked: Default::default(), fillet_order_evidence: Default::default(),
             source_id: None,
             selected_face_ids: Vec::new(),
             output: Default::default(),
@@ -6132,7 +6137,7 @@ mod tests {
         }
         // Source rows: the sketch and the extrude are rows 0 and 1, the fillet row 2.
         history.sources = [(1, 0), (2, 1), (3, 2), (4, 3)].into_iter().collect();
-        let mut mapping = Mapping {
+        let mut mapping = Mapping { notes: Default::default(),
             result: Ok(history),
             features: vec![
                 outcome("Sketch", "sketch"),
@@ -7711,7 +7716,7 @@ mod tests {
 
     #[test]
     fn a_removal_is_checked_without_measures_of_the_bodies_it_leaves() {
-        let left = crate::verify::StoredBody {
+        let left = crate::verify::StoredBody { lengths: None,
             center: [0.0; 3],
             exact: true,
             volume: None,
@@ -7788,7 +7793,7 @@ mod tests {
         let mut history = History::default();
         history.stored_bodies.insert(
             1,
-            vec![crate::verify::StoredBody {
+            vec![crate::verify::StoredBody { lengths: None,
                 center: [0.0; 3],
                 exact: true,
                 volume: Some(1.0),
@@ -7801,7 +7806,7 @@ mod tests {
         // The second has a record with a face count alone, which its length would not change.
         history.stored_bodies.insert(
             2,
-            vec![crate::verify::StoredBody {
+            vec![crate::verify::StoredBody { lengths: None,
                 center: [0.0; 3],
                 exact: true,
                 volume: None,
@@ -7826,7 +7831,7 @@ mod tests {
             history.features.push(json!({"id": id, "type": kind}));
         }
         history.sources = [(1, 0), (2, 1)].into_iter().collect();
-        history.blends.push(blend::Pending {
+        history.blends.push(blend::Pending { carriers: Vec::new(), chain: false, named_edges: Vec::new(),
             feature: 1,
             outcome: 1,
             subject: String::new(),
@@ -7840,7 +7845,7 @@ mod tests {
             trimmed: false,
             path: false,
         });
-        let outcome = |kind: &str| FeatureOutcome {
+        let outcome = |kind: &str| FeatureOutcome { blend_diagnostics: Default::default(), body_unchecked: Default::default(), fillet_order_evidence: Default::default(),
             source_id: None,
             selected_face_ids: Vec::new(),
             output: Default::default(),
@@ -7855,7 +7860,7 @@ mod tests {
             final_body: false,
             inferred: None,
         };
-        let mut mapping = Mapping {
+        let mut mapping = Mapping { notes: Default::default(),
             result: Ok(history),
             features: vec![outcome("extrude"), outcome("fillet")],
             references: History::default(),
@@ -8283,7 +8288,7 @@ mod consumed_slot_tests {
         let ctx = Context::testing(&model);
         let feature = json!({"id": "f:ext", "source_properties": {
             "body_centers": "2:0,0,0;3:5,0,0;4:9,9,9", "body_centers_exact": "2,3,4"}});
-        let stored = |center: f64| StoredBody {
+        let stored = |center: f64| StoredBody { lengths: None,
             center: [center, 0.0, 0.0], exact: true, volume: None, volume_bound: 0.0, faces: None,
             merged: None,
             complete: false,
@@ -8298,7 +8303,7 @@ mod consumed_slot_tests {
         assert_eq!(centers[2].faces, None);
         let replayed = |faces: u64| {
             [(0.0, 1), (5.0, faces), (9.0, 1)]
-                .map(|(x, faces)| Placed {
+                .map(|(x, faces)| Placed { lengths: None,
                     center: Some([x, 0.0, 0.0]),
                     size: Some(1.0),
                     volume: Some(1.0),

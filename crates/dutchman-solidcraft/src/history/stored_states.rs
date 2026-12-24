@@ -86,7 +86,7 @@ fn exact_body(body: &MeasuredBody) -> Option<StoredBody> {
     let ([x, y, z], [to_x, to_y, to_z]) = states::exact_box(body.bounds.as_ref()?)?;
     // Equal boxes and face counts can hold pockets of different depths.
     let (volume, _) = body.volume.filter(|volume| states::exact_volume(*volume))?;
-    Some(StoredBody {
+    Some(StoredBody { complete: false, merged: body.faces.filter(|(joined, stored)| joined != stored).map(|(joined, _)| joined), volume_bound: 0.0,
         lengths: Some([to_x - x, to_y - y, to_z - z]),
         center: [(x + to_x) * 0.5, (y + to_y) * 0.5, (z + to_z) * 0.5],
         exact: true,
