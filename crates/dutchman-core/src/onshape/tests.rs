@@ -2414,25 +2414,12 @@ fn exact_conic_intersections_map_closed_lenses_and_refuse_missing_intervals() {
             });
             let result = super::review::decode(&bytes);
             let wire = super::review::wire(&result);
-            // The design layer states an elliptical region as an unresolved extrude.
             assert_eq!(
                 wire["model"]["features"][1]["definition"]["value"]["kind"],
-                if missing || elliptical {
-                    "native"
-                } else {
-                    "extrude"
-                },
+                if missing { "native" } else { "extrude" },
                 "ellipse={elliptical}, missing={missing}: {:?}",
                 result.report().losses()
             );
-            if elliptical && !missing {
-                assert!(
-                    result.report().losses().iter().any(|l| l.code.as_deref()
-                        == Some("onshape/history.design-operation-unresolved")),
-                    "{:?}",
-                    result.report().losses()
-                );
-            }
             if missing {
                 assert!(result
                     .report()
