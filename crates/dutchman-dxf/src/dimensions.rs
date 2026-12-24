@@ -144,13 +144,19 @@ mod tests {
         dimension
     }
 
+    fn tolerance(lower: f64, upper: f64) -> Tolerance {
+        let real = |value| cadmpeg_ir::scalar::FiniteReal::new(value).unwrap();
+        Tolerance::Deviations(Deviations {
+            lower: real(lower),
+            upper: real(upper),
+        })
+    }
+
     #[test]
     fn angular_labels_keep_degrees_and_signed_tolerances() {
         for kind in [PmiDimensionKind::Angular, PmiDimensionKind::AngularSize] {
             let mut angle = dimension(kind, std::f64::consts::FRAC_PI_2, PmiQuantity::Angle);
-            angle.tolerance = Some(Tolerance::Deviations(
-                Deviations::from_limits(0.0, -0.5_f64.to_radians(), 1.0_f64.to_radians()).unwrap(),
-            ));
+            angle.tolerance = Some(tolerance(-0.5_f64.to_radians(), 1.0_f64.to_radians()));
             assert_eq!(label(None, Some(&angle)).as_deref(), Some("90° (+1/-0.5)"));
         }
     }
@@ -160,9 +166,7 @@ mod tests {
         let mut diameter = PmiDimension::new(PmiDimensionKind::Diameter);
         assert_eq!(label(None, Some(&diameter)), None);
         diameter = dimension(PmiDimensionKind::Diameter, 30.0, PmiQuantity::Length);
-        diameter.tolerance = Some(Tolerance::Deviations(
-            Deviations::from_limits(0.0, -0.1, 0.2).unwrap(),
-        ));
+        diameter.tolerance = Some(tolerance(-0.1, 0.2));
         assert_eq!(
             label(None, Some(&diameter)).as_deref(),
             Some("⌀30 (+0.2/-0.1)")
