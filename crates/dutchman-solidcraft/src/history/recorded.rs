@@ -64,14 +64,17 @@ fn centers(step: &StoredStep) -> Option<(String, String)> {
 }
 
 /// Whether the decoder says that the profile of the extrude `feature` names curves its sketch
-/// does not hold: such a pick stays native, or reads without them.
+/// does not hold, or that bound no region of it: such a pick stays native, or reads without them.
 pub(super) fn lost_curves(feature: &Value, losses: &[dutchman_core::Loss]) -> bool {
     super::operation_kind(feature) == Some("extrude")
         && losses.iter().any(|loss| {
             // The code for an unresolved region covers other reasons too: only its text tells.
             loss.code.as_deref().is_some_and(|code| {
                 code.ends_with("feature.profile-region-identities-stale")
-                    || code.contains("feature.profile-") && loss.detail.contains("does not hold")
+                    || code.contains("feature.profile-")
+                        && ["does not hold", "match no unique region"]
+                            .iter()
+                            .any(|text| loss.detail.contains(text))
             }) && super::base::names_feature(loss, feature)
         })
 }
@@ -191,9 +194,11 @@ mod tests {
             "Feature f#4 uses the atomic regions certified by its stored Cut transition because its region selection contains stale curve identities.",
         );
         assert!(lost_curves(&extrude("extrude"), &[stale]));
+        let rings = "Feature f#4 keeps its profile as a native pick: its boundary rings match no unique region.";
+        assert!(lost_curves(&extrude("extrude"), &[loss(unresolved, rings)]));
         for other in [
             "Feature f#41 keeps its profile as a native pick: its curve selections name the curve identities {7}, which its Sketch does not hold.",
-            "Feature f#4 keeps its profile as a native pick: its boundary rings match no unique region.",
+            "Feature f#4 keeps its profile as a native pick: its sketch is not stored.",
         ] {
             assert!(!lost_curves(&extrude("extrude"), &[loss(unresolved, other)]));
         }

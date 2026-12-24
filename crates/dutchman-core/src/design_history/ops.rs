@@ -1159,6 +1159,27 @@ fn native_in_sketch(
     ))
 }
 
+/// The faces a selection rule came to, as faces picked one by one. `None` when the source does
+/// not say which face each of them is.
+fn faces_of_rule(selection: &Value) -> Option<Value> {
+    let picks = selection
+        .get("picks")
+        .filter(|picks| kind(picks) == Some("rule"))?;
+    let found = payload(picks).get("resolved")?.as_array()?;
+    let known = |pick: &Value| {
+        let faces = pick.get("resolved").and_then(Value::as_array);
+        faces.is_some_and(|faces| {
+            !faces.is_empty() && faces.iter().all(|face| kind(face) == Some("face"))
+        })
+    };
+    if found.is_empty() || !found.iter().all(known) {
+        return None;
+    }
+    let mut named = selection.clone();
+    *named.get_mut("picks")? = json!({"kind": "named", "value": found});
+    Some(named)
+}
+
 /// A feature's profile. `several` says that it takes one stated boundary that is several
 /// regions side by side.
 pub(super) fn swept_profile(
@@ -1184,6 +1205,12 @@ pub(super) fn swept_profile(
             .filter(|_| plan.recorded_extrudes.contains(feature))
             .and_then(|selection| native_in_sketch(selection, feature, plan, sketches));
         return Ok(measured.unwrap_or((native, Vec::new())));
+    }
+    if let Some(faces) = selection.and_then(faces_of_rule) {
+        return Ok((
+            super::body::historical(Some(&faces), feature, plan)?,
+            Vec::new(),
+        ));
     }
     if selection
         .and_then(|v| v.pointer("/picks/value"))
@@ -3791,6 +3818,23 @@ mod native_profile_tests {
             "target":{"kind":"native","value":{}},
             "native":{"codec":"synthetic","value":{"kind":"text","value":original.to_string()}}}]}});
         assert_eq!(native_profile(&beside), Some(original));
+    }
+
+    #[test]
+    fn a_rule_names_the_faces_it_came_to() {
+        let face = json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"face","value":"test:model:face#1"}]});
+        let rule = |found: Value| {
+            json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+                "terms":[],"excluded":[],"resolved":found}}})
+        };
+        assert_eq!(
+            faces_of_rule(&rule(json!([face]))),
+            Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[face]}}))
+        );
+        assert!(faces_of_rule(&rule(json!([]))).is_none());
+        let open = json!({"target":{"kind":"native","value":{}}});
+        assert!(faces_of_rule(&rule(json!([face, open]))).is_none());
     }
 
     #[test]
