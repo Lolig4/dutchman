@@ -4980,7 +4980,14 @@ fn slice(
             if let Some(sketch) = sketched(row) {
                 binders.entry(sketch).or_default().push(id);
             }
-            if (owned(row) || (ours(row.get("outputs")) && !foreign(row)))
+            // Stored geometry names its bodies itself. A later step that changes one can leave
+            // it without outputs.
+            let stored = row
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                == Some("base_feature")
+                && ours(row.pointer("/definition/value/value/bodies/value/bodies"));
+            if (owned(row) || ((ours(row.get("outputs")) || stored) && !foreign(row)))
                 && !builds_solid(row)
                 && keep.insert(id, ()).is_none()
             {

@@ -1948,6 +1948,8 @@ impl Builder<'_> {
                     );
                     self.features.append(&mut references.features);
                     self.params.append(&mut references.params);
+                } else {
+                    self.keep_parameters(&mut references.params, &mut Vec::new());
                 }
                 if self.writer.sketches && (kept > 0 || left_out > 0) {
                     let noun = if kept == 1 { "sketch" } else { "sketches" };
@@ -2028,6 +2030,7 @@ impl Builder<'_> {
                     ));
                     self.histories
                         .push((part.name.clone(), Check::Flattened(reason)));
+                    self.keep_parameters(&mut history.params, &mut Vec::new());
                     return Ok(Replay::None);
                 }
             }
@@ -2044,6 +2047,7 @@ impl Builder<'_> {
             self.report
                 .push_part(part_history(part, &mapping.features, check.clone()));
             self.histories.push((part.name.clone(), check));
+            self.keep_parameters(&mut history.params, &mut Vec::new());
             return Ok(Replay::None);
         }
         let remeasure = history.rename_bodies(name, &mut self.bodies, partial);
