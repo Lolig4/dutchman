@@ -7035,48 +7035,42 @@ mod tests {
 
     #[test]
     fn a_sketch_only_the_design_record_picks_is_carried_in_with_its_extrude() {
-        let (model, builder) = with_layout_sketch(0);
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let sketch = wire["model"]["sketches"][0]["id"].clone();
-        let entity = wire["model"]["sketch_entities"][0]["id"].clone();
-        let id = "synthetic:block:feature#extrude";
-        // The model row keeps only a native profile, as for a group over several sketches.
-        let row = wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|row| row["id"] == id)
-            .unwrap();
-        row["definition"]["value"]["value"]["profile"] =
-            json!({"kind": "planar", "value": {"kind": "native", "value": "synthetic:native"}});
-        wire["design"]["features"] = json!([{
-            "id": id, "name": "Extrude", "component": "f3d:model:component#block",
-            "suppressed": {"kind": "literal", "value": false},
-            "definition": {"operation": {"kind": "extrude", "value": {
-                "direction": {"kind": "profile_normal", "reversed": {"kind": "literal", "value": false}},
-                "native_options": {}, "origin": {"kind": "profile_plane"},
-                "output": {"body": {"kind": "solid"}, "boolean": {"kind": "apply",
-                    "op": {"kind": "cut"}, "targets": {"kind": "selected", "at": {"kind": "input"},
-                    "picks": {"kind": "unread"}}}},
-                "source_settings": {},
-                "span": {"kind": "between", "start": {"kind": "at_origin"},
-                    "end": {"kind": "through_all"}},
-                "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
-                    {"target": {"kind": "sketch_region", "value": {
-                        "sketch": sketch, "region": {"outer": [{"entity": entity}], "holes": []}}}}
-                ]}}}}}
-        }]);
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        };
+        use crate::design_history::tests as design;
+        // A profile over two sketches, one of them built by the other component: the
+        // projected row does not name them, the design record does.
+        let pick = |n: u32| json!({"target": {"kind": "sketch", "value": design::sketch_id(n)}});
+        let mut over_both = design::extrude(1, Some(design::blind(5.0)), design::new_body());
+        over_both["value"]["profile"]["picks"]["value"] = json!([pick(1), pick(2)]);
+        let model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(1, "Block", over_both),
+                    design::feature(
+                        2,
+                        "Layout",
+                        design::extrude(2, Some(design::blind(1.0)), design::new_body()),
+                    ),
+                ],
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2],
+            ),
+            "layout",
+            false,
+            0,
+        );
         let assembly = local_assembly(&model).unwrap().unwrap();
         let block = assembly
             .parts
             .iter()
             .find(|part| part.name == "Block")
             .unwrap();
-        assert!(feature_ids(block).contains(&builder));
+        let builder =
+            crate::design_history::synthetic(&design::feature_id(2), &design::sketch_id(2));
+        assert!(
+            feature_ids(block).contains(&builder),
+            "{:?}",
+            feature_ids(block)
+        );
     }
 
     /// Component `Layout` builds a sketch and extrudes it; component `Block`, which owns the
@@ -12497,9 +12491,9 @@ mod tests {
         }
     }
 
-    /// `with_history` with component `Other` stripped of its body, its one feature a
-    /// `kind` operation.
-    fn without_body(kind: &str) -> Model {
+    /// `with_history` with component `Other` stripped of its body, its extrude suppressed
+    /// or not.
+    fn without_body(suppressed: bool) -> Model {
         let model = with_history();
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["geometry"]["bodies"]
@@ -12507,23 +12501,9 @@ mod tests {
             .unwrap()
             .retain(|body| body["id"] != "synthetic:copy:body#copy");
         wire["model"]["product_definitions"][1]["bodies"] = json!([]);
-        let sketch = wire["model"]["features"][0].clone();
-        let row = wire["model"]["features"][1].as_object_mut().unwrap();
-        row.insert(
-            "product_definition".to_owned(),
-            json!("f3d:model:component#other"),
-        );
-        row.insert("outputs".to_owned(), json!([]));
-        row.insert(
-            "definition".to_owned(),
-            if kind == "sketch" {
-                sketch["definition"].clone()
-            } else {
-                json!({"kind": "operation", "value": {"kind": kind, "value": {
-                    "bodies": {"kind": "native", "value": "synthetic:native:bodies"},
-                    "copies": 0, "translation": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
-            },
-        );
+        if suppressed {
+            wire["design"]["features"][1]["suppressed"] = json!({"kind": "literal", "value": true});
+        }
         Model {
             ir: crate::test_products::read(&wire),
             ..model
@@ -12532,30 +12512,32 @@ mod tests {
 
     #[test]
     fn a_component_with_history_but_no_bodies_keeps_that_history() {
-        let assembly = local_assembly(&without_body("move_body")).unwrap().unwrap();
-        let other = assembly
-            .parts
-            .iter()
-            .find(|part| part.name == "Other")
-            .unwrap();
-        assert!(other.ir.geometry.bodies.is_empty());
-        assert!(feature_ids(other).contains(&"synthetic:copy:feature#other".to_owned()));
-        let block = assembly
-            .parts
-            .iter()
-            .find(|part| part.name == "Block")
-            .unwrap();
-        assert!(!feature_ids(block).contains(&"synthetic:copy:feature#other".to_owned()));
+        let id = crate::design_history::tests::feature_id(2);
+        let assembly = local_assembly(&without_body(false)).unwrap().unwrap();
+        let part = |name: &str| {
+            assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap()
+        };
+        assert!(part("Other").ir.geometry.bodies.is_empty());
+        assert!(
+            feature_ids(part("Other")).contains(&id),
+            "{:?}",
+            feature_ids(part("Other"))
+        );
+        assert!(!feature_ids(part("Block")).contains(&id));
     }
 
     #[test]
-    fn a_component_whose_only_feature_is_a_sketch_stays_an_empty_part() {
-        let assembly = local_assembly(&without_body("sketch")).unwrap().unwrap();
+    fn a_component_that_built_nothing_stays_an_empty_part() {
+        let assembly = local_assembly(&without_body(true)).unwrap().unwrap();
         let other = assembly
             .parts
             .iter()
             .find(|part| part.name == "Other")
             .unwrap();
-        assert!(feature_ids(other).is_empty());
+        assert!(feature_ids(other).is_empty(), "{:?}", feature_ids(other));
     }
 }
