@@ -1900,11 +1900,7 @@ fn blend(
             .transpose()?;
         let edges = match carried {
             Some(edges) => edges,
-            None => super::unresolved_topology(
-                blend_edges(edges, feature, topologies),
-                Some(edges),
-                "edges",
-            )?,
+            None => blend_edges(edges, feature, topologies)?,
         };
         row.insert("edges".to_owned(), edges);
         let key = if kind == "fillet" { "radius" } else { "spec" };
