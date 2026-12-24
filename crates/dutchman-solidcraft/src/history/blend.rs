@@ -586,9 +586,10 @@ fn source_chains(feature: &Value, kind: &str, groups: usize) -> Result<Vec<Optio
 }
 
 /// `groups` with each group folded into the group before it when both have the same size, select
-/// edges of one input topology, and an edge of each runs on smoothly into an edge of the other.
-/// The source blends such groups together. As two SolidCraft blends, the first would run its
-/// round on along the second group's edges and leave the second no edge to pick.
+/// edges of one input topology, and an edge of each ends where an edge of the other does.
+/// The source blends such groups together, rounding the shared corners at once. As two SolidCraft
+/// blends, the first would run its round on along tangent edges of the second group, leaving it no
+/// edge to pick, or cut the faces at a corner so that the second no longer fits them.
 fn folded(feature: &Value, groups: &[Value], ctx: &Context) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for group in groups {
@@ -597,7 +598,7 @@ fn folded(feature: &Value, groups: &[Value], ctx: &Context) -> Vec<Value> {
             continue;
         }
         if let Some(last) = out.last_mut() {
-            if let Some(ids) = smooth_continuation(feature, last, group, ctx) {
+            if let Some(ids) = meeting_edges(feature, last, group, ctx) {
                 if let Some(list) = last
                     .pointer_mut("/edges/value/edges")
                     .and_then(Value::as_array_mut)
@@ -616,8 +617,8 @@ fn folded(feature: &Value, groups: &[Value], ctx: &Context) -> Vec<Value> {
     out
 }
 
-/// The edge ids of `later` when it continues `earlier` smoothly ([`folded`]), else `None`.
-fn smooth_continuation(
+/// The edge ids of `later` when it meets `earlier` ([`folded`]), else `None`.
+fn meeting_edges(
     feature: &Value,
     earlier: &Value,
     later: &Value,
@@ -664,13 +665,22 @@ fn smooth_continuation(
     *second.pointer_mut("/value/edges")? = Value::Array(own);
     let (a, _) = historical(feature, &first, ctx).ok()?;
     let (b, _) = historical(feature, &second, ctx).ok()?;
-    if !a.iter().any(|a| b.iter().any(|b| run_on(a, b))) {
+    if !a.iter().any(|a| b.iter().any(|b| meet(a, b))) {
         return None;
     }
     second
         .pointer("/value/edges")
         .and_then(Value::as_array)
         .cloned()
+}
+
+/// Whether open edges `a` and `b` share an end.
+fn meet(a: &Input, b: &Input) -> bool {
+    if a.is_closed() || b.is_closed() {
+        return false;
+    }
+    let ends = |input: &Input| [input.ends.0, input.ends.1];
+    ends(a).iter().any(|p| ends(b).iter().any(|q| near(*p, *q)))
 }
 
 /// Whether open edges `a` and `b` meet end to end along one tangent.
@@ -5569,10 +5579,10 @@ mod tests {
         assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0], [10.0, 5.0, 0.0]]));
         assert!(extra.is_empty(), "{extra:?}");
         assert_eq!(pending, 1);
-        // One repeated edge: the later group keeps only its own.
+        // One repeated edge: the later group adds only its own, which meets it.
         let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a", "b"], 3.0)]));
-        assert_eq!(main["edges"], json!([[10.0, 5.0, 0.0]]));
-        assert_eq!(extra.len(), 1);
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0], [10.0, 5.0, 0.0]]));
+        assert!(extra.is_empty(), "{extra:?}");
         // A different size is another blend, even on the same edge.
         let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a"], 2.0)]));
         assert_eq!(main["radius"], "2 mm");
@@ -5581,10 +5591,11 @@ mod tests {
     }
 
     #[test]
-    fn same_size_groups_that_run_on_smoothly_into_each_other_are_one_blend() {
+    fn same_size_groups_that_meet_are_one_blend() {
         // The top edges of a box whose vertical corner edge at the origin was rounded at 2 mm:
         // the front edge, the corner round's top arc and the left edge run on smoothly into
-        // each other; the right edge meets the front edge at a right angle.
+        // each other; the right edge meets the front edge at a right angle and the left one
+        // nowhere.
         let h = std::f64::consts::FRAC_1_SQRT_2;
         let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
         let line = |edge: &str, start: [f64; 3], end: [f64; 3]| {
@@ -5639,7 +5650,18 @@ mod tests {
         ]));
         assert_eq!(main["edges"].as_array().map(Vec::len), Some(3));
         assert_eq!(extra, 0);
-        // Another size stays its own blend, as does an edge met at a corner.
+        // Edges meeting at a corner are rounded at once too.
+        let (main, extra, _) = map(json!([group(&["front"], 1.0), group(&["right"], 1.0)]));
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(2));
+        assert_eq!(extra, 0);
+        // So is the corner when the later group also repeats an edge.
+        let (main, extra, _) = map(json!([
+            group(&["front"], 1.0),
+            group(&["front", "right"], 1.0)
+        ]));
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(2));
+        assert_eq!(extra, 0);
+        // Another size stays its own blend, as do edges that share no end.
         assert_eq!(
             map(json!([
                 group(&["front"], 1.0),
@@ -5649,16 +5671,7 @@ mod tests {
             1
         );
         assert_eq!(
-            map(json!([group(&["front"], 1.0), group(&["right"], 1.0)])).1,
-            1
-        );
-        // An edge the later group repeats does not run on into itself: the corner stays two.
-        assert_eq!(
-            map(json!([
-                group(&["front"], 1.0),
-                group(&["front", "right"], 1.0)
-            ]))
-            .1,
+            map(json!([group(&["left"], 1.0), group(&["right"], 1.0)])).1,
             1
         );
         // Only the group just before is folded into: a group of another size between keeps
