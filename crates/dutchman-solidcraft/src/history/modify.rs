@@ -729,8 +729,10 @@ pub(super) fn slot_claimed(source: &Value, slot: u64, ctx: &Context) -> bool {
 /// The history slot a final-model body id carries: its entity number in the body's own file.
 /// An id of another form says nothing about a slot.
 fn final_body_slot(id: &str) -> Option<u64> {
-    let (_, number) = id.rsplit_once("f3d:brep:entity#")?;
-    number.parse().ok()
+    let (file, number) = id.rsplit_once("brep:entity#")?;
+    file.contains("f3d:brep/")
+        .then(|| number.parse().ok())
+        .flatten()
 }
 
 /// Whether this file numbers its final-model bodies by history slot: at least one feature

@@ -28,6 +28,27 @@ fn unresolved_motion_is_refused() {
     assert!(motion(&json!({"steps":[{"kind":"scale","value":{}}]})).is_err());
 }
 #[test]
+fn a_fixed_matrix_that_turns_nothing_is_a_translation() {
+    let shift = json!([
+        [1.0, 0.0, 0.0, 2.0],
+        [0.0, 1.0, 0.0, -3.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let turn = json!([
+        [0.0, -1.0, 0.0, 2.0],
+        [1.0, 0.0, 0.0, -3.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let fixed = |matrix: &Value| json!([{"kind":"fixed","value":matrix}]);
+    let read = |value: Value| motion(&value);
+    let moved = Ok(([2.0, -3.0, 0.0], None));
+    assert_eq!(read(json!({"steps":fixed(&shift)})), moved);
+    // The composed motion only repeats the step.
+    assert_eq!(read(json!({"steps":fixed(&shift),"resolved":shift})), moved);
+    assert!(read(json!({"steps":fixed(&shift),"resolved":turn})).is_err());
+    assert!(read(json!({"steps":fixed(&turn)})).is_err());
+}
+#[test]
 fn translation_preserves_coordinates() {
     let (delta, rotation) = motion(&json!({"steps":[{"kind":"translate","value":{"direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]})).unwrap();
     assert_eq!(delta, [0.0, 7.0, 0.0]);
