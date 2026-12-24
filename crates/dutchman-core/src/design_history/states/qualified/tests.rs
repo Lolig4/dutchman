@@ -1,4 +1,4 @@
-//! The loss texts are the ones cadmpeg 0.7.11 writes, with made-up ids. A new pin whose texts
+//! The loss texts are the ones cadmpeg 0.7.15 writes, with made-up ids. A new pin whose texts
 //! differ makes the states unusable: `the_losses_of_real_designs_are_understood` in
 //! `measures/tests.rs` notices that.
 
@@ -166,6 +166,16 @@ fn codes_that_take_nothing_away_are_read_whatever_their_text() {
         );
         assert!(!found.owners_unsure && found.unreadable().is_empty());
     }
+}
+
+#[test]
+fn an_owner_taken_from_a_roster_is_not_certain() {
+    let code = "f3d/assembly.component-body-owner-roster-assumed";
+    let text = "1 solved body binding(s) are in a Body container whose owner is not a component \
+                definition; the component definition of the roster that lists that owner is \
+                assumed to own them, and each occurrence of it places them (DR-114)";
+    let read = read(&[(code, text)], true);
+    assert!(read.owners_unsure && !read.unusable && read.unreadable.is_empty());
 }
 
 #[test]
