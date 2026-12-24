@@ -123,6 +123,9 @@ pub(crate) struct History {
     /// by [`stored_states::measure`] once a history is about to be kept in part.
     pub(crate) stored_states:
         BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
+    /// The source rows with a stored body only SolidCraft could measure, imported alone: the
+    /// same tool then stands on both sides of the comparison.
+    pub(crate) measured_alone: BTreeSet<usize>,
     /// Of each source row, the bodies its feature made or changed and their number of faces when
     /// those of one plane count once ([`recovered_profile::merged_faces`]).
     pub(crate) shown_faces: BTreeMap<usize, Vec<(String, Option<u64>)>>,

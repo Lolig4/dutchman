@@ -1817,6 +1817,7 @@ impl SolidCraftWriter {
                 }
                 if let Some(found) = known.get(&text).copied().flatten() {
                     verify::states::measured_alone(body, &found);
+                    history.measured_alone.insert(*row);
                 }
             }
         }
@@ -1845,6 +1846,22 @@ impl SolidCraftWriter {
                 "{message}; {why}, but the state the source stores there can lack its last changes"
             )
         });
+        let alone = mapping.result.as_ref().map_or(0, |history| {
+            let confirmed = &compared.confirmed;
+            history.measured_alone.intersection(confirmed).count()
+        });
+        let message = match alone {
+            0 => message,
+            1 => format!(
+                "{message}; the body the original stores after 1 confirmed feature was measured \
+                 by SolidCraft too, because its volume cannot be worked out from the file"
+            ),
+            n => format!(
+                "{message}; the bodies the original stores after {n} confirmed features were \
+                 measured by SolidCraft too, because their volume cannot be worked out from the \
+                 file"
+            ),
+        };
         Ok(Check::Partial(match unchecked {
             // Said only here: a count of 0 without a comparison proves nothing.
             0 if !compared.confirmed.is_empty() => format!(
