@@ -126,6 +126,8 @@ pub(crate) struct Proof {
     /// The profile is no face of the body (the end cap of a curved wall, see [`map_wall`]), so
     /// there is no face to find in the replay.
     unproven: bool,
+    /// Where SolidCraft leaves the source sketches the outline may run along.
+    solved: Vec<super::solved::Solved>,
 }
 
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
@@ -193,6 +195,7 @@ pub(super) fn map(
         inferred_target: false,
         inferred_body: false,
         unproven: false,
+        solved: ctx.solved.values().cloned().collect(),
     };
     let (sketch, mapped) = proof.sketch(false)?;
     let key = format!(
@@ -334,6 +337,7 @@ pub(super) fn map_wall(
         transform_refusal: None,
         input_faces: Vec::new(),
         unproven: true,
+        solved: ctx.solved.values().cloned().collect(),
     };
     let (sketch, mapped) = proof.sketch(false)?;
     let key = format!(
@@ -419,7 +423,9 @@ impl Proof {
                 "geometry": geometry,
             }));
         }
-        synthesized(self.sketch, &self.name, (self.origin, self.x, y), &entities)
+        let frame = (self.origin, self.x, y);
+        let entities = super::solved::seat(entities, frame, self.solved.iter());
+        synthesized(self.sketch, &self.name, frame, &entities)
     }
 }
 
@@ -560,6 +566,7 @@ pub(super) fn transform_proof(
                 inferred_target: false,
                 inferred_body: false,
                 unproven: false,
+                solved: Vec::new(),
             },
         }
         .existing(),
@@ -1067,6 +1074,7 @@ fn entry_face(
             inferred_target: false,
             inferred_body: false,
             unproven: false,
+            solved: Vec::new(),
         },
     }))
 }
@@ -1505,6 +1513,7 @@ pub(super) fn cylinder_end(
         inferred_target: false,
         inferred_body: false,
         unproven: false,
+        solved: Vec::new(),
     });
     Ok(point)
 }
@@ -2553,6 +2562,7 @@ mod tests {
                     inferred_target: false,
                     inferred_body: false,
                     unproven: false,
+                    solved: Vec::new(),
                 },
             }
         };
@@ -2963,6 +2973,7 @@ mod tests {
             inferred_target: false,
             inferred_body: false,
             unproven: false,
+            solved: Vec::new(),
         };
         let rebuilt = edges
             .iter()
@@ -3237,6 +3248,7 @@ mod tests {
             inferred_target: false,
             inferred_body: false,
             unproven: false,
+            solved: Vec::new(),
         }
     }
 
@@ -3394,6 +3406,7 @@ mod tests {
             inferred_target: false,
             inferred_body: false,
             unproven: false,
+            solved: Vec::new(),
         };
         let mut row = dutchman_core::FeatureOutcome {
             source_id: Some("feature-a".to_owned()),

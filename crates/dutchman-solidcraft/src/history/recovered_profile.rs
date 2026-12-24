@@ -529,6 +529,7 @@ pub(super) fn map(
             "geometry": geometry,
         }));
     }
+    let entities = super::solved::seat(entities, (plane_origin, x, y), ctx.solved.values());
     let key = format!("recovered-profile:{id}");
     let sketch_id = ctx.id();
     let (sketch, mapped) = synthesized(

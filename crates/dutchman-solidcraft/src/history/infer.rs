@@ -77,15 +77,6 @@ pub(crate) trait Host {
         false
     }
 
-    /// The sketches to write with their axes turned round, by CADIR id.
-    fn turned(&self) -> std::collections::BTreeSet<String> {
-        Default::default()
-    }
-
-    /// SolidCraft refused every reading of a feature, at least one because an edge of it ends on
-    /// the seam of a round wall that a circle of each of `sketches` swept.
-    fn on_seams(&mut self, _sketches: std::collections::BTreeSet<String>) {}
-
     /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
@@ -104,6 +95,11 @@ pub(crate) trait Host {
     /// The bodies a Fusion design stores right after the source feature with this id, when all
     /// of them are known exactly.
     fn stored(&mut self, _feature: &str) -> Option<Vec<crate::verify::StoredBody>> {
+        None
+    }
+
+    /// SolidCraft's reply about the solved `sketch` at the end of `prefix`.
+    fn solved(&mut self, _prefix: &History, _sketch: u64) -> Option<Value> {
         None
     }
 }
@@ -152,6 +148,14 @@ pub(super) fn map(
     // A cut that empties a body is written as its removal, which needs no profile.
     if super::new_piece::emptied(feature, ctx).is_some() {
         return None;
+    }
+    // An outline read from recorded faces is drawn along the solved sketches.
+    let from_record = super::operation(feature)
+        .pointer("/profile/value/kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| matches!(kind, "native" | "historical_faces"));
+    if from_record {
+        super::solved::ask(ctx, history, params, check);
     }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
@@ -237,6 +241,7 @@ pub(super) fn map(
             *profile = json!({"kind": "planar", "value": {"kind": "native"}});
             if let Some(fields) = piece.as_object_mut() {
                 fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
+                super::solved::ask(ctx, history, params, check);
                 candidates.extend(readings_of(piece, ctx));
             }
         }
@@ -264,7 +269,6 @@ pub(super) fn map(
     let mut mapping_failure = None;
     let mut tried = 0usize;
     let mut difference = None;
-    let mut seams = std::collections::BTreeSet::new();
     // Only final-source comparison can establish every participant in a scope.
     let mut trials: std::collections::VecDeque<_> = scope
         .iter()
@@ -308,9 +312,6 @@ pub(super) fn map(
         let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
             Fit::Matches(measure) => measure,
             Fit::Differs(why) => {
-                if why.contains(SEAM_REFUSED) {
-                    seams.extend(trial.on_seams());
-                }
                 difference = Some(why);
                 continue;
             }
@@ -381,9 +382,6 @@ pub(super) fn map(
         if let Some(found) = recorded(feature, ctx, report, history, params, final_state, check) {
             return Some(found);
         }
-    }
-    if !seams.is_empty() {
-        check.on_seams(seams);
     }
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
@@ -498,68 +496,7 @@ struct Trial<'a> {
     prefix: History,
 }
 
-/// How SolidCraft's kernel says that an edge ends too near the seam of a round wall.
-const SEAM_REFUSED: &str = "Face Near missing Seam";
-
-/// How near (mm) the end of a curve lies to a seam that it is on.
-const ON_SEAM: f64 = 1e-3;
-
 impl<'a> Trial<'a> {
-    /// The source sketches with a circle whose swept wall has its seam at an end of a curve of
-    /// this trial's profile. SolidCraft starts a circle, and so the wall, at its sketch's x axis.
-    fn on_seams(&self) -> std::collections::BTreeSet<String> {
-        let rows = |sketch: &super::sketch::Mapped, key: &str| -> Vec<Value> {
-            self.prefix
-                .features
-                .iter()
-                .find(|row| {
-                    row.get("id").and_then(Value::as_u64) == Some(sketch.feature)
-                        && row.get("type").and_then(Value::as_str) == Some("sketch")
-                })
-                .and_then(|row| row.pointer(&format!("/sketch/{key}"))?.as_array().cloned())
-                .unwrap_or_default()
-        };
-        let own = self.mapped.get("sketch").and_then(Value::as_u64);
-        let sketches = &self.ctx.sketches;
-        let Some(profile) = sketches.values().find(|sketch| Some(sketch.feature) == own) else {
-            return Default::default();
-        };
-        let at = |sketch: &super::sketch::Mapped, curve: &Value, key: &str| {
-            let index = usize::try_from(curve.get(key)?.as_u64()?).ok()?;
-            sketch.points.get(index).map(|(_, at)| *at)
-        };
-        let ends: Vec<_> = rows(profile, "curves")
-            .iter()
-            .flat_map(|curve| ["a", "b"].map(|key| at(profile, curve, key)))
-            .flatten()
-            .map(|end| profile.world(end))
-            .collect();
-        let seam_met = |sketch: &super::sketch::Mapped| {
-            rows(sketch, "curves").iter().any(|curve| {
-                let circle = curve.get("type").and_then(Value::as_str) == Some("circle");
-                let radius = curve.get("r").and_then(Value::as_f64);
-                let (true, Some([u, v]), Some(radius)) = (circle, at(sketch, curve, "c"), radius) else {
-                    return false;
-                };
-                let seam = sketch.world([u + radius, v]);
-                // The wall runs along the normal: only the way across it counts.
-                ends.iter().any(|end| {
-                    let across = |axis: [f64; 3]| -> f64 {
-                        end.iter().zip(seam).zip(axis).map(|((p, q), a)| (p - q) * a).sum()
-                    };
-                    across(sketch.x_dir).hypot(across(sketch.y_dir)) <= ON_SEAM
-                })
-            })
-        };
-        sketches
-            .iter()
-            // Only a sketch the source has can be turned.
-            .filter(|(id, _)| self.ctx.row("sketches", id.as_str()).is_some())
-            .filter(|(_, sketch)| Some(sketch.feature) != own && seam_met(sketch))
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
     fn map(
         candidate: &Value,
         targets: Option<&Vec<String>>,
@@ -1312,7 +1249,7 @@ fn names_in_replay(
 }
 
 /// `history` with `features` in place of its own, as the check replays it in the state of `ctx`.
-fn replay_prefix(features: Vec<Value>, ctx: &Context, history: &History, params: &[Value]) -> History {
+pub(super) fn replay_prefix(features: Vec<Value>, ctx: &Context, history: &History, params: &[Value]) -> History {
     let mut prefix = history.clone();
     prefix.features = features;
     prefix.params = params.to_vec();
@@ -2021,74 +1958,6 @@ mod tests {
         assert_eq!(run("join", false, true), None);
     }
 
-    /// SolidCraft refuses every reading for ending on a seam; `0` keeps the sketches it is told.
-    struct OnSeam(std::collections::BTreeSet<String>);
-    impl super::Host for OnSeam {
-        fn fit(
-            &mut self,
-            _: &super::History,
-            _: Option<&[crate::verify::StoredBody]>,
-            _: bool,
-            _: bool,
-        ) -> Fit {
-            Fit::Differs(format!("feature \"Cut\" failed: Test #36 {}: Face Surface Seam", super::SEAM_REFUSED))
-        }
-        fn on_seams(&mut self, sketches: std::collections::BTreeSet<String>) {
-            self.0.extend(sketches);
-        }
-    }
-
-    #[test]
-    fn a_refusal_at_a_seam_names_the_sketch_whose_circle_starts_there() {
-        use crate::history::recovered_profile::tests::chamfered;
-        let body = |boss: bool, state: u64| {
-            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
-            body["id"] = json!(format!("nest-{state}-2"));
-            body["state"] = json!({"identifier": state});
-            body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
-            body
-        };
-        let (mut before, mut after) = (body(true, 1), body(false, 2));
-        before["produced_by"] = json!("base");
-        before["consumed_by"] = json!("cut");
-        after["produced_by"] = json!("cut");
-        let circle = |sketch: &str, u: f64, v: f64| json!({"id": format!("{sketch}-c"), "sketch": sketch,
-            "construction": false, "geometry": {"kind": "circle", "center": {"u": u, "v": v}, "radius": 1.0}});
-        let sketch = |id: &str| json!({"id": id, "placement": {"kind": "resolved", "frame": {
-            "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
-            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}});
-        // The profile has corners at x = 4 and 8, y = 2 and 5. The first circle starts at a corner,
-        // the second in the middle of a side, the third only passes through a corner.
-        let model = json!({"history_bodies": [before, after],
-            "sketches": [sketch("corner"), sketch("side"), sketch("through")],
-            "sketch_entities": [circle("corner", 7.0, 2.0), circle("side", 7.0, 3.5), circle("through", 9.0, 5.0)],
-            "features": [
-            {"id": "base", "source_properties": {"affected_bodies": "2",
-                "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
-            {"id": "cut", "name": "Cut", "source_properties": {"affected_bodies": "2",
-                "body_centers": "2:0,0,-1", "body_centers_exact": "2"},
-             "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
-                "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
-                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 2.0}}},
-                "start": {"kind": "profile_plane"},
-                "profile": {"kind": "planar", "value": {"kind": "native", "value": "gone"}}}}}},
-        ]});
-        let mut ctx = super::Context::testing(&model);
-        ctx.builds = true;
-        let mut history = super::History::default();
-        for id in ["corner", "side", "through"] {
-            let binding = json!({"sketch": {"kind": "planar", "sketch": id}});
-            let row = crate::history::sketch::map(&json!({"id": id, "name": id}), &binding, &mut ctx,
-                &mut super::Report::default()).unwrap();
-            history.features.push(row);
-        }
-        let mut host = OnSeam(Default::default());
-        let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
-            &mut history, &[], false, &mut host);
-        assert!(!matches!(mapped, Some(Ok(_))));
-        assert_eq!(host.0.into_iter().collect::<Vec<_>>(), ["corner"]);
-    }
-
     /// Holds every reading to be right; the flag says whether an earlier replay contradicted the profile.
     struct Contradicted(bool);
     impl super::Host for Contradicted {
@@ -2158,5 +2027,99 @@ mod tests {
         assert!(choices(8, 2).is_err());
         assert!(choices(usize::MAX, 1).is_err());
         assert!(choices(usize::MAX, 2).is_err());
+    }
+
+    /// SolidCraft moves the points of a solved sketch by `shift`, and only an outline with a corner
+    /// exactly at `corner` rebuilds the body. Counts the questions.
+    struct Solver { shift: Option<[f64; 2]>, corner: [f64; 2], asked: usize }
+    impl super::Host for Solver {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            let sketch = prefix.features.iter().rev().find(|row| row["type"] == "sketch").unwrap();
+            let read = |value: &serde_json::Value| serde_json::from_value::<[f64; 3]>(value.clone()).unwrap();
+            let [origin, x, y] = ["origin", "x_dir", "y_dir"].map(|key| read(&sketch["plane"]["plane"][key]));
+            let at = |i: usize, p: &serde_json::Value| {
+                origin[i] + x[i] * p["pos"][0].as_f64().unwrap() + y[i] * p["pos"][1].as_f64().unwrap()
+            };
+            let there = |p: &serde_json::Value| (0..2).all(|i| (at(i, p) - self.corner[i]).abs() < 1e-12);
+            if sketch["sketch"]["points"].as_array().unwrap().iter().any(there) {
+                Fit::Matches(Measure { against: dutchman_core::InferredAgainst::StoredBodies, deviation: None })
+            } else {
+                Fit::Differs("Face Near missing Seam".to_owned())
+            }
+        }
+        fn solved(&mut self, prefix: &super::History, sketch: u64) -> Option<serde_json::Value> {
+            self.asked += 1;
+            let [u, v] = self.shift?;
+            let row = prefix.features.last().unwrap();
+            assert_eq!(row["id"], json!(sketch));
+            let points: Vec<serde_json::Value> = row["sketch"]["points"].as_array().unwrap().iter().map(|p| json!({"id": p["id"],
+                "world": [p["pos"][0].as_f64().unwrap() + u, p["pos"][1].as_f64().unwrap() + v, 0.0]})).collect();
+            let curves: Vec<serde_json::Value> = row["sketch"]["curves"].as_array().unwrap().iter()
+                .map(|c| json!({"id": c["id"], "radius": c["r"]})).collect();
+            Some(json!({"status": "solved", "points": points, "curves": curves}))
+        }
+    }
+
+    #[test]
+    fn a_recovered_profile_meets_the_seam_where_the_solver_leaves_it() {
+        use crate::history::recovered_profile::tests::chamfered;
+        let body = |boss: bool, state: i64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-2"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
+            body
+        };
+        let (mut before, mut after) = (body(true, 1), body(false, 2));
+        before["produced_by"] = json!("base");
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let sketch = |id: &str| json!({"id": id, "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}});
+        // The profile has corners at x = 4 and 8, y = 2 and 5; the wall of the circle has its seam
+        // at (8, 2).
+        let model = json!({"history_bodies": [before, after], "sketches": [sketch("drawn")],
+            "sketch_entities": [{"id": "c", "sketch": "drawn", "construction": false, "geometry":
+                {"kind": "circle", "center": {"u": 7.0, "v": 2.0}, "radius": 1.0}}],
+            "features": [
+            {"id": "base", "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
+            {"id": "cut", "name": "Cut", "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,-1", "body_centers_exact": "2"},
+             "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
+                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 2.0}}},
+                "start": {"kind": "profile_plane"},
+                "profile": {"kind": "planar", "value": {"kind": "native", "value": "gone"}}}}}},
+        ]});
+        let run = |constrained: bool, shift: Option<[f64; 2]>, corner: [f64; 2]| {
+            let mut ctx = super::Context::testing(&model);
+            ctx.builds = true;
+            let mut history = super::History::default();
+            let binding = json!({"sketch": {"kind": "planar", "sketch": "drawn"}});
+            let mut row = crate::history::sketch::map(&json!({"id": "s", "name": "s"}), &binding, &mut ctx,
+                &mut super::Report::default()).unwrap();
+            if constrained {
+                row["sketch"]["constraints"] = json!([{"id": "k1", "type": "diameter", "c": 0, "value": 2.0}]);
+            }
+            history.features.push(row);
+            let mut host = Solver { shift, corner, asked: 0 };
+            let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
+                &mut history, &[], false, &mut host);
+            (matches!(mapped, Some(Ok(_))), host.asked)
+        };
+        let shift = [3e-7, -2e-7];
+        assert_eq!(run(true, Some(shift), [8.0 + 3e-7, 2.0 - 2e-7]), (true, 1));
+        // As recorded: no constraint to solve, no answer, or a curve that lies elsewhere.
+        assert_eq!(run(false, Some(shift), [8.0, 2.0]), (true, 0));
+        assert_eq!(run(true, None, [8.0, 2.0]), (true, 1));
+        assert_eq!(run(true, Some([1e-3, 0.0]), [8.0, 2.0]), (true, 1));
     }
 }

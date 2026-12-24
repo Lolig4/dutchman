@@ -93,65 +93,8 @@ impl Mapped {
     }
 }
 
-/// Maps a sketch feature whose operation is `definition`. A sketch to be written with its axes
-/// turned round is so only when that leaves it the same constraints and dimensions.
+/// Maps a sketch feature whose operation is `definition`.
 pub(crate) fn map(
-    feature: &Value,
-    definition: &Value,
-    ctx: &mut Context,
-    report: &mut Report,
-) -> Result<Value, String> {
-    let asked = definition
-        .pointer("/sketch/sketch")
-        .and_then(Value::as_str)
-        .is_some_and(|id| ctx.turned.contains(id));
-    if asked {
-        let (mut trial, mut notes) = (ctx.clone(), Report::default());
-        let turned = map_as_asked(feature, definition, &mut trial, &mut notes);
-        let mut plain = ctx.clone();
-        plain.turned.clear();
-        let drawn = map_as_asked(feature, definition, &mut plain, &mut Report::default());
-        if let (Ok(turned), Ok(drawn)) = (turned, drawn) {
-            if same_relations(&turned, &drawn) {
-                *ctx = trial;
-                report.append(notes);
-                return Ok(turned);
-            }
-        }
-        if let Some(id) = definition.pointer("/sketch/sketch").and_then(Value::as_str) {
-            ctx.turned.remove(id);
-        }
-    }
-    map_as_asked(feature, definition, ctx, report)
-}
-
-/// Whether two mapped sketches hold the same constraints and dimensions on the same points and
-/// curves, with values equal to within rounding.
-fn same_relations(a: &Value, b: &Value) -> bool {
-    fn same(a: &Value, b: &Value) -> bool {
-        match (a, b) {
-            (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
-                (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(1.0),
-                _ => a == b,
-            },
-            (Value::Array(a), Value::Array(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
-            }
-            (Value::Object(a), Value::Object(b)) => {
-                a.len() == b.len()
-                    && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same(a, b)))
-            }
-            _ => a == b,
-        }
-    }
-    let part = |sketch: &Value, at: &str| sketch.pointer(at).cloned().unwrap_or(Value::Null);
-    let count = |sketch: &Value, at: &str| part(sketch, at).as_array().map(Vec::len);
-    same(&part(a, "/sketch/constraints"), &part(b, "/sketch/constraints"))
-        && count(a, "/sketch/points") == count(b, "/sketch/points")
-        && count(a, "/sketch/curves") == count(b, "/sketch/curves")
-}
-
-fn map_as_asked(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
@@ -192,22 +135,6 @@ fn map_as_asked(
     // A plane at the height an earlier sketch's dimensions reach is offset by them.
     let (plane, frame, turn) = match follow_plane(ctx, &frame, &entities) {
         Some((plane, frame, turn)) => (plane, frame, Some(turn)),
-        None if ctx.turned.contains(sketch_id)
-            && entities.iter().all(|entity| turned(entity, HALF_TURN).is_some()) =>
-        {
-            let frame = Frame {
-                x: frame.x.map(|c| 0.0 - c),
-                y: frame.y.map(|c| 0.0 - c),
-                ..frame
-            };
-            report.push(
-                Severity::Info,
-                format!("sketch \"{}\"", name(feature).unwrap_or(sketch_id)),
-                "its axes are turned by 180 degrees; its curves lie where the source has them. A later feature ends where SolidCraft would otherwise start the round wall of one of its circles, which SolidCraft refuses",
-            );
-            let plane = json!({"type": "custom", "plane": {"origin": frame.origin, "x_dir": frame.x, "y_dir": frame.y}});
-            (plane, frame, Some(HALF_TURN))
-        }
         None => (plane, frame, None),
     };
     let Frame {
@@ -605,9 +532,6 @@ fn earlier_height(ctx: &Context, normal: V3, height: f64) -> Option<String> {
     }
     None
 }
-
-/// Both axes of a plane the other way round.
-const HALF_TURN: [f64; 4] = [-1.0, 0.0, 0.0, -1.0];
 
 /// A source sketch entity with its coordinates in another plane's axes: `turn` is
 /// `[x.X, x.Y, y.X, y.Y]`. `None` for a kind that is not turned.
@@ -2433,54 +2357,6 @@ mod tests {
             );
             assert!(distance(source_end, [4.0 + 3.0 * end.cos(), 5.0 + 3.0 * end.sin()]) < 1e-9);
         }
-    }
-
-    #[test]
-    fn a_turned_sketch_keeps_its_place_constraints_and_dimensions() {
-        let line = |id: &str, a: [f64; 2], b: [f64; 2]| json!({"id": id, "sketch": "s", "construction": false,
-            "geometry": {"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}});
-        let circle = json!({"id": "c", "sketch": "s", "construction": false,
-            "geometry": {"kind": "circle", "center": {"u": 7.0, "v": 2.0}, "radius": 1.0}});
-        let relation = |id: &str, definition: Value| json!({"id": id, "sketch": "s", "definition": definition});
-        let end = |entity: &str| json!({"kind": "start", "value": entity});
-        let mut plane = frame([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        plane["id"] = json!("s");
-        let run = |fixed: bool, turned: bool| {
-            let mut relations = vec![
-                relation("k1", json!({"kind": "horizontal", "entity": "a"})),
-                relation("k2", json!({"kind": "horizontal_distance", "first": end("a"), "second": end("b")})),
-                relation("k3", json!({"kind": "vertical", "entity": "b"})),
-            ];
-            if fixed {
-                relations.push(relation("k4", json!({"kind": "point_coordinate_values", "point": end("b"),
-                    "values": [4.0, 1.0]})));
-            }
-            let model = json!({"sketches": [plane.clone()], "sketch_constraints": relations,
-                "sketch_entities": [line("a", [1.0, 1.0], [4.0, 1.0]), line("b", [4.0, 1.0], [4.0, 3.0]), circle.clone()]});
-            let mut ctx = Context::testing(&model);
-            if turned {
-                ctx.turned.insert("s".to_owned());
-            }
-            let mut report = Report::default();
-            let binding = json!({"sketch": {"kind": "planar", "sketch": "s"}});
-            let row = map(&json!({"id": "f", "name": "Drawn"}), &binding, &mut ctx, &mut report).unwrap();
-            let mapped = ctx.sketches["s"].clone();
-            let places: Vec<V3> = mapped.points.iter().map(|(_, at)| mapped.world(*at)).collect();
-            let said = report.losses().iter().any(|loss| loss.detail.contains("turned by 180 degrees"));
-            (row, mapped.x_dir, places, said)
-        };
-        let (plain, turned) = (run(false, false), run(false, true));
-        assert!(plain.1[0] > 0.0 && !plain.3);
-        assert!(turned.1[0] < 0.0 && turned.3);
-        assert!(plain.0["sketch"]["constraints"].as_array().unwrap().len() >= 3);
-        assert!(same_relations(&plain.0, &turned.0));
-        for (p, q) in plain.2.iter().zip(&turned.2) {
-            assert!(p.iter().zip(q).all(|(p, q)| (p - q).abs() < 1e-9), "{p:?} {q:?}");
-        }
-        // A point the source holds at coordinates would lose that: the sketch stays as drawn.
-        let held = run(true, true);
-        assert!(held.1[0] > 0.0 && !held.3);
-        assert_eq!(held.0["sketch"], run(true, false).0["sketch"]);
     }
 
     #[test]

@@ -50,6 +50,7 @@ mod revolve;
 mod sheet;
 mod shell;
 mod sketch;
+mod solved;
 mod spatial;
 pub(crate) mod stored_states;
 mod sweep;
@@ -1856,6 +1857,8 @@ pub(crate) struct Context<'a> {
     sketches: BTreeMap<String, sketch::Mapped>,
     /// Where the dimensions of each mapped sketch put its points, by CADIR sketch id.
     coordinates: BTreeMap<String, Vec<[Option<chain::Coordinate>; 2]>>,
+    /// Where SolidCraft leaves the curves of the source sketches asked about, by their feature.
+    solved: BTreeMap<u64, solved::Solved>,
     /// Mapped 3D sketches by CADIR spatial sketch id.
     spatial: BTreeMap<String, spatial::Mapped>,
     /// SolidCraft looks of the bodies the history makes, by body name.
@@ -1932,9 +1935,6 @@ pub(crate) struct Context<'a> {
     assumed: bool,
     /// How many profiles a recovered extrude's recorded bodies fit; set by the recovery.
     recovered_among: usize,
-    /// The sketches, by CADIR id, written with both axes turned round, so that the seams of the
-    /// walls their circles sweep lie on the other side.
-    turned: BTreeSet<String>,
     /// The bodies the join being mapped takes part with, named as SolidCraft's replay names them.
     /// With the slot of the body the join leaves, which is the first of them.
     replayed_targets: Option<(u64, Vec<String>)>,
@@ -1986,6 +1986,7 @@ impl<'a> Context<'a> {
             params: BTreeMap::new(),
             sketches: BTreeMap::new(),
             coordinates: BTreeMap::new(),
+            solved: BTreeMap::new(),
             spatial: BTreeMap::new(),
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
@@ -2022,7 +2023,6 @@ impl<'a> Context<'a> {
             measured: None,
             assumed: false,
             recovered_among: 0,
-            turned: BTreeSet::new(),
             replayed_targets: None,
             redrawn: None,
             emptied: None,
@@ -2807,7 +2807,6 @@ fn map_into(
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
     ctx.params = param_names;
-    ctx.turned = check.turned();
     let modern_spatial = target_version >= crate::SolidCraftVersion::V0_44_0;
     let is_sketch = |feature: &Value| {
         kind(feature) == "sketch"
