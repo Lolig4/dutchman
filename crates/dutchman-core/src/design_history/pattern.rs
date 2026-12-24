@@ -232,8 +232,12 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
             return Err("patterns mixing feature and body seeds are not supported yet: SolidCraft requires one seed kind".to_owned());
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
+        // What the source itself wrote for the pick stands beside the feature it was read as.
         if kind(target) != Some("feature_result")
-            || !pick.as_object().is_some_and(|pick| pick.len() == 1)
+            || !pick.as_object().is_some_and(|pick| {
+                pick.keys()
+                    .all(|key| matches!(key.as_str(), "target" | "native"))
+            })
         {
             return Err(
                 "its seeds are not whole feature results, which is all that is projected yet"

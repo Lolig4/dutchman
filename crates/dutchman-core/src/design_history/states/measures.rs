@@ -250,7 +250,19 @@ impl<'a> DesignStates<'a> {
                 .find(|definition| definition.bodies.contains(&body.id))
                 .map(|definition| definition.id.as_str())
         });
-        let owner = owners.next()?;
+        let Some(owner) = owners.next() else {
+            // Its bodies went to another component. The states still name it as their owner.
+            let mut components = part
+                .ir
+                .design
+                .features
+                .iter()
+                .filter_map(|feature| feature.component.as_ref());
+            let owner = components.next()?;
+            return components
+                .all(|other| other == owner)
+                .then(|| Owner::Definition(owner.as_str().to_owned()));
+        };
         if owners.any(|other| other != owner) {
             return None;
         }
@@ -454,6 +466,9 @@ impl Timeline {
         // 0.7.11 can show some of them one state too late.
         let mut awaited: BTreeSet<&str> = BTreeSet::new();
         let mut gap = false;
+        // The last state before the gap, and where the gap starts.
+        let mut last: Option<&Evaluation> = None;
+        let mut opened: Option<usize> = None;
         for (rank, feature, place) in order {
             let id = feature.id.as_str();
             timeline.ranks.insert(id.to_owned(), rank);
@@ -480,6 +495,26 @@ impl Timeline {
                 }
             }
             if let Some(here) = present.get(id) {
+                let state = index
+                    .pinned_evaluations
+                    .get(&place.after)
+                    .copied()
+                    .flatten();
+                // A step that only places components leaves every body alone. When its state holds
+                // the bodies as they were before the gap, the steps in the gap changed none.
+                if gap
+                    && only_occurrences(operation)
+                    && last
+                        .zip(state)
+                        .is_some_and(|(before, here)| index.same_bodies(before, here))
+                {
+                    gap = false;
+                    if timeline.first_gap == opened {
+                        timeline.first_gap = None;
+                    }
+                }
+                last = state;
+                opened = None;
                 if awaited.iter().all(|body| here.contains(*body)) {
                     awaited.clear();
                 } else {
@@ -497,6 +532,7 @@ impl Timeline {
                 && !only_occurrences(operation)
             {
                 gap = true;
+                opened.get_or_insert(rank);
                 timeline.first_gap.get_or_insert(rank);
             }
         }
