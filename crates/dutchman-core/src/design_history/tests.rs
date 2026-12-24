@@ -2095,7 +2095,8 @@ fn fusion_component_markers_and_positions_preserve_body_history() {
             feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
             feature(2, "Component marker", native("f3d:NewComponent")),
             feature(3, "Captured position", native("f3d:Position")),
-            feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+            feature(4, "Motion link", native("f3d:MotionLink")),
+            feature(5, "Later body", extrude(2, Some(blind(5.0)), new_body())),
         ],
         vec![square_sketch(1, 1), square_sketch(2, 4)],
         None,
@@ -2113,7 +2114,7 @@ fn fusion_component_markers_and_positions_preserve_body_history() {
         ["sketch", "extrude", "insert_component", "sketch", "extrude"]
     );
     assert_eq!(projected[2]["id"], feature_id(2));
-    assert_eq!(projected.last().unwrap()["id"], feature_id(4));
+    assert_eq!(projected.last().unwrap()["id"], feature_id(5));
     assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
 }
 

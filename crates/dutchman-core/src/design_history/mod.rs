@@ -1050,7 +1050,8 @@ impl Plan {
         }
         // Fusion's component marker owns no body geometry. Keep the same assembly
         // row as the legacy Fusion history so SolidCraft reports it as NotNeeded.
-        // Position is only a captured snapshot; final poses live in the assembly arena.
+        // Position is only a captured snapshot, and a motion link the decoder leaves native
+        // couples joint motions: final poses and joints live in the assembly arena.
         if kind(operation) == Some("native") {
             match text(payload(operation), "kind") {
                 Some("f3d:NewComponent") => {
@@ -1059,7 +1060,7 @@ impl Plan {
                     out.features.push(row);
                     return;
                 }
-                Some("f3d:Position") => return,
+                Some("f3d:Position" | "f3d:MotionLink") => return,
                 _ => {}
             }
         }
