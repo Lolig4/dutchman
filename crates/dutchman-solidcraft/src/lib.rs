@@ -854,7 +854,7 @@ impl SolidCraftWriter {
             if live != Live::Partial {
                 taken.add_defaults(history.default_bodies.keys().cloned());
             }
-            looks.rename_bodies("Original geometry", &mut taken);
+            looks.rename_bodies("Original geometry", &mut taken, false);
             document::original_looks(&mut doc, &looks);
         }
         linked::store(&mut doc, &mut design)?;

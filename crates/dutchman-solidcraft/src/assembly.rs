@@ -1677,7 +1677,7 @@ impl Builder<'_> {
                 if matches!(replayed, Replay::None | Replay::Rest(_)) {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;
-                    looks.rename_bodies(&name, &mut self.bodies);
+                    looks.rename_bodies(&name, &mut self.bodies, false);
                     if let (Some(names), Some(fields)) = (
                         looks
                             .features
@@ -1931,7 +1931,7 @@ impl Builder<'_> {
             self.histories.push((part.name.clone(), check));
             return Ok(Replay::None);
         }
-        if history.rename_bodies(name, &mut self.bodies) && partial {
+        if history.rename_bodies(name, &mut self.bodies, partial) && partial {
             let names = match self.writer.selected_evaluator(&self.writer.verification) {
                 Ok(cli) => {
                     let design =
@@ -2135,7 +2135,7 @@ impl Builder<'_> {
             return Ok(false);
         }
         // Renaming follows the cleanup names too, so it runs while the history holds them.
-        let remeasure = history.rename_bodies(name, &mut self.bodies);
+        let remeasure = history.rename_bodies(name, &mut self.bodies, true);
         let mut names = history.replayed_bodies.take();
         if remeasure {
             let design = self
