@@ -3359,6 +3359,19 @@ fn map_into(
                     && history.features.last().is_some_and(|written| {
                         written.get("suppressed").and_then(Value::as_bool) == Some(true)
                     });
+                if operation_kind(feature) == Some("delete_face")
+                    && history.features.last().is_some_and(|written| {
+                        written.get("type").and_then(Value::as_str) == Some("extrude")
+                    })
+                {
+                    report.push_coded(
+                        Severity::Info,
+                        describe(feature),
+                        "history/delete-face-as-extrude",
+                        "This Delete Face takes away a whole prism but names only part of it: \
+                         it is written as an extrude of the prism's end face",
+                    );
+                }
                 let mut kept = if idle {
                     history.not_needed += 1;
                     report.push_coded(
