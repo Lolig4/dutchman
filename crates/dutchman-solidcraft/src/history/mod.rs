@@ -123,6 +123,9 @@ pub(crate) struct History {
     /// by [`stored_states::measure`] once a history is about to be kept in part.
     pub(crate) stored_states:
         BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
+    /// Of each source row, the bodies its feature made or changed and their number of faces when
+    /// those of one plane count once ([`recovered_profile::merged_faces`]).
+    pub(crate) shown_faces: BTreeMap<usize, Vec<(String, Option<u64>)>>,
     /// The features whose changed bodies all have a recorded volume.
     pub(crate) changed_volumes: BTreeSet<u64>,
     pub(crate) params: Vec<Value>,
@@ -3320,6 +3323,20 @@ fn map_into(
             && edits_a_recorded_body(operation_kind(feature))
         {
             measured = Some(EDIT_KIND);
+        }
+        if let Some(source) = feature.get("id").and_then(Value::as_str) {
+            let shown: Vec<_> = recovered_pool::bodies(&ctx, source, false)
+                .into_iter()
+                .filter_map(|body| {
+                    let own = body.pointer("/topology/body/id")?.as_str()?.to_owned();
+                    Some((own, recovered_profile::merged_faces(body)))
+                })
+                .collect();
+            if !shown.is_empty() {
+                history
+                    .shown_faces
+                    .insert(out.len().saturating_sub(1), shown);
+            }
         }
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body

@@ -53,6 +53,9 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         .collect();
     let steps = steps(history);
     let mut found = BTreeMap::new();
+    // The joined face count of each body as the last step that changed it left it.
+    let mut shown: BTreeMap<&str, Option<u64>> = BTreeMap::new();
+    let mut changes = history.shown_faces.iter().peekable();
     for (_, row) in &steps {
         let Some(outcome) = features.get(*row) else {
             continue;
@@ -63,6 +66,12 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         let Some(mut step) = stored.after(part, source) else {
             continue;
         };
+        while let Some((_, bodies)) = changes.next_if(|(at, _)| *at <= row) {
+            shown.extend(bodies.iter().map(|(id, count)| (id.as_str(), *count)));
+        }
+        for body in &mut step.bodies {
+            body.shown = shown.get(body.id.as_str()).copied().flatten();
+        }
         let stated = step.bodies.len();
         step.bodies
             .retain(|body| body.as_it_ends || !finished.contains(&body.id));
@@ -149,6 +158,7 @@ mod proving_tests {
                 id: "body".to_owned(),
                 bounds: None,
                 faces: None,
+                shown: None,
                 volume: None,
                 centroid: None,
                 pieces: 1,
@@ -438,6 +448,7 @@ mod tests {
                 inner: Some(cube),
             }),
             faces: Some((6, 7)),
+            shown: None,
             volume: Some((1000.0, 1e-3)),
             centroid: Some(([5.0; 3], 1e-6)),
             pieces: 1,

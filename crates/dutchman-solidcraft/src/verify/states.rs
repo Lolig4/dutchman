@@ -303,7 +303,11 @@ fn position_allowance(size: f64) -> f64 {
 /// Whether the two agree in every measure of their shape, all of them known closely enough.
 fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     let faces = match (want.faces, got.faces) {
-        (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
+        // Either the count of one surface's pieces, or exactly the one a replay shows once the
+        // record's faces of one plane are joined.
+        (Some((joined, stored)), Some(faces)) => {
+            (joined..=stored).contains(&faces) || want.shown == Some(faces)
+        }
         _ => true,
     };
     // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
@@ -514,6 +518,7 @@ mod tests {
                     inner: Some(bounds),
                 }),
                 faces: Some((6, 6)),
+                shown: None,
                 volume: Some((1000.0, 0.001)),
                 centroid: Some(([x + 5.0, 5.0, 5.0], 1e-6)),
                 pieces: 1,
@@ -575,12 +580,26 @@ mod tests {
     }
 
     #[test]
+    fn faces_joined_in_one_plane_confirm_only_at_exactly_their_joined_count() {
+        let (mut want, mut got) = cube_at(0.0);
+        want.faces = Some((9, 9));
+        want.shown = Some(6);
+        assert_eq!(against(&[want.clone()], &[got.clone()]), SHAPE);
+        got.faces = Some(7);
+        assert_eq!(against(&[want.clone()], &[got.clone()]), PLACE);
+        want.shown = None;
+        got.faces = Some(6);
+        assert_eq!(against(&[want], &[got]), PLACE);
+    }
+
+    #[test]
     fn an_unmeasured_stored_body_is_counted_but_never_a_match() {
         let (want, got) = cube_at(0.0);
         let unmeasured = MeasuredBody {
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
+            shown: None,
             volume: None,
             centroid: None,
             pieces: 1,

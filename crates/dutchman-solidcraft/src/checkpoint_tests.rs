@@ -670,6 +670,7 @@ fn stated_fixture() -> (Model, String, history::History) {
                         inner: Some(cube),
                     }),
                     faces: None,
+                    shown: None,
                     volume: Some((1000.0, 0.0)),
                     centroid: Some(([5.0; 3], 0.0)),
                     pieces: 1,

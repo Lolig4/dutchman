@@ -72,6 +72,9 @@ pub struct MeasuredBody {
     /// The number of its faces with adjacent pieces of one surface counted once, and as stored.
     /// Known only for a body with nothing but planes, cylinders, cones and spheres.
     pub faces: Option<(u64, u64)>,
+    /// The number of its faces with those counted once that share an edge and lie in one plane
+    /// within what a modeler joins them at, where that is fewer. Left to who reads the record.
+    pub shown: Option<u64>,
     /// The volume of a solid and the error stated for it, in cubic millimeters.
     pub volume: Option<(f64, f64)>,
     /// The center of mass of a solid and the error stated for it, in millimeters.
@@ -1018,6 +1021,7 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 id: id.to_owned(),
                 bounds: row.bounds,
                 faces: faces.get(id).copied().filter(|_| known),
+                shown: None,
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
                 pieces: pieces.get(id).copied().unwrap_or(0),
