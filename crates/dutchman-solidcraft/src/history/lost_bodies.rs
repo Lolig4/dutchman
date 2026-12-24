@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dutchman_core::design_history::states::Recorded;
 use serde_json::Value;
 
-/// The property of a feature whose equal states lack a body: why they prove nothing.
+/// The property of a feature whose stored states lack a body: why they prove nothing.
 pub(super) const INCOMPLETE: &str = "recorded_incomplete";
 
 /// The bodies of one component's history, followed step by step.
@@ -84,10 +84,17 @@ impl LostBodies {
     }
 }
 
-/// Why the equal states around `feature` do not say that it changes nothing.
-pub(super) fn incomplete(feature: &Value) -> Option<String> {
+/// Why the stored states around `feature` prove nothing about it: a body is missing from them.
+pub(crate) fn incomplete(feature: &Value) -> Option<String> {
     let why = feature.get("source_properties")?.get(INCOMPLETE)?;
     why.as_str().map(str::to_owned)
+}
+
+/// [`incomplete`] for a step whose states are equal, which would read as one without an effect.
+/// A step that changed a body is held to the states by the replay.
+pub(super) fn unproven(feature: &Value) -> Option<String> {
+    let changed = feature.pointer("/source_properties/affected_bodies");
+    incomplete(feature).filter(|_| changed.is_none())
 }
 
 #[cfg(test)]

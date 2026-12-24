@@ -475,7 +475,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 .get(id)
                 .and_then(|f| f.pointer("/definition/operation/kind"))
                 .and_then(Value::as_str)
-                .is_some_and(|kind| matches!(kind, "pattern" | "transform_bodies"))
+                .is_some_and(|kind| matches!(kind, "pattern" | "transform_bodies" | "extract"))
             {
                 outputs_index.input_bodies(id)
             } else {
@@ -1052,6 +1052,7 @@ impl Plan {
                             | "split"
                             | "pattern"
                             | "transform_bodies"
+                            | "extract"
                     )
                 )
             })

@@ -126,13 +126,12 @@ pub(super) fn attach(
             if !recorded.after.is_empty() && lost_curves(feature, losses) {
                 properties.insert("profile_from_bodies".to_owned(), json!("deleted_curves"));
             }
+            if let Some(why) = &incomplete {
+                properties.insert(super::lost_bodies::INCOMPLETE.to_owned(), json!(why));
+            }
             // Both states are stored, and no body differs between them.
-            if recorded.before.is_empty() && recorded.after.is_empty() {
-                let (key, value) = match incomplete {
-                    Some(why) => (super::lost_bodies::INCOMPLETE, why),
-                    None => (UNCHANGED, "true".to_owned()),
-                };
-                properties.insert(key.to_owned(), json!(value));
+            if recorded.before.is_empty() && recorded.after.is_empty() && incomplete.is_none() {
+                properties.insert(UNCHANGED.to_owned(), json!("true"));
             }
             // What a join takes in is gone after it.
             let join = super::operation(feature).get("op").and_then(Value::as_str) == Some("join");

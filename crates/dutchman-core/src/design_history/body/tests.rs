@@ -171,6 +171,28 @@ fn boolean_projection_keeps_both_produced_operands() {
 }
 
 #[test]
+fn copied_bodies_are_a_copy_that_does_not_move() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&design).unwrap();
+    let (sketches, binder) = (Sketches::new(&design), Binder::new(&design));
+    let run = |target: &str| {
+        let operation = json!({"kind":"extract","value":{"source":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":target,"value":"b"},
+                "resolved":[{"kind":target,"value":"b"}]}]}}}});
+        project(&operation, "f", &plan, &sketches, &binder)
+    };
+    let (row, _) = run("body").unwrap();
+    assert_eq!(row["kind"], "move_body");
+    assert_eq!(
+        row["value"]["bodies"],
+        json!({"kind":"bodies","value":["b"]})
+    );
+    assert_eq!(row["value"]["copies"], 1);
+    assert!(run("face").unwrap_err().contains("only to bodies"));
+}
+
+#[test]
 fn native_face_picks_keep_the_named_refusal() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
     assert_eq!(

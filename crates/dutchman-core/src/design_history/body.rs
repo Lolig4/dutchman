@@ -238,6 +238,18 @@ pub(super) fn project(
             }
             json!({"kind":"move_body","value":row})
         }
+        // A copy of whole bodies that stays where they are.
+        "extract" => {
+            super::ops::refuse_stated(
+                value,
+                &["source", "native_options", "source_settings"],
+                &[],
+            )?;
+            let bodies = moved_bodies(value.get("source"))
+                .map_err(|why| why.replacen("moved", "copied", 1))?;
+            json!({"kind":"move_body","value":{"bodies":{"kind":"bodies","value":bodies},
+                "copies":1,"translation":xyz([0.0; 3])}})
+        }
         "move_faces" => {
             super::ops::refuse_stated(
                 value,

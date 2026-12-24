@@ -32,7 +32,7 @@ mod helpers;
 mod hole;
 pub(crate) mod infer;
 mod loft;
-mod lost_bodies;
+pub(crate) mod lost_bodies;
 mod modify;
 mod move_body;
 mod move_face;
@@ -2991,7 +2991,7 @@ fn map_into(
                 .pointer("/source_properties/skipped_opaque_fusion")
                 .and_then(Value::as_str)
                 == Some("true")
-            && lost_bodies::incomplete(feature).is_none()
+            && lost_bodies::unproven(feature).is_none()
         {
             out.push(outcome(
                 FeatureStatus::LeftOut,
@@ -3157,7 +3157,7 @@ fn map_into(
         ctx.curved_end = false;
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
-            .or_else(|| lost_bodies::incomplete(feature).filter(|_| shapes_bodies(feature)))
+            .or_else(|| lost_bodies::unproven(feature).filter(|_| shapes_bodies(feature)))
         {
             Err(reason)
         } else {
