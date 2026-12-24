@@ -169,7 +169,11 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<u64>
     if new.is_empty() || new.iter().any(|slot| made(*slot).is_none()) {
         return Ok(None);
     }
-    let Some(after) = new.first().and_then(|slot| made(*slot)).and_then(|body| state(body)) else {
+    let Some(after) = new
+        .first()
+        .and_then(|slot| made(*slot))
+        .and_then(|body| state(body))
+    else {
         return Ok(None);
     };
     for target in targets {
@@ -501,7 +505,10 @@ mod tests {
     #[test]
     fn a_cut_that_leaves_nothing_of_a_body_removes_it() {
         assert_eq!(removed_by(&removal("cut", "1:5,5,5", true)), Some((2, 6)));
-        assert_eq!(removed_by(&removal("intersect", "1:5,5,5", true)), Some((2, 6)));
+        assert_eq!(
+            removed_by(&removal("intersect", "1:5,5,5", true)),
+            Some((2, 6))
+        );
     }
 
     #[test]
@@ -585,8 +592,13 @@ mod tests {
         let mut added = block("tab", 2.0, 2.0, 2.0);
         shifted(&mut added, 20.0);
         let mut made = body("produced_by", "f:join", 3, 9, 10.0);
-        for kind in ["faces", "loops", "coedges", "edges", "curves", "vertices", "points", "surfaces"] {
-            let rows = added["topology"][kind].as_array().cloned().unwrap_or_default();
+        for kind in [
+            "faces", "loops", "coedges", "edges", "curves", "vertices", "points", "surfaces",
+        ] {
+            let rows = added["topology"][kind]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             if let Some(into) = made["topology"][kind].as_array_mut() {
                 into.extend(rows);
             }

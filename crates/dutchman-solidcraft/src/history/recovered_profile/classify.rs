@@ -44,15 +44,30 @@ enum Class {
 
 /// The graph of one piece over the axis `u`.
 enum Graph {
-    Line { x0: f64, y0: f64, x1: f64, y1: f64 },
-    Round { cx: f64, cy: f64, radius: f64, upper: bool },
+    Line {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    },
+    Round {
+        cx: f64,
+        cy: f64,
+        radius: f64,
+        upper: bool,
+    },
 }
 
 impl Graph {
     fn at(&self, x: f64) -> f64 {
         match self {
             Graph::Line { x0, y0, x1, y1 } => y0 + (y1 - y0) * (x - x0) / (x1 - x0),
-            Graph::Round { cx, cy, radius, upper } => {
+            Graph::Round {
+                cx,
+                cy,
+                radius,
+                upper,
+            } => {
                 // At an extreme of the circle the square root magnifies rounding of the
                 // center to far more than the tolerance; the arc is a point there.
                 let across = (x - cx).abs();
@@ -61,7 +76,11 @@ impl Graph {
                 } else {
                     (radius * radius - across * across).max(0.0).sqrt()
                 };
-                if *upper { cy + half } else { cy - half }
+                if *upper {
+                    cy + half
+                } else {
+                    cy - half
+                }
             }
         }
     }
@@ -90,7 +109,12 @@ const MARGIN: f64 = 1.0;
 /// The cut within `slab` with its profile taken out into the air round the bodies: everything
 /// inside a rectangle past both of them but what stays material. It sweeps the same solid, and
 /// its sides do not run along the body's outer faces, where a kernel may not close the result.
-pub(super) fn widened(axis: V3, slab: (f64, f64), before: Solid<'_, '_>, after: Solid<'_, '_>) -> Option<Vec<Edge>> {
+pub(super) fn widened(
+    axis: V3,
+    slab: (f64, f64),
+    before: Solid<'_, '_>,
+    after: Solid<'_, '_>,
+) -> Option<Vec<Edge>> {
     let end = slab.1;
     let mut rims = traces(before.edges.iter().chain(after.edges).flatten(), axis, end)?;
     let away = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
@@ -102,7 +126,9 @@ pub(super) fn widened(axis: V3, slab: (f64, f64), before: Solid<'_, '_>, after: 
     for edge in &rims {
         let (points, reach) = match edge {
             Edge::Line { start, end } => ([*start, *end], 0.0),
-            Edge::Circle { center, radius, .. } | Edge::Arc { center, radius, .. } => ([*center, *center], *radius),
+            Edge::Circle { center, radius, .. } | Edge::Arc { center, radius, .. } => {
+                ([*center, *center], *radius)
+            }
         };
         for p in points {
             for ((low, high), along) in low.iter_mut().zip(&mut high).zip([u, v]) {
@@ -113,11 +139,21 @@ pub(super) fn widened(axis: V3, slab: (f64, f64), before: Solid<'_, '_>, after: 
     }
     let ([x0, y0], [x1, y1]) = (low, high);
     let corner = |x: f64, y: f64| add(add(scale(u, x), scale(v, y)), scale(axis, end));
-    let corners = [corner(x0, y0), corner(x1, y0), corner(x1, y1), corner(x0, y1)];
+    let corners = [
+        corner(x0, y0),
+        corner(x1, y0),
+        corner(x1, y1),
+        corner(x0, y1),
+    ];
     for (start, end) in corners.iter().zip(corners.iter().cycle().skip(1)) {
-        rims.push(Edge::Line { start: *start, end: *end });
+        rims.push(Edge::Line {
+            start: *start,
+            end: *end,
+        });
     }
-    read(&rims, axis, slab, "cut", true, before, after).ok().flatten()
+    read(&rims, axis, slab, "cut", true, before, after)
+        .ok()
+        .flatten()
 }
 
 fn read(
@@ -146,11 +182,25 @@ fn read(
         };
         let (xa, xb) = (pa.0.min(pb.0), pa.0.max(pb.0));
         let graph = match piece {
-            Piece::Line => Graph::Line { x0: pa.0, y0: pa.1, x1: pb.0, y1: pb.1 },
-            Piece::Arc { center, radius, sweep } => {
+            Piece::Line => Graph::Line {
+                x0: pa.0,
+                y0: pa.1,
+                x1: pb.0,
+                y1: pb.1,
+            },
+            Piece::Arc {
+                center,
+                radius,
+                sweep,
+            } => {
                 let c = xy(*center);
                 let start = (pa.1 - c.1).atan2(pa.0 - c.0);
-                Graph::Round { cx: c.0, cy: c.1, radius: *radius, upper: (start + sweep / 2.0).sin() > 0.0 }
+                Graph::Round {
+                    cx: c.0,
+                    cy: c.1,
+                    radius: *radius,
+                    upper: (start + sweep / 2.0).sin() > 0.0,
+                }
             }
         };
         graphs.push((graph, xa, xb));
@@ -167,11 +217,16 @@ fn read(
     // for each gap between two of them.
     let mut strips: Vec<(Vec<usize>, Vec<Vec<Class>>)> = Vec::new();
     for pair in xs.windows(2) {
-        let (x0, x1) = (*pair.first().ok_or("no strip")?, *pair.get(1).ok_or("no strip")?);
+        let (x0, x1) = (
+            *pair.first().ok_or("no strip")?,
+            *pair.get(1).ok_or("no strip")?,
+        );
         let mut span: Vec<usize> = (0..graphs.len())
             .filter(|k| {
                 !vertical(*k)
-                    && graphs.get(*k).is_some_and(|(_, xa, xb)| *xa <= x0 + NEAR && *xb >= x1 - NEAR)
+                    && graphs
+                        .get(*k)
+                        .is_some_and(|(_, xa, xb)| *xa <= x0 + NEAR && *xb >= x1 - NEAR)
             })
             .collect();
         let middle = (x0 + x1) / 2.0;
@@ -224,7 +279,9 @@ fn read(
         at
     }
     for (i, pair) in strips.windows(2).enumerate() {
-        let (Some((left, _)), Some((right, _))) = (pair.first(), pair.get(1)) else { continue };
+        let (Some((left, _)), Some((right, _))) = (pair.first(), pair.get(1)) else {
+            continue;
+        };
         let line = *xs.get(i.saturating_add(1)).ok_or("no line")?;
         let verticals: Vec<(f64, f64)> = (0..graphs.len())
             .filter(|k| vertical(*k))
@@ -235,7 +292,9 @@ fn read(
             })
             .collect();
         let y = |span: &[usize], j: usize| {
-            span.get(j).and_then(|k| graphs.get(*k)).map_or(0.0, |(g, ..)| g.at(line))
+            span.get(j)
+                .and_then(|k| graphs.get(*k))
+                .map_or(0.0, |(g, ..)| g.at(line))
         };
         for (jl, _) in left.windows(2).enumerate() {
             for (jr, _) in right.windows(2).enumerate() {
@@ -247,12 +306,21 @@ fn read(
                     continue;
                 }
                 let mid = (lo_y + hi_y) / 2.0;
-                if verticals.iter().any(|(a, b)| *a - NEAR <= mid && mid <= *b + NEAR) {
+                if verticals
+                    .iter()
+                    .any(|(a, b)| *a - NEAR <= mid && mid <= *b + NEAR)
+                {
                     continue;
                 }
                 let (l, r) = (
-                    ids.get(i).and_then(|row| row.get(jl)).copied().ok_or("no cell")?,
-                    ids.get(i.saturating_add(1)).and_then(|row| row.get(jr)).copied().ok_or("no cell")?,
+                    ids.get(i)
+                        .and_then(|row| row.get(jl))
+                        .copied()
+                        .ok_or("no cell")?,
+                    ids.get(i.saturating_add(1))
+                        .and_then(|row| row.get(jr))
+                        .copied()
+                        .ok_or("no cell")?,
                 );
                 let (rl, rr) = (root(&mut parent, l), root(&mut parent, r));
                 if let Some(slot) = parent.get_mut(rl) {
@@ -296,7 +364,11 @@ fn read(
                 .zip(row)
                 .map(|(_, id)| {
                     let at = root(&mut parent, *id);
-                    if has_in.get(at).copied().unwrap_or(false) { Class::In } else { Class::Out }
+                    if has_in.get(at).copied().unwrap_or(false) {
+                        Class::In
+                    } else {
+                        Class::Out
+                    }
                 })
                 .collect();
             (span, marks)
@@ -307,7 +379,11 @@ fn read(
         let (span, classes) = strips.get(strip)?;
         let at = span.iter().position(|p| *p == k)?;
         let gap = if above { Some(at) } else { at.checked_sub(1) };
-        Some(gap.and_then(|g| classes.get(g)).copied().unwrap_or(Class::Out))
+        Some(
+            gap.and_then(|g| classes.get(g))
+                .copied()
+                .unwrap_or(Class::Out),
+        )
     };
     let mut keep: Vec<bool> = Vec::new();
     let mut any_in = false;
@@ -315,15 +391,23 @@ fn read(
         let mut votes: Vec<bool> = Vec::new();
         if vertical(k) {
             let (a, b, _) = *arr.pieces.get(k).ok_or("no piece")?;
-            let (pa, pb) = (*flat.get(a).ok_or("no vertex")?, *flat.get(b).ok_or("no vertex")?);
-            let at = xs.iter().position(|x| (x - pa.0).abs() <= NEAR).ok_or("no strip")?;
+            let (pa, pb) = (
+                *flat.get(a).ok_or("no vertex")?,
+                *flat.get(b).ok_or("no vertex")?,
+            );
+            let at = xs
+                .iter()
+                .position(|x| (x - pa.0).abs() <= NEAR)
+                .ok_or("no strip")?;
             let y = (pa.1 + pb.1) / 2.0;
             let class_at = |strip: Option<usize>| -> Class {
                 let Some((span, classes)) = strip.and_then(|s| strips.get(s)) else {
                     return Class::Out;
                 };
                 for (j, gap) in span.windows(2).enumerate() {
-                    let (Some(low), Some(high)) = (gap.first(), gap.get(1)) else { continue };
+                    let (Some(low), Some(high)) = (gap.first(), gap.get(1)) else {
+                        continue;
+                    };
                     let (yl, yh) = (
                         graphs.get(*low).map_or(0.0, |(g, ..)| g.at(pa.0)),
                         graphs.get(*high).map_or(0.0, |(g, ..)| g.at(pa.0)),
@@ -363,12 +447,24 @@ fn read(
             continue;
         }
         let (a, b, piece) = *arr.pieces.get(k).ok_or("no piece")?;
-        let (start, end) = (*arr.vertices.get(a).ok_or("no vertex")?, *arr.vertices.get(b).ok_or("no vertex")?);
+        let (start, end) = (
+            *arr.vertices.get(a).ok_or("no vertex")?,
+            *arr.vertices.get(b).ok_or("no vertex")?,
+        );
         edges.push(match piece {
             Piece::Line => Edge::Line { start, end },
-            Piece::Arc { center, radius, sweep } => {
-                Edge::Arc { center, radius, axis, from: start, to: end, sweep }
-            }
+            Piece::Arc {
+                center,
+                radius,
+                sweep,
+            } => Edge::Arc {
+                center,
+                radius,
+                axis,
+                from: start,
+                to: end,
+                sweep,
+            },
         });
     }
     let edges = merged(edges);
@@ -383,7 +479,9 @@ pub(super) fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
         let mut made: Option<(usize, usize, Edge)> = None;
         'search: for i in 0..edges.len() {
             for j in i.saturating_add(1)..edges.len() {
-                let (Some(a), Some(b)) = (edges.get(i), edges.get(j)) else { continue };
+                let (Some(a), Some(b)) = (edges.get(i), edges.get(j)) else {
+                    continue;
+                };
                 let others = |joint: V3| {
                     edges
                         .iter()
@@ -395,34 +493,95 @@ pub(super) fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
                         .count()
                 };
                 let join = match (a, b) {
-                    (Edge::Line { start: s1, end: e1 }, Edge::Line { start: s2, end: e2 }) => {
-                        [(*s1, *e1, *s2, *e2), (*e1, *s1, *s2, *e2), (*s1, *e1, *e2, *s2), (*e1, *s1, *e2, *s2)]
-                            .iter()
-                            .find_map(|(far1, joint1, joint2, far2)| {
-                                let (d1, d2) = (sub(*joint1, *far1), sub(*far2, *joint2));
-                                (near(*joint1, *joint2)
-                                    && norm(cross(d1, d2)) <= ANGLE * norm(d1) * norm(d2)
-                                    && dot(d1, d2) > 0.0
-                                    && others(*joint1) == 0)
-                                    .then_some(Edge::Line { start: *far1, end: *far2 })
+                    (Edge::Line { start: s1, end: e1 }, Edge::Line { start: s2, end: e2 }) => [
+                        (*s1, *e1, *s2, *e2),
+                        (*e1, *s1, *s2, *e2),
+                        (*s1, *e1, *e2, *s2),
+                        (*e1, *s1, *e2, *s2),
+                    ]
+                    .iter()
+                    .find_map(|(far1, joint1, joint2, far2)| {
+                        let (d1, d2) = (sub(*joint1, *far1), sub(*far2, *joint2));
+                        (near(*joint1, *joint2)
+                            && norm(cross(d1, d2)) <= ANGLE * norm(d1) * norm(d2)
+                            && dot(d1, d2) > 0.0
+                            && others(*joint1) == 0)
+                            .then_some(Edge::Line {
+                                start: *far1,
+                                end: *far2,
+                            })
+                    }),
+                    (
+                        Edge::Arc {
+                            center: c1,
+                            radius: r1,
+                            axis: a1,
+                            from: f1,
+                            to: t1,
+                            sweep: w1,
+                        },
+                        Edge::Arc {
+                            center: c2,
+                            radius: r2,
+                            axis: a2,
+                            from: f2,
+                            to: t2,
+                            sweep: w2,
+                        },
+                    ) if near(*c1, *c2)
+                        && (r1 - r2).abs() <= NEAR
+                        && norm(sub(*a1, *a2)) <= ANGLE
+                        && w1 + w2 >= TAU - 1e-6 =>
+                    {
+                        // Two arcs that close one circle are that circle.
+                        (near(*t1, *f2) && near(*t2, *f1) && others(*t1) == 0 && others(*t2) == 0)
+                            .then_some(Edge::Circle {
+                                center: *c1,
+                                radius: *r1,
+                                start: *f1,
+                                axis: *a1,
                             })
                     }
                     (
-                        Edge::Arc { center: c1, radius: r1, axis: a1, from: f1, to: t1, sweep: w1 },
-                        Edge::Arc { center: c2, radius: r2, axis: a2, from: f2, to: t2, sweep: w2 },
-                    ) if near(*c1, *c2) && (r1 - r2).abs() <= NEAR && norm(sub(*a1, *a2)) <= ANGLE && w1 + w2 >= TAU - 1e-6 => {
-                        // Two arcs that close one circle are that circle.
-                        (near(*t1, *f2) && near(*t2, *f1) && others(*t1) == 0 && others(*t2) == 0)
-                            .then_some(Edge::Circle { center: *c1, radius: *r1, start: *f1, axis: *a1 })
-                    }
-                    (
-                        Edge::Arc { center: c1, radius: r1, axis: a1, from: f1, to: t1, sweep: w1 },
-                        Edge::Arc { center: c2, radius: r2, axis: a2, from: f2, to: t2, sweep: w2 },
-                    ) if near(*c1, *c2) && (r1 - r2).abs() <= NEAR && norm(sub(*a1, *a2)) <= ANGLE && w1 + w2 < TAU - 1e-6 => {
+                        Edge::Arc {
+                            center: c1,
+                            radius: r1,
+                            axis: a1,
+                            from: f1,
+                            to: t1,
+                            sweep: w1,
+                        },
+                        Edge::Arc {
+                            center: c2,
+                            radius: r2,
+                            axis: a2,
+                            from: f2,
+                            to: t2,
+                            sweep: w2,
+                        },
+                    ) if near(*c1, *c2)
+                        && (r1 - r2).abs() <= NEAR
+                        && norm(sub(*a1, *a2)) <= ANGLE
+                        && w1 + w2 < TAU - 1e-6 =>
+                    {
                         if near(*t1, *f2) && others(*t1) == 0 {
-                            Some(Edge::Arc { center: *c1, radius: *r1, axis: *a1, from: *f1, to: *t2, sweep: w1 + w2 })
+                            Some(Edge::Arc {
+                                center: *c1,
+                                radius: *r1,
+                                axis: *a1,
+                                from: *f1,
+                                to: *t2,
+                                sweep: w1 + w2,
+                            })
                         } else if near(*t2, *f1) && others(*t2) == 0 {
-                            Some(Edge::Arc { center: *c1, radius: *r1, axis: *a1, from: *f2, to: *t1, sweep: w1 + w2 })
+                            Some(Edge::Arc {
+                                center: *c1,
+                                radius: *r1,
+                                axis: *a1,
+                                from: *f2,
+                                to: *t1,
+                                sweep: w1 + w2,
+                            })
                         } else {
                             None
                         }
@@ -435,7 +594,9 @@ pub(super) fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
                 }
             }
         }
-        let Some((i, j, edge)) = made else { return edges };
+        let Some((i, j, edge)) = made else {
+            return edges;
+        };
         edges.remove(j);
         if let Some(slot) = edges.get_mut(i) {
             *slot = edge;
@@ -446,7 +607,11 @@ pub(super) fn merged(mut edges: Vec<Edge>) -> Vec<Edge> {
 /// Every edge of the given boundaries as it lies seen along `axis`, flattened to the plane
 /// through `height`, each once: lines and arcs and circles about the axis. `None` when there
 /// are too many.
-pub(super) fn traces<'a>(boundaries: impl Iterator<Item = &'a Edge>, axis: V3, height: f64) -> Option<Vec<Edge>> {
+pub(super) fn traces<'a>(
+    boundaries: impl Iterator<Item = &'a Edge>,
+    axis: V3,
+    height: f64,
+) -> Option<Vec<Edge>> {
     /// Most edges the arrangement is asked to cut.
     const MOST: usize = 1500;
     let lift = |p: V3| add(p, scale(axis, height - dot(p, axis)));
@@ -460,17 +625,41 @@ pub(super) fn traces<'a>(boundaries: impl Iterator<Item = &'a Edge>, axis: V3, h
                 }
                 Edge::Line { start: a, end: b }
             }
-            Edge::Circle { center, radius, start, axis: a } => {
+            Edge::Circle {
+                center,
+                radius,
+                start,
+                axis: a,
+            } => {
                 if norm(cross(*a, axis)) > ANGLE {
                     continue;
                 }
-                Edge::Circle { center: lift(*center), radius: *radius, start: lift(*start), axis: *a }
+                Edge::Circle {
+                    center: lift(*center),
+                    radius: *radius,
+                    start: lift(*start),
+                    axis: *a,
+                }
             }
-            Edge::Arc { center, radius, axis: a, from, to, sweep } => {
+            Edge::Arc {
+                center,
+                radius,
+                axis: a,
+                from,
+                to,
+                sweep,
+            } => {
                 if norm(cross(*a, axis)) > ANGLE {
                     continue;
                 }
-                Edge::Arc { center: lift(*center), radius: *radius, axis: *a, from: lift(*from), to: lift(*to), sweep: *sweep }
+                Edge::Arc {
+                    center: lift(*center),
+                    radius: *radius,
+                    axis: *a,
+                    from: lift(*from),
+                    to: lift(*to),
+                    sweep: *sweep,
+                }
             }
         };
         if !out.iter().any(|known| same_edge(known, &flat)) {
@@ -494,7 +683,10 @@ fn classify(
     before: Solid<'_, '_>,
     after: Solid<'_, '_>,
 ) -> Result<Option<Class>, String> {
-    let (Some(then), Some(now)) = (material(before, p0, axis, slab), material(after, p0, axis, slab)) else {
+    let (Some(then), Some(now)) = (
+        material(before, p0, axis, slab),
+        material(after, p0, axis, slab),
+    ) else {
         return Ok(None);
     };
     let same = then.len() == now.len()
@@ -502,12 +694,13 @@ fn classify(
             .iter()
             .zip(&now)
             .all(|(a, b)| (a.0 - b.0).abs() <= NEAR && (a.1 - b.1).abs() <= NEAR);
-    let full = |parts: &[(f64, f64)]| {
-        matches!(parts, [(a, b)] if (a - slab.0.min(slab.1)).abs() <= NEAR && (b - slab.0.max(slab.1)).abs() <= NEAR)
-    };
+    let full = |parts: &[(f64, f64)]| matches!(parts, [(a, b)] if (a - slab.0.min(slab.1)).abs() <= NEAR && (b - slab.0.max(slab.1)).abs() <= NEAR);
     // Outside the slab the two bodies agree, or the slab is only part of what the extrude did.
     let wide = (-1.0e7, 1.0e7);
-    if let (Some(then_all), Some(now_all)) = (material(before, p0, axis, wide), material(after, p0, axis, wide)) {
+    if let (Some(then_all), Some(now_all)) = (
+        material(before, p0, axis, wide),
+        material(after, p0, axis, wide),
+    ) {
         let (lo, hi) = (slab.0.min(slab.1), slab.0.max(slab.1));
         let beyond = |parts: &[(f64, f64)]| -> Vec<(f64, f64)> {
             let mut out = Vec::new();
@@ -523,16 +716,27 @@ fn classify(
         };
         let (then_out, now_out) = (beyond(&then_all), beyond(&now_all));
         let alike = then_out.len() == now_out.len()
-            && then_out.iter().zip(&now_out).all(|(a, b)| (a.0 - b.0).abs() <= NEAR && (a.1 - b.1).abs() <= NEAR);
+            && then_out
+                .iter()
+                .zip(&now_out)
+                .all(|(a, b)| (a.0 - b.0).abs() <= NEAR && (a.1 - b.1).abs() <= NEAR);
         if !alike {
             return Err("the bodies before and after the extrude differ beyond this slab along part of the profile, so the slab is only part of the extrude".to_owned());
         }
     }
-    let takes = if op == "join" { full(&now) && !full(&then) } else { now.is_empty() && !then.is_empty() };
+    let takes = if op == "join" {
+        full(&now) && !full(&then)
+    } else {
+        now.is_empty() && !then.is_empty()
+    };
     if takes {
         Ok(Some(Class::In))
     } else if same {
-        Ok(Some(if then.is_empty() { Class::Free } else { Class::Out }))
+        Ok(Some(if then.is_empty() {
+            Class::Free
+        } else {
+            Class::Out
+        }))
     } else {
         Err("a region of the profile holds material before and after the extrude along part of its segment only, so it is not a straight blind prism".to_owned())
     }
@@ -544,7 +748,11 @@ fn material(solid: Solid<'_, '_>, p0: V3, axis: V3, slab: (f64, f64)) -> Option<
     let mut hits = crossings(solid, p0, axis)?;
     hits.sort_by(f64::total_cmp);
     let mut cuts = vec![lo];
-    cuts.extend(hits.iter().copied().filter(|t| *t > lo + NEAR && *t < hi - NEAR));
+    cuts.extend(
+        hits.iter()
+            .copied()
+            .filter(|t| *t > lo + NEAR && *t < hi - NEAR),
+    );
     cuts.push(hi);
     let mut out: Vec<(f64, f64)> = Vec::new();
     for pair in cuts.windows(2) {
@@ -578,14 +786,21 @@ fn crossings(solid: Solid<'_, '_>, p0: V3, axis: V3) -> Option<Vec<f64>> {
             }
         } else if let (Some(a), Some((origin, radius))) = (face.cylinder, face.round) {
             let w = sub(p0, origin);
-            let (wp, dp) = (sub(w, scale(a, dot(w, a))), sub(axis, scale(a, dot(axis, a))));
+            let (wp, dp) = (
+                sub(w, scale(a, dot(w, a))),
+                sub(axis, scale(a, dot(axis, a))),
+            );
             if norm(cross(a, axis)) <= ANGLE {
                 if (norm(wp) - radius).abs() <= NEAR {
                     return None;
                 }
                 continue;
             }
-            let (qa, qb, qc) = (dot(dp, dp), 2.0 * dot(wp, dp), dot(wp, wp) - radius * radius);
+            let (qa, qb, qc) = (
+                dot(dp, dp),
+                2.0 * dot(wp, dp),
+                dot(wp, wp) - radius * radius,
+            );
             let disc = qb * qb - 4.0 * qa * qc;
             if disc < -1e-12 {
                 continue;
@@ -593,7 +808,10 @@ fn crossings(solid: Solid<'_, '_>, p0: V3, axis: V3) -> Option<Vec<f64>> {
             if disc.abs() <= 1e-12 {
                 return None;
             }
-            for t in [(-qb - disc.sqrt()) / (2.0 * qa), (-qb + disc.sqrt()) / (2.0 * qa)] {
+            for t in [
+                (-qb - disc.sqrt()) / (2.0 * qa),
+                (-qb + disc.sqrt()) / (2.0 * qa),
+            ] {
                 if in_round_face(add(p0, scale(axis, t)), a, origin, edges)? {
                     hits.push(t);
                 }
@@ -606,7 +824,11 @@ fn crossings(solid: Solid<'_, '_>, p0: V3, axis: V3) -> Option<Vec<f64>> {
 }
 
 fn frame(normal: V3) -> Option<(V3, V3)> {
-    let helper = if normal[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let helper = if normal[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let e1 = unit(cross(normal, helper))?;
     Some((e1, cross(normal, e1)))
 }
@@ -628,7 +850,8 @@ fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
                 let r = (b.0 - a.0, b.1 - a.1);
                 let len = (r.0 * r.0 + r.1 * r.1).sqrt();
                 // Nearer than NEAR to the segment: on the boundary.
-                let t_near = (((q2.0 - a.0) * r.0 + (q2.1 - a.1) * r.1) / (len * len)).clamp(0.0, 1.0);
+                let t_near =
+                    (((q2.0 - a.0) * r.0 + (q2.1 - a.1) * r.1) / (len * len)).clamp(0.0, 1.0);
                 let foot = (a.0 + r.0 * t_near, a.1 + r.1 * t_near);
                 if ((q2.0 - foot.0).powi(2) + (q2.1 - foot.1).powi(2)).sqrt() <= NEAR {
                     return None;
@@ -650,13 +873,27 @@ fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
                     count += 1;
                 }
             }
-            Edge::Circle { center, radius, axis, .. } | Edge::Arc { center, radius, axis, .. } => {
+            Edge::Circle {
+                center,
+                radius,
+                axis,
+                ..
+            }
+            | Edge::Arc {
+                center,
+                radius,
+                axis,
+                ..
+            } => {
                 if norm(cross(*axis, normal)) > ANGLE {
                     return None;
                 }
                 let c = flat(*center);
                 let w = (q2.0 - c.0, q2.1 - c.1);
-                let (b, k) = (w.0 * d.0 + w.1 * d.1, w.0 * w.0 + w.1 * w.1 - radius * radius);
+                let (b, k) = (
+                    w.0 * d.0 + w.1 * d.1,
+                    w.0 * w.0 + w.1 * w.1 - radius * radius,
+                );
                 let disc = b * b - k;
                 if disc < 0.0 {
                     continue;
@@ -673,7 +910,9 @@ fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
                     }
                     let x = (q2.0 + s * d.0 - c.0, q2.1 + s * d.1 - c.1);
                     match edge {
-                        Edge::Arc { from, sweep, axis, .. } => {
+                        Edge::Arc {
+                            from, sweep, axis, ..
+                        } => {
                             let f = flat(*from);
                             let start = (f.1 - c.1).atan2(f.0 - c.0);
                             let here = x.1.atan2(x.0);
@@ -683,7 +922,8 @@ fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
                                 (start - here).rem_euclid(TAU)
                             };
                             let slack = 1e-9;
-                            if turned.min(TAU - turned) <= slack || (turned - sweep).abs() <= slack {
+                            if turned.min(TAU - turned) <= slack || (turned - sweep).abs() <= slack
+                            {
                                 return None;
                             }
                             if turned < *sweep {
@@ -722,7 +962,11 @@ fn in_round_face(q: V3, axis: V3, origin: V3, edges: &[Edge]) -> Option<bool> {
                     return None;
                 }
             }
-            Edge::Circle { center, axis: round, .. } => {
+            Edge::Circle {
+                center,
+                axis: round,
+                ..
+            } => {
                 if norm(cross(*round, axis)) > ANGLE {
                     return None;
                 }
@@ -734,7 +978,13 @@ fn in_round_face(q: V3, axis: V3, origin: V3, edges: &[Edge]) -> Option<bool> {
                     count += 1;
                 }
             }
-            Edge::Arc { center, axis: round, from, sweep, .. } => {
+            Edge::Arc {
+                center,
+                axis: round,
+                from,
+                sweep,
+                ..
+            } => {
                 if norm(cross(*round, axis)) > ANGLE {
                     return None;
                 }
@@ -763,7 +1013,12 @@ fn in_round_face(q: V3, axis: V3, origin: V3, edges: &[Edge]) -> Option<bool> {
 
 /// [`material`], for the tests of this module's parent.
 #[cfg(test)]
-pub(super) fn material_for_test(solid: Solid<'_, '_>, p0: V3, axis: V3, slab: (f64, f64)) -> Option<Vec<(f64, f64)>> {
+pub(super) fn material_for_test(
+    solid: Solid<'_, '_>,
+    p0: V3,
+    axis: V3,
+    slab: (f64, f64),
+) -> Option<Vec<(f64, f64)>> {
     material(solid, p0, axis, slab)
 }
 
@@ -777,7 +1032,12 @@ mod tests {
     fn an_arc_is_a_point_at_its_leftmost_and_rightmost_positions() {
         let (cx, cy, radius) = (1000.0 / 3.0, 2.0, 7.0);
         for upper in [true, false] {
-            let graph = Graph::Round { cx, cy, radius, upper };
+            let graph = Graph::Round {
+                cx,
+                cy,
+                radius,
+                upper,
+            };
             for x in [cx - radius + 1e-12, cx + radius - 1e-12] {
                 assert!((graph.at(x) - cy).abs() < 1e-12, "{upper} {x}");
             }

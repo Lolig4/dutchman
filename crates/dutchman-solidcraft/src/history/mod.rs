@@ -16,13 +16,13 @@ mod chain;
 mod constraints;
 mod corner_join;
 mod crossing;
+mod curved_face;
 mod datum;
 mod delete_face;
 mod dof;
 mod draft;
 mod edge_path;
 mod extrude;
-mod curved_face;
 mod face_profile;
 pub(crate) mod faces;
 pub(crate) mod fillet_sides;
@@ -284,7 +284,11 @@ fn without_slots(feature: &Value, gone: &BTreeSet<String>) -> Option<Value> {
     };
     let centers = property("body_centers")?;
     let kept = keep(centers, ';', &|entry| {
-        entry.rsplit_once(':').map_or("", |(slot, _)| slot).trim().to_owned()
+        entry
+            .rsplit_once(':')
+            .map_or("", |(slot, _)| slot)
+            .trim()
+            .to_owned()
     });
     if kept == centers {
         return None;
@@ -697,7 +701,10 @@ fn checkpoint_centers(records: &Value) -> Option<Vec<crate::verify::StoredBody>>
         min.get(1)? * 0.5 + max.get(1)? * 0.5,
         min.get(2)? * 0.5 + max.get(2)? * 0.5,
     ];
-    Some(vec![crate::verify::StoredBody { complete: false, merged: None, volume_bound: 0.0,
+    Some(vec![crate::verify::StoredBody {
+        complete: false,
+        merged: None,
+        volume_bound: 0.0,
         lengths: Some([
             max.first()? - min.first()?,
             max.get(1)? - min.get(1)?,
@@ -773,11 +780,7 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
 
 /// The volumes of the bodies the source recorded right after `feature`, for a profile that was
 /// recovered from them and has to rebuild them.
-fn stored_body_volumes(
-    feature: &Value,
-    ctx: &Context,
-    centers: &mut [crate::verify::StoredBody],
-) {
+fn stored_body_volumes(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
     let property = feature
         .pointer("/source_properties/body_centers")
         .and_then(Value::as_str);
@@ -1106,7 +1109,10 @@ impl History {
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
             .filter_map(|feature| {
                 let id = feature.get("id").and_then(Value::as_u64)?;
-                Some((*self.sources.get(&id)?, self.stored_bodies.contains_key(&id)))
+                Some((
+                    *self.sources.get(&id)?,
+                    self.stored_bodies.contains_key(&id),
+                ))
             })
             .collect();
         let last = rows.iter().rposition(|(_, stored)| *stored)?;
@@ -1591,7 +1597,9 @@ impl History {
                     if made.contains(body) {
                         break true;
                     }
-                    let Some((whole, number)) = body.strip_suffix(')').and_then(|b| b.rsplit_once(" (")) else {
+                    let Some((whole, number)) =
+                        body.strip_suffix(')').and_then(|b| b.rsplit_once(" ("))
+                    else {
                         break false;
                     };
                     if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
@@ -1608,8 +1616,10 @@ impl History {
                 None => {
                     let text = |key: &str| feature.get(key).and_then(Value::as_str);
                     // These change bodies, and make none but pieces of them.
-                    open |= !matches!(text("type"), Some("sketch" | "fillet" | "chamfer" | "hole" | "remove"))
-                        && !matches!(text("operation"), Some("join" | "cut" | "intersect"));
+                    open |= !matches!(
+                        text("type"),
+                        Some("sketch" | "fillet" | "chamfer" | "hole" | "remove")
+                    ) && !matches!(text("operation"), Some("join" | "cut" | "intersect"));
                 }
             }
         }
@@ -1643,7 +1653,9 @@ impl History {
         let label = feature.get("name").and_then(Value::as_str).unwrap_or("?");
         Some((
             source,
-            format!("feature \"{label}\" works on the body \"{name}\", which no earlier feature makes"),
+            format!(
+                "feature \"{label}\" works on the body \"{name}\", which no earlier feature makes"
+            ),
         ))
     }
 
@@ -3130,8 +3142,7 @@ fn map_into(
         {
             Err(reason)
         } else {
-            ctx.replayed_targets =
-                infer::replayed_targets(feature, &ctx, &history, &params, check);
+            ctx.replayed_targets = infer::replayed_targets(feature, &ctx, &history, &params, check);
             // The candidate trials compare with the state the source stores, so they read it
             // without the slots a combine consumed, as the kept feature is compared.
             let view = consumed_slots
@@ -3493,10 +3504,7 @@ fn map_into(
                             || matches!(
                                 measured,
                                 Some(
-                                    recovered_profile::KIND
-                                        | EDIT_KIND
-                                        | WALL_KIND
-                                        | REMOVAL_KIND
+                                    recovered_profile::KIND | EDIT_KIND | WALL_KIND | REMOVAL_KIND
                                 )
                             )
                         {
@@ -4482,7 +4490,10 @@ fn hold_to_recorded_bodies(history: &mut History, results: &mut Vec<(usize, Stri
         let Some(id) = id.filter(|id| history.records_changed_volumes(*id)) else {
             return true;
         };
-        history.measured.entry(id).or_insert(recovered_profile::KIND);
+        history
+            .measured
+            .entry(id)
+            .or_insert(recovered_profile::KIND);
         false
     });
 }
@@ -6117,7 +6128,10 @@ fn describe(feature: &Value) -> String {
 mod tests {
     #[test]
     fn a_refused_fillet_stops_the_history_there_and_keeps_everything_before_it() {
-        let outcome = |name: &str, kind: &str| FeatureOutcome { blend_diagnostics: Default::default(), body_unchecked: Default::default(), fillet_order_evidence: Default::default(),
+        let outcome = |name: &str, kind: &str| FeatureOutcome {
+            blend_diagnostics: Default::default(),
+            body_unchecked: Default::default(),
+            fillet_order_evidence: Default::default(),
             source_id: None,
             selected_face_ids: Vec::new(),
             output: Default::default(),
@@ -6133,12 +6147,18 @@ mod tests {
             inferred: None,
         };
         let mut history = History::default();
-        for (id, kind) in [(1u64, "sketch"), (2, "extrude"), (3, "fillet"), (4, "extrude")] {
+        for (id, kind) in [
+            (1u64, "sketch"),
+            (2, "extrude"),
+            (3, "fillet"),
+            (4, "extrude"),
+        ] {
             history.features.push(json!({"id": id, "type": kind}));
         }
         // Source rows: the sketch and the extrude are rows 0 and 1, the fillet row 2.
         history.sources = [(1, 0), (2, 1), (3, 2), (4, 3)].into_iter().collect();
-        let mut mapping = Mapping { notes: Default::default(),
+        let mut mapping = Mapping {
+            notes: Default::default(),
             result: Ok(history),
             features: vec![
                 outcome("Sketch", "sketch"),
@@ -6149,7 +6169,11 @@ mod tests {
             references: History::default(),
             keep_sketches: true,
         };
-        shorten(&mut mapping, 2, "the fillet is not the recorded body".to_owned());
+        shorten(
+            &mut mapping,
+            2,
+            "the fillet is not the recorded body".to_owned(),
+        );
         let kept: Vec<u64> = mapping
             .result
             .as_ref()
@@ -6629,14 +6653,23 @@ mod tests {
         // "Part" is renamed beside another component's body of that name.
         let taken: BodyNames = ["Part".to_owned()].into_iter().collect();
         for fine in ["Part", "Part (1)", "Part (1) (2)"] {
-            assert_eq!(history(json!([fine])).lost_body("Second", &taken), None, "{fine}");
+            assert_eq!(
+                history(json!([fine])).lost_body("Second", &taken),
+                None,
+                "{fine}"
+            );
         }
-        let (source, why) = history(json!(["Part", "Gone (1)"])).lost_body("Second", &taken).unwrap();
+        let (source, why) = history(json!(["Part", "Gone (1)"]))
+            .lost_body("Second", &taken)
+            .unwrap();
         assert_eq!(source, 7);
         assert!(why.contains("Join") && why.contains("Gone (1)"), "{why}");
         // A body made without a name may be the one that is meant.
         let mut open = history(json!(["Body 3"]));
-        open.features[0].as_object_mut().unwrap().remove("body_names");
+        open.features[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("body_names");
         assert_eq!(open.lost_body("Second", &taken), None);
         // An import keeps the names of its STEP.
         let mut import = history(json!(["Part"]));
@@ -7717,7 +7750,8 @@ mod tests {
 
     #[test]
     fn a_removal_is_checked_without_measures_of_the_bodies_it_leaves() {
-        let left = crate::verify::StoredBody { lengths: None,
+        let left = crate::verify::StoredBody {
+            lengths: None,
             center: [0.0; 3],
             exact: true,
             volume: None,
@@ -7743,7 +7777,13 @@ mod tests {
         history.stored_bodies.insert(1, vec![left]);
         let checked = history.recovered();
         assert!(checked.iter().all(|one| one.removed.is_some()));
-        assert_eq!(checked.first().and_then(|one| one.stored.as_ref()).map(Vec::len), Some(1));
+        assert_eq!(
+            checked
+                .first()
+                .and_then(|one| one.stored.as_ref())
+                .map(Vec::len),
+            Some(1)
+        );
     }
 
     #[test]
@@ -7763,12 +7803,7 @@ mod tests {
     struct NoCommands;
 
     impl crate::SolidCraftEvaluator for NoCommands {
-        fn evaluate(
-            &self,
-            _: &[u8],
-            _: std::time::Duration,
-            _: &str,
-        ) -> Result<Value, String> {
+        fn evaluate(&self, _: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
             Ok(json!({"bodies": [{"name": "Body"}], "timeline": []}))
         }
         fn run(
@@ -7785,7 +7820,9 @@ mod tests {
     #[test]
     fn only_a_final_surface_comparison_stands_in_for_the_recorded_bodies() {
         assert!(no_final_surface(&infer::Fit::Unknown));
-        assert!(!no_final_surface(&infer::Fit::Differs("elsewhere".to_owned())));
+        assert!(!no_final_surface(&infer::Fit::Differs(
+            "elsewhere".to_owned()
+        )));
         assert!(!no_final_surface(&infer::Fit::Exhausted("time".to_owned())));
     }
 
@@ -7794,7 +7831,8 @@ mod tests {
         let mut history = History::default();
         history.stored_bodies.insert(
             1,
-            vec![crate::verify::StoredBody { lengths: None,
+            vec![crate::verify::StoredBody {
+                lengths: None,
                 center: [0.0; 3],
                 exact: true,
                 volume: Some(1.0),
@@ -7807,7 +7845,8 @@ mod tests {
         // The second has a record with a face count alone, which its length would not change.
         history.stored_bodies.insert(
             2,
-            vec![crate::verify::StoredBody { lengths: None,
+            vec![crate::verify::StoredBody {
+                lengths: None,
                 center: [0.0; 3],
                 exact: true,
                 volume: None,
@@ -7832,7 +7871,10 @@ mod tests {
             history.features.push(json!({"id": id, "type": kind}));
         }
         history.sources = [(1, 0), (2, 1)].into_iter().collect();
-        history.blends.push(blend::Pending { carriers: Vec::new(), chain: false, named_edges: Vec::new(),
+        history.blends.push(blend::Pending {
+            carriers: Vec::new(),
+            chain: false,
+            named_edges: Vec::new(),
             feature: 1,
             outcome: 1,
             subject: String::new(),
@@ -7846,7 +7888,10 @@ mod tests {
             trimmed: false,
             path: false,
         });
-        let outcome = |kind: &str| FeatureOutcome { blend_diagnostics: Default::default(), body_unchecked: Default::default(), fillet_order_evidence: Default::default(),
+        let outcome = |kind: &str| FeatureOutcome {
+            blend_diagnostics: Default::default(),
+            body_unchecked: Default::default(),
+            fillet_order_evidence: Default::default(),
             source_id: None,
             selected_face_ids: Vec::new(),
             output: Default::default(),
@@ -7861,7 +7906,8 @@ mod tests {
             final_body: false,
             inferred: None,
         };
-        let mut mapping = Mapping { notes: Default::default(),
+        let mut mapping = Mapping {
+            notes: Default::default(),
             result: Ok(history),
             features: vec![outcome("extrude"), outcome("fillet")],
             references: History::default(),
@@ -7877,12 +7923,11 @@ mod tests {
             &mut dutchman_core::Report::default(),
         )
         .unwrap();
-        writer.check_own_history(
-            &model,
-            &mut mapping,
-            &mut dutchman_core::Report::default(),
-        );
-        assert!(mapping.result.as_ref().map_or(true, |kept| kept.blends.is_empty()));
+        writer.check_own_history(&model, &mut mapping, &mut dutchman_core::Report::default());
+        assert!(mapping
+            .result
+            .as_ref()
+            .map_or(true, |kept| kept.blends.is_empty()));
         assert!(mapping.features[1]
             .reason
             .as_deref()
@@ -8285,12 +8330,18 @@ mod consumed_slot_tests {
                 "topology": {"body": {"id": format!("h#s-{id}")},
                     "faces": (0..faces).map(|n| json!({"id": format!("f{n}")})).collect::<Vec<_>>()}})
         };
-        let model = json!({"history_bodies": [body("consumed_by", "2", 6), body("produced_by", "3", 7)]});
+        let model =
+            json!({"history_bodies": [body("consumed_by", "2", 6), body("produced_by", "3", 7)]});
         let ctx = Context::testing(&model);
         let feature = json!({"id": "f:ext", "source_properties": {
             "body_centers": "2:0,0,0;3:5,0,0;4:9,9,9", "body_centers_exact": "2,3,4"}});
-        let stored = |center: f64| StoredBody { lengths: None,
-            center: [center, 0.0, 0.0], exact: true, volume: None, volume_bound: 0.0, faces: None,
+        let stored = |center: f64| StoredBody {
+            lengths: None,
+            center: [center, 0.0, 0.0],
+            exact: true,
+            volume: None,
+            volume_bound: 0.0,
+            faces: None,
             merged: None,
             complete: false,
         };
@@ -8304,7 +8355,8 @@ mod consumed_slot_tests {
         assert_eq!(centers[2].faces, None);
         let replayed = |faces: u64| {
             [(0.0, 1), (5.0, faces), (9.0, 1)]
-                .map(|(x, faces)| Placed { lengths: None,
+                .map(|(x, faces)| Placed {
+                    lengths: None,
                     center: Some([x, 0.0, 0.0]),
                     size: Some(1.0),
                     volume: Some(1.0),
@@ -8313,7 +8365,10 @@ mod consumed_slot_tests {
                 })
                 .to_vec()
         };
-        assert_eq!(profile_bodies_differ(Some(&centers), Some(&replayed(7))), None);
+        assert_eq!(
+            profile_bodies_differ(Some(&centers), Some(&replayed(7))),
+            None
+        );
         assert!(profile_bodies_differ(Some(&centers), Some(&replayed(8)))
             .is_some_and(|why| why.contains("face")));
         // The slot without a result body is still compared: a replay that lost it differs.
@@ -8341,8 +8396,9 @@ mod consumed_slot_tests {
     #[test]
     fn a_state_is_read_without_the_slots_a_combine_consumed() {
         let rows = rows(false);
-        let gone: std::collections::BTreeSet<String> =
-            combine_consumed_slots(&rows[3], &rows).into_iter().collect();
+        let gone: std::collections::BTreeSet<String> = combine_consumed_slots(&rows[3], &rows)
+            .into_iter()
+            .collect();
         let view = without_slots(&rows[3], &gone).unwrap();
         assert_eq!(stored_body_slots(&view), ["1"]);
         assert!(without_slots(&rows[0], &gone).is_none());

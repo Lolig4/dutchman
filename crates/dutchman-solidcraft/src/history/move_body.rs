@@ -94,7 +94,9 @@ pub(super) fn map(
     }
     if let Some(slot) = native_slot {
         if rotation_fields.is_some() || copy {
-            return Err("a rotating or copying move of a native body selection is not supported yet".into());
+            return Err(
+                "a rotating or copying move of a native body selection is not supported yet".into(),
+            );
         }
         modify::proves_translation(feature, slot, translation, ctx)?;
     }

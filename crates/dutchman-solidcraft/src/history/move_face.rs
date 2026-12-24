@@ -60,9 +60,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             // its radius; any other curved face, or part of a cylinder, stays refused.
             match face_profile::planar_points(feature, value, ctx) {
                 Ok(points) => points,
-                Err(refused)
-                    if crate::VersionGate::TransformFace.supported(ctx.target_version) =>
-                {
+                Err(refused) if crate::VersionGate::TransformFace.supported(ctx.target_version) => {
                     face_profile::transform_points(feature, value, ctx).map_err(|_| refused)?
                 }
                 Err(refused) => return Err(refused),

@@ -22418,10 +22418,15 @@ fn delete_in_a_body_of_another_history(recorded: bool, made_here: bool) -> Model
     }
     if recorded {
         let delete = wire["model"]["features"][2]["id"].clone();
-        let original = wire["geometry"]["bodies"][0]["id"].as_str().unwrap().to_owned();
+        let original = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let renamed = |value: &Value| -> Value {
             serde_json::from_str(
-                &value.to_string().replace(&original, "test:nest:body#state-2"),
+                &value
+                    .to_string()
+                    .replace(&original, "test:nest:body#state-2"),
             )
             .unwrap()
         };
@@ -22451,12 +22456,18 @@ fn a_delete_in_a_body_another_history_made_works_on_its_recorded_import() {
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let features = |model: &Model| {
         let (doc, report) = convert(model, &writer);
-        (doc["features"].as_array().cloned().unwrap_or_default(), history_line(&report))
+        (
+            doc["features"].as_array().cloned().unwrap_or_default(),
+            history_line(&report),
+        )
     };
     // No recorded body, or a slot an earlier feature of this history claims: refused as before.
     for (recorded, made_here) in [(false, false), (true, true)] {
         let (features, line) = features(&delete_in_a_body_of_another_history(recorded, made_here));
-        assert!(features.iter().all(|f| f["type"] != "delete_face"), "{line}");
+        assert!(
+            features.iter().all(|f| f["type"] != "delete_face"),
+            "{line}"
+        );
     }
     let (features, line) = features(&delete_in_a_body_of_another_history(true, false));
     let at = |kind: &str| features.iter().position(|f| f["type"] == kind);
@@ -22477,8 +22488,11 @@ fn a_recorded_body_placed_by_its_own_transform_is_not_imported_and_a_body_is_imp
     };
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // Another place than the model's own: no way to say where this history holds the body.
-    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] =
-        json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] = json!([
+        [1.0, 0.0, 0.0, 5.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
     let moved = Model {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model.clone()
@@ -22487,8 +22501,11 @@ fn a_recorded_body_placed_by_its_own_transform_is_not_imported_and_a_body_is_imp
     assert_eq!(deletes, 0, "{line}");
     assert!(line.contains("placed by a transform of its own"), "{line}");
     // The identity places it where the model is.
-    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] =
-        json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] = json!([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
     let placed = Model {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model.clone()
@@ -34392,7 +34409,8 @@ fn a_later_difference_does_not_cut_at_an_earlier_unconfirmed_profile() {
         row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
         row["ordinal"] = json!(10 + n);
         row["name"] = json!(format!("Edit {n}"));
-        row["definition"]["value"]["value"]["profile"] = json!({"kind": "planar", "value": first_profile()});
+        row["definition"]["value"]["value"]["profile"] =
+            json!({"kind": "planar", "value": first_profile()});
         row["source_properties"] = centers(if n == 2 { 12 } else { 5 });
         rows.push(row);
     }
@@ -34400,8 +34418,7 @@ fn a_later_difference_does_not_cut_at_an_earlier_unconfirmed_profile() {
     blocker["id"] = json!("f3d:model:feature#30");
     blocker["ordinal"] = json!(20);
     blocker["name"] = json!("Blocker");
-    blocker["definition"] =
-        json!({"kind": "operation", "value": {"kind": "native",
+    blocker["definition"] = json!({"kind": "operation", "value": {"kind": "native",
             "value": {"kind": "Reference blocker", "parameters": {}}}});
     rows.push(blocker);
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();

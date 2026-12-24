@@ -101,9 +101,9 @@ impl StateIndex<'_> {
         // Without a state of its own, the feature's result is the design as it ends only when
         // the state before it is stated against that.
         let ends = |evaluation: &Evaluation| {
-            evaluation.content.as_ref().is_some_and(|content| {
-                matches!(&content.base, StateBase::Current(end) if *end == place.after)
-            })
+            evaluation.content.as_ref().is_some_and(
+                |content| matches!(&content.base, StateBase::Current(end) if *end == place.after),
+            )
         };
         if after.is_none() && !ends(before) {
             return None;

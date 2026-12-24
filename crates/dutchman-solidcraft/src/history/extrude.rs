@@ -2134,7 +2134,8 @@ mod measured_outside_tests {
             features: vec![original, cut],
             ..Default::default()
         };
-        let body = crate::verify::Placed { kernel_faces: None,
+        let body = crate::verify::Placed {
+            kernel_faces: None,
             center: Some([10.0; 3]),
             lengths: Some([8.0; 3]),
             size: None,

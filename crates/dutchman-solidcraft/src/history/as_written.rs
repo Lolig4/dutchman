@@ -35,7 +35,12 @@ impl AsWritten {
         if self.names.is_empty() {
             return false;
         }
-        let name = |old: &str| self.names.get(old).cloned().unwrap_or_else(|| old.to_owned());
+        let name = |old: &str| {
+            self.names
+                .get(old)
+                .cloned()
+                .unwrap_or_else(|| old.to_owned())
+        };
         history.looks = std::mem::take(&mut history.looks)
             .into_iter()
             .map(|(old, look)| (name(&old), look))
@@ -83,7 +88,12 @@ fn same(a: &Placed, b: &Placed) -> bool {
 
 /// The name in `written` of the body `alone` calls `name`; `word`, its name renamed word for
 /// word, where several bodies are alike and it is one of them.
-fn found(name: &str, word: &str, alone: &[(String, Placed)], written: &[(String, Placed)]) -> Option<String> {
+fn found(
+    name: &str,
+    word: &str,
+    alone: &[(String, Placed)],
+    written: &[(String, Placed)],
+) -> Option<String> {
     let (_, body) = alone.iter().find(|(other, _)| other == name)?;
     let fits: Vec<&String> = written
         .iter()
@@ -92,7 +102,10 @@ fn found(name: &str, word: &str, alone: &[(String, Placed)], written: &[(String,
         .collect();
     match fits.as_slice() {
         [one] => Some((*one).clone()),
-        several => several.iter().find(|fit| *fit == &word).map(|fit| (*fit).clone()),
+        several => several
+            .iter()
+            .find(|fit| *fit == &word)
+            .map(|fit| (*fit).clone()),
     }
 }
 
@@ -130,13 +143,24 @@ impl History {
     pub(crate) fn names_pieces(&self) -> bool {
         let splits = |feature: &Value| {
             let is = |key: &str, words: &[&str]| {
-                feature.get(key).and_then(Value::as_str).is_some_and(|word| words.contains(&word))
+                feature
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|word| words.contains(&word))
             };
             is("operation", &["cut", "intersect"]) || is("type", &["split", "split_body", "hole"])
         };
-        let mut later = self.features.iter().skip_while(|feature| !splits(feature)).skip(1);
+        let mut later = self
+            .features
+            .iter()
+            .skip_while(|feature| !splits(feature))
+            .skip(1);
         later.any(|feature| operands(feature).next().is_some())
-            || self.looks.keys().chain(&self.hidden_bodies).any(|name| self.self_named(name))
+            || self
+                .looks
+                .keys()
+                .chain(&self.hidden_bodies)
+                .any(|name| self.self_named(name))
             || self
                 .face_looks
                 .iter()
@@ -156,7 +180,9 @@ impl History {
             return None;
         }
         let last = steps.remove(ids.last()?)?;
-        last.iter().all(|(name, _)| !name.is_empty()).then_some(last)
+        last.iter()
+            .all(|(name, _)| !name.is_empty())
+            .then_some(last)
     }
 
     /// The first source feature whose join, cut or intersection leaves more bodies in the replay
@@ -224,7 +250,10 @@ impl History {
         let stop = |feature: &Value, own: u64, why: &str| {
             let label = feature.get("name").and_then(Value::as_str).unwrap_or("?");
             let source = self.sources.get(&own).copied().unwrap_or(0);
-            Err((source, format!("feature \"{label}\" {why} once it stands in the assembly")))
+            Err((
+                source,
+                format!("feature \"{label}\" {why} once it stands in the assembly"),
+            ))
         };
         let mut changed: BTreeMap<(usize, &'static str), Value> = BTreeMap::new();
         // Every round but the last corrects a feature; the ones before it stay as they are.
@@ -232,22 +261,33 @@ impl History {
             let there = measure(&written);
             let mut before: Option<(&Vec<(String, Placed)>, &Vec<(String, Placed)>)> = None;
             for (at, feature, own) in &steps {
-                let Some(place) = written.features.get(*at) else { break };
+                let Some(place) = written.features.get(*at) else {
+                    break;
+                };
                 let mut fields: Vec<(&'static str, Value)> = Vec::new();
                 for ((key, names), (_, words)) in operands(feature).zip(operands(place)) {
                     let mut now = Vec::new();
                     for (name, word) in names.iter().zip(&words) {
-                        let known = before.filter(|(alone, _)| alone.iter().any(|(other, _)| other == name));
+                        let known = before
+                            .filter(|(alone, _)| alone.iter().any(|(other, _)| other == name));
                         now.push(match known {
                             Some((alone, there)) => match found(name, word, alone, there) {
                                 Some(name) => name,
                                 None => {
-                                    return stop(feature, *own, &format!("does not find its body \"{name}\""))
+                                    return stop(
+                                        feature,
+                                        *own,
+                                        &format!("does not find its body \"{name}\""),
+                                    )
                                 }
                             },
                             // Nothing measured says which piece SolidCraft calls so.
                             None if self.self_named(name) => {
-                                return stop(feature, *own, &format!("cannot tell its body \"{name}\" from the others"))
+                                return stop(
+                                    feature,
+                                    *own,
+                                    &format!("cannot tell its body \"{name}\" from the others"),
+                                )
                             }
                             None => (*word).to_owned(),
                         });
@@ -261,7 +301,9 @@ impl History {
                     }
                 }
                 if !fields.is_empty() {
-                    if let Some(place) = written.features.get_mut(*at).and_then(Value::as_object_mut) {
+                    if let Some(place) =
+                        written.features.get_mut(*at).and_then(Value::as_object_mut)
+                    {
                         for (key, value) in fields {
                             place.insert(key.to_owned(), value.clone());
                             changed.insert((*at, key), value);
@@ -285,7 +327,10 @@ impl History {
                     }
                 }
             }
-            let operands = changed.into_iter().map(|((at, key), value)| (at, key, value)).collect();
+            let operands = changed
+                .into_iter()
+                .map(|((at, key), value)| (at, key, value))
+                .collect();
             return Ok(AsWritten { operands, names });
         }
         Ok(AsWritten::default())
@@ -299,7 +344,8 @@ mod tests {
     use serde_json::json;
 
     fn body(name: &str, x: f64, volume: f64) -> (String, Placed) {
-        let placed = Placed { lengths: None,
+        let placed = Placed {
+            lengths: None,
             center: Some([x, 0.0, 0.0]),
             size: Some(10.0),
             volume: Some(volume),
@@ -330,18 +376,30 @@ mod tests {
         let part = history.features[0]["body_names"][0].as_str().unwrap();
         let (left, right) = if first < 50 { (1, 2) } else { (2, 1) };
         let name = |n: u32| format!("{part} ({n})");
-        let cut = vec![body(part, 0.0, 100.0), body(&name(left), -20.0, 5.0), body(&name(right), 20.0, 6.0)];
+        let cut = vec![
+            body(part, 0.0, 100.0),
+            body(&name(left), -20.0, 5.0),
+            body(&name(right), 20.0, 6.0),
+        ];
         let mut joined = cut.clone();
         for (name, placed) in &mut joined {
             if history.features[2]["targets"] == json!([name.clone()]) && joins {
                 placed.volume = placed.volume.map(|volume| volume + 1.0);
             }
         }
-        BTreeMap::from([(first, vec![body(part, 0.0, 120.0)]), (first + 1, cut), (first + 2, joined)])
+        BTreeMap::from([
+            (first, vec![body(part, 0.0, 120.0)]),
+            (first + 1, cut),
+            (first + 2, joined),
+        ])
     }
 
     fn placed_in_assembly(history: &mut History) {
-        history.rename_bodies("Second", &mut ["Part".to_owned()].into_iter().collect(), false);
+        history.rename_bodies(
+            "Second",
+            &mut ["Part".to_owned()].into_iter().collect(),
+            false,
+        );
         for feature in &mut history.features {
             feature["id"] = json!(feature["id"].as_u64().unwrap() + 80);
         }
@@ -358,10 +416,15 @@ mod tests {
         assert_eq!(placed.features[2]["targets"], json!(["Part (Second) (1)"]));
         assert!(written.apply(&mut placed));
         assert_eq!(placed.features[2]["targets"], json!(["Part (Second) (2)"]));
-        assert_eq!(placed.looks.keys().collect::<Vec<_>>(), ["Part (Second) (1)"]);
+        assert_eq!(
+            placed.looks.keys().collect::<Vec<_>>(),
+            ["Part (Second) (1)"]
+        );
         assert_eq!(placed.replayed_bodies.unwrap().len(), 3);
         // Under ids that change no name nothing is corrected.
-        let same = history.as_written(|_| {}, &mut |history| replay(history, true)).unwrap();
+        let same = history
+            .as_written(|_| {}, &mut |history| replay(history, true))
+            .unwrap();
         assert!(same.operands.is_empty() && same.names.iter().all(|(word, name)| word == name));
     }
 
@@ -371,7 +434,8 @@ mod tests {
         let steps = replay(&history, true);
         let stored = |count: usize| {
             (0..count)
-                .map(|_| crate::verify::StoredBody { lengths: None,
+                .map(|_| crate::verify::StoredBody {
+                    lengths: None,
                     center: [0.0; 3],
                     exact: true,
                     volume: None,

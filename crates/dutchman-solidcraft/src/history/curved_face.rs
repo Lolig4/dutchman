@@ -89,8 +89,7 @@ pub(super) fn interior_point(feature: &Value, value: &Value, ctx: &Context) -> R
             .filter_map(|(a, b)| {
                 // Half-open, so a vertex on the scan line counts once.
                 let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
-                (a[1] <= v && v < b[1])
-                    .then(|| a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
+                (a[1] <= v && v < b[1]).then(|| a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
             })
             .collect();
         crossings.sort_by(f64::total_cmp);
@@ -115,7 +114,9 @@ pub(super) fn interior_point(feature: &Value, value: &Value, ctx: &Context) -> R
 }
 
 fn list(value: Option<&Value>) -> &[Value] {
-    value.and_then(Value::as_array).map_or(&[][..], Vec::as_slice)
+    value
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -150,7 +151,10 @@ fn sample(edge: &Value) -> Result<Vec<V3>, String> {
     let carrier = edge.get("carrier").ok_or(BAD)?;
     let curve = carrier.get("curve").ok_or(BAD)?;
     let range = carrier.get("range").and_then(Value::as_array).ok_or(BAD)?;
-    let (t0, t1) = (number(range.first()).ok_or(BAD)?, number(range.get(1)).ok_or(BAD)?);
+    let (t0, t1) = (
+        number(range.first()).ok_or(BAD)?,
+        number(range.get(1)).ok_or(BAD)?,
+    );
     let at = |i: usize| t0 + (t1 - t0) * i as f64 / SAMPLES as f64;
     let points = match curve.get("kind").and_then(Value::as_str) {
         Some("line") => {
@@ -168,7 +172,10 @@ fn sample(edge: &Value) -> Result<Vec<V3>, String> {
             (0..=SAMPLES)
                 .map(|i| {
                     let t = at(i);
-                    add(center, add(scale(x, radius * t.cos()), scale(y, radius * t.sin())))
+                    add(
+                        center,
+                        add(scale(x, radius * t.cos()), scale(y, radius * t.sin())),
+                    )
                 })
                 .collect()
         }
@@ -181,7 +188,10 @@ fn sample(edge: &Value) -> Result<Vec<V3>, String> {
             (0..=SAMPLES)
                 .map(|i| {
                     let t = at(i);
-                    add(center, add(scale(x, major * t.cos()), scale(y, minor * t.sin())))
+                    add(
+                        center,
+                        add(scale(x, major * t.cos()), scale(y, minor * t.sin())),
+                    )
                 })
                 .collect()
         }
@@ -209,10 +219,33 @@ fn sample(edge: &Value) -> Result<Vec<V3>, String> {
 
 /// The surfaces a face can be laid out on.
 enum Surface {
-    Plane { origin: V3, x: V3, y: V3 },
-    Cylinder { origin: V3, axis: V3, x: V3, y: V3, radius: f64 },
-    Cone { origin: V3, axis: V3, x: V3, y: V3, radius: f64, slope: f64 },
-    Sphere { center: V3, axis: V3, x: V3, y: V3, radius: f64 },
+    Plane {
+        origin: V3,
+        x: V3,
+        y: V3,
+    },
+    Cylinder {
+        origin: V3,
+        axis: V3,
+        x: V3,
+        y: V3,
+        radius: f64,
+    },
+    Cone {
+        origin: V3,
+        axis: V3,
+        x: V3,
+        y: V3,
+        radius: f64,
+        slope: f64,
+    },
+    Sphere {
+        center: V3,
+        axis: V3,
+        x: V3,
+        y: V3,
+        radius: f64,
+    },
 }
 
 impl Surface {
@@ -238,7 +271,9 @@ impl Surface {
                     axis,
                     x,
                     y,
-                    radius: number(surface.get("radius")).filter(|r| *r > 0.0).ok_or(BAD)?,
+                    radius: number(surface.get("radius"))
+                        .filter(|r| *r > 0.0)
+                        .ok_or(BAD)?,
                 })
             }
             Some("cone") => {
@@ -264,7 +299,9 @@ impl Surface {
                     axis,
                     x,
                     y,
-                    radius: number(surface.get("radius")).filter(|r| *r > 0.0).ok_or(BAD)?,
+                    radius: number(surface.get("radius"))
+                        .filter(|r| *r > 0.0)
+                        .ok_or(BAD)?,
                 })
             }
             _ => Err("its face's surface kind is not laid out yet".to_owned()),
@@ -319,11 +356,22 @@ impl Surface {
                 let r = sub(point, *origin);
                 [dot(r, *x), dot(r, *y)]
             }
-            Self::Cylinder { origin, axis, x, y, .. } | Self::Cone { origin, axis, x, y, .. } => [
+            Self::Cylinder {
+                origin, axis, x, y, ..
+            }
+            | Self::Cone {
+                origin, axis, x, y, ..
+            } => [
                 Self::unwrap(Self::angle(*origin, *x, *y, point), seam),
                 dot(sub(point, *origin), *axis),
             ],
-            Self::Sphere { center, axis, x, y, radius } => {
+            Self::Sphere {
+                center,
+                axis,
+                x,
+                y,
+                radius,
+            } => {
                 let r = sub(point, *center);
                 [
                     Self::unwrap(Self::angle(*center, *x, *y, point), seam),
@@ -337,17 +385,38 @@ impl Surface {
     fn point(&self, [u, v]: [f64; 2], seam: f64) -> V3 {
         let around = |origin: V3, x: V3, y: V3, radius: f64| {
             let angle = u + seam;
-            add(origin, add(scale(x, radius * angle.cos()), scale(y, radius * angle.sin())))
+            add(
+                origin,
+                add(
+                    scale(x, radius * angle.cos()),
+                    scale(y, radius * angle.sin()),
+                ),
+            )
         };
         match self {
             Self::Plane { origin, x, y } => add(*origin, add(scale(*x, u), scale(*y, v))),
-            Self::Cylinder { origin, axis, x, y, radius } => {
-                around(add(*origin, scale(*axis, v)), *x, *y, *radius)
-            }
-            Self::Cone { origin, axis, x, y, radius, slope } => {
-                around(add(*origin, scale(*axis, v)), *x, *y, radius + v * slope)
-            }
-            Self::Sphere { center, axis, x, y, radius } => around(
+            Self::Cylinder {
+                origin,
+                axis,
+                x,
+                y,
+                radius,
+            } => around(add(*origin, scale(*axis, v)), *x, *y, *radius),
+            Self::Cone {
+                origin,
+                axis,
+                x,
+                y,
+                radius,
+                slope,
+            } => around(add(*origin, scale(*axis, v)), *x, *y, radius + v * slope),
+            Self::Sphere {
+                center,
+                axis,
+                x,
+                y,
+                radius,
+            } => around(
                 add(*center, scale(*axis, radius * v.sin())),
                 *x,
                 *y,

@@ -955,7 +955,9 @@ fn prepare_history(
 ) -> Result<PreparedHistory, Error> {
     let mut writer = writer.clone();
     if let Ok(evaluator) = writer.selected_evaluator(&writer.verification) {
-        writer.evaluator = Some(std::sync::Arc::new(crate::evaluator::Remembering::new(evaluator)));
+        writer.evaluator = Some(std::sync::Arc::new(crate::evaluator::Remembering::new(
+            evaluator,
+        )));
     }
     let mut best = map_and_check(&writer, design, part, step, source_losses, progress)?;
     while let Some(id) = contradicted(&best.mapping) {
@@ -2206,7 +2208,11 @@ impl Builder<'_> {
                 check(mapping, report)?;
             }
             // Every round has to drop a feature.
-            if mapping.result.as_ref().is_ok_and(|history| history.features.len() >= kept) {
+            if mapping
+                .result
+                .as_ref()
+                .is_ok_and(|history| history.features.len() >= kept)
+            {
                 mapping.result = Err(why);
             }
         }

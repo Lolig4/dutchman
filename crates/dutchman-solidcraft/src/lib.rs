@@ -1404,13 +1404,15 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Option<(usize, String)> {
         use history::infer::Fit;
-        const WHY: &str = "its source sketch is gone, and the profile recovered from the recorded result body";
+        const WHY: &str =
+            "its source sketch is gone, and the profile recovered from the recorded result body";
         const EDIT_WHY: &str = "the body this edit gives, replayed on the history before it,";
         const STALE_WHY: &str =
             "its selection names curves its sketch no longer has, and the feature as read";
         const REMOVAL_WHY: &str =
             "the removal written for a cut that empties a body, replayed on the history before it,";
-        const WALL_WHY: &str = "the flat region of the cylinder wall it extrudes, replayed on the history before it,";
+        const WALL_WHY: &str =
+            "the flat region of the cylinder wall it extrudes, replayed on the history before it,";
         for history::Recovered {
             id,
             source,
@@ -1827,13 +1829,15 @@ impl SolidCraftWriter {
             };
             // Where pieces of split bodies are named, each step is compared once more when the
             // part stands in the assembly: one replay then measures them all.
-            let stepwise = (cli.supports_measured_rollbacks() && history.names_pieces() && calls.charge().is_ok())
-                .then(|| history.last_step(self.steps(model, history, step)))
-                .flatten()
-                .map(|bodies| {
-                    let (names, placed) = bodies.into_iter().unzip();
-                    (verify::Outcome::Matches, Some(placed), Some(names))
-                });
+            let stepwise = (cli.supports_measured_rollbacks()
+                && history.names_pieces()
+                && calls.charge().is_ok())
+            .then(|| history.last_step(self.steps(model, history, step)))
+            .flatten()
+            .map(|bodies| {
+                let (names, placed) = bodies.into_iter().unzip();
+                (verify::Outcome::Matches, Some(placed), Some(names))
+            });
             let (outcome, bodies, names) =
                 stepwise.unwrap_or_else(|| verify::replay_named(&counted, remaining, &design));
             if let Some(why) = calls.refusal() {
@@ -1867,10 +1871,16 @@ impl SolidCraftWriter {
                     let Ok(history) = &mapping.result else { break };
                     let stored = history.stored_bodies_at_end();
                     // A replay with more bodies than the source lists may have split one off.
-                    if stored.zip(bodies.as_deref()).is_some_and(|(stored, held)| held.len() > stored.len()) {
+                    if stored
+                        .zip(bodies.as_deref())
+                        .is_some_and(|(stored, held)| held.len() > stored.len())
+                    {
                         let steps = self.steps(model, history, step);
                         if let Some((source, reason)) = history.splits_off(&steps) {
-                            let name = mapping.features.get(source).and_then(|row| row.name.as_deref());
+                            let name = mapping
+                                .features
+                                .get(source)
+                                .and_then(|row| row.name.as_deref());
                             report.push_coded(
                                 Severity::Degraded,
                                 model.name.as_str(),
@@ -2231,7 +2241,8 @@ impl SolidCraftWriter {
         mapping: &mut history::Mapping,
         report: &mut Report,
     ) -> Check {
-        const NO_STATE: &str = "the source stores no body state after it to compare the rebuilt bodies with";
+        const NO_STATE: &str =
+            "the source stores no body state after it to compare the rebuilt bodies with";
         let cli = match self.selected_evaluator(&self.verification) {
             Ok(cli) => cli,
             Err(why) => {
@@ -2348,9 +2359,7 @@ impl SolidCraftWriter {
                 );
                 let uncompared = match history.uncompared() {
                     0 => String::new(),
-                    n => format!(
-                        "; {n} kept features were not compared by volume or face count"
-                    ),
+                    n => format!("; {n} kept features were not compared by volume or face count"),
                 };
                 return Check::Partial(match &history.stop {
                     Some(stop) => format!(
@@ -2384,7 +2393,16 @@ impl SolidCraftWriter {
         report: &mut Report,
     ) -> Option<Option<(usize, String)>> {
         let compared = &mut Default::default();
-        self.checkpoint_walk(model, history, step, cli, budget, report, Walk::Strict, compared)
+        self.checkpoint_walk(
+            model,
+            history,
+            step,
+            cli,
+            budget,
+            report,
+            Walk::Strict,
+            compared,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2429,9 +2447,8 @@ impl SolidCraftWriter {
             if helper {
                 continue;
             }
-            let unverified_because = |cause: &str| {
-                (source, format!("{CHECKPOINT_UNVERIFIED}; {cause}"))
-            };
+            let unverified_because =
+                |cause: &str| (source, format!("{CHECKPOINT_UNVERIFIED}; {cause}"));
             if walk == Walk::Measures
                 && (compared.contains_key(&id) || !history.records_measures_after(id))
             {
@@ -2540,10 +2557,7 @@ impl SolidCraftWriter {
             // A checkpoint passes only on a positive match: a replayed body without a center
             // or box is no proof, so it stops the walk unverified.
             if let Some(why) = verify::profile_bodies_differ(Some(stored), bodies.as_deref()) {
-                return Some(Some((
-                    source,
-                    format!("{}{why}", history::CONTRADICTED),
-                )));
+                return Some(Some((source, format!("{}{why}", history::CONTRADICTED))));
             }
             if !verify::bodies_match(Some(stored), bodies.as_deref()) {
                 if past_unchecked {
@@ -2553,10 +2567,7 @@ impl SolidCraftWriter {
                     "a rebuilt body has no center or box to compare",
                 )));
             }
-            compared.insert(
-                id,
-                verify::merged_joints(Some(stored), bodies.as_deref()),
-            );
+            compared.insert(id, verify::merged_joints(Some(stored), bodies.as_deref()));
         }
         Some(None)
     }
@@ -2947,7 +2958,9 @@ impl SolidCraftWriter {
             }
             history::base::restate(history, model).ok()?;
         }
-        writer.prove_blends(model, &mut mapping, step, progress).ok()?;
+        writer
+            .prove_blends(model, &mut mapping, step, progress)
+            .ok()?;
         let history = mapping.result.as_ref().ok()?;
         if history.stop.is_some() || !history.blends.is_empty() {
             return None;
@@ -3240,9 +3253,13 @@ impl history::infer::Host for Measuring<'_, '_> {
             return None;
         }
         let cli = writer.selected_evaluator(&writer.verification).ok()?;
-        let design = writer.history_design(self.model, prefix, self.step, Live::History, false).ok()?;
+        let design = writer
+            .history_design(self.model, prefix, self.step, Live::History, false)
+            .ok()?;
         match verify::replay_named(cli.as_ref(), writer.timeout, &design) {
-            (verify::Outcome::Matches, Some(placed), Some(names)) if placed.len() == names.len() => {
+            (verify::Outcome::Matches, Some(placed), Some(names))
+                if placed.len() == names.len() =>
+            {
                 Some(names.into_iter().zip(placed).collect())
             }
             _ => None,
@@ -3257,7 +3274,9 @@ impl history::infer::Host for Measuring<'_, '_> {
     ) -> Option<usize> {
         // The centroids it supplies do not prove interior selections, so these regions cannot yet
         // be inferred.
-        let found = self.writer.inspect_sketch(self.model, prefix, self.step, sketch, budget)?;
+        let found = self
+            .writer
+            .inspect_sketch(self.model, prefix, self.step, sketch, budget)?;
         Some(found.get("profiles")?.as_array()?.len())
     }
 
@@ -4266,8 +4285,13 @@ impl SolidCraftWriter {
                     mapping = confirmed;
                     history_report = notes;
                     checked = Some(verify::Outcome::Matches);
-                    if self.confirm_recovered(model, &mut mapping, &step, &mut history_report, progress)
-                    {
+                    if self.confirm_recovered(
+                        model,
+                        &mut mapping,
+                        &step,
+                        &mut history_report,
+                        progress,
+                    ) {
                         checked = None;
                     }
                 }
@@ -4854,7 +4878,10 @@ mod measuring_stored_tests {
             Fit::Matches(_)
         ));
         // No final solid exists to compare with: never asked, never confirmed.
-        assert!(matches!(host.fit(&history, None, true, false), Fit::Unknown));
+        assert!(matches!(
+            host.fit(&history, None, true, false),
+            Fit::Unknown
+        ));
         let budget = std::time::Duration::from_secs(1);
         assert!(matches!(
             host.fit_bounded(&history, None, true, budget),

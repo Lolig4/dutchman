@@ -65,7 +65,10 @@ impl Move {
         match kind {
             Some("line") => {
                 for key in ["start", "end"] {
-                    fields.insert(key.to_owned(), self.uv(geometry.get(key)).ok_or_else(missing)?);
+                    fields.insert(
+                        key.to_owned(),
+                        self.uv(geometry.get(key)).ok_or_else(missing)?,
+                    );
                 }
             }
             Some("circle" | "arc") => {
@@ -83,12 +86,10 @@ impl Move {
                     }
                 }
             }
-            other => {
-                return Err(format!(
-                    "a profile group over sketches with different axes is not mapped yet for {} curves",
-                    other.unwrap_or("unknown")
-                ))
-            }
+            other => return Err(format!(
+                "a profile group over sketches with different axes is not mapped yet for {} curves",
+                other.unwrap_or("unknown")
+            )),
         }
         Ok(out)
     }
@@ -108,8 +109,14 @@ fn ring(value: Option<&Value>) -> Result<Vec<String>, String> {
         .ok_or("a grouped profile region has an empty boundary")?;
     uses.iter()
         .map(|used| {
-            if used.get("fragment").is_some_and(|fragment| !fragment.is_null()) {
-                return Err("a grouped profile region cut out of a larger loop is not mapped yet".to_owned());
+            if used
+                .get("fragment")
+                .is_some_and(|fragment| !fragment.is_null())
+            {
+                return Err(
+                    "a grouped profile region cut out of a larger loop is not mapped yet"
+                        .to_owned(),
+                );
             }
             used.get("entity")
                 .and_then(Value::as_str)
@@ -178,10 +185,7 @@ fn picked(feature: &Value, ctx: &Context) -> Result<Option<Vec<Region>>, String>
 
 /// The one sketch holding the loops that the grouped profile of `feature` picks, and its
 /// profile selection; `None` when the feature does not pick regions of several sketches.
-pub(super) fn map(
-    feature: &Value,
-    ctx: &mut Context,
-) -> Result<Option<(String, Value)>, String> {
+pub(super) fn map(feature: &Value, ctx: &mut Context) -> Result<Option<(String, Value)>, String> {
     let Some(regions) = picked(feature, ctx)? else {
         return Ok(None);
     };
@@ -205,7 +209,8 @@ pub(super) fn map(
             .cloned()
             .ok_or("its sketch is not an earlier mapped sketch")?;
         let offset = [0, 1, 2].map(|i| {
-            mapped.origin.get(i).copied().unwrap_or(0.0) - first.origin.get(i).copied().unwrap_or(0.0)
+            mapped.origin.get(i).copied().unwrap_or(0.0)
+                - first.origin.get(i).copied().unwrap_or(0.0)
         });
         if dot(mapped.normal, normal) < SAME_PLANE || dot(offset, normal).abs() > COINCIDENT {
             return Err(
@@ -225,17 +230,15 @@ pub(super) fn map(
                 .row("sketch_entities", id)
                 .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(&region.sketch))
                 .ok_or("its profile group uses a missing sketch curve")?;
-            let geometry = shift.geometry(row.get("geometry").ok_or("its profile curve has no geometry")?)?;
+            let geometry = shift.geometry(
+                row.get("geometry")
+                    .ok_or("its profile curve has no geometry")?,
+            )?;
             entities.push(json!({"id": id, "construction": false, "geometry": geometry}));
         }
     }
     let id = ctx.id();
-    let (feature, mapped) = synthesized(
-        id,
-        "Profile group",
-        (first.origin, x, y),
-        &entities,
-    )?;
+    let (feature, mapped) = synthesized(id, "Profile group", (first.origin, x, y), &entities)?;
     let mut whole = Vec::with_capacity(regions.len());
     for region in &regions {
         let boundaries = mapped.boundaries(
@@ -252,7 +255,8 @@ pub(super) fn map(
                 .collect::<Vec<_>>(),
         }));
     }
-    let selection = super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))?;
+    let selection =
+        super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))?;
     let key = format!("profile-group-{id}");
     ctx.extra.push(feature);
     ctx.sketches.insert(key.clone(), mapped);
@@ -297,7 +301,10 @@ mod tests {
     const X: [f64; 3] = [1.0, 0.0, 0.0];
     const Y: [f64; 3] = [0.0, 1.0, 0.0];
 
-    fn run(second: (V3, V3, V3), picks: Vec<Value>) -> (Result<Option<(String, Value)>, String>, usize) {
+    fn run(
+        second: (V3, V3, V3),
+        picks: Vec<Value>,
+    ) -> (Result<Option<(String, Value)>, String>, usize) {
         let model = model();
         let design = design(picks);
         let mut ctx = Context::testing(&model);
@@ -322,20 +329,31 @@ mod tests {
     #[test]
     fn a_sketch_on_a_shifted_and_turned_frame_is_drawn_in_the_first_frame() {
         // The second sketch's x axis is the first one's y axis, origin at (10, 0).
-        let (found, _) = run(([10.0, 0.0, 0.0], Y, [-1.0, 0.0, 0.0]), vec![pick("s1", "a"), pick("s2", "b")]);
+        let (found, _) = run(
+            ([10.0, 0.0, 0.0], Y, [-1.0, 0.0, 0.0]),
+            vec![pick("s1", "a"), pick("s2", "b")],
+        );
         assert!(found.unwrap().is_some());
         let at = Move {
-            from: synthesized(2, "s2", ([10.0, 0.0, 0.0], Y, [-1.0, 0.0, 0.0]), &[]).unwrap().1,
+            from: synthesized(2, "s2", ([10.0, 0.0, 0.0], Y, [-1.0, 0.0, 0.0]), &[])
+                .unwrap()
+                .1,
             into: synthesized(1, "s1", (O, X, Y), &[]).unwrap().1,
         };
         let [u, v] = at.point([5.0, 2.0]);
-        assert!((u - 8.0).abs() < 1e-12 && (v - 5.0).abs() < 1e-12, "{u} {v}");
+        assert!(
+            (u - 8.0).abs() < 1e-12 && (v - 5.0).abs() < 1e-12,
+            "{u} {v}"
+        );
         assert!(!at.is_identity());
     }
 
     #[test]
     fn sketches_on_different_planes_are_refused() {
-        let (found, _) = run(([0.0, 0.0, 3.0], X, Y), vec![pick("s1", "a"), pick("s2", "b")]);
+        let (found, _) = run(
+            ([0.0, 0.0, 3.0], X, Y),
+            vec![pick("s1", "a"), pick("s2", "b")],
+        );
         assert!(found.unwrap_err().contains("one plane"));
     }
 
