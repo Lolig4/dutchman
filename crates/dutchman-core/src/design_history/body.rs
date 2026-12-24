@@ -1027,13 +1027,14 @@ fn told_by_states(row: &Value, feature: &str, plan: &Plan) -> Option<(Value, Val
         .iter()
         .map(|it| (kind(it) == Some("body")).then(|| payload(it).as_str().map(str::to_owned))?)
         .collect::<Option<_>>()?;
-    let (kept, gone) = plan.merged_bodies.get(feature)?;
-    let mut left = candidates.intersection(kept);
+    let around = plan.merged_bodies.get(feature)?;
+    let mut left = candidates.intersection(&around.kept);
     let (target, None) = (left.next()?, left.next()) else {
         return None;
     };
-    let others: BTreeSet<String> = candidates.difference(kept).cloned().collect();
-    if others.is_empty() || others != *gone {
+    let others = candidates.difference(&around.kept);
+    let others: BTreeSet<&String> = others.filter(|id| !around.empty.contains(*id)).collect();
+    if others.is_empty() || others != around.gone.iter().collect() {
         return None;
     }
     let mut states = plan
@@ -1045,7 +1046,7 @@ fn told_by_states(row: &Value, feature: &str, plan: &Plan) -> Option<(Value, Val
         Some(state) => json!({"kind":"historical","value":{"state":state,"bodies":bodies}}),
         None => json!({"kind":"bodies","value":bodies}),
     };
-    Some((bodies(vec![target]), bodies(others.iter().collect())))
+    Some((bodies(vec![target]), bodies(others.into_iter().collect())))
 }
 
 /// Bind combine operands to stored result identities, never to display names or
@@ -1082,6 +1083,14 @@ fn combine_selection(
     }
     let bodies = named_with_resolved_native(Some(value), "body", true, None)
         .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
+    // The state stored before the step holds the body under the same identity: that names it
+    // whichever steps made and changed it since.
+    if let Some(around) = plan.merged_bodies.get(feature) {
+        let held = |id: &String| around.kept.contains(id) || around.gone.contains(id);
+        if !bodies.is_empty() && bodies.iter().all(held) {
+            return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
+        }
+    }
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

@@ -430,9 +430,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .filter_map(|id| {
             let recorded = outputs_index.recorded(id)?;
-            let gone = recorded.before.into_iter().map(|body| body.id);
-            let gone = gone.filter(|body| !recorded.kept.contains(body)).collect();
-            Some((id.clone(), (recorded.kept, gone)))
+            let left = recorded.before.into_iter();
+            let left = left.filter(|body| !recorded.kept.contains(&body.id));
+            // A body without a face is a name with nothing under it.
+            let (empty, gone): (Vec<_>, Vec<_>) =
+                left.partition(|body| body.records.faces.is_empty());
+            let ids = |bodies: Vec<states::RecordedBody>| bodies.into_iter().map(|b| b.id);
+            let merged = MergedBodies {
+                gone: ids(gone).collect(),
+                empty: ids(empty).collect(),
+                kept: recorded.kept,
+            };
+            Some((id.clone(), merged))
         })
         .collect();
     // A Delete Face whose picks name nothing can still be read from the states around it.
@@ -790,6 +799,17 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     out.finish(report, &plan)
 }
 
+/// The bodies around a combine, as its stored states hold them.
+#[derive(Clone, Debug, Default)]
+struct MergedBodies {
+    /// In both states.
+    kept: BTreeSet<String>,
+    /// Only in the state before it.
+    gone: BTreeSet<String>,
+    /// Only in the state before it, and without a face there.
+    empty: BTreeSet<String>,
+}
+
 /// The history the design states, ahead of any row.
 struct Plan {
     design: Value,
@@ -804,9 +824,8 @@ struct Plan {
     recorded_extrudes: BTreeSet<String>,
     /// The operations the source only names whose stored states before and after are equal.
     effectless: BTreeSet<String>,
-    /// Of each combine with stored states on both sides, the bodies that are in both and those
-    /// only the state before it holds.
-    merged_bodies: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    /// What each combine with stored states on both sides did to the bodies there.
+    merged_bodies: BTreeMap<String, MergedBodies>,
     /// Delete Faces whose states before and after are stored.
     recorded_deletes: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,

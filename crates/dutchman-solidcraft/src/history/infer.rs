@@ -1193,52 +1193,101 @@ pub(super) fn replayed_targets(
     (!known).then_some((kept, names))
 }
 
-/// Tells which body of the replay each body a combine names is, by where it stands: a cut that
-/// split a body leaves pieces SolidCraft named itself, and which piece keeps the old name is not
-/// the source's choice. Nothing changes unless every one is found.
-pub(super) fn name_operands(
+/// Tells which body of the replay each body is that `feature` names or changes, by where it
+/// stands: a cut that split a body leaves pieces SolidCraft named itself, and which piece keeps
+/// the old name is not the source's choice. Only bodies without a known name are looked for.
+pub(super) fn name_bodies(
     feature: &Value,
     ctx: &mut Context,
     history: &History,
     params: &[Value],
     check: &mut Check<'_>,
 ) {
-    if super::operation_kind(feature) != Some("combine")
-        || !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+    let sketch = |built: &Value| built.get("type").and_then(Value::as_str) == Some("sketch");
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || history.features.iter().all(sketch)
     {
         return;
     }
-    let mut ids: Vec<String> = Vec::new();
-    for operand in ["target", "tools"] {
-        let selection = super::operation(feature).pointer(&format!("/operands/{operand}"));
-        let bodies = selection.and_then(|it| match it.get("kind")?.as_str()? {
-            "bodies" => it.get("value")?.as_array(),
-            "historical" => it.pointer("/value/bodies")?.as_array(),
-            _ => None,
-        });
+    let stated = |body: &Value| -> Option<String> {
+        Some(body.pointer("/topology/body/id")?.as_str()?.to_owned())
+    };
+    let mut ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(id) = feature.get("id").and_then(Value::as_str) {
         ids.extend(
-            bodies
+            super::recovered_pool::bodies(ctx, id, true)
                 .into_iter()
-                .flatten()
-                .filter_map(|id| id.as_str().map(str::to_owned)),
+                .filter_map(stated),
         );
     }
-    let known = |id: &String| ctx.named_bodies.iter().any(|(named, _)| named == id);
-    if ids.is_empty() || ids.iter().all(known) {
+    let mut texts = Vec::new();
+    strings(super::operation(feature), &mut texts);
+    ids.extend(
+        ctx.arena("history_bodies")
+            .iter()
+            .filter_map(stated)
+            .filter(|id| texts.contains(&id.as_str())),
+    );
+    ids.retain(|id| !ctx.named_bodies.iter().any(|(named, _)| named == id));
+    if ids.is_empty() {
         return;
     }
-    let stored: Option<Vec<_>> = ids
-        .iter()
-        .map(|id| super::recovered_pool::last_stored(ctx, feature, id))
+    let stored: Vec<(String, crate::verify::StoredBody)> = ids
+        .into_iter()
+        .filter_map(|id| {
+            let body = super::recovered_pool::last_stored(ctx, feature, &id)?;
+            Some((id, body))
+        })
         .collect();
-    let Some(names) =
-        stored.and_then(|stored| names_at(&stored, &so_far(ctx, history, params), check))
-    else {
+    if stored.is_empty() {
+        return;
+    }
+    let Some(replayed) = check.bodies(&so_far(ctx, history, params)) else {
         return;
     };
-    ctx.named_bodies
-        .retain(|(id, name)| !ids.contains(id) && !names.contains(name));
-    ctx.named_bodies.extend(ids.into_iter().zip(names));
+    for (id, body) in stored {
+        let Some(name) = name_at(&body, &replayed) else {
+            continue;
+        };
+        ctx.named_bodies
+            .retain(|(known, held)| *held != name || !known.is_empty());
+        if ctx.named_bodies.iter().all(|(_, held)| *held != name) {
+            ctx.named_bodies.push((id, name));
+        }
+    }
+}
+
+/// Every text in `value`.
+fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(items) => items.iter().for_each(|item| strings(item, out)),
+        Value::Object(fields) => fields.values().for_each(|item| strings(item, out)),
+        _ => {}
+    }
+}
+
+/// Takes the names off the bodies `feature` left where it split one: SolidCraft's name for the
+/// piece the source goes on with is only known by where the piece stands.
+pub(super) fn forget_split(feature: &Value, ctx: &mut Context) {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let stated = |consumed: bool| -> Vec<String> {
+        super::recovered_pool::bodies(ctx, id, consumed)
+            .into_iter()
+            .filter_map(|body| Some(body.pointer("/topology/body/id")?.as_str()?.to_owned()))
+            .collect()
+    };
+    let (before, after) = (stated(true), stated(false));
+    if before.is_empty() || after.iter().all(|id| before.contains(id)) {
+        return;
+    }
+    for (known, _) in &mut ctx.named_bodies {
+        if before.contains(known) || after.contains(known) {
+            known.clear();
+        }
+    }
 }
 
 /// Tells which of the names the new-body extrude `id` gave its bodies each recorded body has,
@@ -1353,24 +1402,34 @@ fn names_at(
     let replayed = check.bodies(replayed)?;
     let mut names: Vec<String> = Vec::new();
     for body in stored {
-        let mut fits = replayed.iter().filter(|(_, placed)| {
-            placed.center.is_some()
-                && placed.size.is_some()
-                && crate::verify::profile_bodies_differ(
-                    Some(std::slice::from_ref(body)),
-                    Some(std::slice::from_ref(placed)),
-                )
-                .is_none()
-        });
-        let ((name, _), None) = (fits.next()?, fits.next()) else {
-            return None;
-        };
-        if names.contains(name) || replayed.iter().filter(|(other, _)| other == name).count() != 1 {
+        let name = name_at(body, &replayed)?;
+        if names.contains(&name) {
             return None;
         }
-        names.push(name.clone());
+        names.push(name);
     }
     Some(names)
+}
+
+/// The name of the one replayed body that `stored` can be.
+fn name_at(
+    stored: &crate::verify::StoredBody,
+    replayed: &[(String, crate::verify::Placed)],
+) -> Option<String> {
+    let mut fits = replayed.iter().filter(|(_, placed)| {
+        placed.center.is_some()
+            && placed.size.is_some()
+            && crate::verify::profile_bodies_differ(
+                Some(std::slice::from_ref(stored)),
+                Some(std::slice::from_ref(placed)),
+            )
+            .is_none()
+    });
+    let ((name, _), None) = (fits.next()?, fits.next()) else {
+        return None;
+    };
+    let single = replayed.iter().filter(|(other, _)| other == name).count() == 1;
+    single.then(|| name.clone())
 }
 
 /// `history` with `features` in place of its own, as the check replays it in the state of `ctx`.

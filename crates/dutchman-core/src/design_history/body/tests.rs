@@ -1,3 +1,4 @@
+use super::super::MergedBodies;
 use super::*;
 
 #[test]
@@ -198,6 +199,34 @@ fn accepted_combine_operands_do_not_require_stored_result_resolution() {
 }
 
 #[test]
+fn a_combine_operand_in_the_state_before_it_needs_no_single_producer() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
+    assert!(combine_selection(Some(&pick), "consumer", &plan).is_err());
+    let set = |id: &str| BTreeSet::from([id.to_owned()]);
+    let known = MergedBodies {
+        kept: set("test:model:body#2"),
+        gone: set("test:model:body#1"),
+        empty: BTreeSet::new(),
+    };
+    plan.merged_bodies.insert("consumer".into(), known);
+    assert_eq!(
+        combine_selection(Some(&pick), "consumer", &plan).unwrap().0,
+        json!({"kind":"bodies","value":["test:model:body#1"]})
+    );
+    let other = MergedBodies {
+        kept: set("test:model:body#2"),
+        ..MergedBodies::default()
+    };
+    plan.merged_bodies.insert("consumer".into(), other);
+    assert!(combine_selection(Some(&pick), "consumer", &plan).is_err());
+}
+
+#[test]
 fn a_combine_target_read_as_several_bodies_is_the_one_the_step_leaves() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
@@ -215,12 +244,14 @@ fn a_combine_target_read_as_several_bodies_is_the_one_the_step_leaves() {
     target["picks"]["value"][0]["resolution"] = json!({"kind":"unresolved",
         "reason":"multiple_candidates","candidates":candidates});
     let row = json!({"keep_tools":false,"operands":{"target":target,"tools":open}});
-    let told = |kept: &[u32], gone: &[u32], row: &Value| {
+    let around = |kept: &[u32], gone: &[u32], empty: &[u32], row: &Value| {
         let mut plan = Plan::new(&design).unwrap();
-        plan.merged_bodies
-            .insert("consumer".into(), (set(kept), set(gone)));
+        let (kept, gone, empty) = (set(kept), set(gone), set(empty));
+        let bodies = MergedBodies { kept, gone, empty };
+        plan.merged_bodies.insert("consumer".into(), bodies);
         told_by_states(row, "consumer", &plan)
     };
+    let told = |kept: &[u32], gone: &[u32], row: &Value| around(kept, gone, &[], row);
     assert_eq!(
         told(&[2, 9], &[1, 3], &row),
         Some((
@@ -228,6 +259,9 @@ fn a_combine_target_read_as_several_bodies_is_the_one_the_step_leaves() {
             json!({"kind":"bodies","value":[body(1), body(3)]}),
         ))
     );
+    // A candidate without a face is no tool.
+    let (_, tools) = around(&[2], &[1], &[3], &row).unwrap();
+    assert_eq!(tools, json!({"kind":"bodies","value":[body(1)]}));
     // Two left, none left, one that was never there, and a body gone that is no candidate.
     assert!(told(&[2, 3], &[1], &row).is_none());
     assert!(told(&[9], &[1, 2, 3], &row).is_none());

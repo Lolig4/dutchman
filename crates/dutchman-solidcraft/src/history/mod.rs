@@ -3158,7 +3158,7 @@ fn map_into(
         {
             Err(reason)
         } else {
-            infer::name_operands(feature, &mut ctx, &history, &params, check);
+            infer::name_bodies(feature, &mut ctx, &history, &params, check);
             ctx.replayed_targets = infer::replayed_targets(feature, &ctx, &history, &params, check);
             // The candidate trials compare with the state the source stores, so they read it
             // without the slots a combine consumed, as the kept feature is compared.
@@ -3316,6 +3316,7 @@ fn map_into(
                     }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
+                infer::forget_split(feature, &mut ctx);
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
                     let sketch_id = operation(feature)
                         .pointer("/sketch/sketch")
