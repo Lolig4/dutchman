@@ -262,8 +262,12 @@ pub enum Motion {
         angle: f64,
         limits: Option<(f64, f64)>,
     },
-    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet.
-    Slider { distance: f64 },
+    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet,
+    /// within `limits` (mm), when it has them.
+    Slider {
+        distance: f64,
+        limits: Option<(f64, f64)>,
+    },
 }
 
 impl Motion {
@@ -272,7 +276,7 @@ impl Motion {
         match *self {
             Motion::Rigid => IDENTITY,
             Motion::Revolute { angle, .. } => turn(angle),
-            Motion::Slider { distance } => {
+            Motion::Slider { distance, .. } => {
                 let mut out = IDENTITY;
                 out[2][3] = distance;
                 out
@@ -3236,7 +3240,20 @@ fn as_built(
             };
             Motion::Revolute { angle, limits }
         }
-        Motion::Slider { .. } => Motion::Slider { distance: z },
+        Motion::Slider { limits, .. } => {
+            let limits = match limits {
+                Some((min, max)) if z < min - 1e-3 || z > max + 1e-3 => {
+                    note =
+                        Some("its limits are left out: its distance lies outside them".to_owned());
+                    None
+                }
+                limits => limits,
+            };
+            Motion::Slider {
+                distance: z,
+                limits,
+            }
+        }
     };
     let meeting = compose(&motion.transform(), &facing(joint.flip));
     let frame_b = compose(&inverse(b), &compose(&wa, &meeting));
@@ -3674,6 +3691,34 @@ fn family(row: &Value) -> Option<String> {
 const WHOLE_COPY: &str =
     "it holds the whole copy of the component placed more than once that its part is in";
 
+/// A joint's limits from `stated`, when it bounds both sides; a limit on one side only is
+/// left out, which `note` says.
+fn both_limits(
+    stated: Option<&Value>,
+    note: &mut Option<String>,
+) -> Result<Option<(f64, f64)>, String> {
+    let Some(limits) = stated.filter(|limits| !limits.is_null()) else {
+        return Ok(None);
+    };
+    let tagged = limits.get("kind").and_then(Value::as_str);
+    // Design exports retain independent bounds without a legacy kind tag.
+    let kind = tagged.or_else(|| match (limits.get("minimum"), limits.get("maximum")) {
+        (Some(_), Some(_)) => Some("range"),
+        (Some(_), None) => Some("minimum"),
+        (None, Some(_)) => Some("maximum"),
+        (None, None) => None,
+    });
+    if kind != Some("range") {
+        *note = Some("its limit on one side only is left out".to_owned());
+        return Ok(None);
+    }
+    let bound = |key: &str| limits.get(key).and_then(Value::as_f64);
+    match (bound("minimum"), bound("maximum")) {
+        (Some(min), Some(max)) => Ok(Some((min, max))),
+        _ => Err("its limits are malformed".to_owned()),
+    }
+}
+
 /// One joint row as a joint, with a note when it is changed, and whether it is in a copy of a
 /// component placed more than once other than the first.
 fn joint(
@@ -3813,58 +3858,41 @@ fn joint(
     // CADIR closes C0 = C1 * T(offset) * Rz(angle) * facing. SolidCraft
     // closes A * motion * facing = B, so keep A and fold the source offset into B.
     // Placement and export consume these same frames.
-    let (motion, frame_b) = match kind
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown")
-    {
-        "fixed" => (Motion::Rigid, offset(number("angle"))),
-        "revolute" => {
-            let limits = match kind.get("angular_limits") {
-                None | Some(Value::Null) => None,
-                Some(limits) => match limits.get("kind").and_then(Value::as_str).or_else(|| {
-                    // Design exports retain independent bounds without a legacy kind tag.
-                    match (limits.get("minimum"), limits.get("maximum")) {
-                        (Some(_), Some(_)) => Some("range"),
-                        (Some(_), None) => Some("minimum"),
-                        (None, Some(_)) => Some("maximum"),
-                        (None, None) => None,
-                    }
-                }) {
-                    Some("range") => {
-                        let bound = |key: &str| limits.get(key).and_then(Value::as_f64);
-                        match (bound("minimum"), bound("maximum")) {
-                            (Some(min), Some(max)) => Some((min, max)),
-                            _ => return Err("its limits are malformed".to_owned()),
-                        }
-                    }
-                    _ => {
-                        note = Some("its limit on one side only is left out".to_owned());
-                        None
-                    }
-                },
-            };
-            // The source's angle aligns the frames by turning B's frame about z.
-            // Further motion is measured from the placements once the parts are placed.
-            (
-                Motion::Revolute { angle: 0.0, limits },
-                compose(&frame_b, &turn(number("angle"))),
-            )
-        }
-        "slider" => (
-            Motion::Slider {
-                // C0 = C1 * Tz(d) * facing. Express B's motion along A's z:
-                // the half turn reverses z for opposed frames, but aligned frames do not.
-                distance: if flip {
-                    -number("distance")
-                } else {
-                    number("distance")
-                },
-            },
-            offset(0.0),
-        ),
-        other => return Err(format!("{other} joints are not converted yet")),
-    };
+    let (motion, frame_b) =
+        match kind
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+        {
+            "fixed" => (Motion::Rigid, offset(number("angle"))),
+            "revolute" => {
+                let limits = both_limits(kind.get("angular_limits"), &mut note)?;
+                // The source's angle aligns the frames by turning B's frame about z.
+                // Further motion is measured from the placements once the parts are placed.
+                (
+                    Motion::Revolute { angle: 0.0, limits },
+                    compose(&frame_b, &turn(number("angle"))),
+                )
+            }
+            "slider" => {
+                let limits = both_limits(kind.get("linear_limits"), &mut note)?
+                    .map(|(min, max)| if flip { (-max, -min) } else { (min, max) });
+                (
+                    Motion::Slider {
+                        // C0 = C1 * Tz(d) * facing. Express B's motion along A's z:
+                        // the half turn reverses z for opposed frames, but aligned frames do not.
+                        distance: if flip {
+                            -number("distance")
+                        } else {
+                            number("distance")
+                        },
+                        limits,
+                    },
+                    offset(0.0),
+                )
+            }
+            other => return Err(format!("{other} joints are not converted yet")),
+        };
     Ok((
         Joint {
             conflicting: false,
@@ -10840,7 +10868,7 @@ mod tests {
     fn a_slider_whose_parts_lie_on_its_axis_holds_them_as_built() {
         let (world, joint, notes) = on_its_axis(json!({"kind": "slider", "distance": 2.0}));
         assert!(near(&world, &at([100.0, 0.0, 10.0], 0.3)), "{world:?}");
-        let Motion::Slider { distance } = joint.motion else {
+        let Motion::Slider { distance, .. } = joint.motion else {
             panic!("{:?}", joint.motion);
         };
         assert!((distance - 10.0).abs() < 1e-9, "{distance}");
