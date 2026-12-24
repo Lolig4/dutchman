@@ -1,0 +1,1 @@
+- Fusion: a profile the walls do not give is read from the faces a join or cut left at the end of its slab, also where their outlines touch at points.

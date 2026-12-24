@@ -1,0 +1,1 @@
+- Fusion: a fillet whose rounds of both sides run into each other is written as two fillets, one side after the other, when that rebuilds the recorded body.

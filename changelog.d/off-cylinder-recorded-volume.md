@@ -1,0 +1,1 @@
+- A recorded body whose curved edges run up to 0.001 mm off the cylinder of their face is now measured. The volume carries a bound on its error, which every comparison counts as part of the difference; a body whose bound is too large stays unread.

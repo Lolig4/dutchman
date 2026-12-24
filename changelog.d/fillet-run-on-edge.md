@@ -1,0 +1,1 @@
+- Fusion: a later group of a fillet finds a straight edge that an earlier group's concave round ran on past its ends.

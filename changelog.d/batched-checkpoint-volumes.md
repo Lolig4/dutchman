@@ -1,0 +1,1 @@
+- History checks compare a recorded volume or face count at every step, also where SolidCraft measures several steps at once.

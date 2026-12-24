@@ -1,0 +1,1 @@
+- Fusion: a cut or intersect that removes a whole body is kept in the history as a removal of that body.
