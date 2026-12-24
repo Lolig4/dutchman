@@ -274,169 +274,6 @@ fn growth_of(feature: &Value) -> Growth {
     }
 }
 
-/// `feature` with the body slots in `gone` taken out of its stored body state; `None` when
-/// that leaves it as it was or the state cannot be read.
-fn without_slots(feature: &Value, gone: &BTreeSet<String>) -> Option<Value> {
-    let property = |name: &str| {
-        feature
-            .pointer(&format!("/source_properties/{name}"))
-            .and_then(Value::as_str)
-    };
-    let keep = |entries: &str, separator: char, slot_of: &dyn Fn(&str) -> String| {
-        entries
-            .split(separator)
-            .filter(|entry| !entry.trim().is_empty() && !gone.contains(&slot_of(entry)))
-            .collect::<Vec<_>>()
-            .join(&separator.to_string())
-    };
-    let centers = property("body_centers")?;
-    let kept = keep(centers, ';', &|entry| {
-        entry
-            .rsplit_once(':')
-            .map_or("", |(slot, _)| slot)
-            .trim()
-            .to_owned()
-    });
-    if kept == centers {
-        return None;
-    }
-    let mut view = feature.clone();
-    let properties = view.get_mut("source_properties")?.as_object_mut()?;
-    properties.insert("body_centers".to_owned(), Value::String(kept));
-    if let Some(exact) = property("body_centers_exact") {
-        let kept = keep(exact, ',', &|entry| entry.trim().to_owned());
-        properties.insert("body_centers_exact".to_owned(), Value::String(kept));
-    }
-    Some(view)
-}
-
-/// The body slots listed in the state `feature` stores, in the order of its `body_centers`.
-fn stored_body_slots(feature: &Value) -> Vec<String> {
-    feature
-        .pointer("/source_properties/body_centers")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .split(';')
-        .filter(|entry| !entry.is_empty())
-        .filter_map(|entry| entry.rsplit_once(':'))
-        .map(|(id, _)| id.trim().to_owned())
-        .collect()
-}
-
-/// The body slots a combine that keeps no tools consumes. The source lists its tool bodies;
-/// each is a slot named by its producer, or one of the slots its producer added to the state
-/// when the producer made several and the counts agree. A tool that cannot be tied to a slot
-/// that way is left out, so the stored state is compared whole rather than trimmed on a guess.
-/// A tool a move made adds no slot: the move keeps the body's slot, and the tool is the one of
-/// the moved slots its name gives.
-/// The state the source stores still lists the consumed slots, with their old centers.
-fn combine_consumed_slots(feature: &Value, features: &[Value]) -> Vec<String> {
-    let definition = feature.pointer("/definition/value");
-    if definition
-        .and_then(|d| d.get("kind"))
-        .and_then(Value::as_str)
-        != Some("combine")
-    {
-        return Vec::new();
-    }
-    let Some(definition) = definition.and_then(|d| d.get("value")) else {
-        return Vec::new();
-    };
-    if definition.get("keep_tools").and_then(Value::as_bool) != Some(false) {
-        return Vec::new();
-    }
-    let Some(tools) = definition
-        .pointer("/operands/tools/value/bodies")
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
-    let own = stored_body_slots(feature);
-    let same_scope =
-        |other: &Value| other.get("product_definition") == feature.get("product_definition");
-    let mut by_producer: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for tool in tools {
-        let (Some(producer), Some(local)) = (
-            tool.get("feature").and_then(Value::as_str),
-            tool.get("local_id").and_then(Value::as_str),
-        ) else {
-            return Vec::new();
-        };
-        by_producer.entry(producer).or_default().push(local);
-    }
-    let mut consumed = Vec::new();
-    for (producer, locals) in by_producer {
-        let Some(made) = features
-            .iter()
-            .find(|row| row.get("id").and_then(Value::as_str) == Some(producer))
-            .filter(|row| same_scope(row))
-        else {
-            continue;
-        };
-        if moves_in_place(made) {
-            let moved = made
-                .pointer("/source_properties/affected_bodies")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            consumed.extend(
-                locals
-                    .iter()
-                    .filter(|local| moved.split(',').any(|slot| slot.trim() == **local))
-                    .map(|local| (*local).to_owned()),
-            );
-            continue;
-        }
-        let before: std::collections::BTreeSet<String> = features
-            .iter()
-            .filter(|row| {
-                same_scope(row)
-                    && row.get("ordinal").and_then(Value::as_u64)
-                        < made.get("ordinal").and_then(Value::as_u64)
-            })
-            .flat_map(stored_body_slots)
-            .collect();
-        let added: Vec<String> = stored_body_slots(made)
-            .into_iter()
-            .filter(|slot| !before.contains(slot))
-            .collect();
-        let numbered: Vec<&str> = locals
-            .iter()
-            .copied()
-            .filter(|local| added.iter().any(|slot| slot == local))
-            .collect();
-        let unnumbered = locals.len() - numbered.len();
-        let rest: Vec<&String> = added
-            .iter()
-            .filter(|slot| !numbered.contains(&slot.as_str()))
-            .collect();
-        // Counting alone ties tools to slots only when the slots the producer added are
-        // exactly the new ones among the slots its own record says it affects (a pattern
-        // also lists its seed, which an earlier feature added).
-        let affected_new: std::collections::BTreeSet<String> = made
-            .pointer("/source_properties/affected_bodies")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .split(',')
-            .map(|slot| slot.trim().to_owned())
-            .filter(|slot| !slot.is_empty() && !before.contains(slot))
-            .collect();
-        let added_set: std::collections::BTreeSet<String> = added.iter().cloned().collect();
-        if unnumbered == rest.len() && !added.is_empty() && affected_new == added_set {
-            consumed.extend(added.iter().cloned());
-        } else {
-            consumed.extend(numbered.iter().map(|slot| (*slot).to_owned()));
-        }
-    }
-    consumed.retain(|slot| own.contains(slot));
-    consumed
-}
-
-/// Whether `feature` moves bodies without copying them.
-fn moves_in_place(feature: &Value) -> bool {
-    operation_kind(feature) == Some("move_body")
-        && operation(feature).get("copies").and_then(Value::as_u64) == Some(0)
-}
-
 /// The bodies the source stores right after `feature`, to compare its replay with. A base
 /// feature written with its body as the design ends doesn't hold that state (later features
 /// changed the body), so there is nothing at that point to compare it with.
@@ -2909,19 +2746,7 @@ fn map_into(
             }
         })
         .collect();
-    let mut consumed_slots: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
     for (position, feature) in features.into_iter().enumerate() {
-        // A combine that keeps no tools consumes them: the later states the source stores
-        // still list their slots.
-        let scope = feature
-            .get("product_definition")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        consumed_slots
-            .entry(scope)
-            .or_default()
-            .extend(combine_consumed_slots(feature, ctx.arena("features")));
         if let Some(timeline) = &timeline {
             timeline.at(position as u64 + 1, name(feature));
         }
@@ -3163,18 +2988,8 @@ fn map_into(
         } else {
             infer::name_bodies(feature, &mut ctx, &history, &params, check);
             ctx.replayed_targets = infer::replayed_targets(feature, &ctx, &history, &params, check);
-            // The candidate trials compare with the state the source stores, so they read it
-            // without the slots a combine consumed, as the kept feature is compared.
-            let view = consumed_slots
-                .get(
-                    feature
-                        .get("product_definition")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                )
-                .and_then(|gone| without_slots(feature, gone));
             infer::map(
-                view.as_ref().unwrap_or(feature),
+                feature,
                 &mut ctx,
                 report,
                 &mut history,
@@ -3539,17 +3354,6 @@ fn map_into(
                     history.stale.insert(id, made);
                 }
                 if Some(id) == last_emitted {
-                    // The state the source stores still lists the slots a combine without
-                    // kept tools consumed; the feature is read without them.
-                    let scope = feature
-                        .get("product_definition")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let trimmed = consumed_slots
-                        .get(scope)
-                        .filter(|gone| !gone.is_empty())
-                        .and_then(|gone| without_slots(feature, gone));
-                    let feature = trimmed.as_ref().unwrap_or(feature);
                     if let Some(mut centers) = out
                         .last()
                         .and_then(|outcome| {
@@ -8348,44 +8152,8 @@ mod original_root_names {
 }
 
 #[cfg(test)]
-mod consumed_slot_tests {
-    use super::{combine_consumed_slots, stored_body_slots, without_slots};
-    use serde_json::{json, Value};
-
-    fn row(id: &str, ordinal: u64, centers: &str, definition: Value) -> Value {
-        json!({"id": id, "ordinal": ordinal, "product_definition": "scope",
-               "source_properties": {"body_centers": centers},
-               "definition": definition})
-    }
-
-    fn rows(keep_tools: bool) -> Vec<Value> {
-        let plain = json!({"kind": "operation", "value": {"kind": "extrude"}});
-        let combine = json!({"kind": "operation", "value": {"kind": "combine", "value": {
-            "keep_tools": keep_tools, "op": "join", "operands": {
-                "target": {"kind": "generated", "value": {"bodies": [{"feature": "base", "local_id": "1"}]}},
-                "tools": {"kind": "generated", "value": {"bodies": [
-                    {"feature": "tool", "local_id": "2"},
-                    {"feature": "copies", "local_id": "binding#1"},
-                    {"feature": "copies", "local_id": "binding#2"}]}}}}}});
-        let mut rows = vec![
-            row("base", 0, "1:0,0,0", plain.clone()),
-            row("tool", 1, "1:0,0,0;2:1,0,0", plain.clone()),
-            row("copies", 2, "1:0,0,0;2:1,0,0;3:2,0,0;4:3,0,0", plain),
-            row("join", 3, "1:0.1,0,0;2:1,0,0;3:2,0,0;4:3,0,0", combine),
-        ];
-        rows[1]["source_properties"]["affected_bodies"] = json!("2");
-        rows[2]["source_properties"]["affected_bodies"] = json!("3,4");
-        rows
-    }
-
-    #[test]
-    fn a_combine_without_tools_to_keep_consumes_their_slots() {
-        let rows = rows(false);
-        let mut consumed = combine_consumed_slots(&rows[3], &rows);
-        consumed.sort();
-        assert_eq!(consumed, ["2", "3", "4"]);
-        assert_eq!(stored_body_slots(&rows[3]), ["1", "2", "3", "4"]);
-    }
+mod recorded_result_tests {
+    use serde_json::json;
 
     #[test]
     fn an_inferred_features_result_body_is_attached_by_slot() {
@@ -8439,56 +8207,5 @@ mod consumed_slot_tests {
             .is_some_and(|why| why.contains("face")));
         // The slot without a result body is still compared: a replay that lost it differs.
         assert!(profile_bodies_differ(Some(&centers), Some(&replayed(7)[1..])).is_some());
-    }
-
-    #[test]
-    fn a_combine_that_keeps_its_tools_consumes_nothing() {
-        let rows = rows(true);
-        assert!(combine_consumed_slots(&rows[3], &rows).is_empty());
-    }
-
-    #[test]
-    fn tools_tied_to_slots_by_count_need_the_producers_own_body_count() {
-        let mut rows = rows(false);
-        rows[2]["source_properties"]["affected_bodies"] = json!("3");
-        let consumed = combine_consumed_slots(&rows[3], &rows);
-        assert_eq!(consumed, ["2"]);
-        rows[2]["source_properties"]["affected_bodies"] = json!("2,3,4");
-        let mut consumed = combine_consumed_slots(&rows[3], &rows);
-        consumed.sort();
-        assert_eq!(consumed, ["2", "3", "4"]);
-    }
-
-    #[test]
-    fn a_state_is_read_without_the_slots_a_combine_consumed() {
-        let rows = rows(false);
-        let gone: std::collections::BTreeSet<String> = combine_consumed_slots(&rows[3], &rows)
-            .into_iter()
-            .collect();
-        let view = without_slots(&rows[3], &gone).unwrap();
-        assert_eq!(stored_body_slots(&view), ["1"]);
-        assert!(without_slots(&rows[0], &gone).is_none());
-    }
-
-    #[test]
-    fn a_moved_tool_keeps_its_slot_and_is_consumed_under_it() {
-        let mut rows = rows(false);
-        rows[2]["definition"] = json!({"kind": "operation",
-            "value": {"kind": "move_body", "value": {"copies": 0}}});
-        rows[2]["source_properties"]["affected_bodies"] = json!("2");
-        rows[3]["definition"]["value"]["value"]["operands"]["tools"]["value"]["bodies"] =
-            json!([{"feature": "copies", "local_id": "2"}]);
-        assert_eq!(combine_consumed_slots(&rows[3], &rows), ["2"]);
-        // A slot the move does not name is not tied to it.
-        rows[2]["source_properties"]["affected_bodies"] = json!("3");
-        assert!(combine_consumed_slots(&rows[3], &rows).is_empty());
-    }
-
-    #[test]
-    fn tools_that_cannot_be_tied_to_added_slots_are_left_in_the_state() {
-        let mut rows = rows(false);
-        rows[2]["source_properties"]["body_centers"] = json!("1:0,0,0;2:1,0,0;3:2,0,0");
-        let consumed = combine_consumed_slots(&rows[3], &rows);
-        assert_eq!(consumed, ["2"]);
     }
 }

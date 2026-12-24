@@ -1,1 +1,0 @@
-- Fusion: a profile recovered after a combine is checked without the bodies that combine consumed.

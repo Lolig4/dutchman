@@ -1,1 +1,0 @@
-- Fusion: a combine that consumes a moved body no longer expects that body in the states after it.
