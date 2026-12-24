@@ -10,7 +10,9 @@ use super::History;
 use crate::verify::Placed;
 
 /// The bodies after each feature, by its id, up to the first feature that did not rebuild.
-pub(crate) type Steps = BTreeMap<u64, Vec<(String, Placed)>>;
+pub(crate) type Steps = BTreeMap<u64, Bodies>;
+
+type Bodies = Vec<(String, Placed)>;
 
 const LISTS: [&str; 3] = ["bodies", "tools", "targets"];
 const SINGLES: [&str; 3] = ["target", "body", "path_body"];
@@ -259,7 +261,7 @@ impl History {
         // Every round but the last corrects a feature; the ones before it stay as they are.
         'rounds: for _ in 0..=steps.len() {
             let there = measure(&written);
-            let mut before: Option<(&Vec<(String, Placed)>, &Vec<(String, Placed)>)> = None;
+            let mut before: Option<(&Bodies, &Bodies)> = None;
             for (at, feature, own) in &steps {
                 let Some(place) = written.features.get(*at) else {
                     break;

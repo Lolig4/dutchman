@@ -1843,9 +1843,12 @@ mod tests {
         let repeated = super::repeated_features(features.iter());
         assert!(repeated.contains("join") && repeated.len() == 1);
         for without in [true, false] {
-            let mut history = super::History::default();
-            history.features =
-                vec![json!({"type": "extrude", "operation": "join", "targets": ["Body"]})];
+            let mut history = super::History {
+                features: vec![
+                    json!({"type": "extrude", "operation": "join", "targets": ["Body"]}),
+                ],
+                ..super::History::default()
+            };
             let mut check = Untargeted { without };
             super::untarget_repeated(&features[0], &ctx, &mut history, 0, &[], false, &mut check);
             assert_eq!(history.features[0].get("targets").is_none(), without);
@@ -2123,6 +2126,59 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("Recovered Sketch"));
+    }
+
+    #[test]
+    fn a_native_pick_of_lost_curves_is_read_from_the_body_after_it() {
+        use crate::history::recovered_profile::tests::chamfered;
+        let body = |boss: bool, state: u64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-2"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
+            body
+        };
+        let run = |after: bool| {
+            let (mut had, mut has) = (body(true, 1), body(false, 2));
+            had["produced_by"] = json!("base");
+            had["consumed_by"] = json!("cut");
+            has["produced_by"] = json!("cut");
+            let bodies = if after { vec![had, has] } else { vec![had] };
+            let model = json!({"history_bodies": bodies, "features": [
+                {"id": "base", "ordinal": 0, "source_properties": {"affected_bodies": "2",
+                    "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
+                {"id": "cut", "name": "Cut", "ordinal": 1, "source_properties": {
+                    "affected_bodies": "2", "profile_from_bodies": "deleted_curves",
+                    "body_centers": "2:0,0,-1", "body_centers_exact": "2"},
+                 "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                    "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
+                    "extent": {"kind": "one_sided",
+                        "side": {"termination": {"kind": "blind", "length": 2.0}}},
+                    "start": {"kind": "profile_plane"},
+                    "profile": {"kind": "planar", "value": {"kind": "native", "value": "7"}}}}}},
+            ]});
+            let mut ctx = super::Context::testing(&model);
+            ctx.builds = true;
+            let mapped = super::map(
+                &model["features"][1],
+                &mut ctx,
+                &mut super::Report::default(),
+                &mut super::History::default(),
+                &[],
+                false,
+                &mut Contradicted(false),
+            );
+            (matches!(mapped, Some(Ok(_))), ctx.extra)
+        };
+        let (mapped, extra) = run(true);
+        assert!(mapped);
+        assert!(extra[0]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("Recovered Sketch"));
+        // Without a body stored after the step there is nothing to read the profile from.
+        let (mapped, extra) = run(false);
+        assert!(!mapped && extra.is_empty());
     }
 
     #[test]
