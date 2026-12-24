@@ -119,6 +119,23 @@ pub(super) fn stored(
     centers.get(at).copied()
 }
 
+/// The body `id` as the last feature before `feature` that changed it left it.
+pub(super) fn last_stored(
+    ctx: &Context<'_>,
+    feature: &Value,
+    id: &str,
+) -> Option<crate::verify::StoredBody> {
+    let maker = ctx
+        .arena("features")
+        .iter()
+        .take_while(|row| row.get("id") != feature.get("id"))
+        .filter_map(|row| row.get("id")?.as_str())
+        .flat_map(|row| bodies(ctx, row, false))
+        .filter(|body| body.pointer("/topology/body/id").and_then(Value::as_str) == Some(id))
+        .last()?;
+    stored(ctx, maker.pointer("/state/identifier")?, slot(maker)?)
+}
+
 /// The volume and face count of the recorded body of the slot `key` that `feature` made, for
 /// the stored body of that slot: a state with several bodies pairs them by slot.
 pub(super) fn measures(

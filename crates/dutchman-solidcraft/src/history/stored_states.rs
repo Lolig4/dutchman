@@ -72,8 +72,9 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
     history.stored_states = found;
 }
 
-/// Gives each step of `mapping` that recorded no bodies of its own the exact ones the source
-/// states after it, for a part that has no final shape to compare its history with.
+/// Gives each step of `mapping` that recorded no bodies of its own the ones the source states
+/// after it, where its list is complete and says exactly where each lies: for a part that has
+/// no final shape to compare its history with.
 pub(crate) fn complete(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &Model) {
     let Mapping {
         result, features, ..
@@ -88,7 +89,28 @@ pub(crate) fn complete(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &
         let (Some(source), false) = (source, history.stored_bodies.contains_key(&id)) else {
             continue;
         };
-        if let Some(bodies) = stored.after(part, source).and_then(|stored| exact(&stored)) {
+        let after = stored.after(part, source);
+        eprintln!(
+            "HDBG own {source}: {:?}",
+            after.as_ref().map(|s| (
+                s.complete,
+                s.may_be_short,
+                s.counted,
+                s.bodies
+                    .iter()
+                    .map(|b| (
+                        b.id.clone(),
+                        b.bounds.as_ref().and_then(states::exact_box).is_some(),
+                        b.volume,
+                        b.faces
+                    ))
+                    .collect::<Vec<_>>()
+            ))
+        );
+        let known = after.filter(|step| step.complete && !step.may_be_short);
+        let bodies: Option<Vec<StoredBody>> =
+            known.and_then(|step| step.bodies.iter().map(placed_body).collect());
+        if let Some(bodies) = bodies.filter(|bodies| !bodies.is_empty()) {
             history.stored_bodies.insert(id, bodies);
         }
     }
@@ -105,9 +127,14 @@ pub(crate) fn exact(step: &StoredStep) -> Option<Vec<StoredBody>> {
 }
 
 fn exact_body(body: &MeasuredBody) -> Option<StoredBody> {
-    let ([x, y, z], [to_x, to_y, to_z]) = states::exact_box(body.bounds.as_ref()?)?;
     // Equal boxes and face counts can hold pockets of different depths.
-    let (volume, _) = body.volume.filter(|volume| states::exact_volume(*volume))?;
+    placed_body(body).filter(|body| body.volume.is_some())
+}
+
+/// A stored body by its exact box and its faces, with its volume where that is known exactly.
+fn placed_body(body: &MeasuredBody) -> Option<StoredBody> {
+    let ([x, y, z], [to_x, to_y, to_z]) = states::exact_box(body.bounds.as_ref()?)?;
+    let volume = body.volume.filter(|volume| states::exact_volume(*volume));
     Some(StoredBody {
         complete: false,
         merged: body
@@ -118,7 +145,7 @@ fn exact_body(body: &MeasuredBody) -> Option<StoredBody> {
         lengths: Some([to_x - x, to_y - y, to_z - z]),
         center: [(x + to_x) * 0.5, (y + to_y) * 0.5, (z + to_z) * 0.5],
         exact: true,
-        volume: Some(volume),
+        volume: volume.map(|(volume, _)| volume),
         // As stored: a source that splits a surface refuses the inference, which is the safe way
         // to be wrong before the feature is written.
         faces: body.faces.map(|(_, stored)| stored),

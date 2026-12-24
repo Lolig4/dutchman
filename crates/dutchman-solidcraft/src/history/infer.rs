@@ -1193,6 +1193,54 @@ pub(super) fn replayed_targets(
     (!known).then_some((kept, names))
 }
 
+/// Tells which body of the replay each body a combine names is, by where it stands: a cut that
+/// split a body leaves pieces SolidCraft named itself, and which piece keeps the old name is not
+/// the source's choice. Nothing changes unless every one is found.
+pub(super) fn name_operands(
+    feature: &Value,
+    ctx: &mut Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) {
+    if super::operation_kind(feature) != Some("combine")
+        || !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+    {
+        return;
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for operand in ["target", "tools"] {
+        let selection = super::operation(feature).pointer(&format!("/operands/{operand}"));
+        let bodies = selection.and_then(|it| match it.get("kind")?.as_str()? {
+            "bodies" => it.get("value")?.as_array(),
+            "historical" => it.pointer("/value/bodies")?.as_array(),
+            _ => None,
+        });
+        ids.extend(
+            bodies
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned)),
+        );
+    }
+    let known = |id: &String| ctx.named_bodies.iter().any(|(named, _)| named == id);
+    if ids.is_empty() || ids.iter().all(known) {
+        return;
+    }
+    let stored: Option<Vec<_>> = ids
+        .iter()
+        .map(|id| super::recovered_pool::last_stored(ctx, feature, id))
+        .collect();
+    let Some(names) =
+        stored.and_then(|stored| names_at(&stored, &so_far(ctx, history, params), check))
+    else {
+        return;
+    };
+    ctx.named_bodies
+        .retain(|(id, name)| !ids.contains(id) && !names.contains(name));
+    ctx.named_bodies.extend(ids.into_iter().zip(names));
+}
+
 /// Tells which of the names the new-body extrude `id` gave its bodies each recorded body has,
 /// by where they stand in the replay. The names stay without a body when that is not proven.
 fn name_pieces(id: &str, trial: &mut Trial<'_>, check: &mut Check<'_>) {
@@ -1293,9 +1341,18 @@ fn names_in_replay(
         .iter()
         .map(|slot| super::recovered_pool::stored(ctx, state, *slot))
         .collect::<Option<_>>()?;
+    names_at(&stored, replayed, check)
+}
+
+/// The names the bodies `stored` have in the replay, which holds each of them exactly once.
+fn names_at(
+    stored: &[crate::verify::StoredBody],
+    replayed: &History,
+    check: &mut Check<'_>,
+) -> Option<Vec<String>> {
     let replayed = check.bodies(replayed)?;
     let mut names: Vec<String> = Vec::new();
-    for body in &stored {
+    for body in stored {
         let mut fits = replayed.iter().filter(|(_, placed)| {
             placed.center.is_some()
                 && placed.size.is_some()

@@ -3158,6 +3158,7 @@ fn map_into(
         {
             Err(reason)
         } else {
+            infer::name_operands(feature, &mut ctx, &history, &params, check);
             ctx.replayed_targets = infer::replayed_targets(feature, &ctx, &history, &params, check);
             // The candidate trials compare with the state the source stores, so they read it
             // without the slots a combine consumed, as the kept feature is compared.
