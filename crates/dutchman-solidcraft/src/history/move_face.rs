@@ -223,6 +223,18 @@ pub(super) fn owner_body(
         owner = Some(body);
     }
     let owner = owner.ok_or("its face selection is empty")?;
+    // A body an earlier feature named by this very id is here already, whatever the slots that
+    // feature affected say: importing its recorded shape would hold it twice.
+    let mut known = ctx
+        .named_bodies
+        .iter()
+        .filter(|(id, _)| owner.as_str() == Some(id) && held.contains(owner));
+    if let (Some((id, name)), None) = (known.next(), known.next()) {
+        if ctx.body_name_shared(id, name) {
+            return Err("its body name is not unique".to_owned());
+        }
+        return Ok(Some(name.clone()));
+    }
     let chosen = json!({"value": {"bodies": [owner]}});
     const NOT_NAMED: &str =
         "its faces' owner body is not one body an earlier feature named; this is not supported yet";
@@ -267,6 +279,30 @@ mod tests {
             let definition = json!({"motion": motion, "faces": {"kind": "native", "value": "synthetic"}});
             assert_eq!(map(&json!({}), &definition, &mut ctx), Err(expected.to_owned()));
         }
+    }
+
+    #[test]
+    fn a_face_of_a_body_named_by_its_own_id_needs_no_import() {
+        let model = json!({"feature_input_topologies": [{"id": "input",
+            "bodies": ["test:brep:entity#1", "test:brep:entity#2"],
+            "face_owners": [{"face": "f1", "body": "test:brep:entity#1"},
+                {"face": "f2", "body": "test:brep:entity#2"}]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies = vec![
+            ("test:brep:entity#1".to_owned(), "Lid".to_owned()),
+            ("test:brep:entity#2".to_owned(), "Base".to_owned()),
+        ];
+        // No feature says which slots it affected, so only the id tells the body.
+        let feature = json!({"id": "delete", "ordinal": 5});
+        let pick = |face: &str| json!({"value": {"state": "input", "faces": [face]}});
+        for (face, name) in [("f1", "Lid"), ("f2", "Base")] {
+            let owner = owner_body(&feature, &pick(face), &mut ctx).unwrap();
+            assert_eq!(owner.as_deref(), Some(name));
+        }
+        assert!(ctx.imported_slots.is_empty());
+        // One no feature named is still not guessed.
+        ctx.named_bodies.pop();
+        assert!(owner_body(&feature, &pick("f2"), &mut ctx).is_err());
     }
 
     #[test]
