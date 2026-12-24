@@ -2469,7 +2469,10 @@ impl Builder<'_> {
         self.report.push(
             Severity::Info,
             HISTORY,
-            format!("{file}: no feature of it is rebuilt ({reason}); its parameters are kept"),
+            format!(
+                "{file}: no feature of {:?} is rebuilt ({reason}); its parameters are kept",
+                part.name
+            ),
         );
         self.keep_parameters(part, &mut params, ids, &mut Vec::new());
         let check = Check::Flattened(reason);
