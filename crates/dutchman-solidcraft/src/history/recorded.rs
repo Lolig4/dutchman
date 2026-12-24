@@ -78,6 +78,10 @@ pub(super) fn attach(
         let Some(id) = feature.get("id").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
+        // A state the reader does not vouch for says nothing about the step.
+        let Some(after) = step(&id) else {
+            continue;
+        };
         let mut properties: Map<String, Value> = Map::new();
         if let Some(recorded) = states.recorded(&id) {
             let mut slots: Vec<u64> = recorded
@@ -110,7 +114,7 @@ pub(super) fn attach(
                 bodies.extend(side.iter().filter_map(|body| row(body, key, &id, ends(&body.id))));
             }
         }
-        if let Some((all, exact)) = step(&id).as_ref().and_then(centers) {
+        if let Some((all, exact)) = centers(&after) {
             properties.insert("body_centers".to_owned(), json!(all));
             properties.insert("body_centers_exact".to_owned(), json!(exact));
         }
@@ -128,5 +132,17 @@ pub(super) fn attach(
     }
     if let Some(fields) = model.as_object_mut().filter(|_| !bodies.is_empty()) {
         fields.insert("history_bodies".to_owned(), Value::Array(bodies));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slot;
+
+    #[test]
+    fn a_slot_is_the_number_an_id_ends_in() {
+        assert_eq!(slot("f3d:brep:entity#12"), Some(12));
+        assert_eq!(slot("part@f3d:brep:entity#h4-7"), Some(7));
+        assert_eq!(slot("body"), None);
     }
 }
