@@ -1,0 +1,1 @@
+- Fusion: an owner that cadmpeg takes from a roster is read as an uncertain owner, so the stored states stay usable.

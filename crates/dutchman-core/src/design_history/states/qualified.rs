@@ -75,7 +75,7 @@ const FAMILIES: [&str; 4] = [
     "f3d/assembly.component-body-owner",
 ];
 
-/// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
+/// Every code of those families that cadmpeg 0.7.15 has (`cadmpeg-codec-f3d`, `loss.rs`; the
 /// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
 fn reading(code: &str) -> Option<Reading> {
     use Names::{Bodies, BodiesOfStream, Inferred, Missing, NoStates, Short, TooFew, Unborn};
@@ -93,7 +93,9 @@ fn reading(code: &str) -> Option<Reading> {
 
         "f3d/history.record-framing-failed" => Reading::Document,
         "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Timeline,
-        "f3d/assembly.component-body-owner-unresolved" => Reading::Owners,
+        // The roster one is an owner cadmpeg assumed for a Body container that names none.
+        "f3d/assembly.component-body-owner-unresolved"
+        | "f3d/assembly.component-body-owner-roster-assumed" => Reading::Owners,
 
         "f3d/history.state-tail-assumed" => {
             Reading::Named(const { &[form("no timeline position joins the states ", ". ", Short)] })
@@ -143,7 +145,7 @@ fn reading(code: &str) -> Option<Reading> {
         "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
             Reading::Named(const { &[form(HELD, " as the current geometry does", Bodies)] })
         }
-        // Newer than 0.7.11: a removed body may still be in the states after its removal.
+        // A removed body may still be in the states after its removal.
         "f3d/history.state-body-consumer-unresolved" => Reading::Named(
             const {
                 &[form(
@@ -179,7 +181,7 @@ fn reading(code: &str) -> Option<Reading> {
                         "",
                         TooFew,
                     ),
-                    // Newer than 0.7.11: a stopped history whose bodies aren't known.
+                    // A stopped history whose bodies aren't known.
                     form(
                         "the states after its timeline items omit the states of ",
                         "",
