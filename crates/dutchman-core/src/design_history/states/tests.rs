@@ -100,6 +100,21 @@ fn a_body_only_a_stored_state_holds_is_the_one_its_feature_made() {
 }
 
 #[test]
+fn a_feature_that_fills_an_emptied_body_makes_it() {
+    let ir = history(|earlier, nothing| {
+        // The body is listed, with none of its faces.
+        let mut emptied = nothing.clone();
+        emptied["bodies"] = earlier["bodies"].clone();
+        emptied["bodies"][0]["regions"] = json!([]);
+        vec![state(1, 1, &emptied), state(2, 2, earlier)]
+    });
+    let made = made_by(&ir, &feature_id(2));
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].id, "synthetic:earlier:body#0");
+    assert!(made_by(&ir, &feature_id(1)).is_empty());
+}
+
+#[test]
 fn a_body_the_state_before_a_feature_holds_and_after_it_does_not_is_consumed_by_it() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
     let consumed = consumed_by(&ir, &feature_id(2));

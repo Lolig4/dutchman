@@ -915,7 +915,11 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
         return Vec::new();
     };
     let before = bodies(index, place.scope, &place.before)
-        .map(|(_, bodies, _)| bodies)
+        .map(|(_, mut bodies, records)| {
+            // An emptied body is absent: a later step that fills it makes it.
+            bodies.retain(|id, _| !records.faces(id).is_empty());
+            bodies
+        })
         .unwrap_or_default();
     let mut found = Vec::new();
     for (id, name) in after {
