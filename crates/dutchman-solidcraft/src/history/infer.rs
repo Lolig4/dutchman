@@ -320,7 +320,19 @@ pub(super) fn map(
             continue;
         };
         tried += 1;
-        let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
+        let fit_ = check.fit(&trial.prefix, stored.as_deref(), final_state, false);
+        eprintln!(
+            "HDBG try {:?} rec {:?} choice {:?} targets {targets:?} -> {}",
+            feature.get("name"),
+            candidate.get(super::new_piece::RECOVER),
+            candidate.get("recovered_choice"),
+            match &fit_ {
+                Fit::Matches(_) => "ok".to_owned(),
+                Fit::Differs(w) | Fit::Exhausted(w) => w.clone(),
+                Fit::Unknown => "unknown".to_owned(),
+            }
+        );
+        let measure = match fit_ {
             Fit::Matches(measure) => measure,
             Fit::Differs(why) => {
                 difference = Some(why);
@@ -379,6 +391,21 @@ pub(super) fn map(
         );
         }
         return Some(Ok(mapped));
+    }
+    if let Some(id) = feature.get("id").and_then(Value::as_str) {
+        for (what, side) in [("before", true), ("after", false)] {
+            for body in super::recovered_pool::bodies(ctx, id, side) {
+                eprintln!(
+                    "HDBG {what} {:?} faces {:?} vol {:?}",
+                    body.pointer("/topology/body/id"),
+                    body.pointer("/topology/faces")
+                        .and_then(Value::as_array)
+                        .map(Vec::len),
+                    super::recovered_profile::volume(body).map(|v| v.volume)
+                );
+            }
+        }
+        eprintln!("HDBG failed {:?} stored {stored:?} tried {tried} mapping {mapping_failure:?} diff {difference:?} choices {} changed {:?} copied {}", feature.get("name"), super::recovered_profile::choices(feature, super::operation(feature), ctx), super::new_piece::changed(feature, ctx), super::new_piece::copied(feature, ctx).is_some());
     }
     // Scope trials cannot replace ordinary mapping without confirmation.
     if !inferred_profile && !spatial {
@@ -1280,7 +1307,7 @@ pub(super) fn forget_split(feature: &Value, ctx: &mut Context) {
             .collect()
     };
     let (before, after) = (stated(true), stated(false));
-    if before.is_empty() || after.iter().all(|id| before.contains(id)) {
+    if before.is_empty() || after.len() <= before.len() {
         return;
     }
     for (known, _) in &mut ctx.named_bodies {
@@ -2163,6 +2190,63 @@ mod tests {
             ("Plate", [0.0; 3], size + 1.0),
         ]);
         assert!(!matches!(mapped, Some(Ok(_))));
+    }
+
+    #[test]
+    fn the_pieces_of_a_split_body_are_named_by_where_they_stand() {
+        use crate::history::recovered_profile::{tests::chamfered, volume};
+        let body = |slot: u64, state: u64| {
+            let mut body = chamfered(None, 3);
+            body["id"] = json!(format!("nest-{state}-{slot}"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{slot}"));
+            body
+        };
+        let size = volume(&body(2, 1)).unwrap().volume;
+        let (mut before, mut kept, mut split) = (body(2, 1), body(2, 2), body(3, 2));
+        before["produced_by"] = json!("base");
+        before["consumed_by"] = json!("cut");
+        kept["produced_by"] = json!("cut");
+        split["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, kept, split], "features": [
+            {"id": "base", "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
+            {"id": "cut", "source_properties": {"affected_bodies": "2,3",
+                "body_centers": "2:0,0,0;3:50,0,0", "body_centers_exact": "2,3"}},
+            {"id": "merge", "definition": {"kind": "operation", "value": {"kind": "combine",
+                "value": {"operands": {"target": {"kind": "bodies", "value": ["h#s2"]},
+                    "tools": {"kind": "bodies", "value": ["h#s3"]}}}}}},
+        ]});
+        let run = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
+            let mut ctx = super::Context::testing(&model);
+            ctx.named_bodies = vec![("h#s2".to_owned(), "Bar".to_owned())];
+            let history = super::History {
+                features: vec![json!({"type": "extrude"})],
+                ..super::History::default()
+            };
+            super::forget_split(&model["features"][1], &mut ctx);
+            assert_eq!(ctx.named_bodies, [(String::new(), "Bar".to_owned())]);
+            let mut host = Replayed(bodies);
+            super::name_bodies(&model["features"][2], &mut ctx, &history, &[], &mut host);
+            ctx.named_bodies.retain(|(id, _)| !id.is_empty());
+            ctx.named_bodies
+        };
+        // SolidCraft kept the name on the piece the source counts as the new one.
+        let pair = |a: &str, b: &str| {
+            let name = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+            vec![name("h#s2", a), name("h#s3", b)]
+        };
+        let near = [0.0; 3];
+        let far = [50.0, 0.0, 0.0];
+        assert_eq!(
+            run(vec![("Bar", far, size), ("Bar (1)", near, size)]),
+            pair("Bar (1)", "Bar")
+        );
+        // Two bodies in one place tell neither apart.
+        assert_eq!(
+            run(vec![("Bar", near, size), ("Bar (1)", near, size)]),
+            Vec::new()
+        );
     }
 
     #[test]
