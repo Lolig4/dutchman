@@ -52,8 +52,25 @@ const MOVED: &str = "dutchman:moved_bodies";
 /// The attribute a component's history slice carries the bodies other components made in.
 const FOREIGN: &str = "dutchman:foreign_bodies";
 
-/// The bodies `feature`'s operands name: by id, or by the slot of a selected body.
-fn named(feature: &Feature) -> (BTreeSet<String>, BTreeSet<u64>) {
+/// The attribute a component's history slice carries those of its features in that leave the
+/// bodies other components made alone, though an undecided pick lists candidates.
+const SETTLED: &str = "dutchman:settled_features";
+
+/// The candidates of a pick the reader could not decide.
+const CANDIDATES: &str = "candidates";
+
+/// Whether `value` holds a pick the reader could not decide.
+fn undecided(value: &Value) -> bool {
+    match value {
+        Value::Array(rows) => rows.iter().any(undecided),
+        Value::Object(fields) => fields.contains_key(CANDIDATES) || fields.values().any(undecided),
+        _ => false,
+    }
+}
+
+/// The bodies `feature`'s operands name: by id, or by the slot of a selected body. With
+/// `candidates`, those an undecided pick may mean count too.
+fn named(feature: &Feature, candidates: bool) -> (BTreeSet<String>, BTreeSet<u64>) {
     let (mut ids, mut slots) = (BTreeSet::new(), BTreeSet::new());
     let mut values: Vec<Value> = serde_json::to_value(&feature.definition)
         .into_iter()
@@ -64,7 +81,10 @@ fn named(feature: &Feature) -> (BTreeSet<String>, BTreeSet<u64>) {
                 ids.insert(text);
             }
             Value::Array(rows) => values.extend(rows),
-            Value::Object(fields) => {
+            Value::Object(mut fields) => {
+                if !candidates {
+                    fields.remove(CANDIDATES);
+                }
                 // A body selection lists its bodies as ids, or as a producer and its slot.
                 if let Some(Value::Array(bodies)) = fields.get("bodies") {
                     slots.extend(bodies.iter().filter_map(|body| match body {
@@ -138,6 +158,13 @@ pub(crate) fn mark_foreign(slice: &mut CadIr, foreign: &BTreeSet<String>) {
     mark(slice, id, FOREIGN, foreign);
 }
 
+/// Marks `slice`, the history of one component, with its features whose undecided picks change
+/// no body another component made.
+pub(crate) fn mark_settled(slice: &mut CadIr, settled: &BTreeSet<String>) {
+    let id = "dutchman:slice:attribute#settled-features";
+    mark(slice, id, SETTLED, settled);
+}
+
 fn mark(slice: &mut CadIr, id: &str, name: &str, bodies: &BTreeSet<String>) {
     let Ok(id) = AttributeId::mint(id) else {
         return;
@@ -184,42 +211,61 @@ pub(super) fn same_place(one: &Topology, other: &Topology, body: &str) -> bool {
 
 impl StateIndex<'_> {
     /// The bodies of the stored states that a feature of another component than `definition`
-    /// made, and that `definition` doesn't end with. Where the maker names no component, as a
-    /// base feature may, a body another definition ends with counts too. A state describes the
-    /// whole design, so between two states of one component lie the steps of others, whose
-    /// bodies would look changed by the component's own step.
+    /// made, and that `definition` doesn't end with. A state describes the whole design, so
+    /// between two states of one component lie the steps of others, whose bodies would look
+    /// changed by the component's own step. A maker that names no component, as a base feature
+    /// may, tells nothing: it may hand a body on to this one.
     pub(crate) fn foreign_bodies(&self, definition: &str) -> BTreeSet<String> {
         let features = self.ir.design.features.iter();
         let components: BTreeMap<&str, &str> = features
             .filter_map(|f| Some((f.id.as_str(), f.component.as_ref()?.as_str())))
             .collect();
-        let (mut own, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
-        for row in &self.ir.model.product_definitions {
-            let held = if row.id.as_str() == definition {
-                &mut own
-            } else {
-                &mut elsewhere
-            };
-            held.extend(row.bodies.iter().map(|body| body.as_str()));
-        }
         // Nothing to tell apart, and no state to resolve for it.
-        if elsewhere.is_empty()
-            && components
-                .values()
-                .all(|component| *component == definition)
+        if components
+            .values()
+            .all(|component| *component == definition)
         {
             return BTreeSet::new();
         }
+        let definitions = self.ir.model.product_definitions.iter();
+        let own: BTreeSet<&str> = definitions
+            .filter(|row| row.id.as_str() == definition)
+            .flat_map(|row| row.bodies.iter().map(|body| body.as_str()))
+            .collect();
         super::measures::makers(self)
             .into_iter()
             .filter(|(body, by)| {
                 !own.contains(body.as_str())
-                    && components.get(by.as_str()).map_or_else(
-                        || elsewhere.contains(body.as_str()),
-                        |component| *component != definition,
-                    )
+                    && components
+                        .get(by.as_str())
+                        .is_some_and(|component| *component != definition)
             })
             .map(|(body, _)| body)
+            .collect()
+    }
+
+    /// The features of `definition` with an undecided pick that change none of the `foreign`
+    /// bodies. The whole design stores the state right before each of them; the component's
+    /// own history has only that after its last step, between which others may have worked.
+    pub(crate) fn settled_features(
+        &self,
+        definition: &str,
+        foreign: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        if foreign.is_empty() {
+            return BTreeSet::new();
+        }
+        let features = self.ir.design.features.iter();
+        features
+            .filter(|row| row.component.as_ref().map(|part| part.as_str()) == Some(definition))
+            .filter(|row| serde_json::to_value(&row.definition).is_ok_and(|row| undecided(&row)))
+            .filter(|row| {
+                self.recorded(row.id.as_str()).is_some_and(|recorded| {
+                    let mut changed = recorded.before.iter().chain(&recorded.after);
+                    !changed.any(|body| foreign.contains(&body.id))
+                })
+            })
+            .map(|row| row.id.as_str().to_owned())
             .collect()
     }
 
@@ -410,11 +456,15 @@ impl StateIndex<'_> {
         };
         let (mut had, mut has) = (ids(&every_old), ids(&every_new));
         let mut foreign: BTreeSet<&str> = marked(self.ir, FOREIGN).collect();
+        let mut unsettled = false;
         // A body the feature takes as its own operand is part of the step, whoever made it.
         if !foreign.is_empty() {
             let mut features = self.ir.design.features.iter();
             if let Some(row) = features.find(|row| row.id.as_str() == feature) {
-                let (ids, slots) = named(row);
+                let settled = marked(self.ir, SETTLED).any(|id| id == feature);
+                unsettled = !settled
+                    && serde_json::to_value(&row.definition).is_ok_and(|row| undecided(&row));
+                let (ids, slots) = named(row, unsettled);
                 foreign.retain(|id| {
                     !ids.contains(*id) && slot(id).is_none_or(|slot| !slots.contains(&slot))
                 });
@@ -444,6 +494,10 @@ impl StateIndex<'_> {
                 state: after_rank,
                 records,
             }));
+        }
+        // Its pick may mean a body of another component that it changes.
+        if unsettled && found.before.is_empty() && found.after.is_empty() {
+            return None;
         }
         Some(found)
     }

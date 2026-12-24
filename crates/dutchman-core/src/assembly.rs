@@ -5388,6 +5388,8 @@ fn typed_part(
         if let Some(definition) = definition {
             let foreign = states.foreign_bodies(definition);
             crate::design_history::states::mark_foreign(&mut ir, &foreign);
+            let settled = states.settled_features(definition, &foreign);
+            crate::design_history::states::mark_settled(&mut ir, &settled);
         }
     }
     ir.set_scope(source.scope());

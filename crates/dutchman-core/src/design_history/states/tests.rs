@@ -1165,12 +1165,9 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
     );
     let foreign = index.foreign_bodies(own);
     assert_eq!(foreign, ["synthetic:other:body#0".to_owned()].into());
-    // A maker without a component: the definition that ends with the body tells.
+    // A maker without a component may hand its body on to this one.
     let mut unnamed = ir.clone();
     unnamed.design.features[1].component = None;
-    assert!(super::StateIndex::new(&unnamed)
-        .foreign_bodies(own)
-        .is_empty());
     let mut definition = cadmpeg_ir::products::ProductDefinition::new(
         serde_json::from_value(json!(theirs)).unwrap(),
         serde_json::from_value(json!({"kind": "embedded"})).unwrap(),
@@ -1179,10 +1176,8 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
         .bodies
         .push(serde_json::from_value(json!("synthetic:other:body#0")).unwrap());
     unnamed.model.product_definitions.push(definition);
-    assert_eq!(
-        super::StateIndex::new(&unnamed).foreign_bodies(own),
-        foreign
-    );
+    let unnamed = super::StateIndex::new(&unnamed);
+    assert!(unnamed.foreign_bodies(own).is_empty());
     let mut slice = ir.clone();
     super::mark_foreign(&mut slice, &foreign);
     let recorded = super::StateIndex::new(&slice)
@@ -1199,6 +1194,81 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
         .recorded(&feature_id(2))
         .unwrap();
     assert_eq!(recorded.after[0].id, "synthetic:other:body#0");
+}
+
+/// Two components take turns: the first makes a body, the second another, and a step of the
+/// first has an undecided pick that may mean the other's body, which it changes when `works`.
+fn undecided_step(works: bool) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(2.0)), new_body())),
+            feature(3, "Combine", extrude(2, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let text = earlier.to_string();
+    let other = text.replace("synthetic:earlier:", "synthetic:other:");
+    let other: Value = serde_json::from_str(&other).unwrap();
+    let mut both = earlier.clone();
+    for (name, arena) in both.as_object_mut().unwrap() {
+        let rows = arena.as_array_mut().unwrap();
+        rows.extend(other[name].as_array().unwrap().iter().cloned());
+    }
+    let last = if works { &earlier } else { &both };
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] =
+        json!([state(1, 1, &earlier), state(2, 2, &both), state(3, 3, last)]);
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (own, theirs) = (SCOPE, "test:design:product-definition#2");
+    for (feature, component) in ir.design.features.iter_mut().zip([own, theirs, own]) {
+        feature.component = Some(serde_json::from_value(json!(component)).unwrap());
+    }
+    let pick = |id: &str| {
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}},
+            "resolution": {"kind": "unresolved", "reason": "multiple_candidates", "candidates": [
+                {"kind": "body", "value": "synthetic:earlier:body#0"},
+                {"kind": "body", "value": id}]}}]}})
+    };
+    let combine = json!({"kind": "combine", "value": {"op": {"kind": "cut"},
+        "target": pick("synthetic:other:body#0"), "tools": pick("synthetic:other:body#0"),
+        "tools_after": "consumed", "native_options": {}, "source_settings": {}}});
+    ir.design.features[2].definition.operation = serde_json::from_value(combine).unwrap();
+    ir
+}
+
+#[test]
+fn candidates_of_an_undecided_pick_count_only_where_the_step_changes_them() {
+    for works in [false, true] {
+        let ir = undecided_step(works);
+        let index = super::StateIndex::new(&ir);
+        let foreign = index.foreign_bodies(SCOPE);
+        assert_eq!(foreign, ["synthetic:other:body#0".to_owned()].into());
+        let settled = index.settled_features(SCOPE, &foreign);
+        assert_eq!(settled.contains(&feature_id(3)), !works);
+        // The component's own history knows no state after the other's step.
+        let mut slice = ir.clone();
+        slice.design.evaluations.remove(1);
+        slice.design.features.remove(1);
+        let mut wire = crate::ir_wire::to_value(&slice).unwrap();
+        for container in wire["design"]["containers"].as_array_mut().unwrap() {
+            let members = container["value"]["members"].as_array_mut().unwrap();
+            members.retain(|member| member["value"] != json!(feature_id(2)));
+        }
+        let mut slice = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        super::mark_foreign(&mut slice, &foreign);
+        let changed = |slice: &CadIr| {
+            let recorded = super::StateIndex::new(slice).recorded(&feature_id(3))?;
+            Some(recorded.before.len() + recorded.after.len())
+        };
+        let open = if works { None } else { Some(1) };
+        assert_eq!(changed(&slice), open, "nothing settles the pick");
+        super::mark_settled(&mut slice, &settled);
+        assert_eq!(changed(&slice), (!works).then_some(0));
+    }
 }
 
 #[test]
