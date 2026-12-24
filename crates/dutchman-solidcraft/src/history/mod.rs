@@ -7933,7 +7933,10 @@ mod tests {
             &mut dutchman_core::Report::default(),
         )
         .unwrap();
-        writer.check_own_history(&model, &mut mapping, &mut dutchman_core::Report::default());
+        let stored =
+            dutchman_core::design_history::states::measures::DesignStates::new(&model, &[], true);
+        let mut report = dutchman_core::Report::default();
+        writer.check_own_history(&model, &mut mapping, &stored, &mut report);
         assert!(mapping
             .result
             .as_ref()

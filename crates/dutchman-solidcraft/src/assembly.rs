@@ -2274,9 +2274,9 @@ impl Builder<'_> {
         });
         let mut as_written = history::as_written::AsWritten::default();
         let check = if makes_bodies {
-            let mut check = self
-                .writer
-                .check_own_history(part, &mut mapping, &mut part_report);
+            let mut check =
+                self.writer
+                    .check_own_history(part, &mut mapping, stored, &mut part_report);
             as_written = self.names_as_written(
                 self.writer,
                 part,
@@ -2285,7 +2285,7 @@ impl Builder<'_> {
                 &mut mapping,
                 &mut part_report,
                 &mut |mapping, report| {
-                    check = self.writer.check_own_history(part, mapping, report);
+                    check = self.writer.check_own_history(part, mapping, stored, report);
                     Ok(())
                 },
             )?;

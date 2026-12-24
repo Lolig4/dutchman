@@ -2242,10 +2242,12 @@ impl SolidCraftWriter {
         &self,
         model: &Model,
         mapping: &mut history::Mapping,
+        stored: &DesignStates<'_>,
         report: &mut Report,
     ) -> Check {
         const NO_STATE: &str =
             "the source stores no body state after it to compare the rebuilt bodies with";
+        history::stored_states::complete(mapping, stored, model);
         let cli = match self.selected_evaluator(&self.verification) {
             Ok(cli) => cli,
             Err(why) => {

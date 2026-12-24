@@ -72,6 +72,28 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
     history.stored_states = found;
 }
 
+/// Gives each step of `mapping` that recorded no bodies of its own the exact ones the source
+/// states after it, for a part that has no final shape to compare its history with.
+pub(crate) fn complete(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &Model) {
+    let Mapping {
+        result, features, ..
+    } = mapping;
+    let Ok(history) = result else {
+        return;
+    };
+    for (id, row) in steps(history) {
+        let source = features
+            .get(row)
+            .and_then(|outcome| outcome.source_id.as_deref());
+        let (Some(source), false) = (source, history.stored_bodies.contains_key(&id)) else {
+            continue;
+        };
+        if let Some(bodies) = stored.after(part, source).and_then(|stored| exact(&stored)) {
+            history.stored_bodies.insert(id, bodies);
+        }
+    }
+}
+
 /// A stored step as exact bodies, for the checks made while features map. `None` unless the
 /// source's list is complete, the state can't lack anything unsaid, and every body has an exact
 /// box and volume: a box alone can't tell one profile region from another.
