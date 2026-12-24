@@ -7,6 +7,7 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+pub(crate) mod as_written;
 pub(crate) mod base;
 mod blend;
 mod blocks;

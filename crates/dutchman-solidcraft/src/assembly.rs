@@ -1786,17 +1786,19 @@ impl Builder<'_> {
             Some(prepared) => prepared,
             None => prepare_history(self.writer, part, step, &self.source_losses, self.progress)?,
         };
-        if self.stop_at_lost_body(&mut mapping, name, &mut part_report) {
-            checked = None;
-            partial_check = mapping
-                .result
-                .is_ok()
-                .then(|| {
-                    self.writer
-                        .partial(part, &mut mapping, step, None, &mut part_report, self.progress)
-                })
-                .transpose()?;
-        }
+        let as_written = self.names_as_written(
+            part,
+            step,
+            name,
+            &mut mapping,
+            &mut part_report,
+            &mut |mapping, report| {
+                checked = None;
+                partial_check =
+                    Some(self.writer.partial(part, mapping, step, None, report, self.progress)?);
+                Ok(())
+            },
+        )?;
         let outcome_start = self.outcomes.len();
         self.outcomes
             .extend(mapping.features.iter().cloned().map(|mut feature| {
@@ -1942,7 +1944,8 @@ impl Builder<'_> {
             self.histories.push((part.name.clone(), check));
             return Ok(Replay::None);
         }
-        if history.rename_bodies(name, &mut self.bodies) && partial {
+        let remeasure = history.rename_bodies(name, &mut self.bodies);
+        if !as_written.apply(&mut history) && remeasure && partial {
             let names = match self.writer.selected_evaluator(&self.writer.verification) {
                 Ok(cli) => {
                     let design =
@@ -2063,30 +2066,49 @@ impl Builder<'_> {
         !self.writer.import_only && faceless_history(part)
     }
 
-    /// Stops a history before the first feature that would work on a body nothing makes once
-    /// the assembly has renamed its bodies, and says whether it did.
-    fn stop_at_lost_body(&self, mapping: &mut history::Mapping, name: &str, report: &mut Report) -> bool {
-        let mut stopped = false;
-        while let Some((source, why)) = mapping
-            .result
-            .as_ref()
-            .ok()
-            .and_then(|history| history.lost_body(name, &self.bodies))
-        {
-            report.push_coded(Severity::Degraded, HISTORY, "history/body-name-lost", &why);
-            let kept = mapping.result.as_ref().map_or(0, |history| history.features.len());
-            history::shorten(mapping, source, why);
-            stopped = true;
-            if let Ok(history) = &mut mapping.result {
-                // They named the bodies of the longer history.
-                history.replayed_bodies = None;
+    /// The names of a history's bodies once it stands in the assembly. A history that would
+    /// not repeat there stops before the first feature that differs, and `check` runs again on
+    /// what is left of it.
+    fn names_as_written(
+        &self,
+        part: &Model,
+        step: &str,
+        name: &str,
+        mapping: &mut history::Mapping,
+        report: &mut Report,
+        check: &mut dyn FnMut(&mut history::Mapping, &mut Report) -> Result<(), Error>,
+    ) -> Result<history::as_written::AsWritten, Error> {
+        let offset = self.next_id - 1;
+        while let Ok(history) = &mapping.result {
+            let renamed = |written: &mut history::History| {
+                written.rename_bodies(name, &mut self.bodies.clone());
+                written.relocate(offset, 0, &prefix(name), &mut self.taken.clone());
+                for feature in &mut written.features {
+                    if let Some(fields) = feature.as_object_mut() {
+                        fields.remove("component");
+                    }
+                }
+            };
+            let mut measure = |history: &history::History| self.writer.steps(part, history, step);
+            let (code, source, why) = match history.lost_body(name, &self.bodies) {
+                Some((source, why)) => ("history/body-name-lost", source, why),
+                None => match history.as_written(renamed, &mut measure) {
+                    Ok(names) => return Ok(names),
+                    Err((source, why)) => ("history/assembly-differs", source, why),
+                },
+            };
+            let kept = history.features.len();
+            report.push_coded(Severity::Degraded, HISTORY, code, &why);
+            history::shorten(mapping, source, why.clone());
+            if mapping.result.is_ok() {
+                check(mapping, report)?;
             }
             // Every round has to drop a feature.
             if mapping.result.as_ref().is_ok_and(|history| history.features.len() >= kept) {
-                break;
+                mapping.result = Err(why);
             }
         }
-        stopped
+        Ok(history::as_written::AsWritten::default())
     }
 
     /// Writes the history of `part`, which has no geometry of its own to compare it with, as
@@ -2130,16 +2152,23 @@ impl Builder<'_> {
                 .iter()
                 .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
         });
+        let mut as_written = history::as_written::AsWritten::default();
         let check = if makes_bodies {
-            let check = self
+            let mut check = self
                 .writer
                 .check_own_history(part, &mut mapping, &mut part_report);
-            if self.stop_at_lost_body(&mut mapping, name, &mut part_report) && mapping.result.is_ok() {
-                self.writer
-                    .check_own_history(part, &mut mapping, &mut part_report)
-            } else {
-                check
-            }
+            as_written = self.names_as_written(
+                part,
+                "",
+                name,
+                &mut mapping,
+                &mut part_report,
+                &mut |mapping, report| {
+                    check = self.writer.check_own_history(part, mapping, report);
+                    Ok(())
+                },
+            )?;
+            check
         } else {
             Check::NotApplicable("the part keeps only sketches: no bodies to compare".to_owned())
         };
@@ -2180,8 +2209,9 @@ impl Builder<'_> {
         }
         // Renaming follows the cleanup names too, so it runs while the history holds them.
         let remeasure = history.rename_bodies(name, &mut self.bodies);
+        let measured = as_written.apply(&mut history);
         let mut names = history.replayed_bodies.take();
-        if remeasure {
+        if remeasure && !measured {
             let design = self
                 .writer
                 .history_design(part, &history, "", Live::History, false)?;

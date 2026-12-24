@@ -1664,58 +1664,50 @@ pub(crate) fn replay_named(
         Ok(Evaluation::Done(eval)) => match timeline_outcome(&eval) {
             Some(outcome) => (outcome, None, None),
             None => {
-                let placed = eval
-                    .bodies
-                    .iter()
-                    .enumerate()
-                    .map(|(index, body)| Placed {
-                        center: body.center,
-                        size: body.size,
-                        volume: eval
-                            .raw
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .and_then(|rows| rows.get(index))
-                            .and_then(|row| row.get("volume_mm3"))
-                            .and_then(Value::as_f64)
-                            .filter(|v| v.is_finite()),
-                        faces: eval
-                            .raw
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .and_then(|rows| rows.get(index))
-                            .and_then(|row| row.get("faces"))
-                            .and_then(Value::as_u64),
-                        kernel_faces: eval
-                            .raw
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .and_then(|rows| rows.get(index))
-                            .and_then(|row| row.pointer("/kernel/faces"))
-                            .and_then(Value::as_u64),
-                    })
-                    .collect();
-                let names = eval
-                    .raw
-                    .get("bodies")
-                    .and_then(Value::as_array)
-                    .and_then(|bodies| {
-                        bodies
-                            .iter()
-                            .map(|body| {
-                                body.get("name")
-                                    .and_then(Value::as_str)
-                                    .filter(|name| !name.is_empty())
-                                    .map(str::to_owned)
-                            })
-                            .collect::<Option<Vec<String>>>()
-                    });
+                let (placed, names) = placed_bodies(&eval);
                 (Outcome::Matches, Some(placed), names)
             }
         },
         Ok(Evaluation::Failed(why)) => (Outcome::Unverified(why), None, None),
         Err(why) => (Outcome::Unverified(why), None, None),
     }
+}
+
+/// The bodies of an evaluation, and their names when it names every one.
+fn placed_bodies(eval: &Eval) -> (Vec<Placed>, Option<Vec<String>>) {
+    let rows = eval.raw.get("bodies").and_then(Value::as_array);
+    let placed = eval
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            let row = rows.and_then(|rows| rows.get(index));
+            Placed {
+                center: body.center,
+                size: body.size,
+                volume: row
+                    .and_then(|row| row.get("volume_mm3"))
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite()),
+                faces: row.and_then(|row| row.get("faces")).and_then(Value::as_u64),
+                kernel_faces: row
+                    .and_then(|row| row.pointer("/kernel/faces"))
+                    .and_then(Value::as_u64),
+            }
+        })
+        .collect();
+    let names = rows.and_then(|bodies| {
+        bodies
+            .iter()
+            .map(|body| {
+                body.get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect()
+    });
+    (placed, names)
 }
 
 /// A stored base body's import is source evidence, rather than a rebuilt body.
