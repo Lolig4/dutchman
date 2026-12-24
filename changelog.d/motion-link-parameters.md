@@ -1,0 +1,1 @@
+- Fusion: a motion link is converted again when it states the amounts its joints move by.

@@ -412,12 +412,37 @@ fn a_fusion_slider_measures_its_limits_from_its_offset() {
     slider["kind"]["value"]["limits"] = json!([{"kind":"translation","axis":"z",
         "limits":{"min":{"kind":"literal","value":0.0},"max":{"kind":"literal","value":9.0}}}]);
     let limits = |id: &str| {
-        let row = export_joint(id, None, false, &slider, &BTreeMap::new()).unwrap();
+        let row = export_joint(id, None, false, &slider, "assembly", &BTreeMap::new()).unwrap();
         row["operands"]["value"]["kind"]["linear_limits"].clone()
     };
     assert_eq!(limits("f3d:a"), json!({"minimum":-2.0,"maximum":7.0}));
     // Other sources state them from where the frames meet.
     assert_eq!(limits("test:a"), json!({"minimum":0.0,"maximum":9.0}));
+}
+
+#[test]
+fn a_motion_links_own_parameters_are_dropped_only_when_they_give_its_ratio() {
+    let amount =
+        |kind: &str, id: &str| json!({"kind":kind,"value":{"kind":"parameter","value":id}});
+    let mut link = joint(json!({"kind":"rigid"}));
+    link["kind"] = json!({"kind":"coupling","value":{"coupling":{"kind":"rack_pinion",
+        "value":{"ratio":{"kind":"literal","value":-0.5}}}}});
+    link["native_options"] = json!({"f3d:d7":amount("angle","p7"),"f3d:d8":amount("length","p8")});
+    let settings = |link: &Value, travel: f64| {
+        let values = BTreeMap::from([("p7", 10.0), ("p8", travel)]);
+        without_link_parameters(link, &values)["native_options"].clone()
+    };
+    assert_eq!(settings(&link, 20.0), json!({}));
+    // They say something else, or there is a setting beside them: all stay, to be refused.
+    assert_eq!(settings(&link, 30.0), link["native_options"]);
+    link["native_options"]["f3d:other"] = amount("angle", "p7");
+    assert_eq!(settings(&link, 20.0), link["native_options"]);
+    let refused =
+        export_joint("f3d:a", None, false, &link, "assembly", &BTreeMap::new()).unwrap_err();
+    assert_eq!(
+        refused,
+        "part of the joint's native settings can't be read yet: f3d:d7"
+    );
 }
 
 #[test]

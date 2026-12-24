@@ -53,6 +53,17 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         if record.get("active_arrangements").is_some_and(nonempty) {
             return Err("joint scope active_arrangements resolution is not supported yet".into());
         }
+        let parameters: BTreeMap<&str, f64> = scope
+            .design
+            .rows("parameters")
+            .iter()
+            .filter_map(|row| {
+                Some((
+                    row.get("id")?.as_str()?,
+                    row.pointer("/value/value")?.as_f64()?,
+                ))
+            })
+            .collect();
         let mut out = Vec::new();
         for timeline in order.rows {
             if timeline.positions.iter().any(|position| {
@@ -73,7 +84,15 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 let read = feature
                     .ok_or_else(|| "a joint feature is absent".to_owned())
                     .and_then(|feature| {
-                        feature_rows(&id, feature, definition_id, &occurrences, export, &mut out)
+                        feature_rows(
+                            &id,
+                            feature,
+                            definition_id,
+                            &occurrences,
+                            &parameters,
+                            export,
+                            &mut out,
+                        )
                     });
                 if let Err(reason) = read {
                     if !export {
@@ -143,6 +162,7 @@ fn feature_rows(
     feature: &Value,
     definition_id: &str,
     occurrences: &BTreeMap<&str, &Value>,
+    parameters: &BTreeMap<&str, f64>,
     export: bool,
     out: &mut Vec<Value>,
 ) -> Result<(), String> {
@@ -196,7 +216,7 @@ fn feature_rows(
             id,
             feature.get("name"),
             suppressed,
-            field(operation, "value")?,
+            &without_link_parameters(field(operation, "value")?, parameters),
             definition_id,
             occurrences,
             export,
@@ -1042,7 +1062,11 @@ fn export_joint(
                     freedom_range |= of_freedom;
                 }
                 Some((true, "driven_value")) => driven = true,
-                _ => return Err("part of the joint's native settings can't be read yet".into()),
+                _ => {
+                    return Err(format!(
+                        "part of the joint's native settings can't be read yet: {key}"
+                    ))
+                }
             }
         }
     }
@@ -1254,6 +1278,44 @@ fn picked_feature(pick: &Value) -> Option<&str> {
         return None;
     }
     target.get("value")?.as_str()
+}
+
+/// `joint` without the two parameters a Fusion motion link states of itself, what each of its
+/// joints moves by, when they say what the coupling's ratio says. Otherwise `joint` as it is,
+/// whose settings are then refused.
+fn without_link_parameters(joint: &Value, parameters: &BTreeMap<&str, f64>) -> Value {
+    let stated = || -> Option<bool> {
+        let coupling = joint.pointer("/kind/value/coupling")?;
+        let ratio = literal(coupling.pointer("/value/ratio")?).ok()?.abs();
+        let mut amounts = Vec::new();
+        for (key, value) in joint.get("native_options")?.as_object()? {
+            let number: u32 = key.strip_prefix("f3d:d")?.parse().ok()?;
+            let bound = value.pointer("/value/value")?.as_str()?;
+            amounts.push((
+                number,
+                value.get("kind")?.as_str()?,
+                *parameters.get(bound)?,
+            ));
+        }
+        amounts.sort_by_key(|(number, ..)| *number);
+        let [(_, first_kind, first), (_, second_kind, second)] = amounts.as_slice() else {
+            return None;
+        };
+        let expected = match (coupling.get("kind")?.as_str()?, *first_kind, *second_kind) {
+            ("gear", "angle", "angle") => second / first,
+            ("rack_pinion", "angle", "length") => first / second,
+            ("rack_pinion", "length", "angle") => second / first,
+            _ => return None,
+        };
+        Some((expected.abs() - ratio).abs() <= 1e-9 * ratio)
+    };
+    let mut joint = joint.clone();
+    if stated() == Some(true) {
+        if let Some(object) = joint.as_object_mut() {
+            object.insert("native_options".to_owned(), json!({}));
+        }
+    }
+    joint
 }
 
 /// The name of a Fusion joint option, and whether it is about one freedom of several: cadmpeg
