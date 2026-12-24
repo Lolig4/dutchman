@@ -93,10 +93,10 @@ impl StateIndex<'_> {
     }
 
     /// The bodies that differ between the states before and after `feature`. `None` when the
-    /// design does not store both.
+    /// design does not store both; the state before the first body is empty and needs no record.
     pub fn recorded(&self, feature: &str) -> Option<Recorded> {
         let place = self.outputs.places.get(feature)?;
-        let before = input_evaluation(self, feature, None)?;
+        let before = input_evaluation(self, feature, None);
         let after = self.evaluations.at(place.scope, &place.after);
         // Without a state of its own, the feature's result is the design as it ends only when
         // the state before it is stated against that.
@@ -105,42 +105,50 @@ impl StateIndex<'_> {
                 |content| matches!(&content.base, StateBase::Current(end) if *end == place.after),
             )
         };
-        if after.is_none() && !ends(before) {
+        if after.is_none() && !before.is_some_and(ends) {
             return None;
         }
         let rank = |position| self.outputs.positions.get(position).copied();
         let after_rank = rank(&place.after)?;
-        let Evaluated::State(position) = &before.of else {
-            return None;
+        // Without a state before it, the design starts empty when no step before it makes a body.
+        let before_rank = match before.map(|before| &before.of) {
+            Some(Evaluated::State(position)) => Some(rank(position)?),
+            Some(_) => return None,
+            None => None,
         };
-        let before_rank = rank(position)?;
         // An earlier state stands for the one just before the feature when no step between
         // them changes a body.
         let start = rank(&place.before)?;
         let skipped = self.outputs.places.iter().any(|(id, other)| {
             other.scope.definition == place.scope.definition
-                && rank(&other.after).is_some_and(|at| at > before_rank && at <= start)
+                && rank(&other.after)
+                    .is_some_and(|at| before_rank.is_none_or(|rank| at > rank) && at <= start)
                 && !self.shapeless(id)
         });
         if skipped {
             return None;
         }
         let (old, new) = (
-            self.resolve(before)?,
+            match before {
+                Some(before) => Some(self.resolve(before)?),
+                None => None,
+            },
             match after {
                 Some(after) => Some(self.resolve(after)?),
                 None => None,
             },
         );
+        let empty = Topology::default();
         let (old, new) = (
-            old.state.records(),
+            old.as_ref().map_or(&empty, |state| state.state.records()),
             new.as_ref()
                 .map_or(&self.ir.geometry, |state| state.state.records()),
         );
         let (held_old, held_new) = (holders(old), holders(new));
         // The changes between the two states name the bodies that can differ; when they do not
         // lead from one to the other, every body is compared.
-        let bodies = self.changed(before, after, &place.after, &[&held_old, &held_new]);
+        let bodies = before
+            .and_then(|before| self.changed(before, after, &place.after, &[&held_old, &held_new]));
         let ids = |records: &Topology| -> BTreeSet<String> {
             let ids = records.bodies.iter().map(|body| body.id.as_str());
             ids.filter(|id| bodies.as_ref().is_none_or(|bodies| bodies.contains(id)))
@@ -157,8 +165,8 @@ impl StateIndex<'_> {
             }
             found.before.extend(one.map(|records| RecordedBody {
                 id: id.clone(),
-                evaluation: Some(before.id.as_str().to_owned()),
-                state: before_rank,
+                evaluation: before.map(|before| before.id.as_str().to_owned()),
+                state: before_rank.unwrap_or_default(),
                 records,
             }));
             found.after.extend(other.map(|records| RecordedBody {
