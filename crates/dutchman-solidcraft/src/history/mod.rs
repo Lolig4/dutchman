@@ -98,6 +98,8 @@ pub(crate) struct History {
     /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The features whose changed bodies all have a recorded volume.
+    pub(crate) changed_volumes: BTreeSet<u64>,
     pub(crate) params: Vec<Value>,
     /// The name each source parameter of `params` was given, by the parameter's source id.
     /// Two histories that carry the same source parameter (a sketch a component uses from
@@ -690,6 +692,12 @@ impl History {
             .skip(last + 1)
             .map(|(source, _)| *source)
             .find(|source| *source != compared)
+    }
+
+    /// Whether the source recorded the volume of every body feature `id` changes. A face count
+    /// alone does not tell an extrude of one length from another.
+    fn records_changed_volumes(&self, id: u64) -> bool {
+        self.changed_volumes.contains(&id) && self.stored_bodies.contains_key(&id)
     }
 
     /// Whether the source recorded a readable volume or face count after feature `id`.
@@ -2672,6 +2680,9 @@ fn map_into(
                         // Every kept feature is held to what the source recorded of its
                         // bodies, however it was read.
                         attach_recorded_result(feature, &ctx, &mut centers);
+                        if changed_volumes_recorded(feature, &ctx) {
+                            history.changed_volumes.insert(id);
+                        }
                         if new_piece::gone(feature, &ctx) == Some(true) {
                             for center in &mut centers {
                                 center.complete = true;
@@ -3491,12 +3502,27 @@ pub(crate) fn prove_blends(
     }
 }
 
+/// Whether the source records a volume after `feature` for each body it changes.
+fn changed_volumes_recorded(feature: &Value, ctx: &Context) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    feature
+        .pointer("/source_properties/affected_bodies")
+        .and_then(Value::as_str)
+        .is_some_and(|slots| {
+            slots.split(',').all(|slot| {
+                recovered_pool::measures(ctx, id, slot).is_some_and(|measures| measures.0.is_some())
+            })
+        })
+}
+
 /// A history that ends early has no final body to compare. A face extrude the source recorded
-/// its bodies after is held to those instead, as a recovered profile is: the complete replay
+/// the volume of its changed bodies after is held to the recorded bodies instead, as a recovered profile is: the complete replay
 /// must rebuild them, or the history stops at it. `results` keeps those with no such record.
 fn hold_to_recorded_bodies(history: &mut History, results: &mut Vec<(usize, String, Option<u64>)>) {
     results.retain(|(_, _, id)| {
-        let Some(id) = id.filter(|id| history.records_measures_after(*id)) else {
+        let Some(id) = id.filter(|id| history.records_changed_volumes(*id)) else {
             return true;
         };
         history.measured.entry(id).or_insert(recovered_profile::KIND);
@@ -5533,9 +5559,23 @@ mod tests {
                 complete: false,
             }],
         );
+        // The second has a record with a face count alone, which its length would not change.
+        history.stored_bodies.insert(
+            2,
+            vec![crate::verify::StoredBody {
+                center: [0.0; 3],
+                exact: true,
+                volume: None,
+                volume_bound: 0.0,
+                faces: Some(6),
+                merged: None,
+                complete: false,
+            }],
+        );
+        history.changed_volumes.insert(1);
         let mut results = vec![(0, String::new(), Some(1)), (1, String::new(), Some(2))];
         hold_to_recorded_bodies(&mut history, &mut results);
-        // The one with a record is left to the check of each feature; the other is refused.
+        // The one with a volume is left to the check of each feature; the other is refused.
         assert_eq!(history.measured.get(&1), Some(&recovered_profile::KIND));
         assert_eq!(results, [(1, String::new(), Some(2))]);
     }
