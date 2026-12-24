@@ -606,8 +606,11 @@ mod tests {
     #[test]
     fn a_stored_body_measured_from_its_own_shape_can_confirm_a_step() {
         let (mut want, got) = cube_at(0.0);
-        (want.bounds, want.volume, want.centroid) = (None, None, None);
+        (want.volume, want.centroid) = (None, None);
         assert_eq!(against(&[want.clone()], &[got.clone()]), PLACE);
+        // Without a box nothing even says where it lies.
+        want.bounds = None;
+        assert_eq!(against(&[want.clone()], &[got.clone()]), Agreement::Unknown);
         measured_alone(&mut want, &got);
         assert_eq!(against(&[want.clone()], &[got.clone()]), SHAPE);
         // Another shape in the same place is told apart by the same measures.
