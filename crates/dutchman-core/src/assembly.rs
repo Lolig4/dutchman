@@ -389,6 +389,16 @@ fn all_hidden(part: &Model) -> bool {
         && bodies.iter().all(|body| body.visible == Some(false))
 }
 
+/// Whether `part`, cut from a design by the component that owns it, holds a history and no
+/// body. The source shows nothing of such a component: what a writer rebuilds from the history
+/// is placed hidden.
+fn only_history(part: &Model) -> bool {
+    part.assembly.is_none()
+        && part.ir.fragment
+        && part.ir.geometry.bodies.is_empty()
+        && !part.ir.design.features.is_empty()
+}
+
 /// SolidWorks does not load a suppressed component: it has no geometry and is neither shown nor
 /// counted in the assembly, so it is left out with everything it holds. cadmpeg states the
 /// suppressed instance with its placement; placing it hidden would put its part's volume and
@@ -1092,9 +1102,47 @@ fn local_components_with_threads(
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
-    local_components_in_document(
+    let split = local_components_in_document(
         model, external, threads, positions, report, &source, document,
-    )
+    )?;
+    if let Some((assembly, _)) = &split {
+        note_lost_constraints(model, assembly, report);
+    }
+    Ok(split)
+}
+
+/// Reports each sketch that has fewer constraints in a component than in the design it was
+/// split from: its curves are exact all the same, so nothing else would show the loss.
+fn note_lost_constraints(source: &Model, assembly: &Assembly, report: &mut Report) {
+    fn counts(model: &Model) -> BTreeMap<&str, usize> {
+        let mut counts = BTreeMap::new();
+        for constraint in &model.ir.design.sketch_constraints {
+            *counts.entry(constraint.sketch.as_str()).or_default() += 1;
+        }
+        counts
+    }
+    let stated = counts(source);
+    let mut parts: Vec<&Model> = assembly.parts.iter().collect();
+    while let Some(part) = parts.pop() {
+        parts.extend(part.assembly.iter().flat_map(|inner| &inner.parts));
+        let kept = counts(part);
+        for sketch in &part.ir.design.sketches {
+            let id = sketch.id.as_str();
+            let stated = stated.get(id).copied().unwrap_or(0);
+            let lost = stated.saturating_sub(kept.get(id).copied().unwrap_or(0));
+            if lost > 0 {
+                report.push(
+                    Severity::Degraded,
+                    format!("sketch \"{}\"", sketch.name.as_deref().unwrap_or(id)),
+                    format!(
+                        "{lost} of {stated} constraints not carried into component \"{}\"; \
+                         its geometry is exact",
+                        part.name
+                    ),
+                );
+            }
+        }
+    }
 }
 
 /// Takes out each Fusion occurrence that states no placement: no transform of its own and no
@@ -4393,7 +4441,9 @@ impl<'a> Tree<'a> {
             }
             let part_hidden = part
                 .as_ref()
-                .is_ok_and(|part| self.parts.get(*part).is_some_and(all_hidden));
+                .ok()
+                .and_then(|part| self.parts.get(*part))
+                .is_some_and(|part| all_hidden(part) || only_history(part));
             let hidden = occurrence_hidden(occurrence, part_hidden);
             placements.push(Placement {
                 unproven: self.unproven.contains(id),
@@ -7555,6 +7605,19 @@ mod tests {
         let part = slice_repeated_sketch(&model);
         assert_eq!(part.ir.design.sketch_constraints.len(), 2);
         assert_eq!(part.ir.design.parameters.len(), 1);
+
+        // One that goes missing on the way is reported.
+        let mut assembly = local_assembly(&model).unwrap().unwrap();
+        let mut report = Report::default();
+        note_lost_constraints(&model, &assembly, &mut report);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        for part in &mut assembly.parts {
+            part.ir.design.sketch_constraints.truncate(1);
+        }
+        note_lost_constraints(&model, &assembly, &mut report);
+        assert!(report.losses()[0]
+            .detail
+            .starts_with("1 of 2 constraints not carried into component"));
     }
 
     #[test]
@@ -12724,6 +12787,11 @@ mod tests {
             feature_ids(part("Other"))
         );
         assert!(!feature_ids(part("Block")).contains(&id));
+        // The source shows no body of it, so what a writer rebuilds stays hidden.
+        for placement in &assembly.placements {
+            let name = &assembly.parts[placement.part].name;
+            assert_eq!(placement.hidden, name == "Other", "{name}");
+        }
     }
 
     #[test]

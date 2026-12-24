@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_body_a_cut_leaves_nothing_of_stays_on_record_without_faces() {
-        let own = json!({"id": "test:brep:body#4", "kind": "solid", "regions": []});
+        let own = json!({"id": "test:brep:body#4", "kind": "solid"});
         let body = super::RecordedBody {
             id: "test:brep:body#4".to_owned(),
             evaluation: None,

@@ -105,7 +105,6 @@ fn a_feature_that_fills_an_emptied_body_makes_it() {
         // The body is listed, with none of its faces.
         let mut emptied = nothing.clone();
         emptied["bodies"] = earlier["bodies"].clone();
-        emptied["bodies"][0]["regions"] = json!([]);
         vec![state(1, 1, &emptied), state(2, 2, earlier)]
     });
     let made = made_by(&ir, &feature_id(2));
