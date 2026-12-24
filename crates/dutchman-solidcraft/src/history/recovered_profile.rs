@@ -4067,7 +4067,7 @@ pub(in crate::history) mod tests {
     /// A 10 by 6 plate 2 thick whose end x = 10 is chamfered back to x = 8 at the top, the side
     /// y = 0 in slot `side`. A boss 4 by 3 stands flush with the top of the chamfer when its
     /// heights at x = 4 and x = 8 are given.
-    fn chamfered(boss: Option<[f64; 2]>, side: usize) -> Value {
+    pub(in crate::history) fn chamfered(boss: Option<[f64; 2]>, side: usize) -> Value {
         let mut top = vec![[0.0, 0.0, 2.0], [8.0, 0.0, 2.0]];
         let mut slope = vec![[8.0, 0.0, 2.0]];
         if boss.is_some() {
