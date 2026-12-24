@@ -15,9 +15,7 @@
 use serde_json::{json, Map, Value};
 
 use super::delete_rule::{self, Shape};
-use super::{
-    face_profile, move_face, name, recovered_pool, sketch, Context, History, EDIT_KIND,
-};
+use super::{face_profile, move_face, name, recovered_pool, sketch, Context, History, EDIT_KIND};
 
 /// What is added to the name of a step kept without effect.
 pub(super) const NO_CHANGE: &str = " (no change)";
@@ -96,9 +94,24 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .is_some_and(|(before, after)| delete_rule::unchanged(&before, &after));
     if !same {
         if let Some(extrude) = extrude(feature, selection, owner.as_deref(), ctx) {
+            // Kept for the check: an extrude that does not rebuild the record gives way to
+            // the source's own pick.
+            ctx.as_picked = as_written(feature, definition, owner, false, ctx).ok();
             return Ok(extrude);
         }
     }
+    as_written(feature, definition, owner, same, ctx)
+}
+
+/// The Delete Face of the source's own pick, suppressed when it changes nothing.
+fn as_written(
+    feature: &Value,
+    definition: &Value,
+    owner: Option<String>,
+    same: bool,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let selection = definition.get("faces").ok_or("its faces are not given")?;
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => face_profile::interior_points(
             feature,
@@ -186,6 +199,9 @@ fn joined(members: &[&Value]) -> Option<Value> {
 /// The other ways to write the run of Delete Face steps that starts at the step of the source
 /// row `source`, in the order to try them ([`delete_rule::retries`]).
 pub(crate) fn regroupings(history: &History, source: usize) -> Vec<Regrouped> {
+    if let Some(found) = as_picked(history, source) {
+        return vec![found];
+    }
     let Some(first) = history.features.iter().position(|feature| {
         recorded_delete(history, feature)
             .is_some_and(|id| history.sources.get(&id) == Some(&source))
@@ -206,6 +222,38 @@ pub(crate) fn regroupings(history: &History, source: usize) -> Vec<Regrouped> {
         .into_iter()
         .filter_map(|groups| regrouped(history, first, &run, &groups))
         .collect()
+}
+
+/// The source's own pick in place of the extrude written for the step of `source`.
+fn as_picked(history: &History, source: usize) -> Option<Regrouped> {
+    let (at, id, one) = history
+        .features
+        .iter()
+        .enumerate()
+        .find_map(|(at, feature)| {
+            let id = feature.get("id")?.as_u64()?;
+            (history.sources.get(&id) == Some(&source))
+                .then(|| Some((at, id, history.as_picked.get(&id)?)))?
+        })?;
+    let sketch = history.features.get(at)?.get("sketch").cloned()?;
+    let mut one = one.clone();
+    one.as_object_mut()?.insert("id".to_owned(), json!(id));
+    let note = format!(
+        "'{}' is written as the source picks it: an extrude of its end face does not rebuild \
+         the recorded body",
+        one.get("name")?.as_str()?
+    );
+    let mut out = history.clone();
+    out.as_picked.remove(&id);
+    *out.features.get_mut(at)? = one;
+    out.features
+        .retain(|feature| feature.get("id") != Some(&sketch));
+    Some(Regrouped {
+        history: out,
+        last: id,
+        rows: vec![(source, id, "written as the source picks it".to_owned())],
+        note,
+    })
 }
 
 fn regrouped(
@@ -293,7 +341,9 @@ mod tests {
         let mut history = History::default();
         for (row, name) in names.iter().enumerate() {
             let id = row as u64 + 1;
-            history.features.push(json!({"id": id, "type": "delete_face", "name": name,
+            history
+                .features
+                .push(json!({"id": id, "type": "delete_face", "name": name,
                 "suppressed": false, "heal": true, "faces": [[row, 0, 0]]}));
             history.sources.insert(id, row);
             history.measured.insert(id, EDIT_KIND);
@@ -327,6 +377,23 @@ mod tests {
         assert_eq!(swapped.features[0]["id"], json!(1));
         assert!(!swapped.stored_bodies.contains_key(&1));
         assert!(swapped.stored_bodies.contains_key(&2));
+    }
+
+    #[test]
+    fn an_extrude_gives_way_to_the_picked_faces() {
+        let mut history = run_of(&["A"]);
+        let picked = history.features[0].clone();
+        history.features = vec![
+            json!({"id": 9, "type": "sketch"}),
+            json!({"id": 1, "type": "extrude", "sketch": 9, "name": "A"}),
+        ];
+        history.sources.insert(9, 0);
+        history.as_picked.insert(1, picked);
+        let offered = regroupings(&history, 0);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].history.features.len(), 1);
+        assert_eq!(offered[0].history.features[0]["type"], "delete_face");
+        assert!(offered[0].history.as_picked.is_empty());
     }
 
     #[test]

@@ -286,7 +286,12 @@ fn same_surface(one: &Face, other: &Face) -> bool {
                 radius: s,
                 inward: j,
             },
-        ) => i == j && (r - s).abs() <= NEAR && parallel(*x, *y) && norm(cross(sub(*b, *a), *x)) <= NEAR,
+        ) => {
+            i == j
+                && (r - s).abs() <= NEAR
+                && parallel(*x, *y)
+                && norm(cross(sub(*b, *a), *x)) <= NEAR
+        }
         (
             Surface::Sphere {
                 center: a,
@@ -530,8 +535,10 @@ pub(super) fn outline_sketch(face: &Face) -> Option<(Frame, Vec<Value>)> {
             }
             Curve::Other(_) => return None,
         };
-        entities.push(json!({"id": format!("face-edge-{index}"), "construction": false,
-            "geometry": geometry}));
+        entities.push(
+            json!({"id": format!("face-edge-{index}"), "construction": false,
+            "geometry": geometry}),
+        );
     }
     (!entities.is_empty()).then_some(((origin, x, y), entities))
 }

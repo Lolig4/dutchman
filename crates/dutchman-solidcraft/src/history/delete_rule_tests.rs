@@ -67,7 +67,12 @@ fn a_wall_that_grew_or_moved_is_a_change() {
     let other_side = flat(
         1,
         [1.0, 0.0, 0.0],
-        &[[0.0, 0.0, 0.0], [0.0, 7.0, 0.0], [0.0, 7.0, 3.0], [0.0, 0.0, 3.0]],
+        &[
+            [0.0, 0.0, 0.0],
+            [0.0, 7.0, 0.0],
+            [0.0, 7.0, 3.0],
+            [0.0, 0.0, 3.0],
+        ],
     );
     assert!(!unchanged(&before, &shape(vec![other_side])));
 }
@@ -92,7 +97,12 @@ fn notch(end_normal: V3, to: f64) -> Shape {
         flat(
             1,
             end_normal,
-            &[[0.0, y[0], z[0]], [0.0, y[1], z[0]], [0.0, y[1], z[1]], [0.0, y[0], z[1]]],
+            &[
+                [0.0, y[0], z[0]],
+                [0.0, y[1], z[0]],
+                [0.0, y[1], z[1]],
+                [0.0, y[0], z[1]],
+            ],
         ),
         // The floor is round, about an axis square to the end.
         Face {
@@ -105,18 +115,33 @@ fn notch(end_normal: V3, to: f64) -> Shape {
             ..flat(
                 2,
                 [0.0, 0.0, 1.0],
-                &[[0.0, y[0], z[0]], [0.0, y[1], z[0]], [to, y[1], z[0]], [to, y[0], z[0]]],
+                &[
+                    [0.0, y[0], z[0]],
+                    [0.0, y[1], z[0]],
+                    [to, y[1], z[0]],
+                    [to, y[0], z[0]],
+                ],
             )
         },
         flat(
             3,
             [0.0, -1.0, 0.0],
-            &[[0.0, y[1], z[0]], [0.0, y[1], z[1]], [to, y[1], z[1]], [to, y[1], z[0]]],
+            &[
+                [0.0, y[1], z[0]],
+                [0.0, y[1], z[1]],
+                [to, y[1], z[1]],
+                [to, y[1], z[0]],
+            ],
         ),
         flat(
             4,
             [0.0, 0.0, 1.0],
-            &[[-9.0, 0.0, 5.0], [0.0, 0.0, 5.0], [0.0, 4.0, 5.0], [-9.0, 4.0, 5.0]],
+            &[
+                [-9.0, 0.0, 5.0],
+                [0.0, 0.0, 5.0],
+                [0.0, 4.0, 5.0],
+                [-9.0, 4.0, 5.0],
+            ],
         ),
     ])
 }
@@ -172,7 +197,12 @@ fn no_extrude_without_a_prism_the_step_does_not_name() {
     uneven.faces[2] = flat(
         3,
         [0.0, -1.0, 0.0],
-        &[[0.0, 4.0, 0.0], [0.0, 4.0, 5.0], [3.0, 4.0, 5.0], [3.0, 4.0, 0.0]],
+        &[
+            [0.0, 4.0, 0.0],
+            [0.0, 4.0, 5.0],
+            [3.0, 4.0, 5.0],
+            [3.0, 4.0, 0.0],
+        ],
     );
     assert!(end_extrudes(&uneven, &after, &[1]).is_empty());
 }
@@ -180,7 +210,10 @@ fn no_extrude_without_a_prism_the_step_does_not_name() {
 #[test]
 fn a_run_is_retried_swapped_then_grouped() {
     assert!(retries(1, 2).is_empty());
-    assert_eq!(retries(0, 2), vec![vec![vec![1], vec![0]], vec![vec![0, 1]]]);
+    assert_eq!(
+        retries(0, 2),
+        vec![vec![vec![1], vec![0]], vec![vec![0, 1]]]
+    );
     assert_eq!(
         retries(1, 5),
         vec![

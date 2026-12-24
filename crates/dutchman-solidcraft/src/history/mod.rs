@@ -106,6 +106,8 @@ pub(crate) struct History {
     /// Delete Face steps written together: the source row their features stand under, and the
     /// first row of the group, which a history cut there cuts from.
     pub(crate) grouped: BTreeMap<usize, usize>,
+    /// For an extrude written for a Delete Face: that step with the source's own pick.
+    pub(crate) as_picked: BTreeMap<u64, Value>,
     /// The source rows whose fillet was written as two, one per side of its edges.
     pub(crate) split_fillets: std::collections::BTreeSet<usize>,
     /// Native sketch identities for emitted sketches, including independent references.
@@ -1936,6 +1938,8 @@ pub(crate) struct Context<'a> {
     redrawn: Option<recovered_profile::Redrawn>,
     /// Set with `measured` by a removal written for an emptying cut.
     emptied: Option<new_piece::Emptied>,
+    /// The Delete Face with the source's own pick, where the feature was written another way.
+    as_picked: Option<Value>,
 }
 
 impl<'a> Context<'a> {
@@ -2020,6 +2024,7 @@ impl<'a> Context<'a> {
             replayed_targets: None,
             redrawn: None,
             emptied: None,
+            as_picked: None,
         }
     }
 
@@ -3465,6 +3470,12 @@ fn map_into(
         }
         let mut measured = ctx.measured.take();
         let emptied = ctx.emptied.take();
+        if let Some(as_picked) = ctx.as_picked.take() {
+            let written = history.features.get(before..).and_then(<[Value]>::last);
+            if let Some(id) = written.and_then(|last| last.get("id")?.as_u64()) {
+                history.as_picked.insert(id, as_picked);
+            }
+        }
         // A face or body edit that the source recorded bodies around is checked against them
         // one feature at a time, as a recovered profile is.
         if measured.is_none()

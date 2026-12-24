@@ -809,6 +809,7 @@ mod history_tests {
         History {
             sketch_sources: Default::default(),
             grouped: Default::default(),
+            as_picked: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
             stored_results: Default::default(),
