@@ -844,7 +844,7 @@ fn frame(normal: V3) -> Option<(V3, V3)> {
 /// Whether `q`, a point of the plane with `normal`, lies in the face bounded by `edges`: the
 /// parity of the boundary a ray from it crosses. `None` on or beside the boundary, and where a
 /// ray would graze a vertex or a curve.
-fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
+pub(super) fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
     let (e1, e2) = frame(normal)?;
     let flat = |p: V3| (dot(p, e1), dot(p, e2));
     let q2 = flat(q);

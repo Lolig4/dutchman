@@ -806,6 +806,18 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
         Some((nesting, wanted.get(count..)?.to_vec()))
     });
     let Some((nesting, apart)) = nested else {
+        // A hole drilled up to a side of its region touches it. Taking everything would fill
+        // it. The side is split where they touch, and SolidCraft names such a region by one
+        // loop that runs along the outline and round the hole.
+        if holds_touching(entities, &ends, &loops) {
+            let ids = loops
+                .iter()
+                .flatten()
+                .map(|&(member, _)| id(member).to_owned())
+                .collect();
+            let ring = mapped.boundaries(vec![ids])?.pop().unwrap_or_default();
+            return Ok(json!({"type": "curves", "loops": [ring]}));
+        }
         return Ok(json!({"type": "all"}));
     };
     let ring = |index: usize| -> Result<Vec<String>, String> {
@@ -835,6 +847,54 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
         whole.push(json!({"outer": ring(outer)?, "holes": holes}));
     }
     super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
+}
+
+/// Whether the first loop is a polygon of lines and arcs and every other a whole circle with
+/// its centre inside it, as holes are inside the outline of their region.
+fn holds_touching(
+    entities: &[Value],
+    ends: &[Option<[[f64; 2]; 2]>],
+    loops: &[Vec<(usize, bool)>],
+) -> bool {
+    let Some((outer, holes)) = loops.split_first() else {
+        return false;
+    };
+    let corners: Option<Vec<[f64; 2]>> = outer
+        .iter()
+        .map(|&(member, backwards)| {
+            let [a, b] = (*ends.get(member)?)?;
+            Some(if backwards { b } else { a })
+        })
+        .collect();
+    let Some(corners) = corners.filter(|corners| corners.len() > 2) else {
+        return false;
+    };
+    let inside = |[u, v]: [f64; 2]| {
+        let next = corners.iter().cycle().skip(1);
+        let crossings = corners
+            .iter()
+            .zip(next)
+            .filter(|&(a, b)| {
+                (a[1] > v) != (b[1] > v)
+                    && u < a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+            })
+            .count();
+        crossings % 2 == 1
+    };
+    !holes.is_empty()
+        && holes.iter().all(|hole| {
+            let &[(member, _)] = hole.as_slice() else {
+                return false;
+            };
+            let Some(geometry) = entities.get(member).and_then(|e| e.get("geometry")) else {
+                return false;
+            };
+            let at = |key: &str| geometry.pointer(key).and_then(Value::as_f64);
+            geometry.get("kind").and_then(Value::as_str) == Some("circle")
+                && at("/center/u")
+                    .zip(at("/center/v"))
+                    .is_some_and(|(u, v)| inside([u, v]))
+        })
 }
 
 /// Whether a line and an arc of `entities` meet at a point they both end at, running nearly
@@ -2241,6 +2301,8 @@ struct Arrangement {
     pieces: Vec<(usize, usize, Piece)>,
     /// Whole circles with fewer than two vertices on them.
     free_rings: Vec<(V3, f64, V3, V3)>,
+    /// Every whole circle among the rims, with vertices on it or not.
+    rings: Vec<(V3, f64, V3, V3)>,
     u: V3,
     v: V3,
 }
@@ -2575,6 +2637,7 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
         vertices,
         pieces,
         free_rings,
+        rings,
         u,
         v,
     })
@@ -2588,6 +2651,7 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
         vertices,
         pieces,
         free_rings,
+        rings,
         ..
     } = arrangement(edges, axis, false)?;
     // Every simple loop, found from its lowest vertex.
@@ -2666,7 +2730,20 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
     let holds = |area: f64| area * length >= change * (1.0 - 1e-9);
     let mut candidates: Vec<(f64, Vec<Edge>)> = Vec::new();
     for (_, path, order) in &found {
-        if let Some((loop_, area)) = build(path, order) {
+        if let Some((mut loop_, mut area)) = build(path, order) {
+            // A whole circle inside the loop is a wall of the feature too: a hole of the
+            // region the loop bounds, which without it would leave that wall unused.
+            for (center, radius, start, a) in &rings {
+                if holds_ring(&loop_, axis, *center, *radius) {
+                    area -= std::f64::consts::PI * radius * radius;
+                    loop_.push(Edge::Circle {
+                        center: *center,
+                        radius: *radius,
+                        start: *start,
+                        axis: *a,
+                    });
+                }
+            }
             if holds(area) {
                 candidates.push((area, loop_));
             }
@@ -2694,7 +2771,10 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
         for (_, path, order) in &found {
             if let Some((loop_, _)) = build(path, order) {
                 for edge in loop_ {
-                    if !all.iter().any(|known| same_edge(known, &edge)) {
+                    // The rings are added below, once each.
+                    if !matches!(edge, Edge::Circle { .. })
+                        && !all.iter().any(|known| same_edge(known, &edge))
+                    {
                         all.push(edge);
                     }
                 }
@@ -2713,6 +2793,45 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
         }
     }
     Some(out)
+}
+
+/// Whether the circle about `axis` lies inside the loop of lines and arcs and is no part of
+/// it: its centre does, and no edge of the loop runs into it. It may touch the loop, as a
+/// hole drilled up to a side does.
+fn holds_ring(loop_: &[Edge], axis: V3, center: V3, radius: f64) -> bool {
+    let flat = |p: V3| {
+        let way = sub(p, center);
+        sub(way, scale(axis, dot(way, axis)))
+    };
+    classify::in_plane_face(center, axis, loop_) == Some(true)
+        && loop_.iter().all(|edge| {
+            let (a, b) = edge.ends();
+            let (a, b) = (flat(a), flat(b));
+            match edge {
+                Edge::Line { .. } => {
+                    let along = sub(b, a);
+                    let at = (-dot(a, along) / dot(along, along)).clamp(0.0, 1.0);
+                    norm(add(a, scale(along, at))) >= radius - NEAR
+                }
+                Edge::Arc {
+                    center: other,
+                    radius: own,
+                    ..
+                } => {
+                    // Not an arc of the ring itself, and no corner of it inside.
+                    !(norm(flat(*other)) <= NEAR && (own - radius).abs() <= NEAR)
+                        && norm(a) >= radius - NEAR
+                        && norm(b) >= radius - NEAR
+                }
+                // A hole found before: the two do not overlap.
+                Edge::Circle {
+                    center: other,
+                    radius: own,
+                    ..
+                } => norm(flat(*other)) >= radius + own - NEAR,
+                Edge::Ellipse { .. } => false,
+            }
+        })
 }
 
 /// Whether two edges are one: the same kind of curve between the same ends, and for arcs
@@ -3610,6 +3729,67 @@ pub(in crate::history) mod tests {
 
     mod pool_tests;
 
+    /// The straight edges round the corners given in the plane z = 0.
+    fn outline(corners: &[[f64; 2]]) -> Vec<Edge> {
+        let at = |k: usize| {
+            let [x, y] = corners[k % corners.len()];
+            [x, y, 0.0]
+        };
+        (0..corners.len())
+            .map(|k| Edge::Line {
+                start: at(k),
+                end: at(k + 1),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_ring_too_small_to_be_the_profile_is_a_hole_of_the_loop_around_it() {
+        let z = [0.0, 0.0, 1.0];
+        let ring = |x: f64| Edge::Circle {
+            center: [x, 5.0, 0.0],
+            radius: 1.0,
+            start: [x + 1.0, 5.0, 0.0],
+            axis: z,
+        };
+        // A square with two rings inside and one beside it. The loops need no splitting, but
+        // an edge running on past a corner keeps the rims from closing as they stand.
+        let mut rims = outline(&[[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]]);
+        rims.push(Edge::Line {
+            start: [20.0, 0.0, 0.0],
+            end: [25.0, 0.0, 0.0],
+        });
+        rims.extend([ring(5.0), ring(15.0), ring(30.0)]);
+        let change = 200.0 - 2.0 * std::f64::consts::PI;
+        let found = loops(&rims, z, 1.0, Some(change));
+        let rings = |edges: &Vec<Edge>| {
+            edges
+                .iter()
+                .filter(|e| matches!(e, Edge::Circle { .. }))
+                .count()
+        };
+        assert_eq!(found.first().map(&rings), Some(2), "{found:?}");
+        assert_eq!(found.first().map(Vec::len), Some(6));
+        // A ring that touches a side from inside is a hole too.
+        let mut rims = outline(&[[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]]);
+        rims.push(Edge::Line {
+            start: [20.0, 0.0, 0.0],
+            end: [25.0, 0.0, 0.0],
+        });
+        rims.push(Edge::Line {
+            start: [5.0, -2.0, 0.0],
+            end: [5.0, 0.0, 0.0],
+        });
+        rims.push(Edge::Circle {
+            center: [5.0, 1.0, 0.0],
+            radius: 1.0,
+            start: [6.0, 1.0, 0.0],
+            axis: z,
+        });
+        let found = loops(&rims, z, 1.0, Some(200.0 - std::f64::consts::PI));
+        assert_eq!(found.first().map(&rings), Some(1), "{found:?}");
+    }
+
     /// A body with one face whose only edge is the elliptical arc from `from` to `to` in the
     /// plane square to `axis`, its major half axis of length 5 along `u`, its minor one of 2.
     fn elliptical(axis: V3, u: V3, from: f64, to: f64, ends: (V3, V3)) -> Value {
@@ -3840,6 +4020,41 @@ pub(in crate::history) mod tests {
         json!({"op": op, "extent": {"kind": "one_sided", "side": {"termination":
             {"kind": "blind", "length": length}}}, "start": {"kind": "profile_plane"},
             "direction": {"kind": "profile_normal"}})
+    }
+
+    #[test]
+    fn a_hole_touching_a_side_of_its_region_shares_its_loop() {
+        let line = |k: u32, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": format!("e{k}"), "construction": false, "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        // A square whose left side is split where the circle touches it.
+        let mut entities = vec![
+            line(0, [0.0, 0.0], [10.0, 0.0]),
+            line(1, [10.0, 0.0], [10.0, 8.0]),
+            line(2, [10.0, 8.0], [0.0, 8.0]),
+            line(3, [0.0, 8.0], [0.0, 4.0]),
+            line(4, [0.0, 4.0], [0.0, 0.0]),
+            json!({"id": "e5", "construction": false, "geometry": {"kind": "circle",
+                "center": {"u": 2.0, "v": 4.0}, "radius": 2.0}}),
+        ];
+        let pick = |entities: &[Value]| {
+            let (_, mapped) = synthesized(
+                1,
+                "Sketch",
+                ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                entities,
+            )
+            .unwrap();
+            super::nested_selection(entities, &mapped).unwrap()
+        };
+        let selection = pick(&entities);
+        assert_eq!(selection["type"], "curves");
+        assert_eq!(selection["loops"].as_array().unwrap().len(), 1);
+        assert_eq!(selection["loops"][0].as_array().unwrap().len(), 6);
+        // A circle beside the square is a region of its own.
+        entities[5]["geometry"]["center"]["u"] = json!(-2.0);
+        assert_eq!(pick(&entities), json!({"type": "all"}));
     }
 
     #[test]
