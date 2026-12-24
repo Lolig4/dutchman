@@ -32,6 +32,7 @@ mod written_verification;
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
 mod fillet_merge;
+#[cfg(test)]
 mod historical_profiles;
 mod history;
 mod onshape_rows;
