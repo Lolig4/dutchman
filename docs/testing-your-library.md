@@ -3,7 +3,7 @@
 This guide is for anyone willing to run Dutchman over their own CAD library and tell us what
 broke. You convert everything on your own machine and choose what, if anything, reaches us:
 an **anonymous report**, which says what converted and what did not, by cause, with no file
-names, paths, part names, or geometry in it, or a report you review and send from the app.
+names, paths, part names, or models in it, or a report you review and send from the app.
 
 If you have a report-anon.json from an older release, re-run with the newest release before sharing it.
 
@@ -142,7 +142,7 @@ see which of your files it is. [The report's fields](report-anon.md) are all des
 
 | File | Share? |
 |---|---|
-| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or geometry. If you find a name in it, leave that part out and tell us: it is a bug. |
+| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or models. A message can still quote single measurements from your design. If you find a name in it, leave that part out and tell us: it is a bug. |
 | Parts of it (one cause, a few ids) | Yes. |
 | `report-key.json`, the salt | **No.** They turn ids back into your file paths. |
 | The journal, `dutchman.log`, `--json` output, the printed results | No. They hold your file paths and names. |

@@ -139,8 +139,8 @@ left; **Report this file…** on a card chooses that file):
    STEP is at hand. It names no file, and the report id is the one in the anonymous report and
    the diagnostic log.
    - A file of up to 10 MB: drag it in. The desktop app opens its folder.
-   - A larger file: Dutchy replies with a private upload link, for up to 300 MB for the design,
-     300 MB for its STEP, or a 1.5 GB zip, for 72 hours.
+   - A larger file: Dutchy replies with a private upload link, for one upload within 72 hours. The
+     design with its STEP, or one zip, can hold up to 500 MB in all.
 3. **Please add a STEP export.** Strongly recommended: a STEP export of the exact same design
    (same version, part positions, and state) lets us check every part. It really helps us fix it.
 
