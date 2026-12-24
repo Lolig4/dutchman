@@ -1129,7 +1129,17 @@ fn a_body_a_base_feature_moves_elsewhere_is_marked_as_moved() {
 
 #[test]
 fn the_last_feature_of_states_that_stand_by_themselves_ends_at_the_design() {
-    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let mut ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    // Nothing says where the design ends: its geometry is no one step's result.
+    assert!(super::StateIndex::new(&ir)
+        .recorded(&feature_id(2))
+        .is_none());
+    let ends = json!({"at": {"kind": "after",
+        "value": {"kind": "feature", "value": feature_id(2)}},
+        "bodies": [], "poses": [], "status": "current"});
+    ir.design.scopes[0]
+        .current
+        .push(serde_json::from_value(ends).unwrap());
     let recorded = super::StateIndex::new(&ir)
         .recorded(&feature_id(2))
         .unwrap();
