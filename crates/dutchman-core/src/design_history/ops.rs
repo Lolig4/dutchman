@@ -966,11 +966,28 @@ fn partial_op(
         .remove("targets");
     let op = operation_of(&unscoped).ok()??;
     selection.as_object_mut()?.remove("kind");
-    if let Ok(bodies) = super::body::input_bodies(&selection, feature, plan) {
-        row.insert(
-            "targets".to_owned(),
-            json!({"kind": "bodies", "value": bodies}),
-        );
+    // Taking part twice is taking part: a body picked again adds nothing.
+    let mut picked: Vec<Value> = Vec::new();
+    if let Some(picks) = selection.pointer_mut("/picks/value") {
+        picks.as_array_mut()?.retain(|pick| {
+            let body = pick.get("resolved").filter(|body| stated(body)).cloned();
+            let again = body.as_ref().is_some_and(|body| picked.contains(body));
+            picked.extend(body);
+            !again
+        });
+    }
+    match super::body::input_bodies(&selection, feature, plan) {
+        Ok(bodies) => {
+            row.insert(
+                "targets".to_owned(),
+                json!({"kind": "bodies", "value": bodies}),
+            );
+        }
+        // Picks that name something unknown must not turn into every body the step touches.
+        Err(_) if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named") => {
+            return None;
+        }
+        Err(_) => {}
     }
     Some(op)
 }
@@ -4021,6 +4038,40 @@ mod boolean_target_tests {
         assert!(extrude_op(&output, "consumer", &plan)
             .unwrap_err()
             .contains("ambiguous"));
+    }
+
+    #[test]
+    fn a_target_picked_twice_takes_part_once() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let bodies = [1, 2, 3].map(|n| format!("test:geometry:body#{n}"));
+        plan.input_topologies
+            .push(json!({"id":"input","input_of":"consumer","bodies":bodies}));
+        let picks = [2, 1, 2].map(|n: usize| {
+            json!({"target":{"kind":"native","value":{}},
+                "resolved":[{"kind":"body","value":bodies[n]}]})
+        });
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":picks}}}});
+        let mut row = Map::new();
+        assert_eq!(
+            partial_op(&output, "consumer", &plan, &mut row),
+            Some("join")
+        );
+        assert_eq!(
+            row["targets"],
+            json!({"kind":"bodies","value":[bodies[1], bodies[2]]})
+        );
+        // One pick that resolves to nothing refuses the step, repeated picks or not.
+        let mut unknown = output.clone();
+        unknown["boolean"]["targets"]["picks"]["value"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        let mut row = Map::new();
+        assert_eq!(partial_op(&unknown, "consumer", &plan, &mut row), None);
+        assert!(row.is_empty());
     }
 }
 
