@@ -1240,6 +1240,24 @@ impl SolidCraftWriter {
                 return self.confirm_recovered(model, mapping, step, report, progress);
             }
         }
+        if let (Some((source, _)), Ok(history)) = (&failed, &mapping.result) {
+            if let Some(found) = self.regroup_deletes(model, history, *source, step, progress) {
+                report.push_coded(
+                    Severity::Degraded,
+                    model.name.as_str(),
+                    "history/delete-faces-regrouped",
+                    &found.note,
+                );
+                for (row, id, said) in found.rows {
+                    if let Some(outcome) = mapping.features.get_mut(row) {
+                        outcome.output.ids = vec![id];
+                        outcome.reason = Some(said);
+                    }
+                }
+                mapping.result = Ok(found.history);
+                return self.confirm_recovered(model, mapping, step, report, progress);
+            }
+        }
         let Ok(history) = &mapping.result else {
             return false;
         };
@@ -1323,6 +1341,35 @@ impl SolidCraftWriter {
                 history.set_recorded_volume(id, volume);
             }
         }
+    }
+
+    /// `history` with the run of Delete Face steps from the source row `source` in another
+    /// order or grouping, when one of them rebuilds the body recorded after the run's last.
+    fn regroup_deletes(
+        &self,
+        model: &Model,
+        history: &history::History,
+        source: usize,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Option<history::delete_face::Regrouped> {
+        history::delete_face::regroupings(history, source)
+            .into_iter()
+            .find(|found| {
+                let prefix = through_last(&found.history, &[found.last]);
+                matches!(
+                    self.bounded_profile_check(
+                        model,
+                        prefix.as_ref().unwrap_or(&found.history),
+                        step,
+                        found.history.stored_bodies.get(&found.last).map(Vec::as_slice),
+                        false,
+                        self.timeout,
+                        progress,
+                    ),
+                    history::infer::Fit::Matches(_)
+                )
+            })
     }
 
     /// `history` with the fillet of the source feature `source` as two fillets, one per side

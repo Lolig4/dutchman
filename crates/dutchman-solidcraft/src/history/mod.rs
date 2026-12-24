@@ -18,7 +18,8 @@ mod corner_join;
 mod crossing;
 mod curved_face;
 mod datum;
-mod delete_face;
+pub(crate) mod delete_face;
+mod delete_rule;
 mod dof;
 mod draft;
 mod edge_path;
@@ -102,6 +103,9 @@ pub(crate) struct History {
     pub(crate) rest_from: Option<String>,
     /// The source row that emitted each feature, including auxiliary features.
     pub(crate) sources: BTreeMap<u64, usize>,
+    /// Delete Face steps written together: the source row their features stand under, and the
+    /// first row of the group, which a history cut there cuts from.
+    pub(crate) grouped: BTreeMap<usize, usize>,
     /// The source rows whose fillet was written as two, one per side of its edges.
     pub(crate) split_fillets: std::collections::BTreeSet<usize>,
     /// Native sketch identities for emitted sketches, including independent references.
@@ -3345,7 +3349,28 @@ fn map_into(
                         check,
                     );
                 }
-                let mut kept = outcome(FeatureStatus::Mapped, empty_reason);
+                // A step that changes no shape is kept in the timeline, suppressed.
+                let idle = operation_kind(feature) == Some("delete_face")
+                    && history.features.last().is_some_and(|written| {
+                        written.get("suppressed").and_then(Value::as_bool) == Some(true)
+                    });
+                let mut kept = if idle {
+                    history.not_needed += 1;
+                    report.push_coded(
+                        Severity::Info,
+                        describe(feature),
+                        "history/delete-face-without-effect",
+                        "The recorded bodies before and after this Delete Face are the same, \
+                         surface by surface: it is kept in the timeline, suppressed. Turning it \
+                         on may be refused, or remove more than the source did",
+                    );
+                    outcome(
+                        FeatureStatus::NotNeeded,
+                        Some("it changes no geometry; kept suppressed".to_owned()),
+                    )
+                } else {
+                    outcome(FeatureStatus::Mapped, empty_reason)
+                };
                 kept.output.ids = history
                     .features
                     .iter()
@@ -3445,6 +3470,9 @@ fn map_into(
         if measured.is_none()
             && history.features.len() > before
             && edits_a_recorded_body(operation_kind(feature))
+            && history.features.last().is_some_and(|written| {
+                written.get("suppressed").and_then(Value::as_bool) != Some(true)
+            })
         {
             measured = Some(EDIT_KIND);
         }
@@ -4606,6 +4634,13 @@ pub(crate) const CONTRADICTED: &str = "body differs from the source after this f
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
+    // Steps written as one stay or go together.
+    let source = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.grouped.get(&source).copied())
+        .unwrap_or(source);
     let first_blocker = mapping
         .features
         .iter()

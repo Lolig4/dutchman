@@ -808,6 +808,7 @@ mod history_tests {
     fn history() -> History {
         History {
             sketch_sources: Default::default(),
+            grouped: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
             stored_results: Default::default(),
