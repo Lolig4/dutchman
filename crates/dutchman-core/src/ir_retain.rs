@@ -92,8 +92,11 @@ topology_arenas!(
 /// a reference from a feature into topology (a sketch drawn on a face of another component's
 /// body); the body itself is not followed, so the region, shell and faces would stay behind as a
 /// shell with no body, and a STEP restatement of the part would count it as one more body.
+/// What only those faces used (their surfaces, edges, curves and points) goes with them: a STEP
+/// writer would write it beside the part's own bodies as loose geometry.
 pub(crate) fn drop_unowned_shells(topology: &mut Topology) {
     use std::collections::BTreeSet;
+    let mut dropped = records(topology);
     let bodies: BTreeSet<String> = topology
         .bodies
         .iter()
@@ -134,6 +137,78 @@ pub(crate) fn drop_unowned_shells(topology: &mut Topology) {
     topology
         .coedges
         .retain(|coedge| loops.contains(coedge.owner_loop.as_str()));
+    let kept = records(topology);
+    dropped.retain(|id, _| !kept.contains_key(id));
+    drop_what_only_they_used(topology, &dropped, &kept);
+}
+
+/// The identity of every record of `topology` with the strings it holds, which name the records
+/// it uses.
+fn records(topology: &Topology) -> std::collections::BTreeMap<String, Vec<String>> {
+    fn strings(value: serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => out.push(text),
+            serde_json::Value::Array(values) => values.into_iter().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(fields) => {
+                fields.into_iter().for_each(|(_, v)| strings(v, out))
+            }
+            _ => {}
+        }
+    }
+    let mut rows = std::collections::BTreeMap::new();
+    let read = each_record(topology, &mut |id, value| {
+        let mut used = Vec::new();
+        strings(value, &mut used);
+        used.retain(|other| other != id);
+        rows.insert(id.to_owned(), used);
+    });
+    // A record that cannot be read back says nothing of what it uses: drop nothing for it.
+    if read.is_err() {
+        rows.clear();
+    }
+    rows
+}
+
+/// Drops the geometry that the `dropped` records use, directly or through one another, and that
+/// no other record of `topology` uses. Geometry nothing used before stays.
+fn drop_what_only_they_used(
+    topology: &mut Topology,
+    dropped: &std::collections::BTreeMap<String, Vec<String>>,
+    kept: &std::collections::BTreeMap<String, Vec<String>>,
+) {
+    use std::collections::{BTreeMap, BTreeSet};
+    fn reach<'a>(
+        mut queue: Vec<&'a str>,
+        rows: &BTreeMap<&'a str, &'a Vec<String>>,
+    ) -> BTreeSet<&'a str> {
+        let mut seen = BTreeSet::new();
+        while let Some(id) = queue.pop() {
+            for other in rows.get(id).into_iter().flat_map(|used| used.iter()) {
+                if rows.contains_key(other.as_str()) && seen.insert(other.as_str()) {
+                    queue.push(other);
+                }
+            }
+        }
+        seen
+    }
+    let rows: BTreeMap<&str, &Vec<String>> = dropped
+        .iter()
+        .chain(kept)
+        .map(|(id, used)| (id.as_str(), used))
+        .collect();
+    let mut theirs = reach(dropped.keys().map(String::as_str).collect(), &rows);
+    theirs.retain(|id| kept.contains_key(*id));
+    // Every record that stays for its own sake keeps what it uses.
+    let own: Vec<&str> = kept
+        .keys()
+        .map(String::as_str)
+        .filter(|id| !theirs.contains(id))
+        .collect();
+    let used = reach(own, &rows);
+    theirs.retain(|id| !used.contains(id));
+    if !theirs.is_empty() {
+        retain_geometry(topology, &|id| !theirs.contains(id));
+    }
 }
 
 macro_rules! design_arenas {
@@ -246,5 +321,88 @@ mod tests {
         registered.sort_unstable();
         named.sort_unstable();
         assert_eq!(registered, named);
+    }
+
+    /// A face that goes because no kept body owns it takes with it what only it used; an edge a
+    /// kept face also uses, and a surface nothing ever used, stay.
+    #[test]
+    fn a_dropped_face_takes_only_its_own_geometry_along() {
+        use serde_json::json;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/synthetic_cube.ipt");
+        let cube = crate::read(
+            crate::Format::InventorPart,
+            &fixture,
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let mut wire = crate::ir_wire::to_value(&cube.ir).unwrap();
+        let geometry = &mut wire["geometry"];
+        let shared = geometry["edges"][0]["id"].clone();
+        let id = |arena: &str| format!("test:other:{arena}#0");
+        let point = json!({"x": 50.0, "y": 0.0, "z": 0.0});
+        let axis = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+        let across = json!({"x": 1.0, "y": 0.0, "z": 0.0});
+        let plane = json!({"kind": "solved", "value": {"kind": "plane", "origin": point,
+            "normal": axis, "u_axis": across}});
+        let mut push = |arena: &str, row: serde_json::Value| {
+            geometry[arena].as_array_mut().unwrap().push(row);
+        };
+        push("points", json!({"id": id("point"), "position": point}));
+        push(
+            "vertices",
+            json!({"id": id("vertex"), "point": id("point")}),
+        );
+        push(
+            "curves",
+            json!({"id": id("curve"), "geometry": {"kind": "solved", "value": {"kind": "circle",
+                "center": point, "axis": axis, "ref_direction": across, "radius": 2.0}}}),
+        );
+        push(
+            "edges",
+            json!({"id": id("edge"), "carrier": {"curve": id("curve"), "param_range": [0.0, 1.0]},
+                "ends": {"start": id("vertex"), "end": id("vertex")}}),
+        );
+        for (key, edge) in [(0, json!(id("edge"))), (1, shared.clone())] {
+            let coedge = format!("test:other:coedge#{key}");
+            push(
+                "coedges",
+                json!({"id": coedge, "owner_loop": id("loop"), "edge": edge,
+                    "radial_next": coedge, "sense": "forward", "pcurves": []}),
+            );
+        }
+        push(
+            "loops",
+            json!({"id": id("loop"), "face": id("face"), "boundary": {"kind": "ring",
+                "coedges": ["test:other:coedge#0", "test:other:coedge#1"], "vertex_uses": []}}),
+        );
+        for key in ["surface", "loose"] {
+            push("surfaces", json!({"id": id(key), "geometry": plane}));
+        }
+        push(
+            "faces",
+            json!({"id": id("face"), "shell": id("shell"), "surface": id("surface"),
+                "sense": "forward", "loops": {"kind": "unspecified", "loops": [id("loop")]}}),
+        );
+        push(
+            "shells",
+            json!({"id": id("shell"), "region": id("region"), "members": []}),
+        );
+        push(
+            "regions",
+            json!({"id": id("region"), "body": "test:other:body#0", "shells": [id("shell")]}),
+        );
+        let mut topology = crate::test_products::read(&wire).geometry;
+        let before = topology.edges.len();
+
+        super::drop_unowned_shells(&mut topology);
+
+        let left = super::identities(&topology);
+        for gone in ["surface", "curve", "vertex", "point", "edge"] {
+            assert!(!left.contains(&id(gone).as_str()), "{gone}");
+        }
+        assert!(left.contains(&id("loose").as_str()));
+        assert!(left.contains(&shared.as_str().unwrap()));
+        assert_eq!(topology.edges.len(), before - 1);
     }
 }
