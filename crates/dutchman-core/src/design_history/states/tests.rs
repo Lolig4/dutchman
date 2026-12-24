@@ -1168,7 +1168,9 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
     // A maker without a component: the definition that ends with the body tells.
     let mut unnamed = ir.clone();
     unnamed.design.features[1].component = None;
-    assert!(super::StateIndex::new(&unnamed).foreign_bodies(own).is_empty());
+    assert!(super::StateIndex::new(&unnamed)
+        .foreign_bodies(own)
+        .is_empty());
     let mut definition = cadmpeg_ir::products::ProductDefinition::new(
         serde_json::from_value(json!(theirs)).unwrap(),
         serde_json::from_value(json!({"kind": "embedded"})).unwrap(),
@@ -1177,7 +1179,10 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
         .bodies
         .push(serde_json::from_value(json!("synthetic:other:body#0")).unwrap());
     unnamed.model.product_definitions.push(definition);
-    assert_eq!(super::StateIndex::new(&unnamed).foreign_bodies(own), foreign);
+    assert_eq!(
+        super::StateIndex::new(&unnamed).foreign_bodies(own),
+        foreign
+    );
     let mut slice = ir.clone();
     super::mark_foreign(&mut slice, &foreign);
     let recorded = super::StateIndex::new(&slice)

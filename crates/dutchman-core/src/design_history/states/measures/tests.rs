@@ -473,6 +473,38 @@ fn a_body_moved_into_a_component_counts_only_where_the_part_built_it() {
         .is_empty());
 }
 
+#[test]
+fn a_body_no_component_ends_with_belongs_to_the_component_whose_step_made_it() {
+    let (mut whole, part) = component(extrude(3, Some(blind(2.0)), cut()), &[1, 3]);
+    let without = |whole: &mut Model| {
+        for definition in &mut whole.ir.model.product_definitions {
+            definition.bodies.retain(|body| body.as_str() != PART_BODY);
+        }
+    };
+    let made_by = |whole: &mut Model, component: &str| {
+        whole.ir.design.features[1].component =
+            Some(serde_json::from_value(json!(component)).unwrap());
+    };
+    let mut root = part.clone();
+    root.ir.geometry = serde_json::from_value(json!({"bodies": []})).unwrap_or_default();
+    let read = |whole: &Model| {
+        let mut other = root.clone();
+        for feature in &mut other.ir.design.features {
+            feature.component =
+                Some(serde_json::from_value(json!("test:design:product-definition#3")).unwrap());
+        }
+        let step = states(whole, &[]).after(&other, &feature_id(2)).unwrap();
+        ids(&step).len()
+    };
+    // While a component ends with the body, that one owns it, whoever made it.
+    made_by(&mut whole, "test:design:product-definition#3");
+    assert_eq!(read(&whole), 0);
+    without(&mut whole);
+    assert_eq!(read(&whole), 1);
+    made_by(&mut whole, OTHER);
+    assert_eq!(read(&whole), 0);
+}
+
 /// cadmpeg's loss for states above the one that `feature`, the last item of a history, names.
 fn tail(feature: &str) -> String {
     format!("no timeline position joins the states 8 of x.smbh, which it stores after state 7 of feature {feature}. They are the states of scopes that the timeline does not list, or of items whose scope tail is not read; the current state is taken to hold their change.")

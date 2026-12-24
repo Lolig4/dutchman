@@ -283,14 +283,16 @@ struct At<'a> {
     ends: BTreeSet<String>,
 }
 
-/// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
-/// change of the next later one, so each is one change away from the state just resolved, and
-/// only the bodies the change touches need measuring.
 /// The feature after which each body of a stored state first exists, where that is certain.
 pub(super) fn makers(index: &StateIndex<'_>) -> BTreeMap<String, String> {
     let mut scopes: BTreeMap<&str, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     for (feature, place) in &index.outputs.places {
-        let Some(evaluation) = index.pinned_evaluations.get(&place.after).copied().flatten() else {
+        let Some(evaluation) = index
+            .pinned_evaluations
+            .get(&place.after)
+            .copied()
+            .flatten()
+        else {
             continue;
         };
         if evaluation.scope != place.scope.definition {
@@ -313,6 +315,22 @@ pub(super) fn makers(index: &StateIndex<'_>) -> BTreeMap<String, String> {
     makers
 }
 
+/// The component of the feature `born`, which made `body`, where no component has the body in
+/// the end. The states then give it the owner of their whole history, though the steps of
+/// another component made and used it up.
+fn makers_part<'i>(ir: &'i CadIr, body: &str, born: &str) -> Option<&'i str> {
+    let mut definitions = ir.model.product_definitions.iter();
+    if definitions.any(|part| part.bodies.iter().any(|held| held.as_str() == body)) {
+        return None;
+    }
+    let mut features = ir.design.features.iter();
+    let maker = features.find(|feature| feature.id.as_str() == born)?;
+    Some(maker.component.as_ref()?.as_str())
+}
+
+/// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
+/// change of the next later one, so each is one change away from the state just resolved, and
+/// only the bodies the change touches need measuring.
 fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
     let index = StateIndex::new(ir);
     let mut steps: Vec<(usize, &str, &Evaluation)> = index
@@ -622,6 +640,13 @@ impl Timeline {
         step.bodies.retain_mut(|held| {
             let id = held.body.id.as_str();
             held.born = self.born.get(id).cloned().flatten();
+            if let Some(maker) = held
+                .born
+                .as_deref()
+                .and_then(|born| makers_part(ir, id, born))
+            {
+                held.owner = maker.to_owned();
+            }
             let ends = || ir.geometry.bodies.iter().any(|body| body.id.as_str() == id);
             !assumed.bodies.contains(id)
                 && !inferred

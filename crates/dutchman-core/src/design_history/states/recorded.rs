@@ -203,7 +203,11 @@ impl StateIndex<'_> {
             held.extend(row.bodies.iter().map(|body| body.as_str()));
         }
         // Nothing to tell apart, and no state to resolve for it.
-        if elsewhere.is_empty() && components.values().all(|component| *component == definition) {
+        if elsewhere.is_empty()
+            && components
+                .values()
+                .all(|component| *component == definition)
+        {
             return BTreeSet::new();
         }
         super::measures::makers(self)
