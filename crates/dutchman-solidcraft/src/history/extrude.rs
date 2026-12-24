@@ -101,6 +101,8 @@ pub(crate) fn map(
         && ctx.target_version >= crate::SolidCraftVersion::V0_44_0;
     let (sketch_id, mut profiles) = if let Some(thin) = &thin {
         (thin.sketch.clone(), json!({"type":"all"}))
+    } else if let Some(found) = super::source_region::selection(feature) {
+        found
     } else if feature.get(super::new_piece::RECOVER).is_some() {
         super::recovered_profile::map(feature, definition, ctx)?
     } else if spatial_profile {
@@ -184,6 +186,8 @@ pub(crate) fn map(
     };
     let profile_sketch = if surface || face_profile || thin.is_some() {
         None
+    } else if super::source_region::selection(feature).is_some() {
+        super::source_region::copy(feature, ctx, preceding)
     } else {
         super::profile::whole_region_sketch(feature, &sketch_id, ctx, preceding)
     };

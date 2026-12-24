@@ -1,0 +1,295 @@
+//! Points in the regions of a sketch that an outline covers.
+//!
+//! An outline need not follow whole curves of the sketch it was drawn on: a region can end where
+//! a line crosses another one. SolidCraft divides a sketch at every crossing, so the outline is
+//! then named by a point in each piece of the sketch that lies inside it.
+
+use std::f64::consts::TAU;
+
+use super::crossing::{meetings, Piece};
+use super::sketch::P2;
+
+/// How far (mm) an outline lies from the sketch curves it runs along.
+const REACH: f64 = crate::tolerances::FACE_POSITION_MM;
+/// The shortest stretch (mm) of a curve that bounds a region.
+const SHORTEST: f64 = 10.0 * REACH;
+/// The nearest (mm) a point comes to a curve.
+const CLEAR: f64 = 1e-3;
+/// Outlines and sketches with more curves than this are left alone.
+const CURVES: usize = 1_000;
+/// Selections of more points than this are left alone.
+const POINTS: usize = 200;
+
+fn far(a: P2, b: P2) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn length(piece: Piece) -> f64 {
+    match piece {
+        Piece::Line(a, b) => far(a, b),
+        Piece::Arc(_, r, _, sweep) => r * sweep,
+    }
+}
+
+/// The point `along` mm from the start, and the direction the piece runs there.
+fn at(piece: Piece, along: f64) -> (P2, P2) {
+    match piece {
+        Piece::Line(a, b) => {
+            let length = far(a, b).max(f64::MIN_POSITIVE);
+            let u = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+            ([a[0] + u[0] * along, a[1] + u[1] * along], u)
+        }
+        Piece::Arc(c, r, start, _) => {
+            let (sin, cos) = (start + along / r).sin_cos();
+            ([c[0] + r * cos, c[1] + r * sin], [-sin, cos])
+        }
+    }
+}
+
+/// How far along the piece a point on it lies.
+fn along(piece: Piece, p: P2) -> f64 {
+    match piece {
+        Piece::Line(a, _) => far(a, p),
+        Piece::Arc(c, r, start, _) => {
+            let turn = ((p[1] - c[1]).atan2(p[0] - c[0]) - start).rem_euclid(TAU);
+            // The start itself, seen from just before it.
+            r * if r * (TAU - turn) <= REACH { 0.0 } else { turn }
+        }
+    }
+}
+
+fn distance(piece: Piece, p: P2) -> f64 {
+    let [a, b] = [0.0, length(piece)].map(|end| far(at(piece, end).0, p));
+    let beside = match piece {
+        Piece::Line(from, to) => {
+            let length = far(from, to).max(f64::MIN_POSITIVE);
+            let u = [(to[0] - from[0]) / length, (to[1] - from[1]) / length];
+            let d = [p[0] - from[0], p[1] - from[1]];
+            let t = d[0] * u[0] + d[1] * u[1];
+            (0.0..=length)
+                .contains(&t)
+                .then(|| (d[0] * u[1] - d[1] * u[0]).abs())
+        }
+        Piece::Arc(c, r, start, sweep) => {
+            let turn = ((p[1] - c[1]).atan2(p[0] - c[0]) - start).rem_euclid(TAU);
+            (turn <= sweep).then(|| (far(p, c) - r).abs())
+        }
+    };
+    beside.unwrap_or(f64::INFINITY).min(a).min(b)
+}
+
+/// The stretches of `piece` between its meetings with `others`, as distances from its start.
+fn stretches(piece: Piece, others: impl Iterator<Item = Piece>) -> Vec<(f64, f64)> {
+    let whole = length(piece);
+    let mut cuts = vec![0.0, whole];
+    cuts.extend(
+        others
+            .flat_map(|other| meetings(piece, other, REACH))
+            .map(|p| along(piece, p).min(whole)),
+    );
+    cuts.sort_by(f64::total_cmp);
+    cuts.iter()
+        .zip(cuts.iter().skip(1))
+        .map(|(a, b)| (*a, *b))
+        .filter(|(a, b)| b - a > SHORTEST)
+        .collect()
+}
+
+/// Which of `curves` the closed `outline` runs along. `None` when a stretch of it runs along none.
+pub(super) fn under(outline: &[Piece], curves: &[Piece]) -> Option<Vec<usize>> {
+    if outline.len() > CURVES || curves.len() > CURVES {
+        return None;
+    }
+    let mut used = std::collections::BTreeSet::new();
+    for edge in outline {
+        for (from, to) in stretches(*edge, curves.iter().copied()) {
+            let (middle, _) = at(*edge, f64::midpoint(from, to));
+            let mut found = false;
+            for (index, curve) in curves.iter().enumerate() {
+                if distance(*curve, middle) <= REACH {
+                    found = true;
+                    used.insert(index);
+                }
+            }
+            if !found {
+                return None;
+            }
+        }
+    }
+    Some(used.into_iter().collect())
+}
+
+/// Whether `p` lies inside the rings that `outline` makes, one inside another being a hole.
+/// `None` when no direction tried misses all the corners.
+fn inside(p: P2, outline: &[Piece]) -> Option<bool> {
+    let reach = outline
+        .iter()
+        .flat_map(|edge| match *edge {
+            Piece::Line(a, b) => [far(a, p), far(b, p)],
+            Piece::Arc(c, r, ..) => [far(c, p) + r, 0.0],
+        })
+        .fold(1.0, f64::max);
+    [0.37_f64, 1.93, 3.41, 5.23].into_iter().find_map(|turn| {
+        let (sin, cos) = turn.sin_cos();
+        let ray = Piece::Line(p, [p[0] + 2.0 * reach * cos, p[1] + 2.0 * reach * sin]);
+        let clear = outline.iter().all(|edge| {
+            [0.0, length(*edge)]
+                .into_iter()
+                .all(|end| distance(ray, at(*edge, end).0) > SHORTEST)
+        });
+        let hits = || {
+            outline
+                .iter()
+                .map(|edge| meetings(ray, *edge, 0.0).len())
+                .sum::<usize>()
+        };
+        clear.then(|| hits() % 2 == 1)
+    })
+}
+
+/// A point in each region that `curves` divide the inside of `outline` into. A region can get
+/// more than one, which selects the same.
+pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
+    if outline.len() > CURVES || curves.len() > CURVES {
+        return None;
+    }
+    let mut points: Vec<P2> = Vec::new();
+    for (index, curve) in curves.iter().enumerate() {
+        let others = || {
+            curves
+                .iter()
+                .enumerate()
+                .filter(move |(other, _)| *other != index)
+                .map(|(_, other)| *other)
+        };
+        for (from, to) in stretches(*curve, others()) {
+            let (middle, [u, v]) = at(*curve, f64::midpoint(from, to));
+            // A curve that runs along this one bounds the same regions.
+            let room = others()
+                .map(|other| distance(other, middle))
+                .filter(|gap| *gap > REACH)
+                .fold(to - from, f64::min)
+                .min(match *curve {
+                    Piece::Arc(_, r, ..) => r,
+                    Piece::Line(..) => f64::INFINITY,
+                });
+            let step = room / 4.0;
+            if step < CLEAR {
+                continue;
+            }
+            for side in [step, -step] {
+                let p = [middle[0] - v * side, middle[1] + u * side];
+                if !inside(p, outline)? {
+                    continue;
+                }
+                let seen = points.iter().any(|other| {
+                    curves
+                        .iter()
+                        .all(|curve| meetings(Piece::Line(p, *other), *curve, REACH).is_empty())
+                });
+                if !seen {
+                    points.push(p);
+                }
+                if points.len() > POINTS {
+                    return None;
+                }
+            }
+        }
+    }
+    (!points.is_empty()).then_some(points)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn ring(corners: &[P2]) -> Vec<Piece> {
+        let next = corners.iter().cycle().skip(1);
+        corners
+            .iter()
+            .zip(next)
+            .map(|(a, b)| Piece::Line(*a, *b))
+            .collect()
+    }
+
+    fn within(p: P2, low: P2, high: P2) -> bool {
+        (0..2).all(|k| low[k] < p[k] && p[k] < high[k])
+    }
+
+    /// Two long lines each way, crossing like a hash sign.
+    fn hash() -> Vec<Piece> {
+        vec![
+            Piece::Line([-5.0, 0.0], [15.0, 0.0]),
+            Piece::Line([-5.0, 10.0], [15.0, 10.0]),
+            Piece::Line([0.0, -5.0], [0.0, 15.0]),
+            Piece::Line([10.0, -5.0], [10.0, 15.0]),
+        ]
+    }
+
+    #[test]
+    fn an_outline_along_parts_of_lines_gets_a_point_between_them() {
+        let outline = ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let curves = hash();
+        assert_eq!(under(&outline, &curves).unwrap(), [0, 1, 2, 3]);
+        let points = inside_of(&outline, &curves).unwrap();
+        assert_eq!(points.len(), 1, "{points:?}");
+        assert!(within(points[0], [0.0, 0.0], [10.0, 10.0]));
+    }
+
+    #[test]
+    fn every_piece_a_curve_divides_the_outline_into_gets_a_point() {
+        let outline = ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let mut curves = hash();
+        curves.push(Piece::Line([4.0, -5.0], [4.0, 15.0]));
+        curves.push(Piece::Arc([7.0, 5.0], 1.0, 0.0, TAU));
+        // The dividing curves are none of the outline's own.
+        assert_eq!(under(&outline, &curves).unwrap(), [0, 1, 2, 3]);
+        let points = inside_of(&outline, &curves).unwrap();
+        let round = |p: &&P2| far(**p, [7.0, 5.0]) < 1.0;
+        assert_eq!(points.iter().filter(round).count(), 1);
+        assert!(points.iter().any(|p| within(*p, [0.0, 0.0], [4.0, 10.0])));
+        assert!(points
+            .iter()
+            .any(|p| within(*p, [4.0, 0.0], [10.0, 10.0]) && !round(&p)));
+        assert!(points.iter().all(|p| within(*p, [0.0, 0.0], [10.0, 10.0])));
+    }
+
+    #[test]
+    fn a_hole_and_an_edge_the_sketch_lacks_are_kept_out() {
+        let mut outline = ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let hole = Piece::Arc([5.0, 5.0], 2.0, 0.0, TAU);
+        outline.push(hole);
+        // The hole is in the outline and not in the sketch.
+        assert_eq!(under(&outline, &hash()), None);
+        let mut curves = hash();
+        curves.push(hole);
+        assert_eq!(under(&outline, &curves).unwrap().len(), 5);
+        let points = inside_of(&outline, &curves).unwrap();
+        assert!(points.iter().all(|p| far(*p, [5.0, 5.0]) > 2.0));
+        // An edge that leaves the line half way is not covered.
+        let short = [
+            Piece::Line([-5.0, 0.0], [6.0, 0.0]),
+            Piece::Line([-5.0, 10.0], [15.0, 10.0]),
+            Piece::Line([0.0, -5.0], [0.0, 15.0]),
+            Piece::Line([10.0, -5.0], [10.0, 15.0]),
+        ];
+        assert_eq!(under(&outline[..4], &short), None);
+    }
+
+    #[test]
+    fn an_arc_of_a_whole_circle_bounds_its_half() {
+        let disc = Piece::Arc([0.0, 0.0], 5.0, 0.0, TAU);
+        let across = Piece::Line([-8.0, 0.0], [8.0, 0.0]);
+        let outline = [
+            Piece::Arc([0.0, 0.0], 5.0, 0.0, TAU / 2.0),
+            Piece::Line([-5.0, 0.0], [5.0, 0.0]),
+        ];
+        let curves = [disc, across];
+        assert_eq!(under(&outline, &curves).unwrap(), [0, 1]);
+        let points = inside_of(&outline, &curves).unwrap();
+        assert!(points
+            .iter()
+            .all(|p| p[1] > 0.0 && far(*p, [0.0, 0.0]) < 5.0));
+    }
+}

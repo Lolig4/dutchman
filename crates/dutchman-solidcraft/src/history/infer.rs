@@ -242,14 +242,37 @@ pub(super) fn map(
             Err(why) => return Some(Err(why)),
         };
         let mut piece = feature.clone();
-        if let (Some(slot), Some(profile)) =
-            (slot, piece.pointer_mut("/definition/value/value/profile"))
-        {
+        if let Some(profile) = piece.pointer_mut("/definition/value/value/profile") {
+            let sketch = profile::planar(profile)
+                .pointer("/value/sketch")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             *profile = json!({"kind": "planar", "value": {"kind": "native"}});
-            if let Some(fields) = piece.as_object_mut() {
+            if let (Some(slot), Some(fields)) = (slot, piece.as_object_mut()) {
                 fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
                 super::solved::ask(ctx, history, params, check);
-                candidates.extend(readings_of(piece, ctx));
+            }
+            let readings = readings_of(piece, ctx);
+            // The design's own sketch first, wherever the recorded outline runs along it: a
+            // sketch drawn from the body has none of its dimensions.
+            if let Some(sketch) = sketch.filter(|_| !final_state) {
+                for reading in &readings {
+                    let found = super::source_region::candidates(
+                        feature,
+                        reading,
+                        &sketch,
+                        ctx,
+                        &history.features,
+                    );
+                    for candidate in found {
+                        if !candidates.contains(&candidate) {
+                            candidates.push(candidate);
+                        }
+                    }
+                }
+            }
+            if slot.is_some() {
+                candidates.extend(readings);
             }
         }
     }
@@ -379,7 +402,7 @@ pub(super) fn map(
                 Severity::Degraded,
                 describe(feature),
                 "history/profile-region-inferred",
-                "No reading of the sketch selection rebuilds the body this feature records; its profile was recovered from that recorded body and the source body check confirmed it",
+                "No reading of the sketch selection rebuilds the body this feature records; its profile was recovered from that recorded body and the source body check confirmed it; the dimensions of its sketch do not change this feature",
             );
         }
         if inferred_profile && !recovered && candidate.get("recovered_choice").is_none() {

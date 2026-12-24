@@ -1725,7 +1725,7 @@ fn self_crossing(ring: &[P2]) -> bool {
 
 /// A line or arc of a source loop, for the exact self-crossing test.
 #[derive(Clone, Copy)]
-enum Piece {
+pub(super) enum Piece {
     Line(P2, P2),
     /// Center, radius, start angle, sweep (a full turn for a circle).
     Arc(P2, f64, f64, f64),
@@ -1807,7 +1807,7 @@ impl Piece {
 
 /// Points where two pieces meet, to within `tol`. Overlapping lines or arcs give the ends
 /// of the shared stretch.
-fn meetings(a: Piece, b: Piece, tol: f64) -> Vec<P2> {
+pub(super) fn meetings(a: Piece, b: Piece, tol: f64) -> Vec<P2> {
     let mut out = Vec::new();
     match (a, b) {
         (Piece::Line(p, q), Piece::Line(r, s)) => {
