@@ -3134,7 +3134,10 @@ fn map_into(
                     }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
-                infer::forget_split(feature, &mut ctx);
+                // A step that names its own bodies, as a pattern does, leaves none unnamed.
+                if mapped.get("body_names").is_none() {
+                    infer::forget_split(feature, &mut ctx);
+                }
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
                     let sketch_id = operation(feature)
                         .pointer("/sketch/sketch")
@@ -3336,7 +3339,7 @@ fn map_into(
                 if let Some(kind) = measured.filter(|_| !copy_helper) {
                     history.measured.insert(id, kind);
                 }
-                if let Some(gone) = emptied {
+                if let Some(gone) = emptied.filter(|_| Some(id) == last_emitted) {
                     history.removals.insert(id, gone);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
@@ -4461,6 +4464,9 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
             && !feature.reapplied
             && rows.contains(&index)
             && !confirmed.contains(&index);
+        if feature.body_unchecked {
+            eprintln!("HDBG unchecked {:?}", feature.name);
+        }
         count += usize::from(feature.body_unchecked);
     }
     count

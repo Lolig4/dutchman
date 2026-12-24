@@ -1399,7 +1399,14 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         if !ctx.confirming_consumed_bodies {
             let producer = feature.get("id")?.as_str()?;
             let made = ctx.states()?.made_by(producer);
-            if made.len() != 1 {
+            // A join that leaves its material apart makes the one body the record adds, also
+            // under the identity of a body that was there before.
+            let apart = || {
+                let slot = super::recorded::slot(outputs.first()?.as_str()?)?;
+                let slots = super::new_piece::separate(feature, ctx).ok()??;
+                (slots == [slot]).then_some(())
+            };
+            if made.len() != 1 && apart().is_none() {
                 return None;
             }
         }

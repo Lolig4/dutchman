@@ -259,6 +259,7 @@ pub(super) fn native_body(source: &Value, ctx: &Context) -> Result<(u64, String)
         ));
     };
     changed_by(source, *slot, ctx)
+        .or_else(|| named_slot(*slot, ctx))
         .or_else(|| {
             let mut imported = ctx.imported_slots.iter().filter(|(held, _)| held == slot);
             match (imported.next(), imported.next()) {
@@ -268,6 +269,19 @@ pub(super) fn native_body(source: &Value, ctx: &Context) -> Result<(u64, String)
         })
         .map(|name| (*slot, name))
         .ok_or_else(|| refused("its affected body slot is not one body an earlier feature named"))
+}
+
+/// The one name the body recorded in `slot` has, when an earlier step gave or found it.
+fn named_slot(slot: u64, ctx: &Context) -> Option<String> {
+    let mut held = ctx
+        .named_bodies
+        .iter()
+        .filter(|(id, name)| {
+            super::recorded::slot(id) == Some(slot) && !ctx.body_name_shared(id, name)
+        })
+        .map(|(_, name)| name);
+    let name = held.next()?;
+    held.all(|other| other == name).then(|| name.clone())
 }
 
 /// The copy of a body that a join onto a copy needs ([`super::new_piece::copied`]), with its
@@ -2082,5 +2096,26 @@ mod tests {
         assert_eq!(removed["bodies"], json!(["Kept", "Omitted"]));
         assert!(ctx.named_bodies.is_empty());
         assert!(ctx.generated_bodies.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod named_slot_tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_body_is_found_by_the_name_it_was_given() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let mut name =
+            |id: &str, name: &str| ctx.named_bodies.push((id.to_owned(), name.to_owned()));
+        name("test:brep:entity#4", "Piece");
+        name("test:brep:entity#5", "Shared");
+        name("test:brep:entity#6", "Shared");
+        name("", "Open");
+        assert_eq!(named_slot(4, &ctx).as_deref(), Some("Piece"));
+        // Two bodies under one name are not told apart by it, and an open name is no body's.
+        assert_eq!(named_slot(5, &ctx), None);
+        assert_eq!(named_slot(7, &ctx), None);
     }
 }
