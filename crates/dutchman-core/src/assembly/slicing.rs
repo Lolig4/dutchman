@@ -93,10 +93,6 @@ impl<'a> Packed<'a> {
                     "xref_references",
                     "design_component_occurrences",
                     "display_poses",
-                    // Joint sides that name only their joint origin are traced through these
-                    // to the component the origin was placed on (resolve_joint_origin_operands).
-                    "design_body_reference_tails",
-                    "body_visibilities",
                 ] {
                     if let Some(rows) = arenas.get(name) {
                         selected.insert(
@@ -104,23 +100,6 @@ impl<'a> Packed<'a> {
                             serde_json::from_str(rows.get()).map_err(|err| err.to_string())?,
                         );
                     }
-                }
-                // Of the feature scopes only the joint origins: the rest can be large.
-                if let Some(rows) = arenas.get("design_parameter_scopes") {
-                    let rows: Vec<&RawValue> =
-                        serde_json::from_str(rows.get()).map_err(|err| err.to_string())?;
-                    let mut origins = Vec::new();
-                    for row in rows
-                        .into_iter()
-                        .filter(|row| row.get().contains("JointOrigin"))
-                    {
-                        let row: Value =
-                            serde_json::from_str(row.get()).map_err(|err| err.to_string())?;
-                        if row.get("kind").and_then(Value::as_str) == Some("JointOrigin") {
-                            origins.push(row);
-                        }
-                    }
-                    selected.insert("design_parameter_scopes".to_owned(), Value::Array(origins));
                 }
                 fields.insert("native".to_owned(), serde_json::json!({ "f3d": selected }));
             }
