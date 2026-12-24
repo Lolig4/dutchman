@@ -426,9 +426,13 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
             if total < 2 {
                 return Err("a run of one instance has no span to divide".to_owned());
             }
+            let span = number("span", "span")?;
+            // Over a full turn the last instance would fall on the first, so the turn is
+            // divided among all of them.
+            let turn = what == "angular" && (span.abs() - TAU).abs() <= 1e-9;
             Placed::Regular {
                 count: total,
-                spacing: number("span", "span")? / (total - 1) as f64,
+                spacing: span / (total - u64::from(!turn)) as f64,
                 symmetric,
             }
         }
@@ -1120,6 +1124,15 @@ mod tests {
         let span = json!({"kind": "span", "value": {"count": whole(3.0), "span": lit(1.0)}});
         let value = project(circular(span)).unwrap();
         assert_eq!(value["pattern"]["angles"], json!([0.0, 0.5, 1.0]));
+        // Around a full turn no instance falls on another.
+        let turn = lit(std::f64::consts::TAU);
+        let span = json!({"kind": "span", "value": {"count": whole(4.0), "span": turn}});
+        let value = project(circular(span)).unwrap();
+        let quarter = std::f64::consts::FRAC_PI_2;
+        assert_eq!(
+            value["pattern"]["angles"],
+            json!([0.0, quarter, 2.0 * quarter, 3.0 * quarter])
+        );
         let fit = json!({"kind": "fit", "value": {"count": whole(6.0)}});
         let value = project(circular(fit)).unwrap();
         assert_eq!(value["pattern"]["kind"], "circular");
