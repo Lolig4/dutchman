@@ -853,3 +853,44 @@ fn the_states_of_a_real_design_hold_what_its_author_describes() {
         assert!(body.volume.is_some() && body.centroid.is_some() && body.pieces == 1);
     }
 }
+
+/// The ids of the bodies the record gives before and after feature `n`.
+fn recorded(ir: &CadIr, n: u32) -> Option<(Vec<String>, Vec<String>)> {
+    let found = crate::design_history::states::StateIndex::new(ir).recorded(&feature_id(n))?;
+    let ids = |bodies: &[crate::design_history::states::RecordedBody]| {
+        bodies.iter().map(|body| body.id.clone()).collect()
+    };
+    Some((ids(&found.before), ids(&found.after)))
+}
+
+#[test]
+fn a_recorded_step_names_only_the_bodies_it_changed_or_consumed() {
+    let second = "synthetic:second:body#0".to_owned();
+    // The second feature takes the second cube away and the third changes nothing.
+    let ir = chain();
+    assert_eq!(recorded(&ir, 2), Some((vec![second], Vec::new())));
+    assert_eq!(recorded(&ir, 3), Some((Vec::new(), Vec::new())));
+    // The cube is the same body before and after a step that moves its points.
+    let changed = design(|cube, nothing| {
+        vec![
+            state(3, nothing, &current()),
+            state(2, &moved(cube, "synthetic:cube:", 7.0), &after(3)),
+        ]
+    });
+    let cube = vec![CUBE.to_owned()];
+    assert_eq!(recorded(&changed, 3), Some((cube.clone(), cube)));
+}
+
+#[test]
+fn a_step_without_the_state_just_before_it_is_not_recorded() {
+    // The state after the second feature, a cut, is not stored: what the third changed is not
+    // known, as the second may have changed it.
+    let ir = design(|cube, nothing| {
+        vec![
+            state(3, nothing, &current()),
+            state(1, &moved(cube, "synthetic:cube:", 7.0), &after(3)),
+        ]
+    });
+    assert_eq!(recorded(&ir, 3), None);
+    assert_eq!(recorded(&ir, 2), None);
+}
