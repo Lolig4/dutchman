@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use cadmpeg_ir::design::evaluation::StateBase;
+use cadmpeg_ir::design::evaluation::{Evaluation, StateBase};
+use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::refs::{Evaluated, Position};
 use cadmpeg_ir::document::Topology;
 
 use super::measures::{holders, touched, Holders};
@@ -39,13 +41,90 @@ fn alone(records: &Topology, held: &Holders<'_>, body: &str) -> Topology {
 }
 
 impl StateIndex<'_> {
+    /// Whether `feature` never changes the shape of a body: a sketch, a datum, or a step that
+    /// only places components.
+    fn shapeless(&self, feature: &str) -> bool {
+        self.outputs.bodyless.contains(feature)
+            || self
+                .ir
+                .design
+                .features
+                .iter()
+                .find(|row| row.id.as_str() == feature)
+                .is_some_and(|row| {
+                    matches!(
+                        row.definition.operation,
+                        FeatureOperation::Joint(_)
+                            | FeatureOperation::RigidGroup(_)
+                            | FeatureOperation::Place(_)
+                            | FeatureOperation::PlaceSet(_)
+                            | FeatureOperation::Decal(_)
+                    )
+                })
+    }
+
+    /// The bodies the stored changes from `before` to `after` name, or to the design as it ends
+    /// at `end` without `after`.
+    fn changed<'t>(
+        &'t self,
+        before: &'t Evaluation,
+        after: Option<&Evaluation>,
+        end: &Position,
+        held: &[&Holders<'t>],
+    ) -> Option<BTreeSet<&'t str>> {
+        let mut bodies = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut at = before;
+        while after.is_none_or(|after| after.id != at.id) {
+            if !seen.insert(at.id.as_str()) {
+                return None;
+            }
+            let content = at.content.as_ref()?;
+            bodies.extend(touched(&content.delta, held)?);
+            match &content.base {
+                StateBase::Evaluation(base) => {
+                    at = self.evaluations.ids.get(base.as_str()).copied()?;
+                }
+                StateBase::Current(base) if after.is_none() && base == end => break,
+                _ => return None,
+            }
+        }
+        Some(bodies)
+    }
+
     /// The bodies that differ between the states before and after `feature`. `None` when the
     /// design does not store both.
     pub fn recorded(&self, feature: &str) -> Option<Recorded> {
         let place = self.outputs.places.get(feature)?;
         let before = input_evaluation(self, feature, None)?;
         let after = self.evaluations.at(place.scope, &place.after);
+        // Without a state of its own, the feature's result is the design as it ends only when
+        // the state before it is stated against that.
+        let ends = |evaluation: &Evaluation| {
+            evaluation.content.as_ref().is_some_and(|content| {
+                matches!(&content.base, StateBase::Current(end) if *end == place.after)
+            })
+        };
+        if after.is_none() && !ends(before) {
+            return None;
+        }
         let rank = |position| self.outputs.positions.get(position).copied();
+        let after_rank = rank(&place.after)?;
+        let Evaluated::State(position) = &before.of else {
+            return None;
+        };
+        let before_rank = rank(position)?;
+        // An earlier state stands for the one just before the feature when no step between
+        // them changes a body.
+        let start = rank(&place.before)?;
+        let skipped = self.outputs.places.iter().any(|(id, other)| {
+            other.scope.definition == place.scope.definition
+                && rank(&other.after).is_some_and(|at| at > before_rank && at <= start)
+                && !self.shapeless(id)
+        });
+        if skipped {
+            return None;
+        }
         let (old, new) = (
             self.resolve(before)?,
             match after {
@@ -59,29 +138,9 @@ impl StateIndex<'_> {
                 .map_or(&self.ir.geometry, |state| state.state.records()),
         );
         let (held_old, held_new) = (holders(old), holders(new));
-        // Each state is stated as a change of a later one: the changes between the two states
-        // name the bodies that can differ.
-        let mut bodies: Option<BTreeSet<&str>> = Some(BTreeSet::new());
-        let mut at = before;
-        let mut seen = BTreeSet::new();
-        while after.is_none_or(|after| after.id != at.id) {
-            if !seen.insert(at.id.as_str()) {
-                return None;
-            }
-            let content = at.content.as_ref()?;
-            bodies = bodies.and_then(|mut bodies| {
-                bodies.extend(touched(&content.delta, &[&held_old, &held_new])?);
-                Some(bodies)
-            });
-            match &content.base {
-                StateBase::Evaluation(base) => {
-                    at = self.evaluations.ids.get(base.as_str()).copied()?;
-                }
-                // The design as it ends is the state after its last feature only.
-                StateBase::Current(end) if after.is_none() && *end == place.after => break,
-                _ => return None,
-            }
-        }
+        // The changes between the two states name the bodies that can differ; when they do not
+        // lead from one to the other, every body is compared.
+        let bodies = self.changed(before, after, &place.after, &[&held_old, &held_new]);
         let ids = |records: &Topology| -> BTreeSet<String> {
             let ids = records.bodies.iter().map(|body| body.id.as_str());
             ids.filter(|id| bodies.as_ref().is_none_or(|bodies| bodies.contains(id)))
@@ -89,11 +148,6 @@ impl StateIndex<'_> {
                 .collect()
         };
         let (had, has) = (ids(old), ids(new));
-        let before_rank = match &before.of {
-            cadmpeg_ir::design::refs::Evaluated::State(position) => rank(position)?,
-            _ => return None,
-        };
-        let after_rank = rank(&place.after)?;
         let mut found = Recorded::default();
         for id in had.union(&has) {
             let one = had.contains(id).then(|| alone(old, &held_old, id));
