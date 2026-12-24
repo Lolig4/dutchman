@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use cadmpeg_ir::document::Topology;
 use dutchman_core::{Model, Report, Severity};
 
 use super::{describe, name, Context, History};
@@ -412,23 +413,14 @@ fn import_history_body(
     Ok(mapped)
 }
 
-/// A model holding only the records of the stored state that holds `nest`, with `model`'s source
-/// and tolerances. The state's references resolve among its own records.
-fn nested_model(
-    model: &Model,
-    nest: &StoredBody,
-    name: &str,
-    ctx: &Context,
-) -> Result<Model, String> {
-    let records = ctx
-        .states()
-        .and_then(|states| states.topology(nest))
-        .ok_or("its stored state does not resolve")?;
+/// A model holding only `records`, those of a stored state, with `model`'s source and
+/// tolerances. The state's references resolve among its own records.
+fn nested_model(model: &Model, records: Topology, name: &str) -> Model {
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
-    Ok(Model {
+    Model {
         ir,
         fidelity: None,
         name: name.to_owned(),
@@ -438,7 +430,7 @@ fn nested_model(
         configuration_geometry: Default::default(),
         merge_bodies: false,
         openscad: None,
-    })
+    }
 }
 
 /// The name a history body is imported under: its own, or `Body`, made unique among the bodies
@@ -494,19 +486,23 @@ fn require_history_version(ctx: &Context) -> Result<(), String> {
 fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    recorded_step(label, name, model, nest, ctx)
+    let records = ctx
+        .states()
+        .and_then(|states| states.topology(nest))
+        .ok_or("its stored state does not resolve")?;
+    recorded_step(label, name, model, &nest.id, records)
 }
 
-/// The recorded body `nest` alone, restated as STEP.
+/// The body `body` of the stored `records` alone, restated as STEP.
 pub(crate) fn recorded_step(
     label: &str,
     name: &str,
     model: &Model,
-    nest: &StateBody,
-    ctx: &Context,
+    body: &str,
+    records: Topology,
 ) -> Result<String, String> {
-    let part = nested_model(model, nest, name, ctx)?;
-    let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
+    let part = nested_model(model, records, name);
+    let part = dutchman_core::with_bodies(&part, &[body], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("{label} \"{name}\": {err}"))?;
@@ -589,26 +585,19 @@ pub(super) fn import_recorded_slot(
     ctx: &mut Context,
 ) -> Result<Option<String>, String> {
     let id = feature.get("id").and_then(Value::as_str);
-    let mut nests = ctx
-        .source
+    let mut nests = id
+        .and_then(|id| ctx.states()?.recorded(id))
+        .unwrap_or_default()
+        .before
         .into_iter()
-        .flat_map(|model| &model.ir.model.history_bodies)
-        .filter(|nest| id.is_some() && nest.consumed_by.as_ref().map(|by| by.as_str()) == id)
-        .filter(|nest| {
-            nest.topology
-                .body
-                .id
-                .as_str()
-                .rsplit_once('#')
-                .and_then(|(_, tail)| tail.rsplit_once('-'))
-                .and_then(|(_, tail)| tail.parse::<u64>().ok())
-                == Some(slot)
-        });
+        .filter(|nest| super::recorded::slot(&nest.id) == Some(slot));
     let (Some(nest), None) = (nests.next(), nests.next()) else {
         return Ok(None);
     };
-    let placed = serde_json::to_value(&nest.topology.body)
-        .ok()
+    let own = nest.records.bodies.first();
+    let stored_name = own.and_then(|body| body.name.clone());
+    let placed = own
+        .and_then(|body| serde_json::to_value(body).ok())
         .and_then(|body| body.get("transform").cloned())
         .filter(|transform| !transform.is_null());
     if let Some(transform) = placed {
@@ -637,11 +626,10 @@ pub(super) fn import_recorded_slot(
         name(feature).unwrap_or("Edit"),
         other_history_origin(feature, slot, ctx)
     );
-    let text = nest_step("recorded body", &label, nest, ctx)?;
-    let base = nest
-        .topology
-        .body
-        .name
+    require_history_version(ctx)?;
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    let text = recorded_step("recorded body", &label, model, &nest.id, nest.records)?;
+    let base = stored_name
         .as_deref()
         .filter(|body| !body.trim().is_empty())
         .unwrap_or("Body")
@@ -675,7 +663,6 @@ pub(super) fn import_recorded_slot(
 /// component. Empty when no such feature is found.
 fn other_history_origin(feature: &Value, slot: u64, ctx: &Context) -> String {
     let own = feature.get("product_definition").and_then(Value::as_str);
-    let tail = format!("-{slot}");
     // The mapped part's rows hold only its own features: the producing feature of another
     // component is read from the source model.
     let rows: Vec<Value> = ctx
@@ -693,7 +680,7 @@ fn other_history_origin(feature: &Value, slot: u64, ctx: &Context) -> String {
                 .is_some_and(|outputs| {
                     outputs
                         .iter()
-                        .any(|out| out.as_str().is_some_and(|out| out.ends_with(&tail)))
+                        .any(|out| out.as_str().and_then(super::recorded::slot) == Some(slot))
                 })
         })
         .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));

@@ -14,7 +14,7 @@ use super::{recovered_pool, recovered_profile, Context};
 pub(super) const RECOVER: &str = "recovered_piece";
 
 /// The slots of a recorded body center list, `slot:x,y,z;…`, with their centers.
-fn centers(row: &Value) -> Option<Vec<(i64, &str)>> {
+fn centers(row: &Value) -> Option<Vec<(u64, &str)>> {
     row.pointer("/source_properties/body_centers")?
         .as_str()?
         .split(';')
@@ -26,8 +26,8 @@ fn centers(row: &Value) -> Option<Vec<(i64, &str)>> {
         .collect()
 }
 
-fn state(body: &Value) -> Option<i64> {
-    body.pointer("/state/identifier")?.as_i64()
+fn state(body: &Value) -> Option<u64> {
+    body.pointer("/state/identifier")?.as_u64()
 }
 
 fn measure(body: &Value) -> Option<(f64, usize)> {
@@ -41,9 +41,9 @@ fn measure(body: &Value) -> Option<(f64, usize)> {
 /// source copied that body into the slot and joined onto the copy.
 pub(super) struct Copied<'a> {
     /// The slot the join names, empty before it.
-    pub slot: i64,
+    pub slot: u64,
     /// The slot of the body that was copied.
-    pub from: i64,
+    pub from: u64,
     /// That body as the record last states it.
     pub body: &'a Value,
 }
@@ -58,7 +58,7 @@ pub(super) fn copied<'a>(feature: &Value, ctx: &Context<'a>) -> Option<Copied<'a
         return None;
     }
     let id = feature.get("id")?.as_str()?;
-    let slot: i64 = feature
+    let slot: u64 = feature
         .pointer("/source_properties/affected_bodies")?
         .as_str()?
         .trim()
@@ -117,7 +117,7 @@ pub(super) fn copied<'a>(feature: &Value, ctx: &Context<'a>) -> Option<Copied<'a
 /// The new slots of a join that leaves every body it could have joined unchanged: `None` for
 /// any other feature, and when the records do not show it. An error when the source records a
 /// join that both adds a separate body and changes a target, which one extrude cannot write.
-pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>>, String> {
+pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<u64>>, String> {
     if super::operation_kind(feature) != Some("extrude")
         || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
     {
@@ -139,7 +139,7 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>
         .and_then(Value::as_str)
         .and_then(|list| {
             list.split(',')
-                .map(|slot| slot.trim().parse::<i64>().ok())
+                .map(|slot| slot.trim().parse::<u64>().ok())
                 .collect::<Option<Vec<_>>>()
         })
     else {
@@ -157,11 +157,11 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>
     else {
         return Ok(None);
     };
-    let had = |slot: i64| before.iter().any(|(at, _)| *at == slot);
-    let (targets, new): (Vec<i64>, Vec<i64>) = affected.into_iter().partition(|slot| had(*slot));
+    let had = |slot: u64| before.iter().any(|(at, _)| *at == slot);
+    let (targets, new): (Vec<u64>, Vec<u64>) = affected.into_iter().partition(|slot| had(*slot));
     let produced = recovered_pool::bodies(ctx, id, false);
     let consumed = recovered_pool::bodies(ctx, id, true);
-    let made = |slot: i64| {
+    let made = |slot: u64| {
         produced
             .iter()
             .find(|body| recovered_pool::slot(body) == Some(slot))
@@ -173,7 +173,7 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>
         return Ok(None);
     };
     for target in targets {
-        let center = |list: &[(i64, &str)]| {
+        let center = |list: &[(u64, &str)]| {
             list.iter()
                 .find(|(at, _)| *at == target)
                 .map(|(_, center)| (*center).to_owned())
@@ -214,7 +214,7 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<i64>
 /// The one slot a cut or join changed, when its recorded bodies before and after differ there
 /// and every other body it names kept its recorded center. A sketch selection that rebuilds
 /// nothing can then be read from that body alone.
-pub(super) fn changed(feature: &Value, ctx: &Context) -> Option<i64> {
+pub(super) fn changed(feature: &Value, ctx: &Context) -> Option<u64> {
     let op = super::operation(feature).get("op").and_then(Value::as_str);
     if super::operation_kind(feature) != Some("extrude") || !matches!(op, Some("join" | "cut")) {
         return None;
@@ -231,14 +231,14 @@ pub(super) fn changed(feature: &Value, ctx: &Context) -> Option<i64> {
         .filter(|(earlier, _)| *earlier < ordinal)
         .max_by_key(|(earlier, _)| *earlier)?
         .1;
-    let center = |list: &[(i64, &str)], slot: i64| {
+    let center = |list: &[(u64, &str)], slot: u64| {
         list.iter()
             .find(|(at, _)| *at == slot)
             .map(|(_, center)| (*center).to_owned())
     };
     let produced = recovered_pool::bodies(ctx, id, false);
     let consumed = recovered_pool::bodies(ctx, id, true);
-    let of = |bodies: &[&Value], slot: i64| {
+    let of = |bodies: &[&Value], slot: u64| {
         bodies
             .iter()
             .find(|body| recovered_pool::slot(body) == Some(slot))
@@ -250,7 +250,7 @@ pub(super) fn changed(feature: &Value, ctx: &Context) -> Option<i64> {
         .as_str()?
         .split(',')
     {
-        let slot: i64 = slot.trim().parse().ok()?;
+        let slot: u64 = slot.trim().parse().ok()?;
         // A new or vanished body is another kind of change.
         let (old, new) = (center(&before, slot)?, center(&now, slot)?);
         let differs = match (of(&consumed, slot), of(&produced, slot)) {
@@ -280,7 +280,7 @@ pub(crate) struct Emptied {
 }
 
 /// The body centers of the closest earlier feature of the same component that lists any.
-fn previous_centers<'a>(feature: &Value, ctx: &'a Context) -> Option<Vec<(i64, &'a str)>> {
+fn previous_centers<'a>(feature: &Value, ctx: &'a Context) -> Option<Vec<(u64, &'a str)>> {
     let ordinal = feature.get("ordinal")?.as_u64()?;
     let scope = feature.get("product_definition");
     ctx.arena("features")
@@ -334,14 +334,14 @@ pub(super) fn gone(feature: &Value, ctx: &Context) -> Option<bool> {
 /// without faces alone may as well be a failed read, so three records have to agree: the
 /// feature's body before it has faces, the feature only takes material away, and the body
 /// centers the source stores after it list no such slot.
-pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(i64, Emptied)> {
+pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(u64, Emptied)> {
     let op = super::operation(feature).get("op").and_then(Value::as_str);
     if super::operation_kind(feature) != Some("extrude") || !matches!(op, Some("cut" | "intersect"))
     {
         return None;
     }
     let id = feature.get("id")?.as_str()?;
-    let slot: i64 = feature
+    let slot: u64 = feature
         .pointer("/source_properties/affected_bodies")?
         .as_str()?
         .trim()
@@ -381,7 +381,7 @@ mod tests {
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
-    fn body(by: &str, feature: &str, slot: i64, state: i64, size: f64) -> Value {
+    fn body(by: &str, feature: &str, slot: u64, state: u64, size: f64) -> Value {
         let mut body = block(feature, size, size, size);
         if let Some(fields) = body.as_object_mut() {
             fields.remove("produced_by");
@@ -419,7 +419,7 @@ mod tests {
         ], "history_bodies": bodies})
     }
 
-    fn run(model: &Value) -> Result<Option<Vec<i64>>, String> {
+    fn run(model: &Value) -> Result<Option<Vec<u64>>, String> {
         let ctx = Context::testing(model);
         separate(&model["features"][1], &ctx)
     }
@@ -493,7 +493,7 @@ mod tests {
             "history_bodies": bodies})
     }
 
-    fn removed_by(model: &Value) -> Option<(i64, u64)> {
+    fn removed_by(model: &Value) -> Option<(u64, u64)> {
         let ctx = Context::new(model);
         emptied(&model["features"][0], &ctx).map(|(slot, gone)| (slot, gone.faces))
     }
@@ -566,7 +566,7 @@ mod tests {
 
     /// Slot 3 is empty before the join and then holds the cube of slot 1 with a small block
     /// added to it.
-    fn copy_model(others: &[i64], center: &str) -> Value {
+    fn copy_model(others: &[u64], center: &str) -> Value {
         let row = |id: &str, ordinal: u64, affected: &str, centers: String| {
             json!({"id": id, "ordinal": ordinal, "product_definition": "part",
                 "definition": {"kind": "operation", "value": {"kind": "extrude",
@@ -598,7 +598,7 @@ mod tests {
         ], "history_bodies": bodies})
     }
 
-    fn copy_of(model: &Value) -> Option<i64> {
+    fn copy_of(model: &Value) -> Option<u64> {
         let ctx = Context::testing(model);
         copied(&model["features"][1], &ctx).map(|found| found.from)
     }

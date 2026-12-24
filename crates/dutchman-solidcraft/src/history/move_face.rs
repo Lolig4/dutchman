@@ -235,8 +235,7 @@ pub(super) fn owner_body(
             // records it as the body this feature works on, and it comes in as an import.
             let slot = owner
                 .as_str()
-                .and_then(|id| id.rsplit(':').next())
-                .and_then(|slot| slot.parse::<u64>().ok())
+                .and_then(super::recorded::slot)
                 .filter(|slot| !super::modify::slot_claimed(feature, *slot, ctx));
             let imported = match slot {
                 Some(slot) => super::base::import_recorded_slot(feature, slot, ctx)?,

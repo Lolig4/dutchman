@@ -1284,20 +1284,23 @@ impl SolidCraftWriter {
         let Ok(cli) = self.selected_evaluator(&self.verification) else {
             return;
         };
+        let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
         let volumes: Vec<(u64, f64)> = unmeasured
             .into_iter()
             .filter_map(|(id, source)| {
                 let feature = mapping.features.get(source)?.source_id.as_deref()?;
-                let mut nests = model.ir.model.history_bodies.iter().filter(|nest| {
-                    nest.produced_by
-                        .as_ref()
-                        .is_some_and(|by| by.as_str() == feature)
-                });
+                let mut nests = states.recorded(feature)?.after.into_iter();
                 let (nest, None) = (nests.next()?, nests.next()) else {
                     return None;
                 };
-                let text =
-                    history::base::recorded_step("recorded body", "recorded", model, nest).ok()?;
+                let text = history::base::recorded_step(
+                    "recorded body",
+                    "recorded",
+                    model,
+                    &nest.id,
+                    nest.records,
+                )
+                .ok()?;
                 let mut alone = history::History::default();
                 alone.features = vec![serde_json::json!({
                     "id": 1, "name": "recorded", "type": "import", "suppressed": false,
@@ -1333,15 +1336,12 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Option<history::History> {
         let recorded = {
-            let mut nests = model.ir.model.history_bodies.iter().filter(|nest| {
-                nest.consumed_by
-                    .as_ref()
-                    .is_some_and(|by| by.as_str() == feature)
-            });
+            let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+            let mut nests = states.recorded(feature)?.before.into_iter();
             let (nest, None) = (nests.next()?, nests.next()) else {
                 return None;
             };
-            serde_json::to_value(nest).ok()?
+            serde_json::json!({"topology": nest.records})
         };
         history::fillet_sides::split(history, source, &recorded)
             .into_iter()

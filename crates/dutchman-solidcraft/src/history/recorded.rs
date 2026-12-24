@@ -9,7 +9,7 @@ use dutchman_core::design_history::states::{RecordedBody, StateIndex};
 use serde_json::{json, Map, Value};
 
 /// The number of a record in its stored history, the same in every state: what its id ends in.
-pub(super) fn slot(id: &str) -> Option<i64> {
+pub(super) fn slot(id: &str) -> Option<u64> {
     let digits = id.trim_end_matches(|c: char| c.is_ascii_digit()).len();
     id.get(digits..)?.parse().ok()
 }
@@ -80,7 +80,7 @@ pub(super) fn attach(
         };
         let mut properties: Map<String, Value> = Map::new();
         if let Some(recorded) = states.recorded(&id) {
-            let mut slots: Vec<i64> = recorded
+            let mut slots: Vec<u64> = recorded
                 .before
                 .iter()
                 .chain(&recorded.after)
@@ -89,7 +89,7 @@ pub(super) fn attach(
             slots.sort_unstable();
             slots.dedup();
             if !slots.is_empty() {
-                let list: Vec<String> = slots.iter().map(i64::to_string).collect();
+                let list: Vec<String> = slots.iter().map(u64::to_string).collect();
                 properties.insert("affected_bodies".to_owned(), json!(list.join(",")));
             }
             for (key, side) in [

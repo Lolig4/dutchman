@@ -279,12 +279,10 @@ pub(super) fn copy_for_join(
     let Some(copied) = super::new_piece::copied(source, ctx) else {
         return Ok(None);
     };
-    let from = copied.from.to_string();
     // The bodies earlier features made that the record gives the copied slot.
     let mut names = std::collections::BTreeSet::new();
     for (id, name) in &ctx.named_bodies {
-        let slot = id.rsplit_once('-').map(|(_, slot)| slot);
-        if slot == Some(from.as_str()) && !ctx.body_name_shared(id, name) {
+        if super::recorded::slot(id) == Some(copied.from) && !ctx.body_name_shared(id, name) {
             names.insert(name.clone());
         }
     }
@@ -399,7 +397,7 @@ pub(super) fn bring_in_other_history_bodies(
         .flatten()
     {
         let one = json!({"value": {"bodies": [body]}});
-        let Some(slot) = body.as_str().and_then(|id| id.rsplit(':').next()?.parse::<u64>().ok())
+        let Some(slot) = body.as_str().and_then(super::recorded::slot)
         else {
             continue;
         };
@@ -639,7 +637,7 @@ pub(super) fn slot_bodies(
 ) -> Option<Vec<(Option<String>, String)>> {
     let own_ordinal = source.get("ordinal").and_then(Value::as_u64)?;
     let numbered = final_numbering_proven(ctx);
-    let slot_of = |id: &str| id.rsplit(':').next()?.parse::<u64>().ok();
+    let slot_of = |id: &str| super::recorded::slot(id);
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     let mut found: Vec<(Option<String>, String)> = Vec::new();
     for body in selected {
@@ -722,10 +720,8 @@ pub(super) fn slot_claimed(source: &Value, slot: u64, ctx: &Context) -> bool {
 /// The history slot a final-model body id carries: its entity number in the body's own file.
 /// An id of another form says nothing about a slot.
 fn final_body_slot(id: &str) -> Option<u64> {
-    let (head, number) = id.rsplit_once("brep:entity#")?;
-    (head.starts_with("f3d:brep/") && head.ends_with('/'))
-        .then(|| number.parse().ok())
-        .flatten()
+    let (_, number) = id.rsplit_once("f3d:brep:entity#")?;
+    number.parse().ok()
 }
 
 /// Whether this file numbers its final-model bodies by history slot: at least one feature
