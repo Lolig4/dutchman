@@ -443,3 +443,16 @@ fn bounded_edge_body_targets_keep_input_membership_ambiguity_and_ownership_check
     plan.input_topologies[0]["face_owners"][0]["body"] = json!("outside");
     assert!(input_bodies(&selection, "consumer", &plan).is_err());
 }
+
+#[test]
+fn only_a_selection_without_any_resolved_pick_is_left_to_the_record() {
+    let selection =
+        |picks: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+    let native = json!({"target":{"kind":"native","value":{}}});
+    let resolved = json!({"target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"face","value":"member"}]});
+    assert!(unpicked(Some(&selection(json!([native])))));
+    assert!(!unpicked(Some(&selection(json!([native, resolved])))));
+    assert!(!unpicked(Some(&selection(json!([])))));
+    assert!(!unpicked(None));
+}

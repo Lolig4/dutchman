@@ -8,6 +8,9 @@ use dutchman_core::design_history::states::measures::StoredStep;
 use dutchman_core::design_history::states::{RecordedBody, StateIndex};
 use serde_json::{json, Map, Value};
 
+/// The property of a feature whose states before and after are stored and the same.
+pub(super) const UNCHANGED: &str = "recorded_unchanged";
+
 /// The number of a record in its stored history, the same in every state: what its id ends in.
 pub(super) fn slot(id: &str) -> Option<u64> {
     let digits = id.trim_end_matches(|c: char| c.is_ascii_digit()).len();
@@ -120,6 +123,10 @@ pub(super) fn attach(
             }
             if !recorded.after.is_empty() && lost_curves(feature, losses) {
                 properties.insert("profile_from_bodies".to_owned(), json!("deleted_curves"));
+            }
+            // Both states are stored, and no body differs between them.
+            if recorded.before.is_empty() && recorded.after.is_empty() {
+                properties.insert(UNCHANGED.to_owned(), json!("true"));
             }
             // What a join takes in is gone after it.
             let join = super::operation(feature).get("op").and_then(Value::as_str) == Some("join");

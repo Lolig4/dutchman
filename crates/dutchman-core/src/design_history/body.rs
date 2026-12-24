@@ -280,7 +280,15 @@ pub(super) fn project(
                 Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
-            json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
+            let faces = match historical(value.get("faces"), feature, plan) {
+                Err(_)
+                    if plan.recorded_deletes.contains(feature) && unpicked(value.get("faces")) =>
+                {
+                    json!({"kind":"recorded","value":{}})
+                }
+                read => read?,
+            };
+            json!({"kind":"delete_face","value":{"faces":faces,"heal":heal}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(
@@ -298,6 +306,24 @@ pub(super) fn project(
     dependencies.dedup();
     Ok((row, dependencies))
 }
+/// Whether the selection names faces of its input state, none of which the source resolved.
+fn unpicked(selection: Option<&Value>) -> bool {
+    selection.is_some_and(|value| {
+        value.get("at") == Some(&json!({"kind":"input"}))
+            && value
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    !picks.is_empty()
+                        && picks.iter().all(|pick| {
+                            pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                                && pick.get("resolved").is_none()
+                                && pick.get("resolution").is_none()
+                        })
+                })
+    })
+}
+
 pub(super) fn historical(
     selection: Option<&Value>,
     feature: &str,

@@ -1362,7 +1362,11 @@ impl SolidCraftWriter {
                         model,
                         prefix.as_ref().unwrap_or(&found.history),
                         step,
-                        found.history.stored_bodies.get(&found.last).map(Vec::as_slice),
+                        found
+                            .history
+                            .stored_bodies
+                            .get(&found.last)
+                            .map(Vec::as_slice),
                         false,
                         self.timeout,
                         progress,

@@ -437,6 +437,15 @@ pub(super) fn unchanged(before: &Shape, after: &Shape) -> bool {
     })
 }
 
+/// The record numbers of the faces that are gone after a step, when it made no face of its own
+/// and took at least one.
+pub(super) fn vanished(before: &Shape, after: &Shape) -> Option<Vec<u64>> {
+    let kept: BTreeSet<u64> = after.faces.iter().map(|face| face.slot).collect();
+    let had: BTreeSet<u64> = before.faces.iter().map(|face| face.slot).collect();
+    let gone: Vec<u64> = had.difference(&kept).copied().collect();
+    (kept.is_subset(&had) && !gone.is_empty()).then_some(gone)
+}
+
 /// The extrudes that may do what a step did which took away more faces than it names
 /// (`picked`, by record number), when those faces are a straight prism: a flat end, and walls
 /// that run square to it, each as far as the others. Walls on the outward side of the end were

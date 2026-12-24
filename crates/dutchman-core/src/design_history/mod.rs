@@ -435,6 +435,21 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             Some((id.clone(), (recorded.kept, gone)))
         })
         .collect();
+    // A Delete Face whose picks name nothing can still be read from the states around it.
+    plan.recorded_deletes = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .and_then(kind)
+                == Some("delete_faces")
+        })
+        .filter(|id| outputs_index.recorded(id).is_some())
+        .cloned()
+        .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
     // The faces and edges a pick can only name in the state just before its feature.
@@ -792,6 +807,8 @@ struct Plan {
     /// Of each combine with stored states on both sides, the bodies that are in both and those
     /// only the state before it holds.
     merged_bodies: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    /// Delete Faces whose states before and after are stored.
+    recorded_deletes: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
@@ -956,6 +973,7 @@ impl Plan {
             recorded_extrudes: BTreeSet::new(),
             effectless: BTreeSet::new(),
             merged_bodies: BTreeMap::new(),
+            recorded_deletes: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             final_body_count: None,

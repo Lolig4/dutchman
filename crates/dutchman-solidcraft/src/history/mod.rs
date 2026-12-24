@@ -3379,8 +3379,9 @@ fn map_into(
                         describe(feature),
                         "history/delete-face-without-effect",
                         "The recorded bodies before and after this Delete Face are the same, \
-                         surface by surface: it is kept in the timeline, suppressed. Turning it \
-                         on may be refused, or remove more than the source did",
+                         surface by surface: it is kept in the timeline, suppressed, without \
+                         faces where the source's picks name none. Turning it on may be refused, \
+                         or remove more than the source did",
                     );
                     outcome(
                         FeatureStatus::NotNeeded,

@@ -84,14 +84,32 @@ fn extrude(
 
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let selection = definition.get("faces").ok_or("its faces are not given")?;
+    // The source's picks name nothing; only the states around the step say what it did.
+    let taken;
+    let (definition, selection) = match selection.get("kind").and_then(Value::as_str) {
+        Some("recorded") => {
+            if stored_unchanged(feature) {
+                return without_effect(feature, definition, ctx);
+            }
+            let (before, after) = recorded(feature, ctx)
+                .ok_or("its picks are not resolved, and its bodies are not recorded in full")?;
+            if delete_rule::unchanged(&before, &after) {
+                return without_effect(feature, definition, ctx);
+            }
+            taken = vanished(feature, definition, &before, &after, ctx)?;
+            (&taken, taken.get("faces").ok_or("its faces are not given")?)
+        }
+        _ => (definition, selection),
+    };
     let owner = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
         move_face::owner_body(feature, selection, ctx)?
     } else {
         None
     };
     // Proven by the recorded bodies, surface by surface; without them never.
-    let same = recorded(feature, ctx)
-        .is_some_and(|(before, after)| delete_rule::unchanged(&before, &after));
+    let same = stored_unchanged(feature)
+        || recorded(feature, ctx)
+            .is_some_and(|(before, after)| delete_rule::unchanged(&before, &after));
     if !same {
         if let Some(extrude) = extrude(feature, selection, owner.as_deref(), ctx) {
             // Kept for the check: an extrude that does not rebuild the record gives way to
@@ -101,6 +119,86 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
     }
     as_written(feature, definition, owner, same, ctx)
+}
+
+/// Whether the source stores the same bodies before and after `feature`.
+fn stored_unchanged(feature: &Value) -> bool {
+    feature
+        .pointer("/source_properties")
+        .and_then(|properties| properties.get(super::recorded::UNCHANGED))
+        .and_then(Value::as_str)
+        == Some("true")
+}
+
+/// A step that changes nothing and whose picks name no face: kept in the timeline, suppressed,
+/// with no face at all.
+fn without_effect(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let heal = definition
+        .get("heal")
+        .and_then(Value::as_bool)
+        .ok_or("whether it heals the gap is not given")?;
+    let id = ctx.id();
+    let own = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("DeleteFace{id}"));
+    Ok(json!({
+        "type": "delete_face",
+        "suppressed": true,
+        "faces": [],
+        "heal": heal,
+        "id": id,
+        "name": format!("{own}{NO_CHANGE}"),
+    }))
+}
+
+/// `definition` with the faces the record shows gone as its picks: those of the input state
+/// whose records are not there after the step. Only for a step that made no face of its own,
+/// and only when each of them is one face of the input state.
+fn vanished(
+    feature: &Value,
+    definition: &Value,
+    before: &Shape,
+    after: &Shape,
+    ctx: &Context,
+) -> Result<Value, String> {
+    const WHY: &str = "its picks are not resolved, and the faces its record shows gone";
+    let gone = delete_rule::vanished(before, after)
+        .ok_or_else(|| format!("{WHY} cannot be told from those it made"))?;
+    let id = feature.get("id").and_then(Value::as_str);
+    let mut states = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .filter(|state| state.get("input_of").and_then(Value::as_str) == id);
+    let state = states
+        .next()
+        .filter(|_| states.next().is_none())
+        .ok_or_else(|| format!("{WHY} have no input state to be picked on"))?;
+    let held: Vec<(u64, &Value)> = state
+        .get("faces")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|face| Some((super::recorded::slot(face.as_str()?)?, face)))
+        .collect();
+    let faces: Vec<&Value> = gone
+        .iter()
+        .map(|slot| {
+            let mut found = held.iter().filter(|(held, _)| held == slot);
+            found
+                .next()
+                .filter(|_| found.next().is_none())
+                .map(|(_, face)| *face)
+                .ok_or_else(|| format!("{WHY} are not all in its input state"))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut out = definition.clone();
+    out.as_object_mut()
+        .ok_or("its definition is malformed")?
+        .insert(
+            "faces".to_owned(),
+            json!({"kind": "historical", "value": {"state": state.get("id"), "faces": faces}}),
+        );
+    Ok(out)
 }
 
 /// The Delete Face of the source's own pick, suppressed when it changes nothing.
@@ -158,6 +256,10 @@ pub(super) fn left_apart(features: &[Value]) -> bool {
     features.iter().any(|feature| {
         feature.get("type").and_then(Value::as_str) == Some("delete_face")
             && feature.get("suppressed").and_then(Value::as_bool) == Some(true)
+            && feature
+                .get("faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| !faces.is_empty())
     })
 }
 

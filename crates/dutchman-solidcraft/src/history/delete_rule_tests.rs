@@ -332,3 +332,12 @@ fn a_body_that_cannot_be_read_in_full_is_not_judged() {
     body["topology"]["edges"] = json!([]);
     assert_eq!(super::shape(&[&body]), None);
 }
+
+#[test]
+fn faces_are_gone_only_where_the_step_made_none() {
+    let before = notch([1.0, 0.0, 0.0], 2.0);
+    let after = without(&before, &[1, 2, 3]);
+    assert_eq!(vanished(&before, &after), Some(vec![1, 2, 3]));
+    assert_eq!(vanished(&before, &before), None);
+    assert_eq!(vanished(&after, &before), None);
+}
