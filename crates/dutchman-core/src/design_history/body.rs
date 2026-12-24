@@ -1038,11 +1038,18 @@ fn combine_selection(
         .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     // The state stored before the step holds the body under the same identity: that names it
     // whichever steps made and changed it since.
-    if let Some(held) = plan.combine_inputs.get(feature) {
-        if !bodies.is_empty() && bodies.iter().all(|id| held.contains(id)) {
-            return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
-        }
-    }
+    let held = || {
+        let held = plan.combine_inputs.get(feature)?;
+        let named = !bodies.is_empty() && bodies.iter().all(|id| held.contains(id));
+        named.then(|| (json!({"kind":"bodies","value":bodies}), Vec::new()))
+    };
+    produced(&bodies, feature, plan).or_else(|why| held().ok_or(why))
+}
+
+/// The one earlier step whose stored result first holds each of `bodies`, which knows the name
+/// it gave the body.
+fn produced(bodies: &[String], feature: &str, plan: &Plan) -> Result<(Value, Vec<String>), String> {
+    let refusal = "a named combine body has no unique earlier stored result";
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

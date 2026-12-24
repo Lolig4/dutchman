@@ -65,7 +65,14 @@ fn bodies(
             .named_bodies
             .iter()
             .find(|(known, _)| known == id)
-            .ok_or("it selects a body that an earlier feature has not named")?;
+            .ok_or_else(|| {
+                eprintln!(
+                    "HDBG unnamed {:?} {id} known {:?}",
+                    source.get("name"),
+                    ctx.named_bodies
+                );
+                "it selects a body that an earlier feature has not named"
+            })?;
         if ctx.body_name_shared(id, name) {
             return Err("its body name is not unique".to_owned());
         }

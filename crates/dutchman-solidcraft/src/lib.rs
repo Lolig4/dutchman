@@ -1616,7 +1616,14 @@ impl SolidCraftWriter {
         let (Some(before), Some(after)) = (bodies(&without), bodies(prefix)) else {
             return Some(UNCHECKED.to_owned());
         };
-        verify::not_only_removed(&before, &after, gone.volume, gone.bound, gone.faces)
+        verify::not_only_removed(
+            &before,
+            &after,
+            gone.volume,
+            gone.bound,
+            gone.faces,
+            gone.merged,
+        )
     }
 
     /// Count evaluator calls across original, replay and surface measurements.

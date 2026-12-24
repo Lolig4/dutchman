@@ -281,6 +281,8 @@ pub(crate) struct Emptied {
     pub volume: f64,
     pub bound: f64,
     pub faces: u64,
+    /// The faces left when those sharing an edge and a plane are one.
+    pub merged: Option<u64>,
 }
 
 /// The body centers of the closest earlier feature of the same component that lists any.
@@ -373,6 +375,7 @@ pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(u64, Emptied)> 
             volume: recorded.volume,
             bound: recorded.bound,
             faces: u64::try_from(count).ok()?,
+            merged: recovered_profile::merged_faces(before),
         },
     ))
 }

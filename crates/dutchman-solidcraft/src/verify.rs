@@ -2503,13 +2503,15 @@ fn has_face_count(body: &Placed, recorded: u64) -> bool {
 }
 
 /// Why the replayed bodies `after` a removal are not the ones `before` it without one body of
-/// `volume` mm³, known within `bound`, and `faces` faces.
+/// `volume` mm³, known within `bound`, and `faces` faces, or `merged` once those of one surface
+/// are joined.
 pub(crate) fn not_only_removed(
     before: &[Placed],
     after: &[Placed],
     volume: f64,
     bound: f64,
     faces: u64,
+    merged: Option<u64>,
 ) -> Option<String> {
     if after.len().checked_add(1) != Some(before.len()) {
         return Some(format!(
@@ -2535,7 +2537,8 @@ pub(crate) fn not_only_removed(
     }
     match left.as_slice() {
         [gone]
-            if has_face_count(gone, faces)
+            if (has_face_count(gone, faces)
+                || merged.is_some_and(|merged| has_face_count(gone, merged)))
                 && gone.volume.is_some_and(|found| same(volume, found, bound)) =>
         {
             None
@@ -7789,7 +7792,7 @@ mod removal_tests {
     #[test]
     fn a_removal_has_to_take_away_the_recorded_body_and_nothing_else() {
         let before = [body(0.0, 500.0), body(9.0, 25.0)];
-        let check = |after: &[Placed]| not_only_removed(&before, after, 25.0, 0.0, 6);
+        let check = |after: &[Placed]| not_only_removed(&before, after, 25.0, 0.0, 6, None);
         assert_eq!(check(&[body(0.0, 500.0)]), None);
         // Nothing removed, the wrong body removed, and the kept body changed.
         assert!(check(&before).is_some());
@@ -7800,9 +7803,14 @@ mod removal_tests {
         (merged.faces, merged.kernel_faces) = (Some(5), Some(6));
         let before = [body(0.0, 500.0), merged];
         assert_eq!(
-            not_only_removed(&before, &[body(0.0, 500.0)], 25.0, 0.0, 6),
+            not_only_removed(&before, &[body(0.0, 500.0)], 25.0, 0.0, 6, None),
             None
         );
+        // Or the source keeps faces of one plane apart that SolidCraft joins.
+        let split = |merged| not_only_removed(&before, &[body(0.0, 500.0)], 25.0, 0.0, 8, merged);
+        assert_eq!(split(Some(6)), None);
+        assert!(split(Some(7)).is_some());
+        assert!(split(None).is_some());
     }
 
     #[test]

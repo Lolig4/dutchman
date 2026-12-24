@@ -7662,6 +7662,7 @@ mod tests {
                 volume: 25.0,
                 bound: 0.0,
                 faces: 6,
+                merged: None,
             },
         );
         history.stored_bodies.insert(1, vec![left]);
