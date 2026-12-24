@@ -137,6 +137,16 @@ fn the_earlier_state_of_a_body_the_final_geometry_still_holds_is_kept_only_when_
     let made = made_by(&ir, &feature_id(1));
     assert_eq!(made.len(), 1, "{made:?}");
     assert_eq!(made[0].state_of.as_deref(), Some("synthetic:cube:body#0"));
+    // The same body, the same faces, all of it elsewhere: the state before a move.
+    let mut moved = geometry.clone();
+    for point in moved["points"].as_array_mut().unwrap() {
+        let x = point["position"]["x"].as_f64().unwrap();
+        point["position"]["x"] = json!(x + 5.0);
+    }
+    let ir = history(|_, nothing| vec![state(1, 1, &moved), state(2, 2, nothing)]);
+    let made = made_by(&ir, &feature_id(1));
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].state_of.as_deref(), Some("synthetic:cube:body#0"));
 }
 
 #[test]

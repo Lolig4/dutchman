@@ -2985,7 +2985,8 @@ fn map_into(
             out.push(outcome(
                 FeatureStatus::LeftOut,
                 Some(
-                    "an unidentified Fusion operation with no stored result was skipped".to_owned(),
+                    "an unidentified Fusion operation that changes no stored body was skipped"
+                        .to_owned(),
                 ),
             ));
             continue;
@@ -7141,7 +7142,7 @@ mod tests {
         assert_eq!(mapping.features[0].status, FeatureStatus::LeftOut);
         assert_eq!(
             mapping.features[0].reason.as_deref(),
-            Some("an unidentified Fusion operation with no stored result was skipped")
+            Some("an unidentified Fusion operation that changes no stored body was skipped")
         );
         assert_eq!(mapping.features[1].status, FeatureStatus::NotNeeded);
     }

@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::parameter::ParameterOwner;
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::ProductDefinitionId;
@@ -55,6 +56,17 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
         .filter(|parameter| kept.contains(parameter.id.as_str()))
         .cloned()
         .collect();
+    // An expression or a dimension can use a parameter whose feature stays with another
+    // component. Such a parameter belongs to no feature here, and its place in the other
+    // feature's list says nothing.
+    let features: BTreeSet<&str> = slice.features.iter().map(|f| f.id.as_str()).collect();
+    for parameter in &mut slice.parameters {
+        if matches!(&parameter.owner, Some(ParameterOwner::Feature(id)) if !features.contains(id.as_str()))
+        {
+            parameter.owner = None;
+            parameter.position = None;
+        }
+    }
     Ok(())
 }
 

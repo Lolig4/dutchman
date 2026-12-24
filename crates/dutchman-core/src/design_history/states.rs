@@ -622,7 +622,10 @@ impl<'a> StateIndex<'a> {
                             .bodies
                             .iter()
                             .any(|body| body.id.as_str() == id);
-                        if final_body && held_faces == faces(&self.ir.geometry, id) {
+                        if final_body
+                            && held_faces == faces(&self.ir.geometry, id)
+                            && recorded::same_place(&self.ir.geometry, state.state.records(), id)
+                        {
                             return None;
                         }
                         Some(StateBody {
@@ -925,8 +928,10 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
         }
         let state_of = if ir.geometry.bodies.iter().any(|body| body.id.as_str() == id) {
             // The final geometry holds this body: the state is only of use when a later feature
-            // has changed it.
-            if faces(&ir.geometry, &id) == records.faces(&id) {
+            // has changed it. A move keeps every face and changes where they lie.
+            if faces(&ir.geometry, &id) == records.faces(&id)
+                && recorded::same_place(&ir.geometry, records.state.records(), &id)
+            {
                 continue;
             }
             Some(id.clone())
