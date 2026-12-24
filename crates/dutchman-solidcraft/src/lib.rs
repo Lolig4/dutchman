@@ -1319,20 +1319,7 @@ impl SolidCraftWriter {
                     nest.records,
                 )
                 .ok()?;
-                let alone = history::History {
-                    features: vec![serde_json::json!({
-                        "id": 1, "name": "recorded", "type": "import", "suppressed": false,
-                        "file": "recorded.step", "step": "", history::base::STEP: text,
-                        "body_names": ["B"],
-                    })],
-                    next_id: 2,
-                    ..history::History::default()
-                };
-                let design = self
-                    .history_design(model, &alone, "", Live::History, false)
-                    .ok()?;
-                let (_, placed) = verify::replay(cli.as_ref(), self.timeout, &design);
-                let [body] = placed?.try_into().ok()?;
+                let body = self.measure_alone(model, cli.as_ref(), &text)?;
                 Some((id, body.volume?))
             })
             .collect();
@@ -1341,6 +1328,77 @@ impl SolidCraftWriter {
                 history.set_recorded_volume(id, volume);
             }
         }
+    }
+
+    /// Takes the source's own state after each step as what the replay has to match. A body
+    /// the reader cannot place, such as one with free-form faces, is measured by SolidCraft from
+    /// the state's own shape, imported alone, as the replayed one is measured.
+    fn complete_stored(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        stored: &DesignStates<'_>,
+    ) {
+        /// A pattern repeats its bodies in every later state; each shape is measured once.
+        const MOST_IMPORTS: usize = 256;
+        let cli = self.selected_evaluator(&self.verification).ok();
+        let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+        let mut after = std::collections::BTreeMap::new();
+        let mut measured = std::collections::BTreeMap::new();
+        history::stored_states::complete(mapping, stored, model, |feature, body| {
+            let cli = cli.as_ref()?;
+            let bodies = after
+                .entry(feature.to_owned())
+                .or_insert_with(|| states.bodies_after(feature).unwrap_or_default());
+            let nest = bodies.iter().find(|nest| nest.id == body)?;
+            // A placement of the body's own would not survive being imported alone.
+            if nest.records.bodies.iter().any(history::base::placed_apart) {
+                return None;
+            }
+            let text = history::base::recorded_step(
+                "recorded body",
+                "recorded",
+                model,
+                &nest.id,
+                nest.records.clone(),
+            )
+            .ok()?;
+            if let Some(known) = measured.get(&text) {
+                return *known;
+            }
+            if measured.len() >= MOST_IMPORTS || self.memory_refusal().is_some() {
+                return None;
+            }
+            let found = self
+                .measure_alone(model, cli.as_ref(), &text)
+                .and_then(|body| verify::StoredBody::measured(&body));
+            measured.insert(text, found);
+            found
+        });
+    }
+
+    /// The exact STEP body `text` as SolidCraft holds it.
+    fn measure_alone(
+        &self,
+        model: &Model,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        text: &str,
+    ) -> Option<verify::Placed> {
+        let alone = history::History {
+            features: vec![serde_json::json!({
+                "id": 1, "name": "recorded", "type": "import", "suppressed": false,
+                "file": "recorded.step", "step": "", history::base::STEP: text,
+                "body_names": ["B"],
+            })],
+            next_id: 2,
+            ..history::History::default()
+        };
+        let design = self
+            .history_design(model, &alone, "", Live::History, false)
+            .ok()?;
+        let (_, placed) = verify::replay(cli, self.timeout, &design);
+        let [body] = placed?.try_into().ok()?;
+        Some(body)
     }
 
     /// `history` with the run of Delete Face steps from the source row `source` in another
@@ -2298,7 +2356,7 @@ impl SolidCraftWriter {
     ) -> Check {
         const NO_STATE: &str =
             "the source stores no body state after it to compare the rebuilt bodies with";
-        history::stored_states::complete(mapping, stored, model);
+        self.complete_stored(model, mapping, stored);
         let cli = match self.selected_evaluator(&self.verification) {
             Ok(cli) => cli,
             Err(why) => {

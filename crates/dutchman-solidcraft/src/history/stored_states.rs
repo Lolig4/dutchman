@@ -74,8 +74,14 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
 
 /// Gives each step of `mapping` that recorded no bodies of its own the ones the source states
 /// after it, where its list is complete and says exactly where each lies: for a part that has
-/// no final shape to compare its history with.
-pub(crate) fn complete(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &Model) {
+/// no final shape to compare its history with. `measure` reads a body of the state after a
+/// source feature that the source's reader could not place.
+pub(crate) fn complete(
+    mapping: &mut Mapping,
+    stored: &DesignStates<'_>,
+    part: &Model,
+    mut measure: impl FnMut(&str, &str) -> Option<StoredBody>,
+) {
     let Mapping {
         result, features, ..
     } = mapping;
@@ -89,30 +95,80 @@ pub(crate) fn complete(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &
         let (Some(source), false) = (source, history.stored_bodies.contains_key(&id)) else {
             continue;
         };
-        let after = stored.after(part, source);
-        eprintln!(
-            "HDBG own {source}: {:?}",
-            after.as_ref().map(|s| (
-                s.complete,
-                s.may_be_short,
-                s.counted,
-                s.bodies
-                    .iter()
-                    .map(|b| (
-                        b.id.clone(),
-                        b.bounds.as_ref().and_then(states::exact_box).is_some(),
-                        b.volume,
-                        b.faces
-                    ))
-                    .collect::<Vec<_>>()
-            ))
-        );
-        let known = after.filter(|step| step.complete && !step.may_be_short);
-        let bodies: Option<Vec<StoredBody>> =
-            known.and_then(|step| step.bodies.iter().map(placed_body).collect());
+        let bodies = stored
+            .after(part, source)
+            .and_then(|step| proving(&step, |body| measure(source, body)));
         if let Some(bodies) = bodies.filter(|bodies| !bodies.is_empty()) {
             history.stored_bodies.insert(id, bodies);
         }
+    }
+}
+
+/// The bodies of `step` as the replay has to hold them for the state to prove the step: `None`
+/// where its list is not complete or a body can't be placed. A state that may lack the step's
+/// last changes, as a pattern's can, proves it only where the replay holds those bodies one for
+/// one, each with its volume: what is written from the source's pattern makes every instance, so
+/// a state short of the step's end can't match it.
+fn proving(
+    step: &StoredStep,
+    mut measure: impl FnMut(&str) -> Option<StoredBody>,
+) -> Option<Vec<StoredBody>> {
+    if !step.complete {
+        return None;
+    }
+    let bodies = step.bodies.iter().map(|body| {
+        let mut found = placed_body(body).or_else(|| measure(&body.id))?;
+        if step.may_be_short {
+            found.volume?;
+            // Nothing beside the listed bodies may be in the replay.
+            found.complete = true;
+        }
+        Some(found)
+    });
+    bodies.collect()
+}
+
+#[cfg(test)]
+mod proving_tests {
+    use super::*;
+
+    #[test]
+    fn a_state_that_may_be_short_proves_only_bodies_held_one_for_one_with_volumes() {
+        let measured = StoredBody {
+            lengths: Some([1.0; 3]),
+            center: [0.0; 3],
+            exact: true,
+            volume: Some(1.0),
+            volume_bound: 0.0,
+            faces: Some(6),
+            merged: None,
+            complete: false,
+        };
+        let mut step = StoredStep {
+            bodies: vec![MeasuredBody {
+                id: "body".to_owned(),
+                bounds: None,
+                faces: None,
+                volume: None,
+                centroid: None,
+                pieces: 1,
+                as_it_ends: false,
+            }],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        assert_eq!(proving(&step, |_| Some(measured)), Some(vec![measured]));
+        assert_eq!(proving(&step, |_| None), None);
+        step.may_be_short = true;
+        assert!(proving(&step, |_| Some(measured)).unwrap()[0].complete);
+        let no_volume = StoredBody {
+            volume: None,
+            ..measured
+        };
+        assert_eq!(proving(&step, |_| Some(no_volume)), None);
+        step.complete = false;
+        assert_eq!(proving(&step, |_| Some(measured)), None);
     }
 }
 

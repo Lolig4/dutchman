@@ -117,6 +117,30 @@ impl StateIndex<'_> {
 
     /// The bodies that differ between the states before and after `feature`. `None` when the
     /// design does not store both; the state before the first body is empty and needs no record.
+    /// Each body of the state stored after `feature`, alone. A body's shape as it is stored
+    /// there, also where the reader cannot measure it.
+    pub fn bodies_after(&self, feature: &str) -> Option<Vec<RecordedBody>> {
+        let place = self.outputs.places.get(feature)?;
+        let after = self.evaluations.at(place.scope, &place.after)?;
+        let rank = *self.outputs.positions.get(&place.after)?;
+        let state = self.resolve(after)?;
+        let records = state.state.records();
+        let held = holders(records);
+        Some(
+            records
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str())
+                .map(|id| RecordedBody {
+                    id: id.to_owned(),
+                    evaluation: Some(after.id.as_str().to_owned()),
+                    state: rank,
+                    records: alone(records, &held, id),
+                })
+                .collect(),
+        )
+    }
+
     pub fn recorded(&self, feature: &str) -> Option<Recorded> {
         let place = self.outputs.places.get(feature)?;
         let before = input_evaluation(self, feature, None);

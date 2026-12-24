@@ -582,6 +582,33 @@ pub(super) fn import_consumed(
     Ok(Some(body))
 }
 
+/// Whether a transform of its own places `body` somewhere other than its records say.
+pub(crate) fn placed_apart(body: &cadmpeg_ir::topology::Body) -> bool {
+    let placed = serde_json::to_value(body)
+        .ok()
+        .and_then(|body| body.get("transform").cloned())
+        .filter(|transform| !transform.is_null());
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    placed.is_some_and(|transform| {
+        !transform.as_array().is_some_and(|rows| {
+            rows.len() == 3
+                && rows.iter().zip(identity).all(|(row, want)| {
+                    row.as_array().is_some_and(|row| {
+                        row.len() == 4
+                            && row
+                                .iter()
+                                .zip(want)
+                                .all(|(v, w)| v.as_f64().is_some_and(|v| (v - w).abs() <= 1e-9))
+                    })
+                })
+        })
+    })
+}
+
 /// Imports the body of history slot `slot` that `feature` works on, when no feature of this
 /// history made it: the source records it as the body `feature` consumed, in the state before
 /// it, and another component's history made it. It is imported once, where it first enters,
@@ -604,33 +631,10 @@ pub(super) fn import_recorded_slot(
     };
     let own = nest.records.bodies.first();
     let stored_name = own.and_then(|body| body.name.clone());
-    let placed = own
-        .and_then(|body| serde_json::to_value(body).ok())
-        .and_then(|body| body.get("transform").cloned())
-        .filter(|transform| !transform.is_null());
-    if let Some(transform) = placed {
-        let identity = [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ];
-        let same = transform.as_array().is_some_and(|rows| {
-            rows.len() == 3
-                && rows.iter().zip(identity).all(|(row, want)| {
-                    row.as_array().is_some_and(|row| {
-                        row.len() == 4
-                            && row
-                                .iter()
-                                .zip(want)
-                                .all(|(v, w)| v.as_f64().is_some_and(|v| (v - w).abs() <= 1e-9))
-                    })
-                })
-        });
-        if !same {
-            return Err(format!(
-                "its recorded body of slot {slot} is placed by a transform of its own, so it cannot be imported where this history holds it"
-            ));
-        }
+    if own.is_some_and(placed_apart) {
+        return Err(format!(
+            "its recorded body of slot {slot} is placed by a transform of its own, so it cannot be imported where this history holds it"
+        ));
     }
     let feature_id = ctx.id();
     let label = format!(

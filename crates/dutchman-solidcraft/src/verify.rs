@@ -2438,6 +2438,24 @@ pub(crate) struct Placed {
     pub kernel_faces: Option<u64>,
 }
 
+impl StoredBody {
+    /// What a stored body is, where SolidCraft measured its own shape: only with its box and
+    /// volume, since a box alone can't tell one shape from another.
+    pub(crate) fn measured(body: &Placed) -> Option<Self> {
+        let faces = body.kernel_faces.or(body.faces);
+        Some(Self {
+            lengths: Some(body.lengths?),
+            center: body.center?,
+            exact: true,
+            volume: Some(body.volume?),
+            volume_bound: 0.0,
+            faces,
+            merged: body.faces.filter(|shown| Some(*shown) != faces),
+            complete: false,
+        })
+    }
+}
+
 /// A body the source stores in a history state: the center of its box, and whether that box
 /// is the solid's own (`exact`) or one over points sampled on its edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -7794,5 +7812,30 @@ mod removal_tests {
             profile_bodies_differ(Some(&listed(true)), Some(&replayed[..1])),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod measured_body_tests {
+    use super::*;
+
+    #[test]
+    fn a_shape_solidcraft_measured_states_a_body_only_with_box_and_volume() {
+        let placed = Placed {
+            lengths: Some([2.0, 3.0, 4.0]),
+            center: Some([1.0, 1.0, 1.0]),
+            size: Some(5.4),
+            volume: Some(20.0),
+            faces: Some(5),
+            kernel_faces: Some(6),
+        };
+        let body = StoredBody::measured(&placed).unwrap();
+        assert_eq!((body.faces, body.merged), (Some(6), Some(5)));
+        assert!(body.exact);
+        let unmeasured = Placed {
+            volume: None,
+            ..placed
+        };
+        assert!(StoredBody::measured(&unmeasured).is_none());
     }
 }
