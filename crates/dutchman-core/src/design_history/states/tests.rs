@@ -1126,3 +1126,14 @@ fn a_body_a_base_feature_moves_elsewhere_is_marked_as_moved() {
     super::mark_moved(&mut slice, &index.moved_bodies());
     assert_eq!(super::StateIndex::new(&slice).moved_bodies().len(), 1);
 }
+
+#[test]
+fn the_last_feature_of_states_that_stand_by_themselves_ends_at_the_design() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let recorded = super::StateIndex::new(&ir)
+        .recorded(&feature_id(2))
+        .unwrap();
+    assert_eq!(recorded.before.len(), 1);
+    assert_eq!(recorded.after.len(), 1);
+    assert_ne!(recorded.before[0].id, recorded.after[0].id);
+}

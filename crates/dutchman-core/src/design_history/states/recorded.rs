@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use cadmpeg_ir::attributes::{AttributeTarget, AttributeValue, SourceAttribute};
-use cadmpeg_ir::design::evaluation::{Evaluation, StateBase};
+use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase};
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::refs::{Evaluated, Position};
 use cadmpeg_ir::document::{CadIr, Topology};
@@ -249,13 +249,17 @@ impl StateIndex<'_> {
         let before = input_evaluation(self, feature, None);
         let after = self.evaluations.at(place.scope, &place.after);
         // Without a state of its own, the feature's result is the design as it ends only when
-        // the state before it is stated against that.
+        // the state before it is stated against that, or the scope says it ends right here:
+        // a component's history states every state by itself.
         let ends = |evaluation: &Evaluation| {
             evaluation.content.as_ref().is_some_and(
                 |content| matches!(&content.base, StateBase::Current(end) if *end == place.after),
             )
         };
-        if after.is_none() && !before.is_some_and(ends) {
+        let last = place.scope.current.iter().any(|current| {
+            current.status == EvaluationStatus::Current && current.at == place.after
+        });
+        if after.is_none() && !before.is_some_and(|before| last || ends(before)) {
             return None;
         }
         let rank = |position| self.outputs.positions.get(position).copied();
