@@ -2343,6 +2343,32 @@ fn straight_runs(lines: Vec<(V3, V3)>) -> Vec<(V3, V3)> {
     runs.into_iter().map(|(a, b, _)| (a, b)).collect()
 }
 
+/// Whether the face's junction `p` and the rebuilt one `q`, both on one straight side, are one
+/// place where that side runs into an arc without a corner: the arc ends at `p`, and the two
+/// points and the one between them lie on its circle, so that along this stretch line and
+/// circle are the same within the tolerance. Where they touch, the rounding of either carrier
+/// moves the computed junction along the line by far more than it moves a point off it.
+fn slid(face: &Boundary, p: V3, q: V3) -> bool {
+    face.edges.iter().any(|edge| {
+        let Edge::Arc {
+            start,
+            end,
+            center,
+            radius,
+            axis,
+            ..
+        } = edge
+        else {
+            return false;
+        };
+        let on = |point: V3| {
+            let from = sub(point, *center);
+            (norm(from) - radius).abs() <= NEAR && dot(from, *axis).abs() <= NEAR
+        };
+        (close(*start, p) || close(*end, p)) && on(p) && on(q) && on(scale(add(p, q), 0.5))
+    })
+}
+
 /// Whether `named`, the edges SolidCraft names for a face, are exactly the face's edges: each
 /// lies along one of them, and together they run its whole length. SolidCraft may split a
 /// circle in two, and measures a curved edge from its mesh: a short arc can come back as a
@@ -2380,7 +2406,8 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
             rebuilt_lines
                 .iter()
                 .filter(|(c, d)| {
-                    (close(*a, *c) && close(*b, *d)) || (close(*a, *d) && close(*b, *c))
+                    let same = |p, q| close(p, q) || slid(face, p, q);
+                    (same(*a, *c) && same(*b, *d)) || (same(*a, *d) && same(*b, *c))
                 })
                 .count()
                 != 1
@@ -3190,6 +3217,80 @@ mod tests {
             index: None,
             circle: None,
         }
+    }
+
+    /// A square with one corner rounded to radius 2, its top side `drop` under the top of
+    /// that circle, and the arc and the top side meeting at `x`.
+    fn rounded_square(drop: f64, x: f64) -> (Boundary, Vec<ReplayedEdge>) {
+        let top = 10.0 - drop;
+        let on_circle = |angle: f64| (8.0 + 2.0 * angle.cos(), 8.0 + 2.0 * angle.sin());
+        let end = (top - 8.0) / 2.0;
+        let turn = if x < 8.0 {
+            std::f64::consts::PI - end.asin()
+        } else {
+            end.asin()
+        };
+        let mid = on_circle(turn / 2.0);
+        let at = |p: (f64, f64)| [p.0, p.1, 0.0];
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 8.0)];
+        let mut edges: Vec<Edge> = corners
+            .windows(2)
+            .map(|pair| Edge::Line {
+                start: at(pair[0]),
+                end: at(pair[1]),
+            })
+            .collect();
+        edges.push(Edge::Arc {
+            start: at((10.0, 8.0)),
+            mid: at(mid),
+            end: at((x, top)),
+            center: [8.0, 8.0, 0.0],
+            radius: 2.0,
+            axis: [0.0, 0.0, 1.0],
+        });
+        for (from, to) in [((x, top), (0.0, top)), ((0.0, top), (0.0, 0.0))] {
+            edges.push(Edge::Line {
+                start: at(from),
+                end: at(to),
+            });
+        }
+        let pieces = edges
+            .iter()
+            .map(|edge| {
+                let (a, b) = edge.ends();
+                let middle = match edge {
+                    Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => (mid[0], mid[1]),
+                    Edge::Line { .. } => ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0),
+                };
+                rebuilt((a[0], a[1]), middle, (b[0], b[1]))
+            })
+            .collect();
+        let face = Boundary {
+            source_id: None,
+            area: 100.0,
+            edges,
+        };
+        (face, pieces)
+    }
+
+    #[test]
+    fn a_junction_slid_along_a_side_that_touches_its_arc_is_the_same_junction() {
+        // The side passes a hair under the top of the circle and crosses it twice there.
+        let drop = 2e-7_f64;
+        let aside = (2.0 * 2.0 * drop).sqrt();
+        let (face, _) = rounded_square(drop, 8.0 + aside);
+        let (_, other) = rounded_square(drop, 8.0 - aside);
+        assert!(bounds(&face, &other.iter().collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn a_junction_moved_where_the_side_crosses_the_arc_is_another() {
+        // Far enough under the top that the two crossings are two places.
+        let drop = 1e-3_f64;
+        let aside = (2.0 * 2.0 * drop).sqrt();
+        let (face, _) = rounded_square(drop, 8.0 + aside);
+        let (_, other) = rounded_square(drop, 8.0 - aside);
+        assert!(!bounds(&face, &other.iter().collect::<Vec<_>>()));
     }
 
     fn square_boundary(split: bool) -> Boundary {
