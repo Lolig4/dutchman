@@ -1,1 +1,0 @@
-- Fusion: a feature that edits a body another component made is now compared with that body's recorded state, so a move of such a body can be proven.
