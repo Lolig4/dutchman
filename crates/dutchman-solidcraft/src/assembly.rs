@@ -944,8 +944,8 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
 }
 
 /// Maps and checks a part's history. Where the recorded bodies contradict a feature whose
-/// profile the source gives, the part is mapped again with that profile read from them, for
-/// as long as that rebuilds more of it.
+/// profile the source gives, or SolidCraft refuses to build it, the part is mapped again with
+/// that profile read from them, for as long as that rebuilds more of it.
 fn prepare_history(
     writer: &SolidCraftWriter,
     design: &DesignStates<'_>,
@@ -974,7 +974,8 @@ fn prepare_history(
     Ok(best)
 }
 
-/// The source feature the history stops at because the recorded bodies contradict it.
+/// The source feature the history stops at because the recorded bodies contradict it, or
+/// because SolidCraft can't build it.
 fn contradicted(mapping: &history::Mapping) -> Option<String> {
     mapping.result.as_ref().ok()?.stop.as_ref()?;
     let first = mapping
@@ -982,17 +983,26 @@ fn contradicted(mapping: &history::Mapping) -> Option<String> {
         .iter()
         .find(|feature| feature.status == FeatureStatus::Blocked)?;
     let why = first.reason.as_deref()?;
+    profile_failed(&first.kind, first.name.as_deref(), why)
+        .then(|| first.source_id.clone())
+        .flatten()
+}
+
+/// Whether `why` says that the step `name` itself builds another body than the recorded one, or
+/// is an extrude SolidCraft refuses to build.
+fn profile_failed(kind: &str, name: Option<&str>, why: &str) -> bool {
+    let Some(name) = name else {
+        return why.starts_with(history::CONTRADICTED);
+    };
+    if kind == "extrude" && why.starts_with(&format!("feature \"{name}\" failed:")) {
+        return true;
+    }
     // The comparison step by step puts the name of the step that differs first: another name
     // than this one's says that the steps between were not compared.
-    let why = first
-        .name
-        .as_deref()
-        .and_then(|name| why.strip_prefix(name)?.strip_prefix(": "))
-        .unwrap_or(why);
-    if !why.starts_with(history::CONTRADICTED) {
-        return None;
-    }
-    first.source_id.clone()
+    why.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(why)
+        .starts_with(history::CONTRADICTED)
 }
 
 fn rebuilt(mapping: &history::Mapping) -> usize {
@@ -2740,6 +2750,28 @@ fn sketch_owners(model: &Model) -> BTreeMap<String, String> {
         return BTreeMap::new();
     }
     dutchman_core::design_history::sketch_owners(&model.ir)
+}
+
+#[cfg(test)]
+#[test]
+fn an_extrude_solidcraft_refuses_is_read_again_from_the_record_like_a_contradicted_one() {
+    let refused = "feature \"Extrude1\" failed: the operation failed";
+    assert!(profile_failed("extrude", Some("Extrude1"), refused));
+    // Another step's refusal says nothing about this one, and only an extrude is read again.
+    assert!(!profile_failed("extrude", Some("Extrude2"), refused));
+    assert!(!profile_failed("fillet", Some("Extrude1"), refused));
+    let differs = format!("{}1 mm", history::CONTRADICTED);
+    assert!(profile_failed("extrude", None, &differs));
+    assert!(profile_failed(
+        "extrude",
+        Some("Extrude1"),
+        &format!("Extrude1: {differs}")
+    ));
+    assert!(!profile_failed(
+        "extrude",
+        Some("Extrude1"),
+        &format!("Extrude2: {differs}")
+    ));
 }
 
 #[cfg(test)]
