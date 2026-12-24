@@ -399,6 +399,24 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    plan.effectless = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .and_then(kind)
+                == Some("native")
+        })
+        .filter(|id| {
+            outputs_index
+                .recorded(id)
+                .is_some_and(|recorded| recorded.before.is_empty() && recorded.after.is_empty())
+        })
+        .cloned()
+        .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
     // The faces and edges a pick can only name in the state just before its feature.
@@ -751,6 +769,8 @@ struct Plan {
     datum_inputs: BTreeSet<String>,
     /// The extrudes whose stored states show what they changed.
     recorded_extrudes: BTreeSet<String>,
+    /// The operations the source only names whose stored states before and after are equal.
+    effectless: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
@@ -913,6 +933,7 @@ impl Plan {
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             recorded_extrudes: BTreeSet::new(),
+            effectless: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             final_body_count: None,
@@ -994,9 +1015,10 @@ impl Plan {
                     .is_none_or(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
             })
             && self.owned.get(id).is_none_or(Vec::is_empty)
-            && !json::rows(&self.design, "evaluations").any(|evaluation| {
-                contains_reference(evaluation.get("of").unwrap_or(&Value::Null), id)
-            })
+            && (self.effectless.contains(id)
+                || !json::rows(&self.design, "evaluations").any(|evaluation| {
+                    contains_reference(evaluation.get("of").unwrap_or(&Value::Null), id)
+                }))
             && !self.features.iter().any(|(other, feature)| {
                 self.positions.get(other) > self.positions.get(id) && input_references(feature, id)
             })

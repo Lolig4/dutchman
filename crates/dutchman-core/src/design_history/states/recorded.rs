@@ -40,6 +40,20 @@ fn alone(records: &Topology, held: &Holders<'_>, body: &str) -> Topology {
     })
 }
 
+/// Whether `body` lies in the same place in both sets of records, by its transform, points,
+/// curves and surfaces.
+pub(super) fn same_place(one: &Topology, other: &Topology, body: &str) -> bool {
+    let place = |records: &Topology| {
+        let mut own = alone(records, &holders(records), body);
+        own.points.sort_by(|a, b| a.id.cmp(&b.id));
+        own.curves.sort_by(|a, b| a.id.cmp(&b.id));
+        own.surfaces.sort_by(|a, b| a.id.cmp(&b.id));
+        let transforms: Vec<_> = own.bodies.into_iter().map(|body| body.transform).collect();
+        (transforms, own.points, own.curves, own.surfaces)
+    };
+    place(one) == place(other)
+}
+
 impl StateIndex<'_> {
     /// Whether `feature` never changes the shape of a body: a sketch, a datum, or a step that
     /// only places components.

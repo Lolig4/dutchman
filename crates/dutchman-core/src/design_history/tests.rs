@@ -2644,6 +2644,54 @@ fn opaque_fusion_with_after_evaluation_stays_a_blocker() {
 }
 
 #[test]
+fn opaque_fusion_between_equal_stored_states_is_passed_over() {
+    let mut wire = crate::ir_wire::to_value(&with_final_cube(design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "", native("f3d:opaque")),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    )))
+    .unwrap();
+    let geometry = wire["geometry"].clone();
+    let mut nothing = geometry.clone();
+    for arena in nothing.as_object_mut().unwrap().values_mut() {
+        *arena = json!([]);
+    }
+    let state = |n: u32, base: Value, records: &Value| {
+        json!({"id": format!("test:design:evaluation#{n}"),
+            "scope": "test:design:product-definition#1", "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": feature_id(n)}}},
+            "content": {"base": base, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    let first = json!({"kind": "evaluation", "value": "test:design:evaluation#1"});
+    let skipped = |wire: &Value| {
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        project(&mut ir, &mut Report::default()).unwrap();
+        rows(&ir)
+            .iter()
+            .any(|row| row["source_properties"]["skipped_opaque_fusion"] == "true")
+    };
+    wire["design"]["evaluations"] = json!([
+        state(1, json!({"kind": "empty"}), &geometry),
+        state(2, first.clone(), &nothing)
+    ]);
+    assert!(skipped(&wire));
+    // It moves a point of the body.
+    let mut moved = nothing.clone();
+    moved["points"] = json!([geometry["points"][0]]);
+    moved["points"][0]["position"]["x"] = json!(-7.0);
+    wire["design"]["evaluations"] = json!([
+        state(1, json!({"kind": "empty"}), &geometry),
+        state(2, first, &moved)
+    ]);
+    assert!(!skipped(&wire));
+}
+
+#[test]
 fn opaque_fusion_with_later_input_stays_a_blocker() {
     let ir = design_only(
         vec![

@@ -4911,9 +4911,32 @@ fn slice(
                 queue.push(id);
             }
         }
+        let feature_rows: BTreeMap<&str, &Value> = features
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+            .collect();
         let parameters = wire.get("parameters").and_then(Value::as_array);
+        // A parameter goes where the feature that owns it goes; the scope it is stated in is that
+        // of the whole timeline, which several components can share.
+        let homes: BTreeMap<&str, &Value> = model
+            .ir
+            .design
+            .parameters
+            .iter()
+            .filter_map(|parameter| match &parameter.owner {
+                Some(cadmpeg_ir::design::parameter::ParameterOwner::Feature(feature)) => {
+                    Some((parameter.id.as_str(), *feature_rows.get(feature.as_str())?))
+                }
+                _ => None,
+            })
+            .collect();
         for row in parameters.map_or(&[][..], Vec::as_slice) {
-            if owned(row) {
+            let home = row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| homes.get(id).copied());
+            if owned(home.unwrap_or(row)) {
                 if let Some(id) = row.get("id").and_then(Value::as_str) {
                     if keep.insert(id, ()).is_none() {
                         queue.push(id);
@@ -7481,6 +7504,36 @@ mod tests {
         assert_eq!(feature_ids(&folded).len(), 2);
         assert_eq!(parameters(&folded) + parameters(&loose), 1);
         assert_eq!(parameters(&folded), 1);
+    }
+
+    #[test]
+    fn a_parameter_of_a_feature_another_component_keeps_has_no_owner_in_a_slice() {
+        let model = repeated_sketch_part([100.0, 10.0], json!({"kind":"sketch_regions"}));
+        let mut slice = model.ir.design.clone();
+        let owner = slice.features[0].id.as_str().to_owned();
+        let parameter = |id: &str, owner: &str| {
+            json!({"id":id,"name":id.rsplit('#').next().unwrap(),"position":0,
+            "owner":{"kind":"feature","value":owner},
+            "scope":"synthetic:fixture:definition#file",
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
+            "value":{"kind":"number","value":3.0},"native_options":{},"source_settings":{}})
+        };
+        slice.parameters = serde_json::from_value(json!([
+            parameter("synthetic:model:parameter#own", &owner),
+            parameter(
+                "synthetic:model:parameter#other",
+                "synthetic:model:feature#elsewhere"
+            ),
+        ]))
+        .unwrap();
+        let source = slice.clone();
+        super::history_slice::parameters(&mut slice, &source).unwrap();
+        let [own, other] = slice.parameters.as_slice() else {
+            panic!("{:?}", slice.parameters)
+        };
+        assert!(own.owner.is_some() && own.position == Some(0));
+        assert!(other.owner.is_none() && other.position.is_none());
     }
 
     #[test]
