@@ -104,8 +104,9 @@ mod tests {
     use serde_json::{json, Value};
 
     fn body(id: &str) -> RecordedBody {
-        let face = json!({"id": format!("{id}:face"), "shell": "s", "surface": "p",
-            "sense": "forward", "loops": {"kind": "unbounded"}});
+        let face = json!({"id": format!("test:brep:face#{id}"),
+            "shell": "test:brep:shell#1", "surface": "test:brep:surface#1", "sense": "forward",
+            "loops": {"kind": "unspecified", "loops": ["test:brep:loop#1"]}});
         let mut records = cadmpeg_ir::document::Topology::default();
         records
             .faces
@@ -143,7 +144,7 @@ mod tests {
             quiet
         };
         let gone = states(&["b"], &[], &["a"]);
-        let round = step("Round", "fillet", json!({"edges": ["a:edge"]}));
+        let round = step("Round", "fillet", json!({"edges": ["test:brep:edge#a"]}));
         assert!(run(&round, &gone).is_some_and(|why| why.contains("Round")));
         // The state before the step lacks it already.
         let absent = states(&[], &[], &["a"]);
@@ -151,7 +152,11 @@ mod tests {
         for taker in [
             step("Merge", "combine", json!({"op": "join", "tools": ["b"]})),
             step("Boss", "extrude", json!({"op": "join"})),
-            step("Heal", "delete_face", json!({"faces": ["b:face"]})),
+            step(
+                "Heal",
+                "delete_face",
+                json!({"faces": ["test:brep:face#b"]}),
+            ),
         ] {
             assert_eq!(run(&taker, &gone), None);
         }
