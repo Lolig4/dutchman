@@ -7611,7 +7611,7 @@ mod tests {
         let row = |n: u32, relation: Value| {
             json!({"id": format!("synthetic:model:sketch-constraint#{n}"),
                 "sketch": "synthetic:model:sketch#layout", "relation": relation,
-                "native_options": {}})
+                "native_options": {}, "source_settings": {}})
         };
         wire["design"]["sketch_constraints"] = json!([
             row(
