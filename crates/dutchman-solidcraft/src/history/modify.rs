@@ -395,24 +395,37 @@ pub(super) fn bring_in_other_history_bodies(
     else {
         return Ok(());
     };
-    for body in selection
+    for slot in unmade_slots(source, &held, selection, ctx) {
+        super::base::import_recorded_slot(source, slot, ctx)?;
+    }
+    Ok(())
+}
+
+/// The slots of the selected bodies of the input state that this history does not hold: not
+/// under the body's own id, not by its slot, and claimed by no earlier feature.
+fn unmade_slots(source: &Value, held: &[Value], selection: &Value, ctx: &Context) -> Vec<u64> {
+    let bodies = selection
         .pointer("/value/bodies")
         .and_then(Value::as_array)
         .into_iter()
-        .flatten()
-    {
-        let one = json!({"value": {"bodies": [body]}});
-        let Some(slot) = body.as_str().and_then(super::recorded::slot) else {
-            continue;
-        };
-        if held.contains(body)
-            && slot_bodies(source, &held, &one, ctx).is_none()
-            && !slot_claimed(source, slot, ctx)
-        {
-            super::base::import_recorded_slot(source, slot, ctx)?;
-        }
-    }
-    Ok(())
+        .flatten();
+    bodies
+        .filter(|body| {
+            // A body an earlier feature named by this very id is here already, whatever the
+            // slots it affected say: importing its recorded shape would hold it twice.
+            !ctx.named_bodies
+                .iter()
+                .any(|(known, _)| body.as_str() == Some(known))
+        })
+        .filter_map(|body| {
+            let slot = body.as_str().and_then(super::recorded::slot)?;
+            let one = json!({"value": {"bodies": [body]}});
+            (held.contains(body)
+                && slot_bodies(source, held, &one, ctx).is_none()
+                && !slot_claimed(source, slot, ctx))
+            .then_some(slot)
+        })
+        .collect()
 }
 
 /// The recorded body centers of a feature, by slot: the centers the source stores after it,
@@ -1825,6 +1838,21 @@ mod tests {
             ("f3d:history-body:entity#h1-3".into(), "Body 3".into()),
         ]);
         assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+    }
+
+    #[test]
+    fn a_body_already_named_by_its_own_id_is_not_imported_again() {
+        // The body's creator states no matching slot, so only the id says it is here.
+        let model = json!({"features": [
+            {"id": "f:base", "ordinal": 1, "outputs": ["x:entity#1"],
+                "source_properties": {"affected_bodies": "7"}},
+            {"id": "f:move", "ordinal": 2}]});
+        let mut ctx = Context::testing(&model);
+        let held = [json!("x:entity#1"), json!("y:entity#2")];
+        let selection = json!({"value": {"bodies": ["x:entity#1", "y:entity#2"]}});
+        let source = json!({"id": "f:move", "ordinal": 2});
+        ctx.named_bodies.push(("x:entity#1".into(), "Body".into()));
+        assert_eq!(unmade_slots(&source, &held, &selection, &ctx), vec![2]);
     }
 
     #[test]
