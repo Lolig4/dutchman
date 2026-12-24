@@ -93,6 +93,7 @@ pub(super) fn candidates(
     found(reading, sketch, ctx, written)
         .unwrap_or_default()
         .into_iter()
+        .chain(by_material(reading, sketch, ctx, written))
         .filter_map(|found| {
             let mut candidate = feature.clone();
             candidate.as_object_mut()?.insert(
@@ -125,6 +126,43 @@ fn found(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) -> Opt
     }
     found.extend(by_points(&selection, outline, (row, into)).unwrap_or_default());
     Some(found)
+}
+
+/// The regions of `sketch` over which the recorded bodies show the extrude `reading` took or
+/// added material. This needs no outline: each region of the sketch is asked for itself.
+fn by_material(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) -> Option<Found> {
+    let into = ctx.sketches.get(sketch)?;
+    let row = written
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_u64) == Some(into.feature))?;
+    let curves = solid(row, into)?;
+    // A curve of another kind divides regions in a way not followed here.
+    let (ids, pieces): (Vec<&str>, Vec<Piece>) = curves
+        .iter()
+        .map(|(id, curve)| Some((*id, piece(curve.as_ref()?, into))))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    let points = region_points::every(&pieces)?;
+    let world: Vec<V3> = points.iter().map(|&[u, v]| into.world([u, v])).collect();
+    let changed = super::recovered_profile::changed_over(
+        reading,
+        super::operation(reading),
+        ctx,
+        into.normal,
+        &world,
+    )
+    .ok()?;
+    let picked: Vec<P2> = points
+        .into_iter()
+        .zip(changed)
+        .filter_map(|(point, changed)| changed.then_some(point))
+        .collect();
+    (!picked.is_empty()).then(|| Found {
+        profiles: json!({"type": "points", "points": picked}),
+        bounds: ids.iter().map(|id| (*id).to_owned()).collect(),
+        copy: false,
+    })
 }
 
 /// The curves that bound the regions of `profiles`.
@@ -482,5 +520,92 @@ mod tests {
         assert_eq!(made["sketch"]["points"], row["sketch"]["points"]);
         let solid = |at: usize| made["sketch"]["curves"][at]["construction"] != json!(true);
         assert!(solid(0) && !solid(1));
+    }
+
+    /// A square sketch of side 10 with `more` curves inside, and the regions of it picked for
+    /// an extrude of 4 that turned the bodies `before` into `after`.
+    fn by_bodies(op: &str, more: &[Value], before: Vec<Value>, after: Vec<Value>) -> Option<Vec<P2>> {
+        let mut entities = vec![
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("b", [10.0, 0.0], [10.0, 10.0]),
+            line("c", [10.0, 10.0], [0.0, 10.0]),
+            line("d", [0.0, 10.0], [0.0, 0.0]),
+        ];
+        entities.extend_from_slice(more);
+        let (row, mapped) = drawn(1, FLAT, &entities);
+        let bodies: Vec<Value> = before
+            .into_iter()
+            .map(|mut body| {
+                body["consumed_by"] = json!("x");
+                body["produced_by"] = json!("base");
+                body
+            })
+            .chain(after.into_iter().map(|mut body| {
+                body["produced_by"] = json!("x");
+                body
+            }))
+            .collect();
+        let model = json!({"history_bodies": bodies});
+        let mut ctx = Context::new(&model);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let reading = json!({"id": "x", "definition": {"kind": "operation", "value": {
+            "kind": "extrude", "value": {"op": op, "start": {"kind": "profile_plane"},
+            "direction": {"kind": "profile_normal"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 4.0}}}}}}});
+        let found = by_material(&reading, "s", &ctx, &[row])?;
+        serde_json::from_value(found.profiles["points"].clone()).ok()
+    }
+
+    /// The body of a box from `x0` to `x1` and `y0` to `y1`, `height` high.
+    fn slab(name: &str, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2], height: f64) -> Value {
+        let mut body = super::super::recovered_profile::tests::block(name, x1 - x0, y1 - y0, height);
+        // Moved there point by point: a body placed by a transform is not read.
+        for (table, field) in [("points", "position"), ("curves", "geometry"), ("surfaces", "geometry")] {
+            for row in body["topology"][table].as_array_mut().unwrap() {
+                let at = &mut row[field];
+                let at = if table == "points" { at } else { &mut at["value"]["origin"] };
+                for (key, by) in [("x", x0), ("y", y0)] {
+                    at[key] = json!(at[key].as_f64().unwrap() + by);
+                }
+            }
+        }
+        body
+    }
+
+    /// Whether the points are one in each of the boxes, and none elsewhere.
+    fn one_in_each(points: &[P2], boxes: &[[P2; 2]]) -> bool {
+        let within = |p: &P2, [low, high]: &[P2; 2]| (0..2).all(|k| low[k] < p[k] && p[k] < high[k]);
+        boxes.iter().all(|b| points.iter().any(|p| within(p, b)))
+            && points.iter().all(|p| boxes.iter().any(|b| within(p, b)))
+    }
+
+    #[test]
+    fn the_bodies_pick_every_region_a_cut_or_a_join_changed() {
+        let across = [
+            line("e", [3.0, 0.0], [3.0, 10.0]),
+            line("f", [7.0, 0.0], [7.0, 10.0]),
+        ];
+        let whole = slab("w", [0.0, 10.0], [0.0, 10.0], 4.0);
+        let middle = slab("m", [3.0, 7.0], [0.0, 10.0], 4.0);
+        let ends = [[[0.0, 0.0], [3.0, 10.0]], [[7.0, 0.0], [10.0, 10.0]]];
+        let cut = by_bodies("cut", &across, vec![whole.clone()], vec![middle.clone()]).unwrap();
+        assert!(one_in_each(&cut, &ends), "{cut:?}");
+        let joined = by_bodies("join", &across, vec![middle], vec![whole.clone()]).unwrap();
+        assert!(one_in_each(&joined, &ends), "{joined:?}");
+        // The region around a part that stays, and not the part.
+        let post = [
+            line("e", [4.0, 4.0], [6.0, 4.0]),
+            line("f", [6.0, 4.0], [6.0, 6.0]),
+            line("g", [6.0, 6.0], [4.0, 6.0]),
+            line("h", [4.0, 6.0], [4.0, 4.0]),
+        ];
+        let stays = slab("p", [4.0, 6.0], [4.0, 6.0], 4.0);
+        let ring = by_bodies("cut", &post, vec![whole.clone()], vec![stays]).unwrap();
+        let inner = |p: &P2| (4.0..6.0).contains(&p[0]) && (4.0..6.0).contains(&p[1]);
+        assert!(!ring.is_empty() && !ring.iter().any(inner), "{ring:?}");
+        // Changed along half the height only.
+        let low = slab("l", [0.0, 10.0], [0.0, 10.0], 2.0);
+        assert_eq!(by_bodies("cut", &[], vec![whole], vec![low]), None);
     }
 }

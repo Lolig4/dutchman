@@ -257,6 +257,124 @@ pub(super) fn choices(feature: &Value, definition: &Value, ctx: &Context) -> usi
     }
 }
 
+/// The bodies the source recorded for `feature`: after it, or `consumed` by it.
+fn bodies<'a>(feature: &Value, ctx: &Context<'a>, id: &str, consumed: bool) -> Vec<&'a Value> {
+    let mut found = super::recovered_pool::bodies(ctx, id, consumed);
+    if let Some(piece) = feature
+        .get(super::new_piece::RECOVER)
+        .and_then(Value::as_u64)
+    {
+        found.retain(|body| super::recovered_pool::slot(body) == Some(piece));
+    }
+    found
+}
+
+/// Several recorded bodies as one, or `None` when there is none.
+fn one_body(several: Vec<&Value>) -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
+    match several.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
+        several => super::recovered_pool::merged(several, WHY)
+            .map(|body| Some(std::borrow::Cow::Owned(body))),
+    }
+}
+
+/// The material a cut or join of `feature` started from.
+fn material_before<'a>(
+    feature: &Value,
+    ctx: &Context<'a>,
+    id: &str,
+    op: &str,
+) -> Result<std::borrow::Cow<'a, Value>, String> {
+    let copied = super::new_piece::copied(feature, ctx)
+        .or_else(|| super::new_piece::handed_on(feature, ctx));
+    let recorded = copied.as_ref().map_or_else(
+        || bodies(feature, ctx, id, true),
+        |copied| vec![copied.body],
+    );
+    let before_body = match copied {
+        // The slot was empty before: the material before is the body that was copied into
+        // it, or that the join took in.
+        Some(copied) => std::borrow::Cow::Borrowed(copied.body),
+        None => one_body(bodies(feature, ctx, id, true))?.ok_or(
+            "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
+        )?,
+    };
+    // The bodies the source says a join merged into its target were material before it.
+    let consumed = super::infer::consumed_slots(feature);
+    if op == "join" && !consumed.is_empty() {
+        let others = siblings(ctx, &recorded, &consumed);
+        if !others.is_empty() {
+            let mut all: Vec<&Value> = vec![&*before_body];
+            all.extend(others);
+            return Ok(std::borrow::Cow::Owned(super::recovered_pool::merged(
+                &all, WHY,
+            )?));
+        }
+    }
+    Ok(before_body)
+}
+
+/// For each of `points`, on the plane of a sketch with `normal`, whether the cut or join
+/// `feature` took or added the material over it: the recorded bodies before and after differ
+/// there along the extrude's whole reach. Refused when a point shows neither, as where the
+/// bodies differ along part of the reach only.
+pub(super) fn changed_over(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    normal: V3,
+    points: &[V3],
+) -> Result<Vec<bool>, String> {
+    let op = match definition.get("op").and_then(Value::as_str) {
+        Some(op @ ("join" | "cut")) => op,
+        _ => return Err("only a cut or a join changes a body".to_owned()),
+    };
+    let axis = match definition
+        .pointer("/direction/kind")
+        .and_then(Value::as_str)
+    {
+        None | Some("profile_normal") => normal,
+        Some("reversed_profile_normal") => scale(normal, -1.0),
+        Some(_) => return Err("an extrude in a direction of its own".to_owned()),
+    };
+    let span = span(definition)?;
+    let slab = (-span.before, span.total - span.before);
+    let id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("it has no identity")?;
+    let result = one_body(bodies(feature, ctx, id, false))?.ok_or("it has no result body")?;
+    let before_body = material_before(feature, ctx, id, op)?;
+    let (now, then) = (
+        Tables::new(&result, WHY)?,
+        Tables::new(&before_body, WHY)?,
+    );
+    let (faces, before_faces) = (now.faces(WHY)?, then.faces(WHY)?);
+    let edges: Vec<Vec<Edge>> = faces
+        .iter()
+        .map(|face| now.boundary(face.row))
+        .collect::<Result<_, _>>()?;
+    let before_edges: Vec<Vec<Edge>> = before_faces
+        .iter()
+        .map(|face| then.boundary(face.row))
+        .collect::<Result<_, _>>()?;
+    classify::changed(
+        points,
+        axis,
+        slab,
+        op,
+        classify::Solid {
+            faces: &before_faces,
+            edges: &before_edges,
+        },
+        classify::Solid {
+            faces: &faces,
+            edges: &edges,
+        },
+    )
+}
+
 /// Maps the profile of `feature` from its recorded result body: the sketch written for it,
 /// left in `ctx`, its key in `ctx.sketches` and the selection of all its loops.
 pub(super) fn map(
@@ -298,24 +416,8 @@ pub(super) fn map(
         .get("id")
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
-    let pool = |consumed: bool| {
-        let mut found = super::recovered_pool::bodies(ctx, id, consumed);
-        if let Some(piece) = feature
-            .get(super::new_piece::RECOVER)
-            .and_then(Value::as_u64)
-        {
-            found.retain(|body| super::recovered_pool::slot(body) == Some(piece));
-        }
-        found
-    };
-    let find = |consumed: bool| -> Result<Option<std::borrow::Cow<'_, Value>>, String> {
-        match pool(consumed).as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
-            several => super::recovered_pool::merged(several, WHY)
-                .map(|body| Some(std::borrow::Cow::Owned(body))),
-        }
-    };
+    let pool = |consumed: bool| bodies(feature, ctx, id, consumed);
+    let find = |consumed: bool| one_body(pool(consumed));
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
     let tables = Tables::new(&result, WHY)?;
@@ -356,39 +458,9 @@ pub(super) fn map(
             [0.0; 3],
         )
     } else {
-        let copied = super::new_piece::copied(feature, ctx)
-            .or_else(|| super::new_piece::handed_on(feature, ctx));
-        let recorded = copied
-            .as_ref()
-            .map_or_else(|| pool(true), |copied| vec![copied.body]);
-        let before_body = match copied {
-            // The slot was empty before: the material before is the body that was copied into
-            // it, or that the join took in.
-            Some(copied) => std::borrow::Cow::Borrowed(copied.body),
-            None => find(true)?.ok_or(
-                "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",
-            )?,
-        };
+        let before_body = material_before(feature, ctx, id, op)?;
         ctx.recovered_among = 0;
         ctx.redrawn = None;
-        // The bodies the source says a join merged into its target were material before it.
-        let consumed = super::infer::consumed_slots(feature);
-        let joined = if op == "join" && !consumed.is_empty() {
-            let others = siblings(ctx, &recorded, &consumed);
-            if others.is_empty() {
-                None
-            } else {
-                let mut all: Vec<&Value> = vec![&*before_body];
-                all.extend(others);
-                Some(super::recovered_pool::merged(&all, WHY)?)
-            }
-        } else {
-            None
-        };
-        let before_body = match joined {
-            Some(body) => std::borrow::Cow::Owned(body),
-            None => before_body,
-        };
         let before = Tables::new(&before_body, WHY)?;
         let before_faces = before.faces(WHY)?;
         let given = Given {
@@ -957,7 +1029,7 @@ fn grazes(entities: &[Value]) -> bool {
 
 /// The other bodies recorded in the state `bodies` were taken from, each once: a join can merge
 /// several of them into the one body it leaves.
-fn siblings<'a>(ctx: &'a Context, bodies: &[&Value], slots: &[&str]) -> Vec<&'a Value> {
+fn siblings<'a>(ctx: &Context<'a>, bodies: &[&Value], slots: &[&str]) -> Vec<&'a Value> {
     let state = bodies
         .first()
         .and_then(|body| body.pointer("/state/identifier"));

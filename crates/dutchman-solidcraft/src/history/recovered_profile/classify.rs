@@ -86,6 +86,25 @@ impl Graph {
     }
 }
 
+/// [`classify`] for each of `points`: whether the extrude changed what lies over it. A point
+/// that cannot be told, or whose segment changed along part only, refuses them all.
+pub(super) fn changed(
+    points: &[V3],
+    axis: V3,
+    slab: (f64, f64),
+    op: &str,
+    before: Solid<'_, '_>,
+    after: Solid<'_, '_>,
+) -> Result<Vec<bool>, String> {
+    points
+        .iter()
+        .map(|&point| match classify(point, axis, slab, op, before, after)? {
+            Some(class) => Ok(class == Class::In),
+            None => Err("a region cannot be told from the bodies".to_owned()),
+        })
+        .collect()
+}
+
 /// The profile the bodies show within `slab` (where the extrude starts and where it ends along
 /// `axis`), from the `rims` of the changed walls moved into the plane the slab ends in.
 pub(super) fn profile(

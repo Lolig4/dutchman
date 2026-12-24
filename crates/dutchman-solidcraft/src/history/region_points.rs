@@ -147,6 +147,28 @@ fn inside(p: P2, outline: &[Piece]) -> Option<bool> {
     })
 }
 
+/// A point in each region that `curves` close, and some in the plane around them.
+pub(super) fn every(curves: &[Piece]) -> Option<Vec<P2>> {
+    let corners = curves.iter().flat_map(|curve| match *curve {
+        Piece::Line(a, b) => [a, b],
+        Piece::Arc(c, r, ..) => [[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]],
+    });
+    let [mut low, mut high] = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    for [u, v] in corners {
+        low = [low[0].min(u), low[1].min(v)];
+        high = [high[0].max(u), high[1].max(v)];
+    }
+    let [a, c] = [[low[0] - 1.0, low[1] - 1.0], [high[0] + 1.0, high[1] + 1.0]];
+    let (b, d) = ([c[0], a[1]], [a[0], c[1]]);
+    let around = [
+        Piece::Line(a, b),
+        Piece::Line(b, c),
+        Piece::Line(c, d),
+        Piece::Line(d, a),
+    ];
+    inside_of(&around, curves)
+}
+
 /// A point in each region that `curves` divide the inside of `outline` into. A region can get
 /// more than one, which selects the same.
 pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
