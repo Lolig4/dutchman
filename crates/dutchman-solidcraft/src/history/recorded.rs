@@ -68,11 +68,11 @@ fn centers(step: &StoredStep) -> Option<(String, String)> {
 pub(super) fn lost_curves(feature: &Value, losses: &[dutchman_core::Loss]) -> bool {
     super::operation_kind(feature) == Some("extrude")
         && losses.iter().any(|loss| {
-            loss.code
-                .as_deref()
-                .is_some_and(|code| code.contains("feature.profile-"))
-                && loss.detail.contains("does not hold")
-                && super::base::names_feature(loss, feature)
+            // The code for an unresolved region covers other reasons too: only its text tells.
+            loss.code.as_deref().is_some_and(|code| {
+                code.ends_with("feature.profile-region-identities-stale")
+                    || code.contains("feature.profile-") && loss.detail.contains("does not hold")
+            }) && super::base::names_feature(loss, feature)
         })
 }
 
@@ -186,6 +186,11 @@ mod tests {
             &extrude("extrude"),
             &[loss("f3d/history.other", lost)]
         ));
+        let stale = loss(
+            "f3d/feature.profile-region-identities-stale",
+            "Feature f#4 uses the atomic regions certified by its stored Cut transition because its region selection contains stale curve identities.",
+        );
+        assert!(lost_curves(&extrude("extrude"), &[stale]));
         for other in [
             "Feature f#41 keeps its profile as a native pick: its curve selections name the curve identities {7}, which its Sketch does not hold.",
             "Feature f#4 keeps its profile as a native pick: its boundary rings match no unique region.",
