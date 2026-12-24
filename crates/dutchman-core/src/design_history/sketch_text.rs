@@ -6,7 +6,7 @@ use super::font;
 use super::json::{kind, payload, rows, text};
 use crate::{Report, Severity};
 use cadmpeg_ir::CadIr;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -223,8 +223,8 @@ fn curve(
                 vertical.map_or(0.0, |(_, at)| at),
             )
         });
-    let aligned = horizontal.is_some_and(|(_, at)| at != 0.0)
-        || vertical.is_some_and(|(_, at)| at != 0.0);
+    let aligned =
+        horizontal.is_some_and(|(_, at)| at != 0.0) || vertical.is_some_and(|(_, at)| at != 0.0);
     let at = match boxed {
         Some(at) => Some(at),
         None => {
@@ -507,11 +507,9 @@ mod tests {
         let mut other = record();
         other["font_family"] = json!("Other");
         project(&mut design, &native(other), &mut report);
-        assert!(
-            report
-                .losses()
-                .iter()
-                .any(|loss| loss.detail.contains("\"Other\" is not found"))
-        );
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("\"Other\" is not found")));
     }
 }

@@ -1206,7 +1206,12 @@ fn export_joint(
     // Fusion measures a slider's limits from where its offset puts it, while a slider's
     // `distance` here includes the offset.
     let zero = match legacy.get("distance").and_then(Value::as_f64) {
-        Some(offset) if legacy["kind"] == "slider" && id.starts_with("f3d:") => offset,
+        Some(offset)
+            if legacy.get("kind").and_then(Value::as_str) == Some("slider")
+                && id.starts_with("f3d:") =>
+        {
+            offset
+        }
         _ => 0.0,
     };
     for (key, range) in bounds {

@@ -114,29 +114,6 @@ pub(super) fn kind_reason(reason: &str, label: Option<&str>) -> String {
     }
 }
 
-#[cfg(test)]
-mod reason_tests {
-    use super::*;
-
-    #[test]
-    fn labels_are_bounded_ascii_kinds() {
-        for label in [
-            "sldprt:synthetic_kind-1.0",
-            "synthetic family",
-            &"a".repeat(64),
-        ] {
-            assert_eq!(
-                kind_reason("stop", Some(label)),
-                format!("stop (\"{label}\")")
-            );
-        }
-        for label in ["", " ", "a/b", "a\n", "a\t", "a\"b", "é", &"a".repeat(65)] {
-            assert_eq!(kind_reason("stop", Some(label)), "stop");
-        }
-        assert_eq!(kind_reason("stop", None), "stop");
-    }
-}
-
 /// Checks that cadmpeg's typed `T` can read a selection, so that nothing in it is lost.
 /// `native_picks` states a proven pick's topology identity as its target and marks a
 /// disagreeing one, neither of which the typed form has a name for. There the pick is read with
@@ -177,4 +154,27 @@ pub(super) fn readable<T: serde::de::DeserializeOwned>(value: &Value) -> serde_j
         serde_json::from_value::<T>(one)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_bounded_ascii_kinds() {
+        for label in [
+            "sldprt:synthetic_kind-1.0",
+            "synthetic family",
+            &"a".repeat(64),
+        ] {
+            assert_eq!(
+                kind_reason("stop", Some(label)),
+                format!("stop (\"{label}\")")
+            );
+        }
+        for label in ["", " ", "a/b", "a\n", "a\t", "a\"b", "é", &"a".repeat(65)] {
+            assert_eq!(kind_reason("stop", Some(label)), "stop");
+        }
+        assert_eq!(kind_reason("stop", None), "stop");
+    }
 }

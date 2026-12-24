@@ -11152,14 +11152,20 @@ mod tests {
         for (kind, offset) in [
             (json!({"kind": "fixed", "angle": 0.4}), [4.0, 6.0, 8.0]),
             (json!({"kind": "revolute", "angle": 0.4}), [4.0, 6.0, 8.0]),
-            (json!({"kind": "slider", "angle": 0.4, "distance": 7.0}), [4.0, 6.0, 0.0]),
+            (
+                json!({"kind": "slider", "angle": 0.4, "distance": 7.0}),
+                [4.0, 6.0, 0.0],
+            ),
         ] {
             let mut kind = kind;
             kind["translation_offset"] = json!(offset);
             let identity = || connector_at(2, &[], IDENTITY);
             let other = connector_at(1, &[], IDENTITY);
             let (_, joint, notes) = joined(kind.clone(), identity(), other);
-            assert!(near(&joint.frame_b, &at(offset, 0.4)), "{kind} {joint:?} {notes:?}");
+            assert!(
+                near(&joint.frame_b, &at(offset, 0.4)),
+                "{kind} {joint:?} {notes:?}"
+            );
         }
     }
 
@@ -11168,10 +11174,19 @@ mod tests {
         // Block 2 is placed 10 along the axis from block 1 and turned 0.3 rad about it, and
         // set off sideways by the offset the joint states.
         for (kind, sideways) in [
-            (json!({"kind": "revolute", "angle": 0.5, "translation_offset": [0.0, 0.0, -2.0]}), 0.0),
-            (json!({"kind": "revolute", "angle": 0.5, "translation_offset": [2.0, 0.0, -2.0]}), 2.0),
-            (json!({"kind": "slider", "angle": 0.5, "distance": 10.0,
-                "translation_offset": [2.0, 0.0, 0.0]}), 2.0),
+            (
+                json!({"kind": "revolute", "angle": 0.5, "translation_offset": [0.0, 0.0, -2.0]}),
+                0.0,
+            ),
+            (
+                json!({"kind": "revolute", "angle": 0.5, "translation_offset": [2.0, 0.0, -2.0]}),
+                2.0,
+            ),
+            (
+                json!({"kind": "slider", "angle": 0.5, "distance": 10.0,
+                "translation_offset": [2.0, 0.0, 0.0]}),
+                2.0,
+            ),
         ] {
             let mut turned = placed(2, "block", inside(0), 0.0);
             turned["transform"] = json!(at([sideways, 0.0, 10.0], 0.3));
