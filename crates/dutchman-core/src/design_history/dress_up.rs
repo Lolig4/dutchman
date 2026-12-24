@@ -29,26 +29,21 @@ pub(super) fn project(
     let mut states = topologies
         .iter()
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
-    let state = states.next();
-    let missing_state = || match family {
+    let state = states.next().ok_or_else(|| match family {
         "draft" => "a draft requires faces from its own input topology".to_owned(),
         "shell" => "shell requires faces from its own input topology".to_owned(),
         _ => "its dress-up input state is missing".to_owned(),
-    };
+    })?;
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
     let select = |selection: Option<&Value>| {
-        let selection = selection.ok_or("its input faces are not given")?;
-        let Some(state) = state else {
-            if family == "offset" {
-                return Ok(json!({"kind":"unresolved","value":{
-                    "operand":"faces", "reason":missing_state(), "source":selection
-                }}));
-            }
-            return Err(missing_state());
-        };
-        selection_ids(selection, "face", state, feature)
+        selection_ids(
+            selection.ok_or("its input faces are not given")?,
+            "face",
+            state,
+            feature,
+        )
     };
     let row = match family {
         "shell" => {
@@ -105,7 +100,7 @@ pub(super) fn project(
             if let Some(bodies) = op.get("bodies") {
                 row.as_object_mut().ok_or("its shell is malformed")?.insert(
                     "bodies".into(),
-                    selection_ids(bodies, "body", state.ok_or_else(missing_state)?, feature)?,
+                    selection_ids(bodies, "body", state, feature)?,
                 );
             }
             row
@@ -178,7 +173,7 @@ pub(super) fn project(
                 );
             };
             let geometry = state
-                .and_then(|state| state.get("face_geometry"))
+                .get("face_geometry")
                 .and_then(Value::as_array)
                 .ok_or("its neutral face's side is not stated by its input topology")?;
             let mut matches = geometry.iter().filter(|row| row.get("face") == Some(face));

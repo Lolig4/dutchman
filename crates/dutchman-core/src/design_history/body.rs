@@ -275,7 +275,7 @@ pub(super) fn project(
                 Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
-            json!({"kind":"delete_face","value":{"faces":super::unresolved_topology(historical(value.get("faces"), feature, plan), value.get("faces"), "faces")?,"heal":heal}})
+            json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(
