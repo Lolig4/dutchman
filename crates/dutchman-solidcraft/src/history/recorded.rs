@@ -92,6 +92,17 @@ pub(super) fn attach(
                 let list: Vec<String> = slots.iter().map(u64::to_string).collect();
                 properties.insert("affected_bodies".to_owned(), json!(list.join(",")));
             }
+            // What a join takes in is gone after it.
+            let join = super::operation(feature).get("op").and_then(Value::as_str) == Some("join");
+            let gone: Vec<String> = recorded
+                .before
+                .iter()
+                .filter(|body| recorded.after.iter().all(|left| left.id != body.id))
+                .filter_map(|body| slot(&body.id).map(|slot| slot.to_string()))
+                .collect();
+            if join && !gone.is_empty() {
+                properties.insert("consumed_bodies".to_owned(), json!(gone.join(",")));
+            }
             for (key, side) in [
                 ("consumed_by", &recorded.before),
                 ("produced_by", &recorded.after),
