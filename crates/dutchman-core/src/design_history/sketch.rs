@@ -17,12 +17,15 @@ use fragments::Loops;
 const RING_GAP: f64 = 1e-3;
 
 /// The planar sketches of a design, projected on demand.
+#[derive(Clone)]
 pub(super) struct Sketches<'a> {
     planes: BTreeMap<&'a str, Value>,
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
     entity_by_id: BTreeMap<&'a str, &'a Value>,
+    /// Whether a picked boundary may close over the rounding between its pieces.
+    rounding: bool,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -96,6 +99,7 @@ impl<'a> Sketches<'a> {
             entities,
             regions,
             entity_by_id,
+            rounding: false,
         }
     }
 
@@ -216,6 +220,15 @@ impl<'a> Sketches<'a> {
             .map(ring)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(json!({"outer":outer,"holes":holes}))
+    }
+
+    /// These sketches, with picked boundaries closing over the rounding between their pieces.
+    /// Only for a feature whose result is compared with the bodies its source stores.
+    pub(super) fn over_rounding(&self) -> Self {
+        Self {
+            rounding: true,
+            ..self.clone()
+        }
     }
 
     pub(super) fn profile_selection(
@@ -931,7 +944,7 @@ impl Sketches<'_> {
         }
         let resolve = |boundary: &Value, hole| {
             if fragmented {
-                fragments::loops(boundary, &curves)
+                fragments::loops(boundary, &curves, self.rounding)
             } else if boundary
                 .as_array()
                 .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))

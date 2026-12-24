@@ -685,7 +685,7 @@ mod tests {
             piece("side3", 0, 1),
             piece("hole", 0, 1)
         ]);
-        let Loops::Holed { outer, holes } = loops(&boundary, &curves).unwrap() else {
+        let Loops::Holed { outer, holes } = loops(&boundary, &curves, false).unwrap() else {
             panic!("one region with a hole")
         };
         assert_eq!(outer.as_array().unwrap().len(), 4);
@@ -709,12 +709,12 @@ mod tests {
         let mut all = rectangle("side", (0., 0.), (10., 8.));
         all.push(("hole".into(), circle((5., 4.), 2.)));
         let curves: Curves = all.into_iter().collect();
-        let Loops::Holed { holes, .. } = loops(&json!(boundary), &curves).unwrap() else {
+        let Loops::Holed { holes, .. } = loops(&json!(boundary), &curves, false).unwrap() else {
             panic!("one region with a hole")
         };
         assert_eq!(holes[0][0]["reversed"], true);
         boundary[1]["reversed"] = json!(true);
-        assert!(loops(&json!(boundary), &curves)
+        assert!(loops(&json!(boundary), &curves, false)
             .unwrap_err()
             .contains("not uniquely closed"));
     }

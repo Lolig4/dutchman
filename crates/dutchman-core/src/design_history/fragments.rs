@@ -516,7 +516,7 @@ pub(super) fn whole_loops(
     let Some(selected) = whole_carriers(boundary, geometries)? else {
         return Ok(Loops::One(boundary.clone()));
     };
-    Ok(match loops(boundary, &selected)? {
+    Ok(match loops(boundary, &selected, false)? {
         Loops::One(ring) => Loops::One(whole_result(ring, &selected, hole)),
         Loops::Holed { outer, holes } => Loops::Holed {
             outer: without_intervals(outer),
@@ -576,6 +576,40 @@ pub(super) fn meets_only_at_ends(geometries: &BTreeMap<String, Value>) -> Result
         }
     }
     Ok(())
+}
+
+/// How far apart two loose ends of one boundary may lie, in millimeters: curves drawn onto each
+/// other keep a rounding of the sketch's own solution between their ends.
+const LOOSE: f64 = 10. * EPS;
+
+/// Joins the ends no other use meets, where exactly two of them lie together: each is then the
+/// only one the other can continue in.
+fn join_loose_ends(uses: &mut [(Value, P, P)]) {
+    let ends: Vec<(usize, bool, P)> = uses
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, a, b))| !near(*a, *b))
+        .flat_map(|(i, (_, a, b))| [(i, false, *a), (i, true, *b)])
+        .collect();
+    let met = |i: usize, p: P| ends.iter().any(|(j, _, q)| *j != i && near(p, *q));
+    let loose: Vec<_> = ends.iter().filter(|(i, _, p)| !met(*i, *p)).collect();
+    let within = |p: P, q: P| {
+        let d = sub(p, q);
+        dot(d, d) <= LOOSE * LOOSE
+    };
+    for (i, _, p) in &loose {
+        let close: Vec<_> = loose.iter().filter(|(_, _, q)| within(*p, *q)).collect();
+        let [(j, _, _), (k, last, _)] = close.as_slice() else {
+            continue;
+        };
+        // The later of the two moves onto the earlier, once.
+        if j != i || j == k {
+            continue;
+        }
+        if let Some((_, a, b)) = uses.get_mut(*k) {
+            *(if *last { b } else { a }) = *p;
+        }
+    }
 }
 
 // Diagnose only after the existing chain proof fails. These counts never select
@@ -662,12 +696,18 @@ pub(super) fn ring(
     chain(read.rows, read.duplicates)
 }
 
-/// [`ring`] for a boundary that may state several separate closed loops.
+/// [`ring`] for a boundary that may state several separate closed loops. With `rounding`, loose
+/// ends that lie together within [`LOOSE`] close it too: only for a feature whose result is
+/// compared with the bodies its source stores.
 pub(super) fn loops(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
+    rounding: bool,
 ) -> Result<Loops, String> {
-    let read = uses(boundary, geometries)?;
+    let mut read = uses(boundary, geometries)?;
+    if rounding {
+        join_loose_ends(&mut read.rows);
+    }
     match chain(read.rows.clone(), read.duplicates) {
         Ok(ring) => Ok(Loops::One(ring)),
         // Two picks of one piece leave no proof that every loop was meant once.
@@ -986,6 +1026,31 @@ mod tests {
         }
         // Some of these starts must round down, or the test proves nothing.
         assert!(rounded_below > 0);
+    }
+
+    #[test]
+    fn two_loose_ends_that_lie_together_continue_each_other() {
+        let line =
+            |a: P, b: P| json!({"kind":"line","start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}});
+        let square = |gap: f64, spur: bool, rounding: bool| {
+            let mut curves = BTreeMap::from([
+                ("a".to_owned(), line((0., 0.), (4., 0.))),
+                ("b".to_owned(), line((4., gap), (4., 4.))),
+                ("c".to_owned(), line((4., 4.), (0., 0.))),
+            ]);
+            let mut picked = vec!["a", "b", "c"];
+            if spur {
+                curves.insert("d".to_owned(), line((4., -gap), (9., 0.)));
+                picked.push("d");
+            }
+            let picked: Vec<Value> = picked.iter().map(|id| json!({"entity": id})).collect();
+            loops(&json!(picked), &curves, rounding)
+        };
+        assert!(square(5. * EPS, false, true).is_ok());
+        assert!(square(5. * EPS, false, false).is_err());
+        assert!(square(20. * EPS, false, true).is_err());
+        // Three ends together do not say which two belong to each other.
+        assert!(square(5. * EPS, true, true).is_err());
     }
 
     #[test]

@@ -1458,7 +1458,14 @@ fn extrude(
         }
         // The stored bodies on both sides of the step can still give the profile: the mapper
         // reads it from them, or refuses the native one by its reason.
-        profile => match swept_profile(profile, feature, plan, sketches, true) {
+        profile => match swept_profile(profile, feature, plan, sketches, true).or_else(|reason| {
+            // Those bodies then also judge a boundary closed over the rounding of its pieces.
+            if !plan.recorded_extrudes.contains(feature) {
+                return Err(reason);
+            }
+            swept_profile(profile, feature, plan, &sketches.over_rounding(), true)
+                .map_err(|_| reason)
+        }) {
             Err(reason) if plan.recorded_extrudes.contains(feature) => {
                 let picked = profile.and_then(|it| native_in_sketch(it, feature, plan, sketches));
                 picked.unwrap_or_else(|| (json!({"kind": "native", "value": reason}), Vec::new()))
