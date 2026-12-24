@@ -1178,9 +1178,9 @@ pub(super) fn selected_targets(feature: &Value, ctx: &Context) -> Option<Vec<Str
         .and_then(Value::as_str)
         .and_then(|id| ctx.states()?.recorded(id));
     let selection = changed_pieces(selection, |id| {
-        recorded.as_ref().is_some_and(|recorded| {
-            recorded.kept.contains(id) && recorded.after.iter().all(|body| body.id != id)
-        })
+        recorded
+            .as_ref()
+            .is_some_and(|recorded| recorded.before.iter().all(|body| body.id != id))
     });
     let names = super::modify::body_names(feature, &selection, ctx);
     if let Err(why) = &names {
@@ -1193,9 +1193,9 @@ pub(super) fn selected_targets(feature: &Value, ctx: &Context) -> Option<Vec<Str
     names.ok().filter(|names| !names.is_empty())
 }
 
-/// `selection` without the pieces of a split body the step leaves as they are: the source names
-/// the body that was split, and a later edit must not make the step take a piece it never
-/// changed. A selection of unchanged pieces only stays whole.
+/// `selection` without the pieces of a split body the step leaves as they are, or that are gone
+/// before it: the source names the body that was split, and a later edit must not make the step
+/// take a piece it never changed. A selection of unchanged pieces only stays whole.
 fn changed_pieces(selection: &Value, unchanged: impl Fn(&str) -> bool) -> Value {
     let mut out = selection.clone();
     let pieces = selection.get("pieces").and_then(Value::as_array);
