@@ -360,6 +360,42 @@ fn within(one: &[&Curve], other: &[&Curve]) -> bool {
     })
 }
 
+/// The faces of `shape` when pieces of one surface that share an edge are one face, as
+/// SolidCraft shows them.
+pub(super) fn joined_count(shape: &Shape) -> u64 {
+    let mut users: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (at, face) in shape.faces.iter().enumerate() {
+        for edge in &face.edges {
+            users.entry(&edge.id).or_default().push(at);
+        }
+    }
+    let mut groups: Vec<usize> = (0..shape.faces.len()).collect();
+    let root = |groups: &[usize], mut at: usize| {
+        while let Some(&next) = groups.get(at).filter(|next| **next != at) {
+            at = next;
+        }
+        at
+    };
+    // Where a body touches itself along an edge, more than two faces share it.
+    for found in users.values() {
+        for (k, a) in found.iter().enumerate() {
+            for b in found.iter().skip(k.saturating_add(1)) {
+                let (first, second) = (root(&groups, *a), root(&groups, *b));
+                let alike = shape
+                    .faces
+                    .get(*a)
+                    .zip(shape.faces.get(*b))
+                    .is_some_and(|(one, other)| same_surface(one, other));
+                if let Some(entry) = groups.get_mut(first).filter(|_| alike && first != second) {
+                    *entry = second;
+                }
+            }
+        }
+    }
+    let roots = (0..groups.len()).filter(|at| groups.get(*at) == Some(at));
+    u64::try_from(roots.count()).unwrap_or(u64::MAX)
+}
+
 /// Whether the step left the shape as it was: on every surface, the faces before and after it
 /// cover the same region, however they are cut into pieces.
 pub(super) fn unchanged(before: &Shape, after: &Shape) -> bool {

@@ -152,6 +152,53 @@ fn as_written(
     Ok(Value::Object(out))
 }
 
+/// Whether the history holds a Delete Face kept without effect. The pieces it would have joined
+/// stay apart in the kernel from there on, while SolidCraft still shows them as one face.
+pub(super) fn left_apart(features: &[Value]) -> bool {
+    features.iter().any(|feature| {
+        feature.get("type").and_then(Value::as_str) == Some("delete_face")
+            && feature.get("suppressed").and_then(Value::as_bool) == Some(true)
+    })
+}
+
+/// After such a step, gives each body recorded after `feature` the face count with the pieces of
+/// one surface that share an edge counted as one, which a replay may show in place of the
+/// recorded count where its volume agrees.
+pub(super) fn count_pieces_as_one(
+    feature: &Value,
+    ctx: &Context,
+    centers: &mut [crate::verify::StoredBody],
+) {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(entries) = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    let keys: Vec<Option<u64>> = entries
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.rsplit_once(':')?.0.trim().parse().ok())
+        .collect();
+    if keys.len() != centers.len() {
+        return;
+    }
+    let bodies = recovered_pool::bodies(ctx, id, false);
+    for (key, center) in keys.into_iter().zip(centers) {
+        let own: Vec<&Value> = bodies
+            .iter()
+            .copied()
+            .filter(|body| key.is_some() && recovered_pool::slot(body) == key)
+            .collect();
+        if let ([_], Some(shape)) = (own.as_slice(), delete_rule::shape(&own)) {
+            center.merged = Some(delete_rule::joined_count(&shape));
+        }
+    }
+}
+
 /// Another way to write a run of Delete Face steps, to be shown to rebuild the body the source
 /// recorded after the last of them.
 pub(crate) struct Regrouped {

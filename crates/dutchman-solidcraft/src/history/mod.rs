@@ -3494,9 +3494,6 @@ fn map_into(
         if measured.is_none()
             && history.features.len() > before
             && edits_a_recorded_body(operation_kind(feature))
-            && history.features.last().is_some_and(|written| {
-                written.get("suppressed").and_then(Value::as_bool) != Some(true)
-            })
         {
             measured = Some(EDIT_KIND);
         }
@@ -3559,7 +3556,9 @@ fn map_into(
                         .or_else(|| stale.then(|| stored_body_centers(feature)).flatten())
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
+                        let pieces = delete_face::left_apart(&history.features);
                         if stale
+                            || pieces
                             || matches!(
                                 measured,
                                 Some(
@@ -3572,6 +3571,9 @@ fn map_into(
                         // Every kept feature is held to what the source recorded of its
                         // bodies, however it was read.
                         attach_recorded_result(feature, &ctx, &mut centers);
+                        if pieces {
+                            delete_face::count_pieces_as_one(feature, &ctx, &mut centers);
+                        }
                         if changed_volumes_recorded(feature, &ctx) {
                             history.changed_volumes.insert(id);
                         }
