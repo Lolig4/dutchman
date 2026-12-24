@@ -242,6 +242,7 @@ pub(super) fn map(
                 _ => None,
             },
             Ok(None) => super::new_piece::copied(feature, ctx)
+                .or_else(|| super::new_piece::handed_on(feature, ctx))
                 .map(|copied| copied.slot)
                 .or_else(|| super::new_piece::changed(feature, ctx)),
             Err(why) => return Some(Err(why)),
@@ -1265,12 +1266,19 @@ pub(super) fn replayed_targets(
         .iter()
         .map(|slot| slot.parse().ok())
         .collect::<Option<_>>()?;
-    slots.retain(|slot| !gone.contains(slot));
-    // One body stays; which of several would is not recorded.
-    let [kept] = *slots.as_slice() else {
-        return None;
+    let kept = if let Some(handed) = super::new_piece::handed_on(feature, ctx) {
+        // The slot of the result held no body before the join.
+        slots = vec![handed.from];
+        handed.slot
+    } else {
+        slots.retain(|slot| !gone.contains(slot));
+        // One body stays; which of several would is not recorded.
+        let [kept] = *slots.as_slice() else {
+            return None;
+        };
+        slots.extend(gone);
+        kept
     };
-    slots.extend(gone);
     let names = names_in_replay(state, &slots, ctx, &so_far(ctx, history, params), check)?;
     // The same bodies under names already known: which of them comes first is then only the
     // name of the result, and the known order keeps it.

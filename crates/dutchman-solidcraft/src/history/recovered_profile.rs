@@ -356,12 +356,14 @@ pub(super) fn map(
             [0.0; 3],
         )
     } else {
-        let copied = super::new_piece::copied(feature, ctx);
+        let copied = super::new_piece::copied(feature, ctx)
+            .or_else(|| super::new_piece::handed_on(feature, ctx));
         let recorded = copied
             .as_ref()
             .map_or_else(|| pool(true), |copied| vec![copied.body]);
         let before_body = match copied {
-            // The slot was empty before: the material before is the body that was copied.
+            // The slot was empty before: the material before is the body that was copied into
+            // it, or that the join took in.
             Some(copied) => std::borrow::Cow::Borrowed(copied.body),
             None => find(true)?.ok_or(
                 "its profile sketch is gone and cadmpeg stored no body before the feature to recover it from",

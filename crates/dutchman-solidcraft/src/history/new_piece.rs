@@ -114,6 +114,36 @@ pub(super) fn copied<'a>(feature: &Value, ctx: &Context<'a>) -> Option<Copied<'a
     found.next().is_none().then_some(first)
 }
 
+/// A join whose result is in a slot that was empty before it, while the one body it took in is
+/// gone from its own slot: the source names the result after another of the bodies the join
+/// selects, one an earlier step had emptied. The body itself is the one the join adds to.
+pub(super) fn handed_on<'a>(feature: &Value, ctx: &Context<'a>) -> Option<Copied<'a>> {
+    if super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+    {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    let solid = |consumed: bool| {
+        let mut bodies = recovered_pool::bodies(ctx, id, consumed);
+        let faces = |body: &Value| body.pointer("/topology/faces")?.as_array().map(Vec::len);
+        bodies.retain(|body| faces(body) != Some(0));
+        bodies
+    };
+    let (had, made) = (solid(true), solid(false));
+    let ([body], [after]) = (had.as_slice(), made.as_slice()) else {
+        return None;
+    };
+    let (from, slot) = (recovered_pool::slot(body)?, recovered_pool::slot(after)?);
+    let left = |list: &[(u64, &str)], slot: u64| list.iter().any(|(at, _)| *at == slot);
+    let consumed = super::infer::consumed_slots(feature);
+    let handed = from != slot
+        && consumed.iter().any(|gone| gone.parse() == Ok(from))
+        && !left(&centers(feature)?, from)
+        && !left(&previous_centers(feature, ctx)?, slot);
+    handed.then_some(Copied { slot, from, body })
+}
+
 /// The new slots of a join that leaves every body it could have joined unchanged: `None` for
 /// any other feature, and when the records do not show it. An error when the source records a
 /// join that both adds a separate body and changes a target, which one extrude cannot write.
@@ -124,7 +154,7 @@ pub(super) fn separate(feature: &Value, ctx: &Context) -> Result<Option<Vec<u64>
         return Ok(None);
     }
     // A grown copy of a body is a join, not a piece of its own.
-    if copied(feature, ctx).is_some() {
+    if copied(feature, ctx).is_some() || handed_on(feature, ctx).is_some() {
         return Ok(None);
     }
     let (Some(id), Some(ordinal), Some(now)) = (
@@ -384,7 +414,7 @@ pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(u64, Emptied)> 
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{changed, copied, emptied, gone, separate, Context};
+    use super::{changed, copied, emptied, gone, handed_on, separate, Context};
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
@@ -631,6 +661,31 @@ mod tests {
     fn no_copy_is_read_where_two_bodies_fit_or_the_body_moved() {
         assert_eq!(copy_of(&copy_model(&[2], "1:5,5,5")), None);
         assert_eq!(copy_of(&copy_model(&[], "1:6,5,5")), None);
+    }
+
+    #[test]
+    fn a_join_that_hands_its_body_to_an_emptied_slot_adds_to_that_body() {
+        // The join takes in the cube of slot 1 and leaves the grown cube in slot 3.
+        let mut model = copy_model(&[], "1:5,5,5");
+        model["features"][1]["source_properties"]["affected_bodies"] = json!("1,3");
+        model["features"][1]["source_properties"]["body_centers"] = json!("3:11,5,5");
+        model["features"][1]["source_properties"]["consumed_bodies"] = json!("1");
+        model["history_bodies"][0]["consumed_by"] = json!("f:join");
+        let found = |model: &Value| {
+            let ctx = Context::testing(model);
+            let feature = &model["features"][1];
+            assert_eq!(copied(feature, &ctx).map(|found| found.from), None);
+            handed_on(feature, &ctx).map(|found| (found.from, found.slot))
+        };
+        assert_eq!(found(&model), Some((1, 3)));
+        let ctx = Context::testing(&model);
+        assert_eq!(separate(&model["features"][1], &ctx), Ok(None));
+        // A slot that held a body before is no emptied one, and one still listed is not gone.
+        let mut held = model.clone();
+        held["features"][0]["source_properties"]["body_centers"] = json!("1:5,5,5;3:9,5,5");
+        assert_eq!(found(&held), None);
+        model["features"][1]["source_properties"]["body_centers"] = json!("1:5,5,5;3:11,5,5");
+        assert_eq!(found(&model), None);
     }
 
     #[test]
