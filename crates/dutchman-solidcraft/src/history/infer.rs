@@ -204,7 +204,10 @@ pub(super) fn map(
     // another region than the feature used, at the same place: only the recorded body's
     // volume and face count tell. Without them there is nothing to hold it to.
     let contradicted = !spatial
-        && feature.get("id").and_then(Value::as_str).is_some_and(|id| check.contradicted(id))
+        && feature
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| check.contradicted(id))
         && has_measured_result(feature, ctx);
     let stale = contradicted
         || !spatial && names_deleted_curves(feature) && has_measured_result(feature, ctx);
@@ -239,10 +242,9 @@ pub(super) fn map(
             Err(why) => return Some(Err(why)),
         };
         let mut piece = feature.clone();
-        if let (Some(slot), Some(profile)) = (
-            slot,
-            piece.pointer_mut("/definition/value/value/profile"),
-        ) {
+        if let (Some(slot), Some(profile)) =
+            (slot, piece.pointer_mut("/definition/value/value/profile"))
+        {
             *profile = json!({"kind": "planar", "value": {"kind": "native"}});
             if let Some(fields) = piece.as_object_mut() {
                 fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
@@ -297,7 +299,11 @@ pub(super) fn map(
         let Some((candidate, targets)) = trials.pop_front() else {
             if std::mem::take(&mut scoped) && tried > 0 {
                 if let Some(names) = changed_bodies(feature, ctx, history, params, check) {
-                    trials.extend(candidates.iter().map(|candidate| (candidate, Some(names.clone()))));
+                    trials.extend(
+                        candidates
+                            .iter()
+                            .map(|candidate| (candidate, Some(names.clone()))),
+                    );
                     continue;
                 }
             }
@@ -736,8 +742,7 @@ fn measured_result(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::
 }
 
 fn has_measured_result(feature: &Value, ctx: &Context) -> bool {
-    super::operation_kind(feature) == Some("extrude")
-        && measured_result(feature, ctx).is_some()
+    super::operation_kind(feature) == Some("extrude") && measured_result(feature, ctx).is_some()
 }
 
 /// The profile regions of an extrude chosen by the body the source recorded after it.
@@ -1119,7 +1124,8 @@ pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<Strin
         let body = ctx.arena("history_bodies").iter().rev().find_map(|body| {
             let id = body.pointer("/topology/body/id")?.as_str()?;
             let made_before = dependencies?.contains(body.get("produced_by")?);
-            (made_before && super::recorded::slot(id).is_some_and(|own| own.to_string() == slot)).then_some(id)
+            (made_before && super::recorded::slot(id).is_some_and(|own| own.to_string() == slot))
+                .then_some(id)
         })?;
         ids.push(body);
     }
@@ -1167,16 +1173,22 @@ pub(super) fn replayed_targets(
         return None;
     }
     let (state, mut slots) = changed_slots(feature, ctx)?;
-    let gone: Vec<u64> = consumed.iter().map(|slot| slot.parse().ok()).collect::<Option<_>>()?;
+    let gone: Vec<u64> = consumed
+        .iter()
+        .map(|slot| slot.parse().ok())
+        .collect::<Option<_>>()?;
     slots.retain(|slot| !gone.contains(slot));
     // One body stays; which of several would is not recorded.
-    let [kept] = *slots.as_slice() else { return None };
+    let [kept] = *slots.as_slice() else {
+        return None;
+    };
     slots.extend(gone);
     let names = names_in_replay(state, &slots, ctx, history, params, check)?;
     // The same bodies under names already known: which of them comes first is then only the
     // name of the result, and the known order keeps it.
-    let known = stated_targets(feature, ctx)
-        .is_some_and(|stated| stated.len() == names.len() && stated.iter().all(|name| names.contains(name)));
+    let known = stated_targets(feature, ctx).is_some_and(|stated| {
+        stated.len() == names.len() && stated.iter().all(|name| names.contains(name))
+    });
     (!known).then_some((kept, names))
 }
 
@@ -1187,7 +1199,10 @@ fn changed_slots<'a>(feature: &Value, ctx: &Context<'a>) -> Option<(&'a Value, V
     let id = feature.get("id")?.as_str()?;
     let before = super::recovered_pool::bodies(ctx, id, true);
     let state = before.first()?.pointer("/state/identifier")?;
-    if before.iter().any(|body| body.pointer("/state/identifier") != Some(state)) {
+    if before
+        .iter()
+        .any(|body| body.pointer("/state/identifier") != Some(state))
+    {
         return None;
     }
     let after = super::recovered_pool::bodies(ctx, id, false);
@@ -1268,7 +1283,12 @@ fn names_in_replay(
 }
 
 /// `history` with `features` in place of its own, as the check replays it in the state of `ctx`.
-pub(super) fn replay_prefix(features: Vec<Value>, ctx: &Context, history: &History, params: &[Value]) -> History {
+pub(super) fn replay_prefix(
+    features: Vec<Value>,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+) -> History {
     let mut prefix = history.clone();
     prefix.features = features;
     prefix.params = params.to_vec();
@@ -1319,8 +1339,10 @@ pub(super) fn untarget_repeated(
         if matches!(
             step.get("type").and_then(Value::as_str),
             Some("extrude" | "revolve" | "sweep" | "loft")
-        ) && matches!(step.get("operation").and_then(Value::as_str), Some("join" | "cut"))
-        {
+        ) && matches!(
+            step.get("operation").and_then(Value::as_str),
+            Some("join" | "cut")
+        ) {
             if let Some(fields) = step.as_object_mut() {
                 dropped |= fields.remove("targets").is_some();
             }
@@ -1379,7 +1401,9 @@ pub(super) fn readings_of(feature: Value, ctx: &Context) -> Vec<Value> {
     (0..count)
         .filter_map(|choice| {
             let mut reading = feature.clone();
-            reading.as_object_mut()?.insert("recovered_choice".to_owned(), json!(choice));
+            reading
+                .as_object_mut()?
+                .insert("recovered_choice".to_owned(), json!(choice));
             Some(reading)
         })
         .collect()
@@ -1396,7 +1420,12 @@ fn candidates(feature: &Value, ctx: &Context) -> Vec<Value> {
         let native = definition
             .get("profile")
             .map(super::profile::planar)
-            .and_then(|profile| profile.get("kind").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|profile| {
+                profile
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .as_deref()
             == Some("native");
         if native && super::recovered_profile::has_body(feature, ctx) {
@@ -1760,7 +1789,8 @@ mod tests {
         }
         fn bodies(&mut self, _: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
             let placed = |(name, center, volume): &(&str, [f64; 3], f64)| {
-                let placed = crate::verify::Placed { lengths: None,
+                let placed = crate::verify::Placed {
+                    lengths: None,
                     center: Some(*center),
                     size: Some(5.0),
                     volume: Some(*volume),
@@ -1785,7 +1815,10 @@ mod tests {
             _: bool,
             _: bool,
         ) -> Fit {
-            assert!(prefix.features.iter().all(|step| step.get("targets").is_none()));
+            assert!(prefix
+                .features
+                .iter()
+                .all(|step| step.get("targets").is_none()));
             if self.without {
                 Fit::Matches(super::Measure {
                     against: super::InferredAgainst::OriginalShape,
@@ -1837,31 +1870,51 @@ mod tests {
         apart["consumed_by"] = json!("join");
         left_alone["produced_by"] = json!("join");
         let model = json!({"history_bodies": [before, recorded(3, 2.0), apart, left_alone],
-            "features": [
-                {"id": "cut", "source_properties": {"body_centers": "2:0,0,0;3:30,0,0;4:15,0,0",
-                    "body_centers_exact": "2,3,4"}},
-                {"id": "join", "source_properties": {"consumed_bodies": "3"},
-                    "definition": {"kind": "operation", "value": {"kind": "extrude",
-                        "value": {"op": "join"}}}},
-            ]});
+        "features": [
+            {"id": "cut", "source_properties": {"body_centers": "2:0,0,0;3:30,0,0;4:15,0,0",
+                "body_centers_exact": "2,3,4"}},
+            {"id": "join", "source_properties": {"consumed_bodies": "3"},
+                "definition": {"kind": "operation", "value": {"kind": "extrude",
+                    "value": {"op": "join"}}}},
+        ]});
         let ctx = super::Context::testing(&model);
         let names = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
             let history = super::History::default();
-            super::replayed_targets(&model["features"][1], &ctx, &history, &[], &mut Replayed(bodies))
-                .map(|(kept, names)| {
-                    assert_eq!(kept, 2);
-                    names
-                })
+            super::replayed_targets(
+                &model["features"][1],
+                &ctx,
+                &history,
+                &[],
+                &mut Replayed(bodies),
+            )
+            .map(|(kept, names)| {
+                assert_eq!(kept, 2);
+                names
+            })
         };
         let (left, right, middle) = ([0.0; 3], [30.0, 0.0, 0.0], [15.0, 0.0, 0.0]);
         // The slot that stays is the piece SolidCraft numbered, and comes first.
         assert_eq!(
-            names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Other", middle, 27.0)]),
+            names(vec![
+                ("Part", right, 8.0),
+                ("Part (1)", left, 8.0),
+                ("Other", middle, 27.0)
+            ]),
             Some(vec!["Part (1)".to_owned(), "Part".to_owned()])
         );
         // Another volume there, two bodies at one place, or two of one name prove nothing.
-        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 9.0)]), None);
-        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Copy", left, 8.0)]), None);
+        assert_eq!(
+            names(vec![("Part", right, 8.0), ("Part (1)", left, 9.0)]),
+            None
+        );
+        assert_eq!(
+            names(vec![
+                ("Part", right, 8.0),
+                ("Part (1)", left, 8.0),
+                ("Copy", left, 8.0)
+            ]),
+            None
+        );
         assert_eq!(names(vec![("Part", right, 8.0), ("Part", left, 8.0)]), None);
     }
 
@@ -1885,7 +1938,10 @@ mod tests {
                 Fit::Differs("a retained body sits elsewhere".to_owned())
             }
         }
-        fn bodies(&mut self, prefix: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
+        fn bodies(
+            &mut self,
+            prefix: &super::History,
+        ) -> Option<Vec<(String, crate::verify::Placed)>> {
             // The bodies here are no blocks: only their places and volumes are given.
             let mut bodies = self.0.bodies(prefix)?;
             for (_, placed) in &mut bodies {
@@ -1927,17 +1983,32 @@ mod tests {
             ctx.builds = true;
             let mut history = super::History::default();
             let mut host = Scoped(Replayed(bodies), "Plate", 0);
-            let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
-                &mut history, &[], false, &mut host);
+            let mapped = super::map(
+                &model["features"][1],
+                &mut ctx,
+                &mut super::Report::default(),
+                &mut history,
+                &[],
+                false,
+                &mut host,
+            );
             (mapped, host.2)
         };
-        let (mapped, tried) = run(vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size)]);
-        let Some(Ok(super::Mapped::Feature(mapped))) = mapped else { panic!("not mapped") };
+        let (mapped, tried) = run(vec![
+            ("Beside", [50.0, 0.0, 0.0], 8.0),
+            ("Plate", [0.0; 3], size),
+        ]);
+        let Some(Ok(super::Mapped::Feature(mapped))) = mapped else {
+            panic!("not mapped")
+        };
         assert_eq!(mapped["targets"], json!(["Plate"]));
         // Every reading was tried without a scope first.
         assert!(tried > 1);
         // No body of the replay is the one the record names: nothing is scoped.
-        let (mapped, _) = run(vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size + 1.0)]);
+        let (mapped, _) = run(vec![
+            ("Beside", [50.0, 0.0, 0.0], 8.0),
+            ("Plate", [0.0; 3], size + 1.0),
+        ]);
         assert!(!matches!(mapped, Some(Ok(_))));
     }
 
@@ -1968,7 +2039,13 @@ mod tests {
             let ctx = super::Context::testing(&model);
             let bodies = vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size)];
             let mut host = Scoped(Replayed(bodies), "Plate", 0);
-            super::changed_bodies(&model["features"][1], &ctx, &super::History::default(), &[], &mut host)
+            super::changed_bodies(
+                &model["features"][1],
+                &ctx,
+                &super::History::default(),
+                &[],
+                &mut host,
+            )
         };
         for (op, boss) in [("cut", true), ("join", false)] {
             assert_eq!(run(op, boss, false), Some(vec!["Plate".to_owned()]), "{op}");
@@ -2027,15 +2104,25 @@ mod tests {
             let mut ctx = super::Context::testing(&model);
             ctx.builds = true;
             let mut history = super::History::default();
-            let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
-                &mut history, &[], false, &mut Contradicted(known));
+            let mapped = super::map(
+                &model["features"][1],
+                &mut ctx,
+                &mut super::Report::default(),
+                &mut history,
+                &[],
+                false,
+                &mut Contradicted(known),
+            );
             (mapped, ctx.extra)
         };
         // The profile the source gives is mapped as it stands until a replay contradicts it.
         assert!(run(false).0.is_none());
         let (mapped, extra) = run(true);
         assert!(matches!(mapped, Some(Ok(super::Mapped::Feature(_)))));
-        assert!(extra[0]["name"].as_str().unwrap().starts_with("Recovered Sketch"));
+        assert!(extra[0]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("Recovered Sketch"));
     }
 
     #[test]
@@ -2050,7 +2137,11 @@ mod tests {
 
     /// SolidCraft moves the points of a solved sketch by `shift`, and only an outline with a corner
     /// exactly at `corner` rebuilds the body. Counts the questions.
-    struct Solver { shift: Option<[f64; 2]>, corner: [f64; 2], asked: usize }
+    struct Solver {
+        shift: Option<[f64; 2]>,
+        corner: [f64; 2],
+        asked: usize,
+    }
     impl super::Host for Solver {
         fn fit(
             &mut self,
@@ -2059,15 +2150,34 @@ mod tests {
             _: bool,
             _: bool,
         ) -> Fit {
-            let sketch = prefix.features.iter().rev().find(|row| row["type"] == "sketch").unwrap();
-            let read = |value: &serde_json::Value| serde_json::from_value::<[f64; 3]>(value.clone()).unwrap();
-            let [origin, x, y] = ["origin", "x_dir", "y_dir"].map(|key| read(&sketch["plane"]["plane"][key]));
-            let at = |i: usize, p: &serde_json::Value| {
-                origin[i] + x[i] * p["pos"][0].as_f64().unwrap() + y[i] * p["pos"][1].as_f64().unwrap()
+            let sketch = prefix
+                .features
+                .iter()
+                .rev()
+                .find(|row| row["type"] == "sketch")
+                .unwrap();
+            let read = |value: &serde_json::Value| {
+                serde_json::from_value::<[f64; 3]>(value.clone()).unwrap()
             };
-            let there = |p: &serde_json::Value| (0..2).all(|i| (at(i, p) - self.corner[i]).abs() < 1e-12);
-            if sketch["sketch"]["points"].as_array().unwrap().iter().any(there) {
-                Fit::Matches(Measure { against: dutchman_core::InferredAgainst::StoredBodies, deviation: None })
+            let [origin, x, y] =
+                ["origin", "x_dir", "y_dir"].map(|key| read(&sketch["plane"]["plane"][key]));
+            let at = |i: usize, p: &serde_json::Value| {
+                origin[i]
+                    + x[i] * p["pos"][0].as_f64().unwrap()
+                    + y[i] * p["pos"][1].as_f64().unwrap()
+            };
+            let there =
+                |p: &serde_json::Value| (0..2).all(|i| (at(i, p) - self.corner[i]).abs() < 1e-12);
+            if sketch["sketch"]["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(there)
+            {
+                Fit::Matches(Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                })
             } else {
                 Fit::Differs("Face Near missing Seam".to_owned())
             }
@@ -2079,8 +2189,12 @@ mod tests {
             assert_eq!(row["id"], json!(sketch));
             let points: Vec<serde_json::Value> = row["sketch"]["points"].as_array().unwrap().iter().map(|p| json!({"id": p["id"],
                 "world": [p["pos"][0].as_f64().unwrap() + u, p["pos"][1].as_f64().unwrap() + v, 0.0]})).collect();
-            let curves: Vec<serde_json::Value> = row["sketch"]["curves"].as_array().unwrap().iter()
-                .map(|c| json!({"id": c["id"], "radius": c["r"]})).collect();
+            let curves: Vec<serde_json::Value> = row["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| json!({"id": c["id"], "radius": c["r"]}))
+                .collect();
             Some(json!({"status": "solved", "points": points, "curves": curves}))
         }
     }
@@ -2099,9 +2213,11 @@ mod tests {
         before["produced_by"] = json!("base");
         before["consumed_by"] = json!("cut");
         after["produced_by"] = json!("cut");
-        let sketch = |id: &str| json!({"id": id, "placement": {"kind": "resolved", "frame": {
+        let sketch = |id: &str| {
+            json!({"id": id, "placement": {"kind": "resolved", "frame": {
             "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
-            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}});
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
+        };
         // The profile has corners at x = 4 and 8, y = 2 and 5; the wall of the circle has its seam
         // at (8, 2).
         let model = json!({"history_bodies": [before, after], "sketches": [sketch("drawn")],
@@ -2123,15 +2239,32 @@ mod tests {
             ctx.builds = true;
             let mut history = super::History::default();
             let binding = json!({"sketch": {"kind": "planar", "sketch": "drawn"}});
-            let mut row = crate::history::sketch::map(&json!({"id": "s", "name": "s"}), &binding, &mut ctx,
-                &mut super::Report::default()).unwrap();
+            let mut row = crate::history::sketch::map(
+                &json!({"id": "s", "name": "s"}),
+                &binding,
+                &mut ctx,
+                &mut super::Report::default(),
+            )
+            .unwrap();
             if constrained {
-                row["sketch"]["constraints"] = json!([{"id": "k1", "type": "diameter", "c": 0, "value": 2.0}]);
+                row["sketch"]["constraints"] =
+                    json!([{"id": "k1", "type": "diameter", "c": 0, "value": 2.0}]);
             }
             history.features.push(row);
-            let mut host = Solver { shift, corner, asked: 0 };
-            let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
-                &mut history, &[], false, &mut host);
+            let mut host = Solver {
+                shift,
+                corner,
+                asked: 0,
+            };
+            let mapped = super::map(
+                &model["features"][1],
+                &mut ctx,
+                &mut super::Report::default(),
+                &mut history,
+                &[],
+                false,
+                &mut host,
+            );
             (matches!(mapped, Some(Ok(_))), host.asked)
         };
         let shift = [3e-7, -2e-7];

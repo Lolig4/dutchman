@@ -336,7 +336,12 @@ fn is_other_history(source: &Value, producer: &str, ctx: &Context) -> bool {
 
 /// The import standing for the generated body `local` of `producer`, a feature of another
 /// component's history, once it was brought in.
-fn imported_generated(source: &Value, producer: &str, local: &str, ctx: &Context) -> Option<String> {
+fn imported_generated(
+    source: &Value,
+    producer: &str,
+    local: &str,
+    ctx: &Context,
+) -> Option<String> {
     let slot: u64 = local.trim().parse().ok()?;
     if !is_other_history(source, producer, ctx) {
         return None;
@@ -397,8 +402,7 @@ pub(super) fn bring_in_other_history_bodies(
         .flatten()
     {
         let one = json!({"value": {"bodies": [body]}});
-        let Some(slot) = body.as_str().and_then(super::recorded::slot)
-        else {
+        let Some(slot) = body.as_str().and_then(super::recorded::slot) else {
             continue;
         };
         if held.contains(body)
@@ -468,21 +472,26 @@ pub(super) fn proves_translation(
             .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
             .and_then(recorded_centers)
     });
-    let before = previous.or_else(|| source
-        .get("dependencies")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|id| ctx.row("features", id))
-        .filter(|row| affected_slots(row).is_some_and(|slots| slots.contains(&slot)))
-        .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
-        .and_then(recorded_centers)).ok_or(NOT_SHOWN)?;
+    let before = previous
+        .or_else(|| {
+            source
+                .get("dependencies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|id| ctx.row("features", id))
+                .filter(|row| affected_slots(row).is_some_and(|slots| slots.contains(&slot)))
+                .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
+                .and_then(recorded_centers)
+        })
+        .ok_or(NOT_SHOWN)?;
     let (Some(from), Some(to)) = (before.get(&slot), after.get(&slot)) else {
         return Err(NOT_SHOWN.to_owned());
     };
     let moved = (0..3).all(|axis| {
-        (to.get(axis).copied().unwrap_or(f64::NAN) - from.get(axis).copied().unwrap_or(f64::NAN)
+        (to.get(axis).copied().unwrap_or(f64::NAN)
+            - from.get(axis).copied().unwrap_or(f64::NAN)
             - translation.get(axis).copied().unwrap_or(f64::NAN))
         .abs()
             <= TOLERANCE
@@ -1918,7 +1927,15 @@ mod tests {
             row("several", 5, "2,3", &["c"], &["move"]),
             row("later cut", 6, "2", &[], &["several"])]});
         let mut ctx = Context::testing(&model);
-        for id in ["make", "cut", "move", "foreign", "foreign cut", "several", "later cut"] {
+        for id in [
+            "make",
+            "cut",
+            "move",
+            "foreign",
+            "foreign cut",
+            "several",
+            "later cut",
+        ] {
             ctx.feature_names.insert(id.into(), id.into());
         }
         ctx.named_bodies = vec![

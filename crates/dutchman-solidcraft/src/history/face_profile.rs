@@ -324,7 +324,9 @@ pub(super) fn map_wall(
     let mut sector = sector;
     sector.area = area(&sector, center, x, y)?;
     let id = ctx.id();
-    let proof = Proof { inferred_body: false, inferred_target: false,
+    let proof = Proof {
+        inferred_body: false,
+        inferred_target: false,
         sketch: id,
         name: format!("Face Sketch{id}"),
         origin: center,
@@ -346,7 +348,10 @@ pub(super) fn map_wall(
     );
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
-    ctx.blends.push(super::blend::Pending {  carriers: Vec::new(), chain: false, named_edges: Vec::new(),
+    ctx.blends.push(super::blend::Pending {
+        carriers: Vec::new(),
+        chain: false,
+        named_edges: Vec::new(),
         feature: 0,
         outcome: 0,
         subject: String::new(),
@@ -604,9 +609,8 @@ fn points_on(
             // A curved face, or one bounded by curves the sampled reading does not take
             // (ellipses where cylinders meet, splines): find the point in the face's own
             // surface parameters from its edges' carriers.
-            Err(reason) if !planar_only => points.push(
-                super::curved_face::interior_point(feature, &one, ctx).map_err(|_| reason)?,
-            ),
+            Err(reason) if !planar_only => points
+                .push(super::curved_face::interior_point(feature, &one, ctx).map_err(|_| reason)?),
             Err(reason) => return Err(reason),
         }
     }
@@ -2925,7 +2929,11 @@ mod tests {
             assert!((proof.origin[2] - z).abs() < 1e-9, "{:?}", proof.origin);
             assert!((proof.origin[0] - 10.0).abs() < 1e-9 && (proof.origin[1] - 20.0).abs() < 1e-9);
             let sector = std::f64::consts::PI / 4.0 * 16.0;
-            assert!((proof.faces[0].area - sector).abs() < 1e-9, "{}", proof.faces[0].area);
+            assert!(
+                (proof.faces[0].area - sector).abs() < 1e-9,
+                "{}",
+                proof.faces[0].area
+            );
             // The travel goes into the wall from the cap, whichever way the cap's side faces.
             let normal = unit(cross(proof.x, proof.y)).unwrap();
             assert!((normal[2] - 1.0).abs() < 1e-9);
@@ -3672,7 +3680,9 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         [0.0, 1.0, 0.0]
     };
     let x = unit(cross(helper, normal)).ok_or("its hole direction is not resolved")?;
-    let proof = Proof { solved: Vec::new(), unproven: false,
+    let proof = Proof {
+        solved: Vec::new(),
+        unproven: false,
         sketch: 0,
         name: String::new(),
         origin: *points.first().ok_or("its hole positions are missing")?,

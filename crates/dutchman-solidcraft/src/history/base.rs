@@ -605,7 +605,11 @@ pub(super) fn import_recorded_slot(
         .and_then(|body| body.get("transform").cloned())
         .filter(|transform| !transform.is_null());
     if let Some(transform) = placed {
-        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let identity = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
         let same = transform.as_array().is_some_and(|rows| {
             rows.len() == 3
                 && rows.iter().zip(identity).all(|(row, want)| {

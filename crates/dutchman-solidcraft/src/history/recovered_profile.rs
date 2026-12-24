@@ -114,9 +114,8 @@ impl Face<'_> {
                     return false;
                 };
                 let off = sub(o, p);
-                let reversed = |row: &Value| {
-                    row.get("sense").and_then(Value::as_str) == Some("reversed")
-                };
+                let reversed =
+                    |row: &Value| row.get("sense").and_then(Value::as_str) == Some("reversed");
                 norm(cross(a, b)) <= ANGLE
                     && (r - s).abs() <= NEAR
                     && norm(sub(off, scale(b, dot(off, b)))) <= NEAR
@@ -139,7 +138,9 @@ impl Face<'_> {
 /// Whether `axis` is the one of the two directions along its line that has its first
 /// significant component positive.
 fn canonical(axis: V3) -> bool {
-    axis.iter().find(|c| c.abs() > ANGLE).is_none_or(|c| *c > 0.0)
+    axis.iter()
+        .find(|c| c.abs() > ANGLE)
+        .is_none_or(|c| *c > 0.0)
 }
 
 /// The slab an extrude sweeps, along the way its first side travels from the profile plane.
@@ -235,7 +236,11 @@ pub(super) fn has_body(feature: &Value, ctx: &Context) -> bool {
 pub(super) fn choices(feature: &Value, definition: &Value, ctx: &Context) -> usize {
     let mut trial = ctx.clone();
     let _ = map(feature, definition, &mut trial);
-    if trial.recovered_among > 1 { trial.recovered_among } else { 0 }
+    if trial.recovered_among > 1 {
+        trial.recovered_among
+    } else {
+        0
+    }
 }
 
 /// Maps the profile of `feature` from its recorded result body: the sketch written for it,
@@ -281,7 +286,10 @@ pub(super) fn map(
         .ok_or("it has no identity")?;
     let pool = |consumed: bool| {
         let mut found = super::recovered_pool::bodies(ctx, id, consumed);
-        if let Some(piece) = feature.get(super::new_piece::RECOVER).and_then(Value::as_u64) {
+        if let Some(piece) = feature
+            .get(super::new_piece::RECOVER)
+            .and_then(Value::as_u64)
+        {
             found.retain(|body| super::recovered_pool::slot(body) == Some(piece));
         }
         found
@@ -355,13 +363,22 @@ pub(super) fn map(
         let origin = a.plane.map(|(_, origin)| origin).ok_or(WHY)?;
         let (from, to) = (tables.boundary(a.row)?, tables.boundary(b.row)?);
         if !congruent(&from, &to, scale(travel, length)) {
-            return Err(format!("{WHY}: the two end faces do not have the same boundary"));
+            return Err(format!(
+                "{WHY}: the two end faces do not have the same boundary"
+            ));
         }
         // The profile plane is `before` from the cap the extrude starts from.
-        (from, add(origin, scale(travel, span.before)), travel, [0.0; 3])
+        (
+            from,
+            add(origin, scale(travel, span.before)),
+            travel,
+            [0.0; 3],
+        )
     } else {
         let copied = super::new_piece::copied(feature, ctx);
-        let recorded = copied.as_ref().map_or_else(|| pool(true), |copied| vec![copied.body]);
+        let recorded = copied
+            .as_ref()
+            .map_or_else(|| pool(true), |copied| vec![copied.body]);
         let before_body = match copied {
             // The slot was empty before: the material before is the body that was copied.
             Some(copied) => std::borrow::Cow::Borrowed(copied.body),
@@ -420,7 +437,9 @@ pub(super) fn map(
             Err(first) => match from_changes(&given) {
                 Ok(changes) => Err((first, changes)),
                 Err(second) => {
-                    return Err(format!("{first}; read from the faces it changed instead: {second}"))
+                    return Err(format!(
+                        "{first}; read from the faces it changed instead: {second}"
+                    ))
                 }
             },
         };
@@ -443,7 +462,9 @@ pub(super) fn map(
                         ))
                     }
                 };
-                let candidate = candidates.get(index).ok_or("it has no such profile candidate")?;
+                let candidate = candidates
+                    .get(index)
+                    .ok_or("it has no such profile candidate")?;
                 // Outlines that touch at points are each closed, though more than two edges
                 // then end at those points.
                 touching = even_ends(&candidate.3);
@@ -475,7 +496,11 @@ pub(super) fn map(
             "{WHY}: the boundary found in the recorded body does not close into loops; part of the profile lay inside material that was already there"
         ));
     }
-    let normal = if reversed { scale(travel, -1.0) } else { travel };
+    let normal = if reversed {
+        scale(travel, -1.0)
+    } else {
+        travel
+    };
     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
         .min_by(|p, q| dot(*p, normal).abs().total_cmp(&dot(*q, normal).abs()))
@@ -564,13 +589,27 @@ fn face_print(tables: &Tables, face: &Face) -> Option<String> {
         }
     }
     let surface = face.row.get("surface")?.as_str()?;
-    let mut print = face.row.get("sense").map(Value::to_string).unwrap_or_default();
-    round(tables.surfaces.get(surface)?.pointer("/geometry/value")?, &mut print);
+    let mut print = face
+        .row
+        .get("sense")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    round(
+        tables.surfaces.get(surface)?.pointer("/geometry/value")?,
+        &mut print,
+    );
     let mut points = Vec::new();
     for id in face.row.pointer("/loops/loops")?.as_array()? {
-        let coedges = tables.loops.get(id.as_str()?)?.pointer("/boundary/coedges")?;
+        let coedges = tables
+            .loops
+            .get(id.as_str()?)?
+            .pointer("/boundary/coedges")?;
         for coedge in coedges.as_array()? {
-            let edge = tables.coedges.get(coedge.as_str()?)?.get("edge")?.as_str()?;
+            let edge = tables
+                .coedges
+                .get(coedge.as_str()?)?
+                .get("edge")?
+                .as_str()?;
             let ends = tables.edges.get(edge)?.get("ends")?;
             for end in ["start", "end"] {
                 let vertex = tables.vertices.get(ends.get(end)?.as_str()?)?;
@@ -722,7 +761,9 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
         return Ok(json!({"type": "all"}));
     };
     let ring = |index: usize| -> Result<Vec<String>, String> {
-        let members = loops.get(index).ok_or("its recovered profile lost a loop")?;
+        let members = loops
+            .get(index)
+            .ok_or("its recovered profile lost a loop")?;
         let ids = members
             .iter()
             .map(|&(member, _)| id(member).to_owned())
@@ -733,7 +774,10 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
     // Where an arc leaves a line a hair off tangent, SolidCraft does not take the region by
     // its whole boundaries; it does by the curves of its outer loop, its holes following.
     if grazes(entities) || !apart.is_empty() {
-        let outers = nesting.iter().map(|(outer, _)| *outer).chain(apart.iter().copied());
+        let outers = nesting
+            .iter()
+            .map(|(outer, _)| *outer)
+            .chain(apart.iter().copied());
         let loops = outers.map(&ring).collect::<Result<Vec<_>, _>>()?;
         return Ok(json!({"type": "curves", "loops": loops}));
     }
@@ -758,12 +802,16 @@ fn grazes(entities: &[Value]) -> bool {
         match geometry.get("kind").and_then(Value::as_str) {
             Some("line") => lines.extend(at(geometry.get("start")).zip(at(geometry.get("end")))),
             Some("arc") => {
-                let (Some([u, v]), Some(radius)) =
-                    (at(geometry.get("center")), geometry.get("radius").and_then(Value::as_f64))
-                else {
+                let (Some([u, v]), Some(radius)) = (
+                    at(geometry.get("center")),
+                    geometry.get("radius").and_then(Value::as_f64),
+                ) else {
                     continue;
                 };
-                for angle in ["start_angle", "end_angle"].iter().filter_map(|key| geometry.get(*key)?.as_f64()) {
+                for angle in ["start_angle", "end_angle"]
+                    .iter()
+                    .filter_map(|key| geometry.get(*key)?.as_f64())
+                {
                     let (sin, cos) = angle.sin_cos();
                     ends.push(([u + radius * cos, v + radius * sin], [-sin, cos]));
                 }
@@ -775,7 +823,9 @@ fn grazes(entities: &[Value]) -> bool {
         let (x, y) = (b[0] - a[0], b[1] - a[1]);
         let length = x.hypot(y);
         ends.iter().any(|&(point, way)| {
-            let meets = [a, b].iter().any(|end| (end[0] - point[0]).hypot(end[1] - point[1]) <= EXACT);
+            let meets = [a, b]
+                .iter()
+                .any(|end| (end[0] - point[0]).hypot(end[1] - point[1]) <= EXACT);
             let sine = (x * way[1] - y * way[0]).abs() / length;
             meets && sine > EXACT && sine < NEARLY
         })
@@ -785,7 +835,9 @@ fn grazes(entities: &[Value]) -> bool {
 /// The other bodies recorded in the state `bodies` were taken from, each once: a join can merge
 /// several of them into the one body it leaves.
 fn siblings<'a>(ctx: &'a Context, bodies: &[&Value], slots: &[&str]) -> Vec<&'a Value> {
-    let state = bodies.first().and_then(|body| body.pointer("/state/identifier"));
+    let state = bodies
+        .first()
+        .and_then(|body| body.pointer("/state/identifier"));
     let key = |body: &Value| super::recovered_pool::slot(body).map(|slot| slot.to_string());
     let mut seen: Vec<Option<String>> = bodies.iter().map(|body| key(body)).collect();
     let mut found = Vec::new();
@@ -808,7 +860,16 @@ fn siblings<'a>(ctx: &'a Context, bodies: &[&Value], slots: &[&str]) -> Vec<&'a 
 
 /// The profile of a join or cut from the faces the feature adds to the body before it.
 fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
-    let Given { op, span, tables, faces, before, before_faces, assumed, .. } = *given;
+    let Given {
+        op,
+        span,
+        tables,
+        faces,
+        before,
+        before_faces,
+        assumed,
+        ..
+    } = *given;
     let length = span.total;
     let held = before.face_slots();
     let added: Vec<&Face> = faces
@@ -846,7 +907,11 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
     };
     let mut found: Vec<V3> = Vec::new();
     for axis in axes {
-        let axis = if axis.iter().find(|c| c.abs() > ANGLE).is_some_and(|c| *c < 0.0) {
+        let axis = if axis
+            .iter()
+            .find(|c| c.abs() > ANGLE)
+            .is_some_and(|c| *c < 0.0)
+        {
             scale(axis, -1.0)
         } else {
             axis
@@ -886,14 +951,22 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
                     }
                     h
                 }
-                Edge::Circle { center, axis: a, .. } | Edge::Arc { center, axis: a, .. } => {
+                Edge::Circle {
+                    center, axis: a, ..
+                }
+                | Edge::Arc {
+                    center, axis: a, ..
+                } => {
                     if norm(cross(*a, axis)) > ANGLE {
                         return Err(format!("{WHY}: a wall edge is a circle about another axis"));
                     }
                     dot(*center, axis)
                 }
             };
-            if !rims.iter().any(|(h, known)| (h - height).abs() <= NEAR && same_edge(known, &edge)) {
+            if !rims
+                .iter()
+                .any(|(h, known)| (h - height).abs() <= NEAR && same_edge(known, &edge))
+            {
                 rims.push((height, edge));
             }
         }
@@ -985,7 +1058,11 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
         if !heights.iter().any(|h| (h - end).abs() <= NEAR) {
             return Err(format!("{WHY}: the end face is not on a rim of the walls"));
         }
-        let along = if op == "join" { *outward } else { scale(*outward, -1.0) };
+        let along = if op == "join" {
+            *outward
+        } else {
+            scale(*outward, -1.0)
+        };
         let start = end - length * dot(along, axis).signum();
         (start, end)
     };
@@ -1080,7 +1157,11 @@ pub(super) fn leaves_body_unchanged(feature: &Value, definition: &Value, ctx: &C
         .and_then(Value::as_str)
         == Some("native");
     let solid = definition.get("solid").and_then(Value::as_bool) != Some(false);
-    let Some(id) = feature.get("id").and_then(Value::as_str).filter(|_| native && solid) else {
+    let Some(id) = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|_| native && solid)
+    else {
         return false;
     };
     // The decoder may deliver the bodies of one slot only: a feature that affects several
@@ -1154,8 +1235,10 @@ enum Change {
 /// Whether two boundaries hold the same edges.
 fn same_boundary(a: &[Edge], b: &[Edge]) -> bool {
     a.len() == b.len()
-        && a.iter().all(|edge| b.iter().any(|other| same_edge(edge, other)))
-        && b.iter().all(|edge| a.iter().any(|other| same_edge(edge, other)))
+        && a.iter()
+            .all(|edge| b.iter().any(|other| same_edge(edge, other)))
+        && b.iter()
+            .all(|edge| a.iter().any(|other| same_edge(edge, other)))
 }
 
 /// The height of a rim edge along `axis`: `None` for an edge along it, an error for an edge
@@ -1172,7 +1255,12 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
             }
             Ok(Some(h))
         }
-        Edge::Circle { center, axis: a, .. } | Edge::Arc { center, axis: a, .. } => {
+        Edge::Circle {
+            center, axis: a, ..
+        }
+        | Edge::Arc {
+            center, axis: a, ..
+        } => {
             if norm(cross(*a, axis)) <= ANGLE {
                 Ok(Some(dot(*center, axis)))
             } else if dot(*a, axis).abs() <= ANGLE {
@@ -1196,7 +1284,16 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
 /// slab lies from the new end face the feature adds, or from a face of the body before it
 /// that the feature consumed (the extrude starts where it dug in), by the extrude length.
 fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Redrawn>>), String> {
-    let Given { op, span, tables, faces, before, before_faces, change, .. } = *given;
+    let Given {
+        op,
+        span,
+        tables,
+        faces,
+        before,
+        before_faces,
+        change,
+        ..
+    } = *given;
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
     // Boundaries of every face of both bodies.
@@ -1216,7 +1313,15 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
             continue;
         }
         let known = slot(face.row).is_some_and(|slot| held.contains(&slot));
-        changed.push((face, edges.as_slice(), if known { Change::Reshaped } else { Change::Added }));
+        changed.push((
+            face,
+            edges.as_slice(),
+            if known {
+                Change::Reshaped
+            } else {
+                Change::Added
+            },
+        ));
     }
     for (face, edges) in before_faces.iter().zip(&before_edges) {
         let known = slot(face.row).is_some_and(|slot| kept.contains(&slot));
@@ -1227,8 +1332,13 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     if changed.is_empty() {
         return Err(own("the feature changes no face of the body, so its recorded bodies show nothing of its profile"));
     }
-    if changed.iter().any(|(face, ..)| face.plane.is_none() && face.cylinder.is_none()) {
-        return Err(own("a face the feature changes is neither a plane nor a cylinder"));
+    if changed
+        .iter()
+        .any(|(face, ..)| face.plane.is_none() && face.cylinder.is_none())
+    {
+        return Err(own(
+            "a face the feature changes is neither a plane nor a cylinder",
+        ));
     }
     // The axes every changed face runs along or is square to.
     let mut axes: Vec<V3> = Vec::new();
@@ -1254,16 +1364,25 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     axes.extend([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     let mut fitting: Vec<V3> = Vec::new();
     for axis in axes {
-        let axis = if canonical(axis) { axis } else { scale(axis, -1.0) };
+        let axis = if canonical(axis) {
+            axis
+        } else {
+            scale(axis, -1.0)
+        };
         // Only a face the feature made has to run along the axis or lie square to it. One it
         // reshaped is bounded wherever the feature passes, and one that is gone was filled
         // or taken away, whatever its surface is. What is left of a face the feature split is
         // no face it made either, though the pieces have slots of their own.
-        let fits = changed.iter().filter(|(.., change)| *change == Change::Added).all(|(face, ..)| {
-            before_faces.iter().any(|old| face.continues(old))
-                || face.parallel_to(axis)
-                || face.plane.is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
-        });
+        let fits = changed
+            .iter()
+            .filter(|(.., change)| *change == Change::Added)
+            .all(|(face, ..)| {
+                before_faces.iter().any(|old| face.continues(old))
+                    || face.parallel_to(axis)
+                    || face
+                        .plane
+                        .is_some_and(|(normal, _)| norm(cross(normal, axis)) <= ANGLE)
+            });
         if fits && !fitting.iter().any(|known| norm(sub(*known, axis)) <= ANGLE) {
             fitting.push(axis);
         }
@@ -1303,7 +1422,8 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                     // make or take it, though the faces around it may be new.
                     Err(_)
                         if pool.iter().any(|old| same_edge(old, edge))
-                            && (*change == Change::Reshaped || left.iter().any(|new| same_edge(new, edge))) => {}
+                            && (*change == Change::Reshaped
+                                || left.iter().any(|new| same_edge(new, edge))) => {}
                     Err(why) => slanted = Some(why),
                 }
             }
@@ -1329,15 +1449,26 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
             let slab = if *change == Change::Added {
                 // A face the end of the feature leaves: its normal looks along the travel
                 // for a join and back for a cut.
-                let along = if op == "join" { *normal } else { scale(*normal, -1.0) };
+                let along = if op == "join" {
+                    *normal
+                } else {
+                    scale(*normal, -1.0)
+                };
                 (height - length * way(along), *height)
             } else {
                 // A face the feature consumed: the extrude started on it, looking into the
                 // extrude for a join and away from it for a cut.
-                let along = if op == "join" { *normal } else { scale(*normal, -1.0) };
+                let along = if op == "join" {
+                    *normal
+                } else {
+                    scale(*normal, -1.0)
+                };
                 (*height, height + length * way(along))
             };
-            if !slabs.iter().any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR) {
+            if !slabs
+                .iter()
+                .any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR)
+            {
                 slabs.push(slab);
             }
         }
@@ -1346,7 +1477,9 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
         {
             let mut heights: Vec<f64> = Vec::new();
             for (face, _, change) in &changed {
-                let Some((normal, origin)) = face.plane else { continue };
+                let Some((normal, origin)) = face.plane else {
+                    continue;
+                };
                 let h = dot(origin, axis);
                 if *change == Change::Reshaped
                     && norm(cross(normal, axis)) <= ANGLE
@@ -1357,7 +1490,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
             }
             for h in heights {
                 for slab in [(h, h + length), (h, h - length)] {
-                    if !slabs.iter().any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR) {
+                    if !slabs
+                        .iter()
+                        .any(|(a, b)| (a - slab.0).abs() <= NEAR && (b - slab.1).abs() <= NEAR)
+                    {
                         slabs.push(slab);
                     }
                 }
@@ -1365,9 +1501,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
         }
         let mut rims: Vec<(f64, Edge)> = sure.clone();
         let spread = |rims: &[(f64, Edge)]| {
-            rims.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), (h, _)| {
-                (low.min(*h), high.max(*h))
-            })
+            rims.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), (h, _)| {
+                    (low.min(*h), high.max(*h))
+                })
         };
         let mut solved: Vec<(f64, f64, Vec<Edge>)> = Vec::new();
         for with_reshaped in [false, true] {
@@ -1396,7 +1533,9 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                     (false, true) => candidates.push((high, low)),
                     // A cut as long as the material is thick, with no floor: it removes the
                     // same from either side.
-                    (true, true) if op == "cut" && !ends.iter().any(|(c, ..)| *c == Change::Added) => {
+                    (true, true)
+                        if op == "cut" && !ends.iter().any(|(c, ..)| *c == Change::Added) =>
+                    {
                         candidates.push((high, low));
                     }
                     _ => {}
@@ -1420,8 +1559,14 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                 // Where the bodies are readable, which regions the extrude took or added is
                 // decided from them, region by region, and says whether the slab is the extrude's.
                 if !rim.is_empty() {
-                    let then = classify::Solid { faces: before_faces, edges: &before_edges };
-                    let now = classify::Solid { faces, edges: &after_edges };
+                    let then = classify::Solid {
+                        faces: before_faces,
+                        edges: &before_edges,
+                    };
+                    let now = classify::Solid {
+                        faces,
+                        edges: &after_edges,
+                    };
                     let outcome = classify::profile(&rim, axis, (start, end), op, then, now);
                     // A region that holds two kinds of material, or a rim that does not close,
                     // may only be a gap in the changed walls where the extrude's boundary runs
@@ -1429,9 +1574,15 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                     // seen along the axis closes such gaps, so the slab is read again with them.
                     let gap = !matches!(outcome, classify::Outcome::Profile(_));
                     let outcome = if gap {
-                        let traced = classify::traces(before_edges.iter().chain(&after_edges).flatten(), axis, end)
-                            .map(|all| [rim.clone(), all].concat());
-                        match traced.map(|all| classify::profile(&all, axis, (start, end), op, then, now)) {
+                        let traced = classify::traces(
+                            before_edges.iter().chain(&after_edges).flatten(),
+                            axis,
+                            end,
+                        )
+                        .map(|all| [rim.clone(), all].concat());
+                        match traced
+                            .map(|all| classify::profile(&all, axis, (start, end), op, then, now))
+                        {
                             Some(found @ classify::Outcome::Profile(_)) => found,
                             _ => outcome,
                         }
@@ -1440,7 +1591,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                     };
                     match outcome {
                         classify::Outcome::Profile(edges) => {
-                            if !solved.iter().any(|known| same_sweep(known, start, end, &edges, axis)) {
+                            if !solved
+                                .iter()
+                                .any(|known| same_sweep(known, start, end, &edges, axis))
+                            {
                                 solved.push((start, end, edges));
                             }
                             continue;
@@ -1455,7 +1609,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                 // The walls have to show an end of the slab; one that began elsewhere than on its
                 // profile plane has to show both. Whether the length rebuilds the recorded body is
                 // for the replay's comparison to decide.
-                if rim.is_empty() || !(at_end || at_start) || !(span.from_plane() || (at_start && at_end)) {
+                if rim.is_empty()
+                    || !(at_end || at_start)
+                    || !(span.from_plane() || (at_start && at_end))
+                {
                     continue;
                 }
                 if op == "cut" && rim.len() > 1 && !closed(&rim) {
@@ -1476,7 +1633,10 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                     loops(&rim, axis, length, change)
                 };
                 for reading in readings {
-                    if !solved.iter().any(|known| same_sweep(known, start, end, &reading, axis)) {
+                    if !solved
+                        .iter()
+                        .any(|known| same_sweep(known, start, end, &reading, axis))
+                    {
                         solved.push((start, end, reading));
                     }
                 }
@@ -1493,12 +1653,19 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                 slabs.len()
             ));
         }
-        found.extend(solved.into_iter().map(|(start, end, rim)| (axis, start, end, rim)));
+        found.extend(
+            solved
+                .into_iter()
+                .map(|(start, end, rim)| (axis, start, end, rim)),
+        );
         for &(a, b) in &slabs {
             for (start, end) in [(a, b), (b, a)] {
-                for edges in [false, true].into_iter().flat_map(|continued| caps_outlines(&changed, before_faces, op, axis, (start, end), continued)) {
+                for edges in [false, true].into_iter().flat_map(|continued| {
+                    caps_outlines(&changed, before_faces, op, axis, (start, end), continued)
+                }) {
                     if !capped.iter().any(|(other, from, to, known)| {
-                        norm(sub(*other, axis)) <= ANGLE && same_sweep(&(*from, *to, known.clone()), start, end, &edges, axis)
+                        norm(sub(*other, axis)) <= ANGLE
+                            && same_sweep(&(*from, *to, known.clone()), start, end, &edges, axis)
                     }) {
                         capped.push((axis, start, end, edges));
                     }
@@ -1506,10 +1673,17 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
             }
         }
         if op == "cut" {
-            let then = classify::Solid { faces: before_faces, edges: &before_edges };
-            let now = classify::Solid { faces, edges: &after_edges };
+            let then = classify::Solid {
+                faces: before_faces,
+                edges: &before_edges,
+            };
+            let now = classify::Solid {
+                faces,
+                edges: &after_edges,
+            };
             wider.extend(slabs.iter().filter_map(|&(start, end)| {
-                classify::widened(axis, (start, end), then, now).map(|edges| (axis, start, end, edges))
+                classify::widened(axis, (start, end), then, now)
+                    .map(|edges| (axis, start, end, edges))
             }));
         }
     }
@@ -1533,7 +1707,11 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     }
     // Where the walls give no profile, or more than can be measured, the faces left at the
     // ends of a slab give their outlines themselves.
-    if (found.is_empty() || found.len() > CANDIDATES) && !slants && !capped.is_empty() && capped.len() <= CANDIDATES {
+    if (found.is_empty() || found.len() > CANDIDATES)
+        && !slants
+        && !capped.is_empty()
+        && capped.len() <= CANDIDATES
+    {
         redrawn = vec![None; capped.len()];
         found = capped;
     } else if op == "join" && found.len() > 1 && !slants {
@@ -1568,15 +1746,21 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
 fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
     let mut held: Vec<(V3, V3, V3)> = Vec::new();
     for edge in edges {
-        let Edge::Line { start, end } = edge else { continue };
+        let Edge::Line { start, end } = edge else {
+            continue;
+        };
         let along = unit(sub(*end, *start))?;
         let off = |(normal, origin): (V3, V3)| {
-            dot(normal, sub(*start, origin)).abs().max(dot(normal, sub(*end, origin)).abs())
+            dot(normal, sub(*start, origin))
+                .abs()
+                .max(dot(normal, sub(*end, origin)).abs())
         };
         let best = faces
             .iter()
             .filter_map(|face| face.plane)
-            .filter(|(normal, _)| dot(*normal, axis).abs() <= ANGLE && dot(*normal, along).abs() <= ANGLE)
+            .filter(|(normal, _)| {
+                dot(*normal, axis).abs() <= ANGLE && dot(*normal, along).abs() <= ANGLE
+            })
             .filter(|plane| off(*plane) <= NEAR)
             .min_by(|p, q| off(*p).total_cmp(&off(*q)));
         if let Some((normal, origin)) = best {
@@ -1601,8 +1785,18 @@ fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
     let out = edges
         .iter()
         .map(|edge| match edge {
-            Edge::Line { start, end } => Edge::Line { start: seat(*start), end: seat(*end) },
-            Edge::Arc { center, radius, axis, from, to, sweep } => Edge::Arc {
+            Edge::Line { start, end } => Edge::Line {
+                start: seat(*start),
+                end: seat(*end),
+            },
+            Edge::Arc {
+                center,
+                radius,
+                axis,
+                from,
+                to,
+                sweep,
+            } => Edge::Arc {
                 center: *center,
                 radius: *radius,
                 axis: *axis,
@@ -1623,7 +1817,9 @@ fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
 fn caps_first(found: &mut Vec<Candidate>, mut capped: Vec<Candidate>) -> usize {
     capped.retain(|(axis, start, end, edges)| {
         let mut slab = found.iter().filter(|(other, from, to, _)| {
-            norm(sub(*other, *axis)) <= ANGLE && (from - start).abs() <= NEAR && (to - end).abs() <= NEAR
+            norm(sub(*other, *axis)) <= ANGLE
+                && (from - start).abs() <= NEAR
+                && (to - end).abs() <= NEAR
         });
         slab.clone().next().is_some()
             && !slab.any(|(_, from, to, known)| {
@@ -1655,13 +1851,16 @@ fn caps_outlines(
         let cap = *change != Change::Gone
             && (continued || !before.iter().any(|old| face.continues(old)))
             && face.plane.is_some_and(|(normal, origin)| {
-                norm(sub(normal, scale(axis, travel))) <= ANGLE && (dot(origin, axis) - end).abs() <= NEAR
+                norm(sub(normal, scale(axis, travel))) <= ANGLE
+                    && (dot(origin, axis) - end).abs() <= NEAR
             });
         if !cap {
             continue;
         }
         let (joined, apart): (Vec<_>, Vec<_>) = groups.into_iter().partition(|group| {
-            group.iter().any(|known| edges.iter().any(|edge| same_edge(known, edge)))
+            group
+                .iter()
+                .any(|known| edges.iter().any(|edge| same_edge(known, edge)))
         });
         groups = apart;
         groups.push(joined.into_iter().flatten().chain(edges.iter()).collect());
@@ -1685,13 +1884,21 @@ fn caps_outlines(
 
 /// Whether the profile `edges`, swept from `start` to `end`, gives the solid `known` gives:
 /// the same loops over the same slab, run from either end of it.
-fn same_sweep(known: &(f64, f64, Vec<Edge>), start: f64, end: f64, edges: &[Edge], axis: V3) -> bool {
+fn same_sweep(
+    known: &(f64, f64, Vec<Edge>),
+    start: f64,
+    end: f64,
+    edges: &[Edge],
+    axis: V3,
+) -> bool {
     let (a, b, other) = known;
     (a.min(*b) - start.min(end)).abs() <= NEAR
         && (a.max(*b) - start.max(end)).abs() <= NEAR
         && other.len() == edges.len()
         && edges.iter().all(|edge| {
-            other.iter().any(|o| same_edge(&o.clone().moved(scale(axis, end - b)), edge))
+            other
+                .iter()
+                .any(|o| same_edge(&o.clone().moved(scale(axis, end - b)), edge))
         })
 }
 
@@ -1715,7 +1922,15 @@ pub(super) enum Redrawn {
 /// Whether the profile `found` of a cut takes nothing from the body before it: the bodies
 /// agree over every region of it.
 fn removes_nothing(given: &Given<'_, '_>, found: &(Vec<Edge>, V3, V3, V3)) -> bool {
-    let Given { op, span, tables, faces, before, before_faces, .. } = *given;
+    let Given {
+        op,
+        span,
+        tables,
+        faces,
+        before,
+        before_faces,
+        ..
+    } = *given;
     let (rim, origin, travel, shift) = found;
     if op != "cut" {
         return false;
@@ -1739,8 +1954,14 @@ fn removes_nothing(given: &Given<'_, '_>, found: &(Vec<Edge>, V3, V3, V3)) -> bo
             edge.moved(scale(*travel, end - height))
         })
         .collect();
-    let then = classify::Solid { faces: before_faces, edges: &then_edges };
-    let now = classify::Solid { faces, edges: &now_edges };
+    let then = classify::Solid {
+        faces: before_faces,
+        edges: &then_edges,
+    };
+    let now = classify::Solid {
+        faces,
+        edges: &now_edges,
+    };
     connected(rim).into_iter().all(|one| {
         // The regions are read from pieces with two ends, so a whole circle is given as halves.
         let one: Vec<Edge> = one.into_iter().flat_map(halves).collect();
@@ -1774,7 +1995,13 @@ fn connected(edges: Vec<Edge>) -> Vec<Vec<Edge>> {
 }
 
 fn halves(edge: Edge) -> Vec<Edge> {
-    let Edge::Circle { center, radius, start, axis } = edge else {
+    let Edge::Circle {
+        center,
+        radius,
+        start,
+        axis,
+    } = edge
+    else {
         return vec![edge];
     };
     let across = sub(scale(center, 2.0), start);
@@ -1791,13 +2018,26 @@ fn halves(edge: Edge) -> Vec<Edge> {
 
 /// A candidate as the extrude it is: the profile, its plane's origin, the way it travels.
 fn place(given: &Given<'_, '_>, candidate: &Candidate) -> Result<(Vec<Edge>, V3, V3, V3), String> {
-    let Given { span, before_faces, assumed, .. } = *given;
+    let Given {
+        span,
+        before_faces,
+        assumed,
+        ..
+    } = *given;
     let (axis, start, end, rim) = candidate;
     let (first, last) = orient(span, before_faces, *axis, *start, *end, assumed);
     let sign = if last > first { 1.0 } else { -1.0 };
-    let corner = rim.first().map(|edge| edge.ends().0).ok_or("it has no profile edge")?;
+    let corner = rim
+        .first()
+        .map(|edge| edge.ends().0)
+        .ok_or("it has no profile edge")?;
     let plane = first + sign * span.before;
-    Ok((rim.clone(), add(corner, scale(*axis, plane - end)), scale(*axis, sign), [0.0; 3]))
+    Ok((
+        rim.clone(),
+        add(corner, scale(*axis, plane - end)),
+        scale(*axis, sign),
+        [0.0; 3],
+    ))
 }
 
 /// The straight edges that close a profile along the flat `sides` of the body it runs out of.
@@ -1861,9 +2101,8 @@ fn closed(edges: &[Edge]) -> bool {
             ends.push(b);
         }
     }
-    ends.iter().all(|p| {
-        ends.iter().filter(|q| norm(sub(*p, **q)) <= NEAR).count() == 2
-    })
+    ends.iter()
+        .all(|p| ends.iter().filter(|q| norm(sub(*p, **q)) <= NEAR).count() == 2)
 }
 
 /// Whether an even number of the lines and arcs of `edges` end at every point they end at.
@@ -1911,7 +2150,11 @@ struct Arrangement {
 /// The arrangement of `edges` about `axis`; with `extremes` the arcs are also cut where they
 /// turn round in the direction `u`, so that each piece is the graph of a function of it.
 fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> {
-    let helper = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let helper = if axis[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let u = unit(cross(axis, helper))?;
     let v = cross(axis, u);
     let angle = |center: V3, p: V3| {
@@ -1927,15 +2170,31 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
     for edge in edges {
         match edge {
             Edge::Line { start, end } => lines.push((*start, *end)),
-            Edge::Arc { center, radius, axis: a, from, to, sweep } => {
+            Edge::Arc {
+                center,
+                radius,
+                axis: a,
+                from,
+                to,
+                sweep,
+            } => {
                 if norm(cross(*a, axis)) > ANGLE {
                     return None;
                 }
-                let (first, last) = if dot(*a, axis) > 0.0 { (*from, *to) } else { (*to, *from) };
+                let (first, last) = if dot(*a, axis) > 0.0 {
+                    (*from, *to)
+                } else {
+                    (*to, *from)
+                };
                 arcs.push((*center, *radius, angle(*center, first), *sweep));
                 arc_ends.push((first, last));
             }
-            Edge::Circle { center, radius, start, axis: a } => {
+            Edge::Circle {
+                center,
+                radius,
+                start,
+                axis: a,
+            } => {
                 if norm(cross(*a, axis)) > ANGLE {
                     return None;
                 }
@@ -1950,8 +2209,14 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
     let gap = arcs
         .iter()
         .zip(&arc_ends)
-        .flat_map(|((center, radius, ..), (a, b))| [a, b].map(|p| (norm(sub(*p, *center)) - radius).abs()))
-        .chain(rings.iter().map(|(center, radius, start, _)| (norm(sub(*start, *center)) - radius).abs()))
+        .flat_map(|((center, radius, ..), (a, b))| {
+            [a, b].map(|p| (norm(sub(*p, *center)) - radius).abs())
+        })
+        .chain(
+            rings
+                .iter()
+                .map(|(center, radius, start, _)| (norm(sub(*start, *center)) - radius).abs()),
+        )
         .fold(0.0, f64::max);
     if gap > MOST_GAP {
         return None;
@@ -1961,14 +2226,23 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
     let ahead = |from: f64, to: f64| {
         let d = (to - from).rem_euclid(tau);
         // Just short of a whole turn is no turn at all.
-        if d >= tau - ANGLE { 0.0 } else { d }
+        if d >= tau - ANGLE {
+            0.0
+        } else {
+            d
+        }
     };
     // The circles the rims lie on, each once.
     let mut circles: Vec<(V3, f64)> = Vec::new();
-    for (center, radius, ..) in arcs.iter().map(|(c, r, a, s)| (c, r, a, s)).chain(
-        rings.iter().map(|(c, r, ..)| (c, r, &0.0, &0.0)),
-    ) {
-        if !circles.iter().any(|(c, r)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR) {
+    for (center, radius, ..) in arcs
+        .iter()
+        .map(|(c, r, a, s)| (c, r, a, s))
+        .chain(rings.iter().map(|(c, r, ..)| (c, r, &0.0, &0.0)))
+    {
+        if !circles
+            .iter()
+            .any(|(c, r)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR)
+        {
             circles.push((*center, *radius));
         }
     }
@@ -1979,7 +2253,10 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
     };
     let mut vertices: Vec<V3> = Vec::new();
     let vertex = |at: V3, vertices: &mut Vec<V3>| -> usize {
-        match vertices.iter().position(|known| norm(sub(*known, at)) <= round) {
+        match vertices
+            .iter()
+            .position(|known| norm(sub(*known, at)) <= round)
+        {
             Some(i) => i,
             None => {
                 vertices.push(at);
@@ -2035,10 +2312,12 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 if t > 0.0 && t < 1.0 {
                     let at = add(*a, scale(r, t));
                     let covered = arcs.iter().any(|(c, rr, f, sw)| {
-                        norm(sub(*c, *center)) <= NEAR && (rr - radius).abs() <= NEAR && on_arc(at, *c, *rr, *f, *sw)
-                    }) || rings
-                        .iter()
-                        .any(|(c, rr, ..)| norm(sub(*c, *center)) <= NEAR && (rr - radius).abs() <= NEAR);
+                        norm(sub(*c, *center)) <= NEAR
+                            && (rr - radius).abs() <= NEAR
+                            && on_arc(at, *c, *rr, *f, *sw)
+                    }) || rings.iter().any(|(c, rr, ..)| {
+                        norm(sub(*c, *center)) <= NEAR && (rr - radius).abs() <= NEAR
+                    });
                     if covered {
                         vertex(at, &mut vertices);
                     }
@@ -2060,10 +2339,12 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 let at = add(add(*c1, scale(e, along)), scale(side, sign * height));
                 let on = |center: V3, radius: f64| {
                     arcs.iter().any(|(c, r, f, s)| {
-                        norm(sub(*c, center)) <= NEAR && (r - radius).abs() <= NEAR && on_arc(at, *c, *r, *f, *s)
-                    }) || rings
-                        .iter()
-                        .any(|(c, r, ..)| norm(sub(*c, center)) <= NEAR && (r - radius).abs() <= NEAR)
+                        norm(sub(*c, center)) <= NEAR
+                            && (r - radius).abs() <= NEAR
+                            && on_arc(at, *c, *r, *f, *s)
+                    }) || rings.iter().any(|(c, r, ..)| {
+                        norm(sub(*c, center)) <= NEAR && (r - radius).abs() <= NEAR
+                    })
                 };
                 if on(*c1, *r1) && on(*c2, *r2) {
                     vertex(at, &mut vertices);
@@ -2080,7 +2361,9 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                     .iter()
                     .any(|(c, r, ..)| norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR)
                     || arcs.iter().any(|(c, r, f, s)| {
-                        norm(sub(*c, *center)) <= NEAR && (r - radius).abs() <= NEAR && on_arc(at, *c, *r, *f, *s)
+                        norm(sub(*c, *center)) <= NEAR
+                            && (r - radius).abs() <= NEAR
+                            && on_arc(at, *c, *r, *f, *s)
                     });
                 if covered {
                     vertex(at, &mut vertices);
@@ -2092,8 +2375,21 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
     let mut pieces: Vec<(usize, usize, Piece)> = Vec::new();
     let push = |p: usize, q: usize, piece: Piece, pieces: &mut Vec<(usize, usize, Piece)>| {
         let same = |known: &(usize, usize, Piece)| match (known.2, piece) {
-            (Piece::Line, Piece::Line) => (known.0, known.1) == (p, q) || (known.0, known.1) == (q, p),
-            (Piece::Arc { center: c, radius: r, sweep: s }, Piece::Arc { center: d, radius: t, sweep: w }) => {
+            (Piece::Line, Piece::Line) => {
+                (known.0, known.1) == (p, q) || (known.0, known.1) == (q, p)
+            }
+            (
+                Piece::Arc {
+                    center: c,
+                    radius: r,
+                    sweep: s,
+                },
+                Piece::Arc {
+                    center: d,
+                    radius: t,
+                    sweep: w,
+                },
+            ) => {
                 (known.0, known.1) == (p, q)
                     && norm(sub(c, d)) <= NEAR
                     && (r - t).abs() <= NEAR
@@ -2130,7 +2426,8 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
             .iter()
             .enumerate()
             .filter(|(_, p)| {
-                (norm(sub(**p, *center)) - radius).abs() <= round && dot(sub(**p, *center), axis).abs() <= NEAR
+                (norm(sub(**p, *center)) - radius).abs() <= round
+                    && dot(sub(**p, *center), axis).abs() <= NEAR
             })
             .map(|(i, p)| (angle(*center, *p), i))
             .collect();
@@ -2161,18 +2458,38 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                         && ahead(*f, angle_p) + sweep <= *s + round / radius
                 });
             if inside {
-                push(p, q, Piece::Arc { center: *center, radius: *radius, sweep }, &mut pieces);
+                push(
+                    p,
+                    q,
+                    Piece::Arc {
+                        center: *center,
+                        radius: *radius,
+                        sweep,
+                    },
+                    &mut pieces,
+                );
             }
         }
     }
-    Some(Arrangement { vertices, pieces, free_rings, u, v })
+    Some(Arrangement {
+        vertices,
+        pieces,
+        free_rings,
+        u,
+        v,
+    })
 }
 
 fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Option<Vec<Vec<Edge>>> {
     /// Most steps the search for loops takes before it gives up.
     const STEPS: usize = 200_000;
     let change = change.filter(|change| change.is_finite())?;
-    let Arrangement { vertices, pieces, free_rings, .. } = arrangement(edges, axis, false)?;
+    let Arrangement {
+        vertices,
+        pieces,
+        free_rings,
+        ..
+    } = arrangement(edges, axis, false)?;
     // Every simple loop, found from its lowest vertex.
     let mut next: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertices.len()];
     for (k, (p, q, _)) in pieces.iter().enumerate() {
@@ -2224,7 +2541,11 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
                     twice += dot(cross(start, end), axis);
                     out.push(Edge::Line { start, end });
                 }
-                Piece::Arc { center, radius, sweep } => {
+                Piece::Arc {
+                    center,
+                    radius,
+                    sweep,
+                } => {
                     let forward = pieces.get(piece)?.0 == *p;
                     let chord = dot(cross(center, sub(end, start)), axis);
                     let turn = radius * radius * sweep;
@@ -2254,7 +2575,15 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
     for (center, radius, start, a) in &free_rings {
         let area = std::f64::consts::PI * radius * radius;
         if holds(area) {
-            candidates.push((area, vec![Edge::Circle { center: *center, radius: *radius, start: *start, axis: *a }]));
+            candidates.push((
+                area,
+                vec![Edge::Circle {
+                    center: *center,
+                    radius: *radius,
+                    start: *start,
+                    axis: *a,
+                }],
+            ));
         }
     }
     candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -2272,7 +2601,12 @@ fn arranged(edges: &[Edge], axis: V3, length: f64, change: Option<f64>) -> Optio
             }
         }
         for (center, radius, start, a) in &free_rings {
-            all.push(Edge::Circle { center: *center, radius: *radius, start: *start, axis: *a });
+            all.push(Edge::Circle {
+                center: *center,
+                radius: *radius,
+                start: *start,
+                axis: *a,
+            });
         }
         if closed(&all) {
             out.push(all);
@@ -2289,10 +2623,30 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
     let ends = (near(pa.0, pb.0) && near(pa.1, pb.1)) || (near(pa.0, pb.1) && near(pa.1, pb.0));
     match (a, b) {
         (Edge::Line { .. }, Edge::Line { .. }) => ends,
-        (Edge::Circle { center: c, radius: r, .. }, Edge::Circle { center: d, radius: s, .. }) => {
-            near(*c, *d) && (r - s).abs() <= NEAR
-        }
-        (Edge::Arc { center: c, radius: r, .. }, Edge::Arc { center: d, radius: s, .. }) => {
+        (
+            Edge::Circle {
+                center: c,
+                radius: r,
+                ..
+            },
+            Edge::Circle {
+                center: d,
+                radius: s,
+                ..
+            },
+        ) => near(*c, *d) && (r - s).abs() <= NEAR,
+        (
+            Edge::Arc {
+                center: c,
+                radius: r,
+                ..
+            },
+            Edge::Arc {
+                center: d,
+                radius: s,
+                ..
+            },
+        ) => {
             // Both halves of a circle run between the same two points about one centre.
             ends && near(*c, *d)
                 && (r - s).abs() <= NEAR
@@ -2304,11 +2658,23 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
 
 /// The point halfway along an arc.
 fn arc_middle(edge: &Edge) -> Option<V3> {
-    let Edge::Arc { center, axis, from, sweep, .. } = edge else { return None };
+    let Edge::Arc {
+        center,
+        axis,
+        from,
+        sweep,
+        ..
+    } = edge
+    else {
+        return None;
+    };
     let (axis, spoke) = (unit(*axis)?, sub(*from, *center));
     let (sin, cos) = (sweep / 2.0).sin_cos();
     let turned = add(scale(spoke, cos), scale(cross(axis, spoke), sin));
-    Some(add(*center, add(turned, scale(axis, dot(axis, spoke) * (1.0 - cos)))))
+    Some(add(
+        *center,
+        add(turned, scale(axis, dot(axis, spoke) * (1.0 - cos))),
+    ))
 }
 
 /// The ASM slot of a face, the number after the last `-` of its identity.
@@ -2330,7 +2696,11 @@ struct Tables<'a> {
 
 /// Whether a body with this transform lies where the model does: it has none, or the identity.
 pub(super) fn unmoved(transform: Option<&Value>) -> bool {
-    let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
     match transform {
         None | Some(Value::Null) => true,
         Some(transform) => transform.as_array().is_some_and(|rows| {
@@ -2391,7 +2761,9 @@ impl<'a> Tables<'a> {
                 };
                 match surface.get("kind").and_then(Value::as_str) {
                     Some("plane") => {
-                        let normal = v3(surface.get("normal")).and_then(unit).ok_or(why.to_owned())?;
+                        let normal = v3(surface.get("normal"))
+                            .and_then(unit)
+                            .ok_or(why.to_owned())?;
                         let origin = v3(surface.get("origin")).ok_or(why.to_owned())?;
                         Ok(Face {
                             row,
@@ -2403,7 +2775,11 @@ impl<'a> Tables<'a> {
                     Some("cylinder") => Ok(Face {
                         row,
                         plane: None,
-                        cylinder: Some(v3(surface.get("axis")).and_then(unit).ok_or(why.to_owned())?),
+                        cylinder: Some(
+                            v3(surface.get("axis"))
+                                .and_then(unit)
+                                .ok_or(why.to_owned())?,
+                        ),
                         round: v3(surface.get("origin"))
                             .zip(surface.get("radius").and_then(Value::as_f64)),
                     }),
@@ -2426,10 +2802,7 @@ impl<'a> Tables<'a> {
             .unwrap_or_default()
     }
 
-    fn boundary(
-        &self,
-        face: &Value,
-    ) -> Result<Vec<Edge>, String> {
+    fn boundary(&self, face: &Value) -> Result<Vec<Edge>, String> {
         let edges = self.oriented(face)?;
         Ok(edges.into_iter().map(|(edge, _)| edge).collect())
     }
@@ -2448,9 +2821,11 @@ impl<'a> Tables<'a> {
         };
         let v = cross(axis, u);
         let range = |points: &[V3], way: V3| {
-            points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
-                (low.min(dot(*p, way)), high.max(dot(*p, way)))
-            })
+            points
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                    (low.min(dot(*p, way)), high.max(dot(*p, way)))
+                })
         };
         let meet = |a: (f64, f64), b: (f64, f64)| a.0 < b.1 - NEAR && b.0 < a.1 - NEAR;
         faces.iter().any(|face| {
@@ -2531,7 +2906,9 @@ pub(super) fn merged_faces(body: &Value) -> Option<u64> {
             continue;
         }
         let members: Vec<usize> = (0..faces.len())
-            .filter(|at| matches!(groups.get(*at), Some(&group) if group == first || group == second))
+            .filter(
+                |at| matches!(groups.get(*at), Some(&group) if group == first || group == second),
+            )
             .collect();
         let in_one = members.iter().any(|host| {
             let Some((normal, origin)) = faces.get(*host).and_then(|face| face.plane) else {
@@ -2540,9 +2917,14 @@ pub(super) fn merged_faces(body: &Value) -> Option<u64> {
             members.iter().all(|other| {
                 let towards = faces.get(*other).and_then(|face| face.plane);
                 towards.is_some_and(|(other, _)| dot(normal, other) > 0.0)
-                    && boundaries.get(*other).and_then(Option::as_ref).is_some_and(|edges| {
-                        edges.iter().all(|edge| off_plane(edge, normal, origin) <= NEAR)
-                    })
+                    && boundaries
+                        .get(*other)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|edges| {
+                            edges
+                                .iter()
+                                .all(|edge| off_plane(edge, normal, origin) <= NEAR)
+                        })
             })
         });
         if in_one {
@@ -2564,9 +2946,18 @@ fn off_plane(edge: &Edge, normal: V3, origin: V3) -> f64 {
     match edge {
         Edge::Line { start, end } => from(*start).max(from(*end)),
         // The whole circle of an arc, which holds the arc.
-        Edge::Circle { center, radius, axis, .. } | Edge::Arc { center, radius, axis, .. } => {
-            from(*center) + radius * norm(cross(normal, *axis))
+        Edge::Circle {
+            center,
+            radius,
+            axis,
+            ..
         }
+        | Edge::Arc {
+            center,
+            radius,
+            axis,
+            ..
+        } => from(*center) + radius * norm(cross(normal, *axis)),
     }
 }
 
@@ -2602,13 +2993,25 @@ impl Edge {
                 start: add(start, by),
                 end: add(end, by),
             },
-            Edge::Circle { center, radius, start, axis } => Edge::Circle {
+            Edge::Circle {
+                center,
+                radius,
+                start,
+                axis,
+            } => Edge::Circle {
                 center: add(center, by),
                 radius,
                 start: add(start, by),
                 axis,
             },
-            Edge::Arc { center, radius, axis, from, to, sweep } => Edge::Arc {
+            Edge::Arc {
+                center,
+                radius,
+                axis,
+                from,
+                to,
+                sweep,
+            } => Edge::Arc {
                 center: add(center, by),
                 radius,
                 axis,
@@ -2623,7 +3026,18 @@ impl Edge {
     fn extremes(&self) -> Vec<V3> {
         match self {
             Edge::Line { start, end } => vec![*start, *end],
-            Edge::Circle { center, radius, axis, .. } | Edge::Arc { center, radius, axis, .. } => {
+            Edge::Circle {
+                center,
+                radius,
+                axis,
+                ..
+            }
+            | Edge::Arc {
+                center,
+                radius,
+                axis,
+                ..
+            } => {
                 // How far the circle goes along each world axis.
                 let reach = axis.map(|a| radius * (1.0 - a * a).max(0.0).sqrt());
                 (0..8)
@@ -2652,14 +3066,7 @@ type Rows<'a> = std::collections::HashMap<&'a str, &'a Value>;
 /// The edges of every loop of `face`, each with whether the loop runs against it.
 fn boundary(
     face: &Value,
-    (loops, coedges, edges, curves, vertices, points): (
-        &Rows,
-        &Rows,
-        &Rows,
-        &Rows,
-        &Rows,
-        &Rows,
-    ),
+    (loops, coedges, edges, curves, vertices, points): (&Rows, &Rows, &Rows, &Rows, &Rows, &Rows),
 ) -> Result<Vec<(Edge, bool)>, String> {
     const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines and circular arcs";
     let mut out = Vec::new();
@@ -2693,7 +3100,11 @@ fn boundary(
                 .ok_or(BAD)?;
             let end_point = |end: &str| -> Result<V3, String> {
                 let vertex = vertices
-                    .get(edge.pointer(&format!("/ends/{end}")).and_then(Value::as_str).ok_or(BAD)?)
+                    .get(
+                        edge.pointer(&format!("/ends/{end}"))
+                            .and_then(Value::as_str)
+                            .ok_or(BAD)?,
+                    )
                     .ok_or(BAD)?;
                 let point = points
                     .get(vertex.get("point").and_then(Value::as_str).ok_or(BAD)?)
@@ -2715,7 +3126,12 @@ fn boundary(
                     let sweep = range.1 - range.0;
                     if (sweep.abs() - TAU).abs() <= 1e-9 {
                         let axis = scale(axis, sweep.signum());
-                        Edge::Circle { center, radius, start, axis }
+                        Edge::Circle {
+                            center,
+                            radius,
+                            start,
+                            axis,
+                        }
                     } else if sweep > 0.0 && sweep < TAU {
                         Edge::Arc {
                             center,
@@ -2821,13 +3237,26 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
                     let moment = cross(sub(start, base), sub(end, base));
                     vector = add(vector, scale(moment, 0.5 * way));
                 }
-                (None, Edge::Arc { center, radius, axis, from, to, sweep }) => {
+                (
+                    None,
+                    Edge::Arc {
+                        center,
+                        radius,
+                        axis,
+                        from,
+                        to,
+                        sweep,
+                    },
+                ) => {
                     let moment = cross(sub(center, base), sub(to, from));
                     let turn = scale(axis, radius * radius * sweep);
                     vector = add(vector, scale(add(moment, turn), 0.5 * way));
                 }
                 (None, Edge::Circle { radius, axis, .. }) => {
-                    vector = add(vector, scale(axis, std::f64::consts::PI * radius * radius * way));
+                    vector = add(
+                        vector,
+                        scale(axis, std::f64::consts::PI * radius * radius * way),
+                    );
                 }
                 (Some((_, axis, _)), Edge::Line { start, end }) => {
                     let along = sub(end, start);
@@ -2839,10 +3268,20 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
                     // Stokes over angle and height: the patch is minus the sum, over its
                     // circles, of the height times the integral over the angle.
                     let (center, about, r, turn) = match round {
-                        Edge::Arc { center, radius, axis, from, to, sweep } => {
-                            (center, axis, radius, Some((from, to, sweep)))
-                        }
-                        Edge::Circle { center, radius, axis, .. } => (center, axis, radius, None),
+                        Edge::Arc {
+                            center,
+                            radius,
+                            axis,
+                            from,
+                            to,
+                            sweep,
+                        } => (center, axis, radius, Some((from, to, sweep))),
+                        Edge::Circle {
+                            center,
+                            radius,
+                            axis,
+                            ..
+                        } => (center, axis, radius, None),
                         Edge::Line { .. } => return None,
                     };
                     let center = sub(center, base);
@@ -2858,9 +3297,10 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
                     // The integral of the outward radial direction over the angle about `axis`.
                     let (angle, radial) = match turn {
                         None => (TAU * same, [0.0; 3]),
-                        Some((from, to, sweep)) => {
-                            (sweep * same, scale(cross(sub(to, from), axis), 1.0 / radius))
-                        }
+                        Some((from, to, sweep)) => (
+                            sweep * same,
+                            scale(cross(sub(to, from), axis), 1.0 / radius),
+                        ),
                     };
                     let foot = sub(origin, scale(axis, dot(origin, axis)));
                     let weight = -height * radius * way;
@@ -2960,9 +3400,11 @@ pub(in crate::history) mod tests {
         for (k, (a, b)) in pairs.iter().enumerate() {
             let (p, q) = (corner(*a), corner(*b));
             let d = unit(sub(q, p)).unwrap();
-            curves.push(json!({"id": format!("c-{k}"), "geometry": {"kind": "solved", "value": {
+            curves.push(
+                json!({"id": format!("c-{k}"), "geometry": {"kind": "solved", "value": {
                 "kind": "line", "origin": {"x": p[0], "y": p[1], "z": p[2]},
-                "direction": {"x": d[0], "y": d[1], "z": d[2]}}}}));
+                "direction": {"x": d[0], "y": d[1], "z": d[2]}}}}),
+            );
             edges.push(json!({"id": format!("e-{k}"),
                 "carrier": {"curve": format!("c-{k}"), "param_range": [0.0, norm(sub(q, p))]},
                 "ends": {"start": format!("v-{a}"), "end": format!("v-{b}")}}));
@@ -2978,9 +3420,11 @@ pub(in crate::history) mod tests {
         ];
         let (mut surfaces, mut rows, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
         for (k, (n, o, bounds)) in faces.iter().enumerate() {
-            surfaces.push(json!({"id": format!("s-{k}"), "geometry": {"kind": "solved", "value": {
+            surfaces.push(
+                json!({"id": format!("s-{k}"), "geometry": {"kind": "solved", "value": {
                 "kind": "plane", "normal": {"x": n[0], "y": n[1], "z": n[2]},
-                "origin": {"x": o[0], "y": o[1], "z": o[2]}}}}));
+                "origin": {"x": o[0], "y": o[1], "z": o[2]}}}}),
+            );
             rows.push(json!({"id": format!("f-{}", k + 1), "sense": "forward",
                 "surface": format!("s-{k}"), "loops": {"kind": "unspecified", "loops": [format!("l-{k}")]}}));
             let ids: Vec<String> = bounds.iter().map(|e| format!("ce-{k}-{e}")).collect();
@@ -2994,8 +3438,10 @@ pub(in crate::history) mod tests {
             for e in bounds {
                 let (p, q) = (corner(pairs[*e].0), corner(pairs[*e].1));
                 let with = dot(cross(sub(p, middle), sub(q, middle)), *n) > 0.0;
-                coedges.push(json!({"id": format!("ce-{k}-{e}"), "edge": format!("e-{e}"),
-                    "sense": if with { "forward" } else { "reversed" }}));
+                coedges.push(
+                    json!({"id": format!("ce-{k}-{e}"), "edge": format!("e-{e}"),
+                    "sense": if with { "forward" } else { "reversed" }}),
+                );
             }
             loops.push(json!({"id": format!("l-{k}"), "boundary": {"coedges": ids}}));
         }
@@ -3035,8 +3481,14 @@ pub(in crate::history) mod tests {
         let selection = super::nested_selection(&entities, &mapped).unwrap();
         assert_eq!(selection["type"], "whole_boundaries");
         assert_eq!(selection["profiles"].as_array().unwrap().len(), 1);
-        assert_eq!(selection["profiles"][0]["outer"].as_array().unwrap().len(), 4);
-        assert_eq!(selection["profiles"][0]["holes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            selection["profiles"][0]["outer"].as_array().unwrap().len(),
+            4
+        );
+        assert_eq!(
+            selection["profiles"][0]["holes"].as_array().unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -3049,7 +3501,10 @@ pub(in crate::history) mod tests {
         let sketch = ctx.sketches.get(&key).unwrap();
         assert!((sketch.normal[2].abs() - 1.0).abs() < 1e-9);
         assert_eq!(ctx.extra.len(), 1);
-        assert_eq!(ctx.extra[0]["sketch"]["curves"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            ctx.extra[0]["sketch"]["curves"].as_array().unwrap().len(),
+            4
+        );
         assert_eq!(ctx.measured, Some(KIND));
     }
 
@@ -3124,9 +3579,18 @@ pub(in crate::history) mod tests {
             vec![
                 (plane(4), vec![vec![(0, false), (5, false), (6, true)]]),
                 (plane(5), vec![vec![(1, true), (7, true), (8, false)]]),
-                (side, vec![vec![(0, true), (3, true), (1, false), (2, false)]]),
-                (plane(4), vec![vec![(5, true), (2, true), (7, false), (4, false)]]),
-                (plane(4), vec![vec![(6, false), (4, true), (8, true), (3, false)]]),
+                (
+                    side,
+                    vec![vec![(0, true), (3, true), (1, false), (2, false)]],
+                ),
+                (
+                    plane(4),
+                    vec![vec![(5, true), (2, true), (7, false), (4, false)]],
+                ),
+                (
+                    plane(4),
+                    vec![vec![(6, false), (4, true), (8, true), (3, false)]],
+                ),
             ]
         };
         let (mut surfaces, mut rows, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
@@ -3163,7 +3627,8 @@ pub(in crate::history) mod tests {
             rows.push(json!({"id": format!("f-{k}"), "surface": format!("s-{k}"),
                 "loops": {"loops": ids}}));
         }
-        let table = |row: &dyn Fn(usize) -> Value, count: usize| (0..count).map(row).collect::<Vec<_>>();
+        let table =
+            |row: &dyn Fn(usize) -> Value, count: usize| (0..count).map(row).collect::<Vec<_>>();
         json!({"topology": {
             "body": {"transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]},
             "surfaces": surfaces, "faces": rows, "loops": loops, "coedges": coedges,
@@ -3238,7 +3703,8 @@ pub(in crate::history) mod tests {
             rows.push(json!({"id": format!("f-{k}"), "surface": format!("s-{k}"),
                 "loops": {"loops": ids}}));
         }
-        let table = |row: &dyn Fn(usize) -> Value, count: usize| (0..count).map(row).collect::<Vec<_>>();
+        let table =
+            |row: &dyn Fn(usize) -> Value, count: usize| (0..count).map(row).collect::<Vec<_>>();
         json!({"topology": {
             "body": {"transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]},
             "surfaces": surfaces, "faces": rows, "loops": loops, "coedges": coedges,
@@ -3264,9 +3730,13 @@ pub(in crate::history) mod tests {
             "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
         let sphere = json!({"kind": "sphere", "radius": r, "center": xyz(c), "axis": xyz(axis),
             "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
-        let disc = json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
+        let disc =
+            json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
         assemble(
-            vec![(sphere, vec![vec![(0, true)]]), (disc, vec![vec![(0, false)]])],
+            vec![
+                (sphere, vec![vec![(0, true)]]),
+                (disc, vec![vec![(0, false)]]),
+            ],
             vec![(circle, TAU, 0, 0)],
             vec![add(on, [rim, 0.0, 0.0])],
         )
@@ -3279,7 +3749,10 @@ pub(in crate::history) mod tests {
         // The axis along the cut needs another frame, one across it can be used as it is.
         for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.6, 0.8]] {
             let found = read(&cap(axis));
-            assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{axis:?}: {found:?}");
+            assert!(
+                found.is_some_and(|v| (v - want).abs() < 1e-9 * want),
+                "{axis:?}: {found:?}"
+            );
         }
         // Without its disc the cap is open.
         let mut open = cap([0.0, 0.0, 1.0]);
@@ -3297,12 +3770,15 @@ pub(in crate::history) mod tests {
         let (c, big, small, p) = ([1.0, 2.0, -1.0], 6.0, 2.0, 0.4_f64);
         let (outer, inner) = (big + small * p.cos(), big - small * p.cos());
         let on = add(c, [0.0, 0.0, small * p.sin()]);
-        let circle = |radius: f64| json!({"kind": "circle", "radius": radius, "center": xyz(on),
-            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let circle = |radius: f64| {
+            json!({"kind": "circle", "radius": radius, "center": xyz(on),
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}})
+        };
         let torus = json!({"kind": "torus", "center": xyz(c), "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
             "major_radius": big, "minor_radius": small,
             "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
-        let plane = json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
+        let plane =
+            json!({"kind": "plane", "normal": {"x": 0.0, "y": 0.0, "z": -1.0}, "origin": xyz(on)});
         assemble(
             vec![
                 (torus, vec![vec![(0, true)], vec![(1, false)]]),
@@ -3319,7 +3795,10 @@ pub(in crate::history) mod tests {
         let alpha = std::f64::consts::PI - 0.8;
         let want = TAU * 6.0 * 4.0 * (alpha - alpha.sin()) / 2.0;
         let found = read(&ring_top());
-        assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{found:?}, not {want}");
+        assert!(
+            found.is_some_and(|v| (v - want).abs() < 1e-9 * want),
+            "{found:?}, not {want}"
+        );
         // A tube that would cross itself is not measured.
         let mut spindle = ring_top();
         spindle["topology"]["surfaces"][0]["geometry"]["value"]["major_radius"] = json!(1.5);
@@ -3365,7 +3844,10 @@ pub(in crate::history) mod tests {
         body["topology"]["curves"][1]["geometry"]["value"] = curve;
         body["topology"]["edges"][1]["carrier"]["param_range"] = json!([0.0, 4.0]);
         let found = read(&body);
-        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+        assert!(
+            found.is_some_and(|v| (v - want).abs() < 1e-8 * want),
+            "{found:?}"
+        );
         // A curve that does not run from its vertex to itself is refused.
         let mut off = body.clone();
         off["topology"]["points"][2]["position"]["z"] = json!(7.0);
@@ -3412,7 +3894,10 @@ pub(in crate::history) mod tests {
         let mut curve = nurbs_ellipse(&body["topology"]["curves"][1]["geometry"]["value"]);
         let center = v3(body["topology"]["curves"][1]["geometry"]["value"].get("center")).unwrap();
         let pole = &mut curve["poles"]["points"][1]["point"];
-        let moved = add(center, scale(sub(v3(Some(pole)).unwrap(), center), 1.0 + out));
+        let moved = add(
+            center,
+            scale(sub(v3(Some(pole)).unwrap(), center), 1.0 + out),
+        );
         *pole = xyz(moved);
         body["topology"]["curves"][1]["geometry"]["value"] = curve;
         body["topology"]["edges"][1]["carrier"]["param_range"] = json!([0.0, 4.0]);
@@ -3429,14 +3914,25 @@ pub(in crate::history) mod tests {
         let off = bowed(1e-5);
         let found = volume(&off).unwrap();
         assert!(found.bound > 0.0, "{found:?}");
-        assert!((found.volume - want).abs() <= found.bound, "{found:?}, not {want}");
+        assert!(
+            (found.volume - want).abs() <= found.bound,
+            "{found:?}, not {want}"
+        );
         // The strips close the surface: the area vectors of the faces add up to nothing.
         let base = v3(off["topology"]["points"][0].get("position")).unwrap();
         let mut open = [0.0; 3];
-        for (k, face) in off["topology"]["faces"].as_array().unwrap().iter().enumerate() {
+        for (k, face) in off["topology"]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
             let surface = &off["topology"]["surfaces"][k]["geometry"]["value"];
             let vector = if surface["kind"] == "cylinder" {
-                volume::cylinder_face(&off, face, surface, base).unwrap().0.vector
+                volume::cylinder_face(&off, face, surface, base)
+                    .unwrap()
+                    .0
+                    .vector
             } else {
                 volume::boundary_vector(&off, face, base).unwrap()
             };
@@ -3470,7 +3966,10 @@ pub(in crate::history) mod tests {
             }
         }
         let found = read(&body);
-        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+        assert!(
+            found.is_some_and(|v| (v - want).abs() < 1e-8 * want),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -3491,7 +3990,10 @@ pub(in crate::history) mod tests {
             coedge.as_object_mut().unwrap().remove("pcurves");
         }
         let found = read(&body);
-        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}");
+        assert!(
+            found.is_some_and(|v| (v - want).abs() < 1e-8 * want),
+            "{found:?}"
+        );
         // A boundary that is not four sides of a rectangle of parameters is refused: the
         // wall's top arc replaced by one that does not stay on a line of constant `v`.
         let mut bent = body;
@@ -3506,7 +4008,10 @@ pub(in crate::history) mod tests {
         let want = std::f64::consts::PI * 4.0 * 5.0;
         for tilt in [0.0_f64, 0.3, -0.6, 1.0] {
             let found = read(&oblique(tilt));
-            assert!(found.is_some_and(|v| (v - want).abs() < 1e-9 * want), "{tilt}: {found:?}");
+            assert!(
+                found.is_some_and(|v| (v - want).abs() < 1e-9 * want),
+                "{tilt}: {found:?}"
+            );
         }
         // An ellipse that is not the cut of the plane leaves the body open.
         let mut wrong = oblique(0.3);
@@ -3588,10 +4093,16 @@ pub(in crate::history) mod tests {
     fn the_volume_of_a_body_with_nurbs_faces_is_integrated_and_checked() {
         let want = TAU / 8.0 * 4.0 * 5.0;
         let found = read(&nurbs_quarter(false));
-        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}, not {want}");
+        assert!(
+            found.is_some_and(|v| (v - want).abs() < 1e-8 * want),
+            "{found:?}, not {want}"
+        );
         // A surface turned inside out, with a face that turns it back, is the same body.
         let found = read(&nurbs_quarter(true));
-        assert!(found.is_some_and(|v| (v - want).abs() < 1e-8 * want), "{found:?}, not {want}");
+        assert!(
+            found.is_some_and(|v| (v - want).abs() < 1e-8 * want),
+            "{found:?}, not {want}"
+        );
         // A face turned inside out alone leaves the faces open: refused.
         let mut wrong = nurbs_quarter(false);
         wrong["topology"]["faces"][2]["sense"] = json!("reversed");
@@ -3651,33 +4162,55 @@ pub(in crate::history) mod tests {
             surfaces.push(json!({"id": format!("s-{id}"), "geometry": {"value":
                 {"kind": "plane", "normal": xyz(normal), "origin": xyz(origin)}}}));
             loops.push(json!({"id": format!("l-{id}"), "boundary": {"coedges": ids}}));
-            faces.push(json!({"id": format!("f-{id}"), "surface": format!("s-{id}"),
-                "loops": {"loops": [format!("l-{id}")]}}));
+            faces.push(
+                json!({"id": format!("f-{id}"), "surface": format!("s-{id}"),
+                "loops": {"loops": [format!("l-{id}")]}}),
+            );
         };
         for (i, (_, id)) in outline.iter().enumerate() {
             for top in [false, true] {
-                points.push(json!({"id": format!("p{}", name(i, top)), "position": xyz(at(i, top))}));
+                points
+                    .push(json!({"id": format!("p{}", name(i, top)), "position": xyz(at(i, top))}));
                 vertices.push(json!({"id": format!("v{}", name(i, top)),
                     "point": format!("p{}", name(i, top))}));
             }
             for (edge, a, b) in [
-                (format!("e{}", name(i, false)), name(i, false), name(i + 1, false)),
-                (format!("e{}", name(i, true)), name(i, true), name(i + 1, true)),
+                (
+                    format!("e{}", name(i, false)),
+                    name(i, false),
+                    name(i + 1, false),
+                ),
+                (
+                    format!("e{}", name(i, true)),
+                    name(i, true),
+                    name(i + 1, true),
+                ),
                 (format!("up-{i}"), name(i, false), name(i, true)),
             ] {
-                curves.push(json!({"id": format!("c{edge}"), "geometry": {"value": {"kind": "line"}}}));
+                curves.push(
+                    json!({"id": format!("c{edge}"), "geometry": {"value": {"kind": "line"}}}),
+                );
                 edges.push(json!({"id": edge, "carrier": {"curve": format!("c{edge}"),
                     "param_range": [0.0, 1.0]}, "ends": {"start": format!("v{a}"), "end": format!("v{b}")}}));
             }
             let along = sub(at(i + 1, false), at(i, false));
-            face(*id, unit(cross(along, [0.0, 0.0, 1.0])).unwrap(), at(i, false), vec![
-                (format!("e{}", name(i, false)), true),
-                (format!("up-{}", (i + 1) % n), true),
-                (format!("e{}", name(i, true)), false),
-                (format!("up-{i}"), false),
-            ]);
+            face(
+                *id,
+                unit(cross(along, [0.0, 0.0, 1.0])).unwrap(),
+                at(i, false),
+                vec![
+                    (format!("e{}", name(i, false)), true),
+                    (format!("up-{}", (i + 1) % n), true),
+                    (format!("e{}", name(i, true)), false),
+                    (format!("up-{i}"), false),
+                ],
+            );
         }
-        let cap = |top: bool| (0..n).map(|i| (format!("e{}", name(i, top)), top)).collect();
+        let cap = |top: bool| {
+            (0..n)
+                .map(|i| (format!("e{}", name(i, top)), top))
+                .collect()
+        };
         face(1, [0.0, 0.0, -1.0], at(0, false), cap(false));
         face(2, [0.0, 0.0, 1.0], at(0, true), cap(true));
         json!({"topology": {
@@ -3694,7 +4227,10 @@ pub(in crate::history) mod tests {
     /// Maps the cut `definition` that turns a 10 by 6 block into `after`.
     fn cut_by(after: &[([f64; 2], usize)], definition: &Value) -> Result<Value, String> {
         let mut before = prism(&[
-            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 13), ([0.0, 6.0], 14),
+            ([0.0, 0.0], 11),
+            ([10.0, 0.0], 12),
+            ([10.0, 6.0], 13),
+            ([0.0, 6.0], 14),
         ]);
         before["consumed_by"] = json!("cut");
         let mut after = prism(after);
@@ -3710,8 +4246,14 @@ pub(in crate::history) mod tests {
     fn a_cut_through_the_body_and_out_of_its_side_is_closed_along_that_side() {
         // A slot 2 wide and 2 deep in the side y = 6, which it leaves in two parts.
         let slot = [
-            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 21), ([5.0, 6.0], 22),
-            ([5.0, 4.0], 23), ([3.0, 4.0], 24), ([3.0, 6.0], 25), ([0.0, 6.0], 14),
+            ([0.0, 0.0], 11),
+            ([10.0, 0.0], 12),
+            ([10.0, 6.0], 21),
+            ([5.0, 6.0], 22),
+            ([5.0, 4.0], 23),
+            ([3.0, 4.0], 24),
+            ([3.0, 6.0], 25),
+            ([0.0, 6.0], 14),
         ];
         // Longer than the block is thick, and just as long.
         for length in [20.0, 4.0] {
@@ -3722,7 +4264,12 @@ pub(in crate::history) mod tests {
                 .unwrap()
                 .iter()
                 .filter(|point| point["id"] != "origin")
-                .map(|point| (point["pos"][0].as_f64().unwrap(), point["pos"][1].as_f64().unwrap()))
+                .map(|point| {
+                    (
+                        point["pos"][0].as_f64().unwrap(),
+                        point["pos"][1].as_f64().unwrap(),
+                    )
+                })
                 .collect();
             let span = |pick: fn(&(f64, f64)) -> f64| {
                 let values = points.iter().map(pick);
@@ -3740,7 +4287,12 @@ pub(in crate::history) mod tests {
     fn a_cut_around_what_it_left_standing_surrounds_it() {
         // Only a block 4 by 3 is left of the middle: its walls are all the cut added, and the
         // profile runs around them and around the outline of the block before.
-        let left = [([3.0, 2.0], 21), ([7.0, 2.0], 22), ([7.0, 5.0], 23), ([3.0, 5.0], 24)];
+        let left = [
+            ([3.0, 2.0], 21),
+            ([7.0, 2.0], 22),
+            ([7.0, 5.0], 23),
+            ([3.0, 5.0], 24),
+        ];
         let sketch = cut(&left, 4.0).unwrap();
         assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 8);
     }
@@ -3823,8 +4375,12 @@ pub(in crate::history) mod tests {
     fn a_cut_out_of_two_sides_is_refused() {
         // The corner at 10, 6 is gone: a straight edge between the open ends would keep half.
         let corner = [
-            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 4.0], 21),
-            ([7.0, 4.0], 22), ([7.0, 6.0], 13), ([0.0, 6.0], 14),
+            ([0.0, 0.0], 11),
+            ([10.0, 0.0], 12),
+            ([10.0, 4.0], 21),
+            ([7.0, 4.0], 22),
+            ([7.0, 6.0], 13),
+            ([0.0, 6.0], 14),
         ];
         let why = cut(&corner, 20.0).unwrap_err();
         assert!(why.contains("along one flat side"), "{why}");
@@ -3869,18 +4425,29 @@ pub(in crate::history) mod tests {
         let model = json!({"history_bodies": [block("extrude", 10.0, 6.0, 4.0)]});
         let feature = json!({"id": "extrude"});
         let sides = |first: f64, second: f64| {
-            extent(json!({"kind": "two_sided", "first": side(first), "second": side(second)}), "new_body")
+            extent(
+                json!({"kind": "two_sided", "first": side(first), "second": side(second)}),
+                "new_body",
+            )
         };
         // 3 up and 1 down from the plane: the plane is 1 above the bottom, normal up.
         let mut ctx = Context::testing(&model);
         map(&feature, &sides(3.0, 1.0), &mut ctx).unwrap();
-        assert!(ctx.assumed, "one of two planes was chosen and the report has to say so");
+        assert!(
+            ctx.assumed,
+            "one of two planes was chosen and the report has to say so"
+        );
         let (height, normal) = plane_of(&ctx.extra[0]);
-        assert!((height - 1.0).abs() < 1e-9 && normal > 0.0, "{height} {normal}");
+        assert!(
+            (height - 1.0).abs() < 1e-9 && normal > 0.0,
+            "{height} {normal}"
+        );
         // The second side may also run on the first side of the plane: 1 to 5 above it.
         let mut ctx = Context::testing(&model);
         let behind = extent(
-            json!({"kind": "two_sided", "first": side(1.0), "second": side(-5.0)}), "new_body");
+            json!({"kind": "two_sided", "first": side(1.0), "second": side(-5.0)}),
+            "new_body",
+        );
         map(&feature, &behind, &mut ctx).unwrap();
         let (height, _) = plane_of(&ctx.extra[0]);
         assert!((height + 1.0).abs() < 1e-9, "{height}");
@@ -3899,8 +4466,14 @@ pub(in crate::history) mod tests {
     #[test]
     fn a_symmetric_cut_is_centered_on_its_profile_plane() {
         let slot = [
-            ([0.0, 0.0], 11), ([10.0, 0.0], 12), ([10.0, 6.0], 21), ([5.0, 6.0], 22),
-            ([5.0, 4.0], 23), ([3.0, 4.0], 24), ([3.0, 6.0], 25), ([0.0, 6.0], 14),
+            ([0.0, 0.0], 11),
+            ([10.0, 0.0], 12),
+            ([10.0, 6.0], 21),
+            ([5.0, 6.0], 22),
+            ([5.0, 4.0], 23),
+            ([3.0, 4.0], 24),
+            ([3.0, 6.0], 25),
+            ([0.0, 6.0], 14),
         ];
         let symmetric = extent(json!({"kind": "symmetric", "side": side(4.0)}), "cut");
         let sketch = cut_by(&slot, &symmetric).unwrap();
@@ -3908,10 +4481,15 @@ pub(in crate::history) mod tests {
         assert!((height - 2.0).abs() < 1e-9, "{height}");
         // A two-sided cut of the same thickness starts 1 above the bottom.
         let two = extent(
-            json!({"kind": "two_sided", "first": side(3.0), "second": side(1.0)}), "cut");
+            json!({"kind": "two_sided", "first": side(3.0), "second": side(1.0)}),
+            "cut",
+        );
         let sketch = cut_by(&slot, &two).unwrap();
         let (height, normal) = plane_of(&sketch);
-        assert!((height - 1.0).abs() < 1e-9 && normal > 0.0, "{height} {normal}");
+        assert!(
+            (height - 1.0).abs() < 1e-9 && normal > 0.0,
+            "{height} {normal}"
+        );
     }
 
     #[test]
@@ -3922,8 +4500,11 @@ pub(in crate::history) mod tests {
         let mut ctx = Context::testing(&model);
         map(&json!({"id": "extrude"}), &blind(4.0, "new_body"), &mut ctx).unwrap();
         // One placed elsewhere does not.
-        body["topology"]["body"]["transform"] =
-            json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        body["topology"]["body"]["transform"] = json!([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
         let model = json!({"history_bodies": [body]});
         let mut ctx = Context::testing(&model);
         let why = map(&json!({"id": "extrude"}), &blind(4.0, "new_body"), &mut ctx).unwrap_err();
@@ -3945,15 +4526,24 @@ pub(in crate::history) mod tests {
     /// The recorded body of a solid with flat faces. Each face has its slot and its rings of
     /// points, the first the outer boundary and the rest holes, in any winding.
     fn polyhedron(faces: &[(usize, Vec<Vec<V3>>)]) -> Value {
-        let all: Vec<V3> = faces.iter().flat_map(|(_, rings)| rings.iter().flatten().copied()).collect();
-        let middle = scale(all.iter().fold([0.0; 3], |sum, p| add(sum, *p)), 1.0 / all.len() as f64);
+        let all: Vec<V3> = faces
+            .iter()
+            .flat_map(|(_, rings)| rings.iter().flatten().copied())
+            .collect();
+        let middle = scale(
+            all.iter().fold([0.0; 3], |sum, p| add(sum, *p)),
+            1.0 / all.len() as f64,
+        );
         let xyz = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
         let mut points: Vec<V3> = Vec::new();
         let mut edges: Vec<(usize, usize)> = Vec::new();
         let (mut surfaces, mut rows, mut loops, mut coedges) = (vec![], vec![], vec![], vec![]);
         for (id, rings) in faces {
             let outer = &rings[0];
-            let centre = scale(outer.iter().fold([0.0; 3], |sum, p| add(sum, *p)), 1.0 / outer.len() as f64);
+            let centre = scale(
+                outer.iter().fold([0.0; 3], |sum, p| add(sum, *p)),
+                1.0 / outer.len() as f64,
+            );
             let mut normal = unit(ring_area(outer)).unwrap();
             if dot(normal, sub(centre, middle)) < 0.0 {
                 normal = scale(normal, -1.0);
@@ -3973,10 +4563,13 @@ pub(in crate::history) mod tests {
                 for (i, p) in ring.iter().enumerate() {
                     let q = ring[(i + 1) % ring.len()];
                     let mut index = |at: V3| {
-                        points.iter().position(|known| norm(sub(*known, at)) < 1e-9).unwrap_or_else(|| {
-                            points.push(at);
-                            points.len() - 1
-                        })
+                        points
+                            .iter()
+                            .position(|known| norm(sub(*known, at)) < 1e-9)
+                            .unwrap_or_else(|| {
+                                points.push(at);
+                                points.len() - 1
+                            })
                     };
                     let (a, b) = (index(*p), index(q));
                     let (edge, forward) = if let Some(k) = edges.iter().position(|e| *e == (a, b)) {
@@ -3995,8 +4588,10 @@ pub(in crate::history) mod tests {
                 loops.push(json!({"id": format!("l-{id}-{r}"), "boundary": {"coedges": ids}}));
                 ring_ids.push(format!("l-{id}-{r}"));
             }
-            rows.push(json!({"id": format!("f-{id}"), "sense": "forward", "surface": format!("s-{id}"),
-                "loops": {"loops": ring_ids}}));
+            rows.push(
+                json!({"id": format!("f-{id}"), "sense": "forward", "surface": format!("s-{id}"),
+                "loops": {"loops": ring_ids}}),
+            );
         }
         let mut curves = Vec::new();
         let mut edge_rows = Vec::new();
@@ -4027,14 +4622,17 @@ pub(in crate::history) mod tests {
     /// `boss`, the faces of the plate keeping their slots.
     fn plate(boss: bool) -> Value {
         let at = |x: f64, y: f64, z: f64| [x, y, z];
-        let ring = |z: f64, pts: [(f64, f64); 4]| -> Vec<V3> { pts.iter().map(|(x, y)| at(*x, *y, z)).collect() };
+        let ring = |z: f64, pts: [(f64, f64); 4]| -> Vec<V3> {
+            pts.iter().map(|(x, y)| at(*x, *y, z)).collect()
+        };
         let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)];
         let foot = [(3.0, 2.0), (7.0, 2.0), (7.0, 5.0), (3.0, 5.0)];
         let mut top = vec![ring(2.0, outline)];
         if boss {
             top.push(ring(2.0, foot));
         }
-        let wall = |a: V3, b: V3, height: f64| vec![a, b, [b[0], b[1], height], [a[0], a[1], height]];
+        let wall =
+            |a: V3, b: V3, height: f64| vec![a, b, [b[0], b[1], height], [a[0], a[1], height]];
         let mut faces = vec![(1, vec![ring(0.0, outline)]), (2, top)];
         for i in 0..4 {
             let (p, q) = (outline[i], outline[(i + 1) % 4]);
@@ -4066,13 +4664,21 @@ pub(in crate::history) mod tests {
         assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
         // It starts on the top of the boss and digs down by its height.
         let (height, normal) = plane_of(&sketch);
-        assert!((height - 4.0).abs() < 1e-9 && normal < 0.0, "{height} {normal}");
+        assert!(
+            (height - 4.0).abs() < 1e-9 && normal < 0.0,
+            "{height} {normal}"
+        );
         let points: Vec<(f64, f64)> = sketch["sketch"]["points"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|point| point["id"] != "origin")
-            .map(|point| (point["pos"][0].as_f64().unwrap(), point["pos"][1].as_f64().unwrap()))
+            .map(|point| {
+                (
+                    point["pos"][0].as_f64().unwrap(),
+                    point["pos"][1].as_f64().unwrap(),
+                )
+            })
             .collect();
         let span = |pick: fn(&(f64, f64)) -> f64| {
             let values = points.iter().map(pick);
@@ -4080,7 +4686,10 @@ pub(in crate::history) mod tests {
         };
         let mut sides = [span(|p| p.0), span(|p| p.1)];
         sides.sort_by(f64::total_cmp);
-        assert!((sides[0] - 3.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9, "{sides:?}");
+        assert!(
+            (sides[0] - 3.0).abs() < 1e-9 && (sides[1] - 4.0).abs() < 1e-9,
+            "{sides:?}"
+        );
     }
 
     /// A 10 by 6 plate 2 thick whose end x = 10 is chamfered back to x = 8 at the top, the side
@@ -4090,26 +4699,103 @@ pub(in crate::history) mod tests {
         let mut top = vec![[0.0, 0.0, 2.0], [8.0, 0.0, 2.0]];
         let mut slope = vec![[8.0, 0.0, 2.0]];
         if boss.is_some() {
-            top.extend([[8.0, 2.0, 2.0], [4.0, 2.0, 2.0], [4.0, 5.0, 2.0], [8.0, 5.0, 2.0]]);
+            top.extend([
+                [8.0, 2.0, 2.0],
+                [4.0, 2.0, 2.0],
+                [4.0, 5.0, 2.0],
+                [8.0, 5.0, 2.0],
+            ]);
             slope.extend([[8.0, 2.0, 2.0], [8.0, 5.0, 2.0]]);
         }
         top.extend([[8.0, 6.0, 2.0], [0.0, 6.0, 2.0]]);
         slope.extend([[8.0, 6.0, 2.0], [10.0, 6.0, 0.0], [10.0, 0.0, 0.0]]);
         let mut faces = vec![
-            (1, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [0.0, 6.0, 0.0]]]),
+            (
+                1,
+                vec![vec![
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                    [10.0, 6.0, 0.0],
+                    [0.0, 6.0, 0.0],
+                ]],
+            ),
             (2, vec![top]),
-            (side, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [8.0, 0.0, 2.0], [0.0, 0.0, 2.0]]]),
+            (
+                side,
+                vec![vec![
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                    [8.0, 0.0, 2.0],
+                    [0.0, 0.0, 2.0],
+                ]],
+            ),
             (4, vec![slope]),
-            (5, vec![vec![[10.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.0, 6.0, 2.0], [8.0, 6.0, 2.0]]]),
-            (6, vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 6.0, 2.0], [0.0, 6.0, 0.0]]]),
+            (
+                5,
+                vec![vec![
+                    [10.0, 6.0, 0.0],
+                    [0.0, 6.0, 0.0],
+                    [0.0, 6.0, 2.0],
+                    [8.0, 6.0, 2.0],
+                ]],
+            ),
+            (
+                6,
+                vec![vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 2.0],
+                    [0.0, 6.0, 2.0],
+                    [0.0, 6.0, 0.0],
+                ]],
+            ),
         ];
         if let Some([low, high]) = boss {
             let (a, b) = (2.0 + low, 2.0 + high);
-            faces.push((7, vec![vec![[4.0, 2.0, a], [8.0, 2.0, b], [8.0, 5.0, b], [4.0, 5.0, a]]]));
-            faces.push((8, vec![vec![[4.0, 2.0, 2.0], [8.0, 2.0, 2.0], [8.0, 2.0, b], [4.0, 2.0, a]]]));
-            faces.push((9, vec![vec![[8.0, 2.0, 2.0], [8.0, 5.0, 2.0], [8.0, 5.0, b], [8.0, 2.0, b]]]));
-            faces.push((10, vec![vec![[8.0, 5.0, 2.0], [4.0, 5.0, 2.0], [4.0, 5.0, a], [8.0, 5.0, b]]]));
-            faces.push((11, vec![vec![[4.0, 5.0, 2.0], [4.0, 2.0, 2.0], [4.0, 2.0, a], [4.0, 5.0, a]]]));
+            faces.push((
+                7,
+                vec![vec![
+                    [4.0, 2.0, a],
+                    [8.0, 2.0, b],
+                    [8.0, 5.0, b],
+                    [4.0, 5.0, a],
+                ]],
+            ));
+            faces.push((
+                8,
+                vec![vec![
+                    [4.0, 2.0, 2.0],
+                    [8.0, 2.0, 2.0],
+                    [8.0, 2.0, b],
+                    [4.0, 2.0, a],
+                ]],
+            ));
+            faces.push((
+                9,
+                vec![vec![
+                    [8.0, 2.0, 2.0],
+                    [8.0, 5.0, 2.0],
+                    [8.0, 5.0, b],
+                    [8.0, 2.0, b],
+                ]],
+            ));
+            faces.push((
+                10,
+                vec![vec![
+                    [8.0, 5.0, 2.0],
+                    [4.0, 5.0, 2.0],
+                    [4.0, 5.0, a],
+                    [8.0, 5.0, b],
+                ]],
+            ));
+            faces.push((
+                11,
+                vec![vec![
+                    [4.0, 5.0, 2.0],
+                    [4.0, 2.0, 2.0],
+                    [4.0, 2.0, a],
+                    [4.0, 5.0, a],
+                ]],
+            ));
         }
         polyhedron(&faces)
     }
@@ -4135,7 +4821,11 @@ pub(in crate::history) mod tests {
             sweep,
         };
         let (east, north) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let both = [arc(TAU / 4.0, east, north), arc(0.75 * TAU, north, east), arc(TAU / 4.0, east, north)];
+        let both = [
+            arc(TAU / 4.0, east, north),
+            arc(0.75 * TAU, north, east),
+            arc(TAU / 4.0, east, north),
+        ];
         let traced = classify::traces(both.iter(), [0.0, 0.0, 1.0], 0.0).unwrap();
         assert_eq!(traced.len(), 2);
     }
@@ -4143,7 +4833,12 @@ pub(in crate::history) mod tests {
     #[test]
     fn a_side_drawn_slightly_off_a_face_is_set_in_its_plane() {
         let row = json!(null);
-        let wall = Face { row: &row, plane: Some(([0.0, -1.0, 0.0], [0.0; 3])), cylinder: None, round: None };
+        let wall = Face {
+            row: &row,
+            plane: Some(([0.0, -1.0, 0.0], [0.0; 3])),
+            cylinder: None,
+            round: None,
+        };
         let rectangle = |low: (f64, f64)| {
             vec![
                 line((0.0, low.0), (4.0, low.1)),
@@ -4152,14 +4847,26 @@ pub(in crate::history) mod tests {
                 line((0.0, 2.0), (0.0, low.0)),
             ]
         };
-        let found = seated(&rectangle((0.0, NEAR / 2.0)), [0.0, 0.0, 1.0], std::slice::from_ref(&wall)).unwrap();
+        let found = seated(
+            &rectangle((0.0, NEAR / 2.0)),
+            [0.0, 0.0, 1.0],
+            std::slice::from_ref(&wall),
+        )
+        .unwrap();
         assert!(found.iter().all(|edge| {
             let (a, b) = edge.ends();
-            [a, b].iter().all(|p| p[1].abs() < NEAR / 100.0 || (p[1] - 2.0).abs() < 1e-12)
+            [a, b]
+                .iter()
+                .all(|p| p[1].abs() < NEAR / 100.0 || (p[1] - 2.0).abs() < 1e-12)
         }));
         // Already in the plane, or too far from it: nothing to set.
         for low in [(0.0, 0.0), (0.5, 0.5)] {
-            assert!(seated(&rectangle(low), [0.0, 0.0, 1.0], std::slice::from_ref(&wall)).is_none());
+            assert!(seated(
+                &rectangle(low),
+                [0.0, 0.0, 1.0],
+                std::slice::from_ref(&wall)
+            )
+            .is_none());
         }
     }
 
@@ -4179,21 +4886,34 @@ pub(in crate::history) mod tests {
         let points = ctx.extra.remove(0)["sketch"]["points"].clone();
         let spans: Vec<f64> = (0..2)
             .map(|k| {
-                let at: Vec<f64> = points.as_array().unwrap().iter()
+                let at: Vec<f64> = points
+                    .as_array()
+                    .unwrap()
+                    .iter()
                     .filter(|p| p["id"] != "origin")
                     .map(|p| p["pos"][k].as_f64().unwrap())
                     .collect();
-                at.iter().copied().fold(f64::NEG_INFINITY, f64::max) - at.iter().copied().fold(f64::INFINITY, f64::min)
+                at.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                    - at.iter().copied().fold(f64::INFINITY, f64::min)
             })
             .collect();
         let mut spans = spans;
         spans.sort_by(f64::total_cmp);
-        assert!((spans[0] - 8.0).abs() < 1e-9 && (spans[1] - 12.0).abs() < 1e-9, "{spans:?}");
+        assert!(
+            (spans[0] - 8.0).abs() < 1e-9 && (spans[1] - 12.0).abs() < 1e-9,
+            "{spans:?}"
+        );
         // Without a choice the profile as read is the one taken.
         feature = json!({"id": "cut"});
         map(&feature, &blind(2.0, "cut"), &mut ctx).unwrap();
         assert_eq!(ctx.redrawn, None);
-        assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            ctx.extra.remove(0)["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
     }
 
     #[test]
@@ -4205,7 +4925,11 @@ pub(in crate::history) mod tests {
         // second case the slanted side also comes back as another face.
         for side in [3, 20] {
             let sketch = cut_between(before.clone(), chamfered(None, side), 2.0).unwrap();
-            assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4, "side {side}");
+            assert_eq!(
+                sketch["sketch"]["curves"].as_array().unwrap().len(),
+                4,
+                "side {side}"
+            );
         }
     }
 
@@ -4215,19 +4939,73 @@ pub(in crate::history) mod tests {
         // face is gone, and no face the join made runs across the axis any other way.
         let mut before = chamfered(None, 3);
         let mut after = polyhedron(&[
-            (1, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [0.0, 6.0, 0.0]]]),
-            (20, vec![vec![[0.0, 0.0, 3.0], [10.0, 0.0, 3.0], [10.0, 6.0, 3.0], [0.0, 6.0, 3.0]]]),
-            (3, vec![vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 3.0], [0.0, 0.0, 3.0]]]),
-            (5, vec![vec![[10.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.0, 6.0, 3.0], [10.0, 6.0, 3.0]]]),
-            (6, vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 6.0, 3.0], [0.0, 6.0, 0.0]]]),
-            (21, vec![vec![[10.0, 0.0, 0.0], [10.0, 6.0, 0.0], [10.0, 6.0, 3.0], [10.0, 0.0, 3.0]]]),
+            (
+                1,
+                vec![vec![
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                    [10.0, 6.0, 0.0],
+                    [0.0, 6.0, 0.0],
+                ]],
+            ),
+            (
+                20,
+                vec![vec![
+                    [0.0, 0.0, 3.0],
+                    [10.0, 0.0, 3.0],
+                    [10.0, 6.0, 3.0],
+                    [0.0, 6.0, 3.0],
+                ]],
+            ),
+            (
+                3,
+                vec![vec![
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                    [10.0, 0.0, 3.0],
+                    [0.0, 0.0, 3.0],
+                ]],
+            ),
+            (
+                5,
+                vec![vec![
+                    [10.0, 6.0, 0.0],
+                    [0.0, 6.0, 0.0],
+                    [0.0, 6.0, 3.0],
+                    [10.0, 6.0, 3.0],
+                ]],
+            ),
+            (
+                6,
+                vec![vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 3.0],
+                    [0.0, 6.0, 3.0],
+                    [0.0, 6.0, 0.0],
+                ]],
+            ),
+            (
+                21,
+                vec![vec![
+                    [10.0, 0.0, 0.0],
+                    [10.0, 6.0, 0.0],
+                    [10.0, 6.0, 3.0],
+                    [10.0, 0.0, 3.0],
+                ]],
+            ),
         ]);
         before["consumed_by"] = json!("join");
         after["produced_by"] = json!("join");
         let model = json!({"history_bodies": [before, after]});
         let mut ctx = Context::testing(&model);
         map(&json!({"id": "join"}), &blind(3.0, "join"), &mut ctx).unwrap();
-        assert_eq!(ctx.extra.remove(0)["sketch"]["curves"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            ctx.extra.remove(0)["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
     }
 
     /// A 10 by 6 plate 3 thick with a half-round trough of radius 1 along its top. With `bar`, a
@@ -4239,9 +5017,19 @@ pub(in crate::history) mod tests {
         };
         let side = |y: f64| vec![[0.0, y, 0.0], [10.0, y, 0.0], [10.0, y, 3.0], [0.0, y, 3.0]];
         let end = |x: f64| {
-            vec![[x, 0.0, 0.0], [x, 6.0, 0.0], [x, 6.0, 3.0], [x, 4.0, 3.0], [x, 2.0, 3.0], [x, 0.0, 3.0]]
+            vec![
+                [x, 0.0, 0.0],
+                [x, 6.0, 0.0],
+                [x, 6.0, 3.0],
+                [x, 4.0, 3.0],
+                [x, 2.0, 3.0],
+                [x, 0.0, 3.0],
+            ]
         };
-        let (mut low, mut high) = (flat(3.0, (0.0, 10.0), (0.0, 2.0)), flat(3.0, (0.0, 10.0), (4.0, 6.0)));
+        let (mut low, mut high) = (
+            flat(3.0, (0.0, 10.0), (0.0, 2.0)),
+            flat(3.0, (0.0, 10.0), (4.0, 6.0)),
+        );
         let mut faces = vec![
             (1, vec![flat(0.0, (0.0, 10.0), (0.0, 6.0))]),
             (4, vec![side(0.0)]),
@@ -4250,10 +5038,33 @@ pub(in crate::history) mod tests {
             (7, vec![end(10.0)]),
         ];
         if bar {
-            low.splice(3..3, [[6.0, 2.0, 3.0], [6.0, 1.0, 3.0], [4.0, 1.0, 3.0], [4.0, 2.0, 3.0]]);
-            high.splice(1..1, [[4.0, 4.0, 3.0], [4.0, 5.0, 3.0], [6.0, 5.0, 3.0], [6.0, 4.0, 3.0]]);
+            low.splice(
+                3..3,
+                [
+                    [6.0, 2.0, 3.0],
+                    [6.0, 1.0, 3.0],
+                    [4.0, 1.0, 3.0],
+                    [4.0, 2.0, 3.0],
+                ],
+            );
+            high.splice(
+                1..1,
+                [
+                    [4.0, 4.0, 3.0],
+                    [4.0, 5.0, 3.0],
+                    [6.0, 5.0, 3.0],
+                    [6.0, 4.0, 3.0],
+                ],
+            );
             let across = |x: f64| {
-                vec![[x, 1.0, 3.0], [x, 2.0, 3.0], [x, 4.0, 3.0], [x, 5.0, 3.0], [x, 5.0, 5.0], [x, 1.0, 5.0]]
+                vec![
+                    [x, 1.0, 3.0],
+                    [x, 2.0, 3.0],
+                    [x, 4.0, 3.0],
+                    [x, 5.0, 3.0],
+                    [x, 5.0, 5.0],
+                    [x, 1.0, 5.0],
+                ]
             };
             let along = |y: f64| vec![[4.0, y, 3.0], [6.0, y, 3.0], [6.0, y, 5.0], [4.0, y, 5.0]];
             faces.extend([
@@ -4288,7 +5099,10 @@ pub(in crate::history) mod tests {
         let mut bent = Vec::new();
         for curve in topology["curves"].as_array_mut().unwrap() {
             let line = &curve["geometry"]["value"];
-            let (origin, way) = (line["origin"].clone(), line["direction"]["y"].as_f64().unwrap());
+            let (origin, way) = (
+                line["origin"].clone(),
+                line["direction"]["y"].as_f64().unwrap(),
+            );
             let from = origin["y"].as_f64().unwrap();
             if origin["z"] == 3.0 && ((from == 2.0 && way > 0.5) || (from == 4.0 && way < -0.5)) {
                 curve["geometry"]["value"] = json!({"kind": "circle", "radius": 1.0,
@@ -4328,16 +5142,28 @@ pub(in crate::history) mod tests {
     fn a_joins_free_end_is_offered_before_the_outlines_of_its_walls() {
         let ring = |(a, b): (f64, f64), (c, d): (f64, f64)| -> Vec<Edge> {
             let at = [[a, c, 2.0], [b, c, 2.0], [b, d, 2.0], [a, d, 2.0]];
-            (0..4).map(|k| Edge::Line { start: at[k], end: at[(k + 1) % 4] }).collect()
+            (0..4)
+                .map(|k| Edge::Line {
+                    start: at[k],
+                    end: at[(k + 1) % 4],
+                })
+                .collect()
         };
         let up = [0.0, 0.0, 1.0];
         let outer = ring((0.0, 10.0), (0.0, 6.0));
         let windowed = [outer.clone(), ring((2.0, 4.0), (2.0, 4.0))].concat();
-        let traced = vec![(up, 0.0, 2.0, outer.clone()), (up, 0.0, 2.0, ring((0.0, 5.0), (0.0, 6.0)))];
+        let traced = vec![
+            (up, 0.0, 2.0, outer.clone()),
+            (up, 0.0, 2.0, ring((0.0, 5.0), (0.0, 6.0))),
+        ];
         let mut found = traced.clone();
         // The end also gives the outer outline alone, which the walls gave already.
         // An end of a slab no wall gave says nothing.
-        let capped = vec![(up, 1.0, 2.0, windowed.clone()), (up, 0.0, 2.0, windowed), (up, 0.0, 2.0, outer)];
+        let capped = vec![
+            (up, 1.0, 2.0, windowed.clone()),
+            (up, 0.0, 2.0, windowed),
+            (up, 0.0, 2.0, outer),
+        ];
         assert_eq!(caps_first(&mut found, capped.clone()), 1);
         let sizes: Vec<usize> = found.iter().map(|(.., edges)| edges.len()).collect();
         assert_eq!(sizes, [8, 4, 4]);
@@ -4360,9 +5186,15 @@ pub(in crate::history) mod tests {
         let feature = json!({"id": "cut", "definition": {"kind": "operation",
             "value": {"kind": "extrude", "value": blind(2.0, "cut")}}});
         let readings = super::super::infer::readings_of(feature, &ctx);
-        let choices: Vec<_> = readings.iter().map(|one| one["recovered_choice"].as_u64()).collect();
+        let choices: Vec<_> = readings
+            .iter()
+            .map(|one| one["recovered_choice"].as_u64())
+            .collect();
         assert!(choices.len() > 1, "{choices:?}");
-        assert!(choices.iter().enumerate().all(|(at, choice)| *choice == Some(at as u64)));
+        assert!(choices
+            .iter()
+            .enumerate()
+            .all(|(at, choice)| *choice == Some(at as u64)));
     }
 
     #[test]
@@ -4389,7 +5221,11 @@ pub(in crate::history) mod tests {
         // Several affected bodies, of which only one was recorded, or none named: not proven.
         let many = json!({"id": "same", "source_properties": {"affected_bodies": "3,4"}});
         assert!(!leaves_body_unchanged(&many, &native, &ctx));
-        assert!(!leaves_body_unchanged(&json!({"id": "same"}), &native, &ctx));
+        assert!(!leaves_body_unchanged(
+            &json!({"id": "same"}),
+            &native,
+            &ctx
+        ));
         let mut gone = plate(false);
         gone["produced_by"] = json!("same");
         let mut before = plate(true);
@@ -4400,7 +5236,10 @@ pub(in crate::history) mod tests {
     }
 
     fn line(a: (f64, f64), b: (f64, f64)) -> Edge {
-        Edge::Line { start: [a.0, a.1, 0.0], end: [b.0, b.1, 0.0] }
+        Edge::Line {
+            start: [a.0, a.1, 0.0],
+            end: [b.0, b.1, 0.0],
+        }
     }
 
     #[test]
@@ -4417,9 +5256,15 @@ pub(in crate::history) mod tests {
         ];
         let axis = [0.0, 0.0, 1.0];
         let found = loops(&rims, axis, 3.0, Some(36.0));
-        let [one] = found.as_slice() else { panic!("{} loops", found.len()) };
+        let [one] = found.as_slice() else {
+            panic!("{} loops", found.len())
+        };
         assert!(closed(one));
-        assert_eq!(one.len(), 6, "the bottom side is cut at 2 and 4, and the loop has no spur");
+        assert_eq!(
+            one.len(),
+            6,
+            "the bottom side is cut at 2 and 4, and the loop has no spur"
+        );
         // The prism holds the change, or it is another feature; more is allowed where the
         // profile reaches out of the material.
         assert_eq!(loops(&rims, axis, 3.0, Some(30.0)).len(), 1);
@@ -4452,25 +5297,44 @@ pub(in crate::history) mod tests {
         crossing.extend(square(1.0, 2.0));
         assert!(loops(&crossing, axis, 1.0, Some(0.0)).len() >= 3);
         // A rim that is no line, arc or circle about the axis is no arrangement.
-        let tilted = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis: [1.0, 0.0, 0.0] };
+        let tilted = Edge::Circle {
+            center: [0.0; 3],
+            radius: 1.0,
+            start: [1.0, 0.0, 0.0],
+            axis: [1.0, 0.0, 0.0],
+        };
         assert!(loops(&[tilted], axis, 1.0, Some(0.0)).is_empty());
     }
 
     #[test]
     fn arcs_and_circles_are_split_where_they_cross_lines() {
         let axis = [0.0, 0.0, 1.0];
-        let circle = Edge::Circle { center: [0.0; 3], radius: 1.0, start: [1.0, 0.0, 0.0], axis };
+        let circle = Edge::Circle {
+            center: [0.0; 3],
+            radius: 1.0,
+            start: [1.0, 0.0, 0.0],
+            axis,
+        };
         // A circle cut by a line through it has three simple loops: each half disc (an arc
         // and the chord) and the whole disc (both arcs). All their edges together are both
         // arcs and the chord, three edges at each end of it, which outlines nothing: the
         // union of the half discs is the whole disc, already there.
-        let found = loops(&[circle.clone(), line((-2.0, 0.0), (2.0, 0.0))], axis, 1.0, Some(0.0));
+        let found = loops(
+            &[circle.clone(), line((-2.0, 0.0), (2.0, 0.0))],
+            axis,
+            1.0,
+            Some(0.0),
+        );
         assert_eq!(found.len(), 3, "{}", found.len());
         assert!(found.iter().all(|one| closed(one)));
         // The half discs sweep half of the whole one.
         assert_eq!(found.first().map(Vec::len), Some(2));
         let half = loops(&[circle], axis, 1.0, Some(3.0));
-        assert_eq!(half.len(), 1, "a circle alone is one loop, and it holds 3.14");
+        assert_eq!(
+            half.len(),
+            1,
+            "a circle alone is one loop, and it holds 3.14"
+        );
         // An arc and the chord under it, the arc given about the opposite axis.
         let arc = Edge::Arc {
             center: [0.0; 3],
@@ -4481,7 +5345,9 @@ pub(in crate::history) mod tests {
             sweep: std::f64::consts::PI,
         };
         let found = loops(&[arc, line((-1.0, 0.0), (1.0, 0.0))], axis, 1.0, Some(1.5));
-        let [one] = found.as_slice() else { panic!("{} loops", found.len()) };
+        let [one] = found.as_slice() else {
+            panic!("{} loops", found.len())
+        };
         assert_eq!(one.len(), 2);
         assert!(closed(one));
         // The half disc holds 1.57 and no more.
@@ -4501,7 +5367,10 @@ pub(in crate::history) mod tests {
         let (east, west, up) = ([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
         assert!(!same_edge(&half(east, west, up), &half(west, east, up)));
         // The same half, run the other way about the reversed axis.
-        assert!(same_edge(&half(east, west, up), &half(west, east, [0.0, 0.0, -1.0])));
+        assert!(same_edge(
+            &half(east, west, up),
+            &half(west, east, [0.0, 0.0, -1.0])
+        ));
     }
 
     #[test]
@@ -4518,7 +5387,12 @@ pub(in crate::history) mod tests {
         // Two faces that share an edge make one group; a third touches it at a corner.
         let (one, two, corner) = (square(0.0, 0.0), square(1.0, 0.0), square(2.0, 1.0));
         let row = json!({});
-        let face = Face { row: &row, plane: Some((axis, [0.0; 3])), cylinder: None, round: None };
+        let face = Face {
+            row: &row,
+            plane: Some((axis, [0.0; 3])),
+            cylinder: None,
+            round: None,
+        };
         let changed = [
             (&face, one.as_slice(), Change::Added),
             (&face, two.as_slice(), Change::Added),
@@ -4529,9 +5403,17 @@ pub(in crate::history) mod tests {
         assert!(found.iter().all(|outline| even_ends(outline)));
         assert!(!closed(&found[0]) && closed(&found[1]) && closed(&found[2]));
         // Faces on a surface the body already had count only where they are asked for.
-        let old = [Face { row: &row, plane: Some((axis, [0.0; 3])), cylinder: None, round: None }];
+        let old = [Face {
+            row: &row,
+            plane: Some((axis, [0.0; 3])),
+            cylinder: None,
+            round: None,
+        }];
         assert!(caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), false).is_empty());
-        assert_eq!(caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), true).len(), 3);
+        assert_eq!(
+            caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), true).len(),
+            3
+        );
         // Nothing looks out of the other end.
         assert!(caps_outlines(&changed, &[], "join", axis, (1.0, 0.0), false).is_empty());
     }
@@ -4562,11 +5444,20 @@ pub(in crate::history) mod tests {
     fn the_same_loops_swept_from_either_end_are_one_solid() {
         let axis = [0.0, 0.0, 1.0];
         let edges = vec![line((0.0, 0.0), (1.0, 0.0))];
-        let up: Vec<Edge> = edges.iter().map(|edge| edge.clone().moved([0.0, 0.0, 2.0])).collect();
+        let up: Vec<Edge> = edges
+            .iter()
+            .map(|edge| edge.clone().moved([0.0, 0.0, 2.0]))
+            .collect();
         let known = (0.0, 2.0, up);
         assert!(same_sweep(&known, 2.0, 0.0, &edges, axis));
         assert!(!same_sweep(&known, 3.0, 1.0, &edges, axis));
-        assert!(!same_sweep(&known, 2.0, 0.0, &[line((0.0, 0.0), (2.0, 0.0))], axis));
+        assert!(!same_sweep(
+            &known,
+            2.0,
+            0.0,
+            &[line((0.0, 0.0), (2.0, 0.0))],
+            axis
+        ));
     }
 
     #[test]
@@ -4580,8 +5471,15 @@ pub(in crate::history) mod tests {
             to,
             sweep: std::f64::consts::PI,
         };
-        let joined = classify::merged(vec![half([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]), half([-2.0, 0.0, 0.0], [2.0, 0.0, 0.0])]);
-        assert!(matches!(joined.as_slice(), [Edge::Circle { radius, .. }] if (*radius - 2.0).abs() < 1e-12), "{}", joined.len());
+        let joined = classify::merged(vec![
+            half([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]),
+            half([-2.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+        ]);
+        assert!(
+            matches!(joined.as_slice(), [Edge::Circle { radius, .. }] if (*radius - 2.0).abs() < 1e-12),
+            "{}",
+            joined.len()
+        );
         // Arcs that meet a third edge are left apart.
         let kept = classify::merged(vec![
             half([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]),
@@ -4604,7 +5502,12 @@ pub(in crate::history) mod tests {
             to: [0.0, 10.0015, 0.0],
             sweep: std::f64::consts::FRAC_PI_2,
         };
-        let edges = [arc, line((0.0, 10.0015), (-5.0, 10.0015)), line((-5.0, 10.0015), (-5.0, 0.0)), line((-5.0, 0.0), (10.0, 0.0))];
+        let edges = [
+            arc,
+            line((0.0, 10.0015), (-5.0, 10.0015)),
+            line((-5.0, 10.0015), (-5.0, 0.0)),
+            line((-5.0, 0.0), (10.0, 0.0)),
+        ];
         let found = arrangement(&edges, axis, true).unwrap();
         // Four corners, and the vertex on the circle is not doubled.
         assert_eq!(found.vertices.len(), 4, "{:?}", found.vertices);
@@ -4623,14 +5526,24 @@ pub(in crate::history) mod tests {
     #[test]
     fn a_line_that_touches_a_circle_meets_it_at_one_point() {
         let axis = [0.0, 0.0, 1.0];
-        let circle = Edge::Circle { center: [0.0; 3], radius: 5.0, start: [0.0, -5.0, 0.0], axis };
+        let circle = Edge::Circle {
+            center: [0.0; 3],
+            radius: 5.0,
+            start: [0.0, -5.0, 0.0],
+            axis,
+        };
         // The line lies a rounding error inside the circle; solving the quadratic as it stands
         // would give two crossings a few hundredths of a millimetre apart.
         let touching = line((-6.0, 4.9999999996), (6.0, 4.9999999996));
         let found = arrangement(&[circle, touching], axis, true).unwrap();
         for (i, p) in found.vertices.iter().enumerate() {
             for q in found.vertices.iter().skip(i + 1) {
-                assert!(norm(sub(*p, *q)) > 0.01, "two vertices {:?} {:?} lie almost together", p, q);
+                assert!(
+                    norm(sub(*p, *q)) > 0.01,
+                    "two vertices {:?} {:?} lie almost together",
+                    p,
+                    q
+                );
             }
         }
     }
@@ -4639,7 +5552,10 @@ pub(in crate::history) mod tests {
     fn solid_of(body: &Value) -> (Vec<Face<'_>>, Vec<Vec<Edge>>) {
         let tables = Tables::new(body, "").unwrap();
         let faces = tables.faces("").unwrap();
-        let edges = faces.iter().map(|face| tables.boundary(face.row).unwrap()).collect();
+        let edges = faces
+            .iter()
+            .map(|face| tables.boundary(face.row).unwrap())
+            .collect();
         (faces, edges)
     }
 
@@ -4658,7 +5574,10 @@ pub(in crate::history) mod tests {
     fn material_along_the_axis_is_counted_on_the_faces() {
         let body = plate(true);
         let (faces, edges) = solid_of(&body);
-        let solid = classify::Solid { faces: &faces, edges: &edges };
+        let solid = classify::Solid {
+            faces: &faces,
+            edges: &edges,
+        };
         let axis = [0.0, 0.0, 1.0];
         let at = |x: f64, y: f64, slab: (f64, f64)| {
             let intervals = classify::material_for_test(solid, [x, y, 0.0], axis, slab).unwrap();
@@ -4679,8 +5598,14 @@ pub(in crate::history) mod tests {
         let after = plate(false);
         let (then_faces, then_edges) = solid_of(&before);
         let (now_faces, now_edges) = solid_of(&after);
-        let then = classify::Solid { faces: &then_faces, edges: &then_edges };
-        let now = classify::Solid { faces: &now_faces, edges: &now_edges };
+        let then = classify::Solid {
+            faces: &then_faces,
+            edges: &then_edges,
+        };
+        let now = classify::Solid {
+            faces: &now_faces,
+            edges: &now_edges,
+        };
         let axis = [0.0, 0.0, 1.0];
         // From the top of the boss down to the plate: the boss is the profile.
         match classify::profile(&boss_rim(2.0), axis, (4.0, 2.0), "cut", then, now) {

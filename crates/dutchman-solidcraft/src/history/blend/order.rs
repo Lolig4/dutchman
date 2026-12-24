@@ -451,7 +451,8 @@ mod tests {
             "radius":{"kind":"asymmetric","offset_one":1.,"offset_two":3.},"dutchman_set_index":0});
         let feature = json!({"id":"test:design:blend#1","definition":{"kind":"operation","value":{
             "kind":"fillet","value":{"groups":[group.clone()]}}}});
-        let input = Input { recorded: None,
+        let input = Input {
+            recorded: None,
             point: [5., 0., 0.],
             ends: ([0., 0., 0.], [10., 0., 0.]),
             tangent: [1., 0., 0.],

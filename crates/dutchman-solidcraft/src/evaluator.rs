@@ -436,7 +436,12 @@ impl Remembering {
             .chain_update(design)
             .finalize()
             .into();
-        if let Some(known) = self.answers.lock().ok().and_then(|known| known.get(&key).cloned()) {
+        if let Some(known) = self
+            .answers
+            .lock()
+            .ok()
+            .and_then(|known| known.get(&key).cloned())
+        {
             return Ok(known);
         }
         let found = ask()?;
@@ -464,13 +469,17 @@ impl SolidCraftEvaluator for Remembering {
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         let ask = || Ok(vec![self.evaluator.evaluate(design, timeout, label)?]);
         let mut found = self.answer("evaluate", design, &[], ask)?;
-        found.pop().ok_or_else(|| "no evaluation was returned".to_owned())
+        found
+            .pop()
+            .ok_or_else(|| "no evaluation was returned".to_owned())
     }
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         let ask = || Ok(vec![self.evaluator.measure(design, timeout, label)?]);
         let mut found = self.answer("measure", design, &[], ask)?;
-        found.pop().ok_or_else(|| "no evaluation was returned".to_owned())
+        found
+            .pop()
+            .ok_or_else(|| "no evaluation was returned".to_owned())
     }
 
     fn run(

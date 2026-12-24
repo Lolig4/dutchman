@@ -114,7 +114,10 @@ pub(super) fn attach(
                 ("consumed_by", &recorded.before),
                 ("produced_by", &recorded.after),
             ] {
-                bodies.extend(side.iter().filter_map(|body| row(body, key, &id, ends(&body.id))));
+                bodies.extend(
+                    side.iter()
+                        .filter_map(|body| row(body, key, &id, ends(&body.id))),
+                );
             }
         }
         if let Some((all, exact)) = centers(&after) {

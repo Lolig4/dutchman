@@ -23,7 +23,11 @@ const ROWS: [&str; 11] = [
 
 /// The recorded bodies `feature` made, or with `consumed` those it worked on.
 pub(super) fn bodies<'a>(ctx: &Context<'a>, feature: &str, consumed: bool) -> Vec<&'a Value> {
-    let key = if consumed { "consumed_by" } else { "produced_by" };
+    let key = if consumed {
+        "consumed_by"
+    } else {
+        "produced_by"
+    };
     ctx.arena("history_bodies")
         .iter()
         .filter(|body| body.get(key).and_then(Value::as_str) == Some(feature))
@@ -54,9 +58,12 @@ pub(super) fn merged(bodies: &[&Value], why: &str) -> Result<Value, String> {
         if first.is_some_and(|first| {
             let other = first.pointer("/body/transform");
             other != placed
-                && !(super::recovered_profile::unmoved(other) && super::recovered_profile::unmoved(placed))
+                && !(super::recovered_profile::unmoved(other)
+                    && super::recovered_profile::unmoved(placed))
         }) {
-            return Err(format!("{why}: the recorded bodies of one state are not placed alike"));
+            return Err(format!(
+                "{why}: the recorded bodies of one state are not placed alike"
+            ));
         }
         first.get_or_insert(one);
         for (kind, into) in ROWS.into_iter().zip(rows.iter_mut()) {
@@ -86,7 +93,11 @@ pub(super) fn merged(bodies: &[&Value], why: &str) -> Result<Value, String> {
 
 /// The body of `slot` in the recorded `state`, as the feature that made that state stores it:
 /// its place, volume and face count.
-pub(super) fn stored(ctx: &Context<'_>, state: &Value, slot: u64) -> Option<crate::verify::StoredBody> {
+pub(super) fn stored(
+    ctx: &Context<'_>,
+    state: &Value,
+    slot: u64,
+) -> Option<crate::verify::StoredBody> {
     let maker = ctx.arena("history_bodies").iter().find_map(|body| {
         (body.pointer("/state/identifier") == Some(state) && self::slot(body) == Some(slot))
             .then(|| body.get("produced_by")?.as_str())
@@ -100,7 +111,11 @@ pub(super) fn stored(ctx: &Context<'_>, state: &Value, slot: u64) -> Option<crat
         .as_str()?
         .split(';')
         .filter(|entry| !entry.is_empty())
-        .position(|entry| entry.rsplit_once(':').is_some_and(|(key, _)| key.trim().parse() == Ok(slot)))?;
+        .position(|entry| {
+            entry
+                .rsplit_once(':')
+                .is_some_and(|(key, _)| key.trim().parse() == Ok(slot))
+        })?;
     centers.get(at).copied()
 }
 
@@ -110,7 +125,11 @@ pub(super) fn measures(
     ctx: &Context<'_>,
     feature: &str,
     key: &str,
-) -> Option<(Option<super::recovered_profile::Recorded>, Option<u64>, Option<u64>)> {
+) -> Option<(
+    Option<super::recovered_profile::Recorded>,
+    Option<u64>,
+    Option<u64>,
+)> {
     let key: u64 = key.trim().parse().ok()?;
     let mut found = bodies(ctx, feature, false)
         .into_iter()
@@ -136,8 +155,16 @@ mod tests {
     #[test]
     fn a_body_at_the_identity_is_placed_as_one_with_no_transform() {
         let body = |transform: Value| json!({"topology": {"body": {"transform": transform}}});
-        let identity = json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
-        let moved = json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let identity = json!([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+        let moved = json!([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
         let (none, unmoved) = (body(Value::Null), body(identity));
         assert!(merged(&[&unmoved, &none], "why").is_ok());
         assert!(merged(&[&none, &unmoved], "why").is_ok());

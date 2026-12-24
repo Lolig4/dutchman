@@ -51,10 +51,20 @@ pub(super) fn ask(ctx: &mut Context, history: &History, params: &[Value], check:
         let Some(at) = history.features.iter().position(|row| of(&row)) else {
             continue;
         };
-        let Some(row) = history.features.get(at) else { continue };
-        let list = |key: &str| row.pointer(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let Some(row) = history.features.get(at) else {
+            continue;
+        };
+        let list = |key: &str| {
+            row.pointer(key)
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        };
         let round = |curve: &Value| {
-            matches!(curve.get("type").and_then(Value::as_str), Some("circle" | "arc"))
+            matches!(
+                curve.get("type").and_then(Value::as_str),
+                Some("circle" | "arc")
+            )
         };
         if list("/sketch/constraints").is_empty() || !list("/sketch/curves").iter().any(round) {
             continue;
@@ -62,9 +72,16 @@ pub(super) fn ask(ctx: &mut Context, history: &History, params: &[Value], check:
         // What the sketch depends on: nothing, unless it lies on or takes curves from earlier
         // features.
         let alone = row.pointer("/sketch/links").is_none()
-            && matches!(row.pointer("/plane/type").and_then(Value::as_str), Some("origin" | "custom"));
+            && matches!(
+                row.pointer("/plane/type").and_then(Value::as_str),
+                Some("origin" | "custom")
+            );
         let first = if alone { at } else { 0 };
-        let features = history.features.get(first..=at).unwrap_or_default().to_vec();
+        let features = history
+            .features
+            .get(first..=at)
+            .unwrap_or_default()
+            .to_vec();
         let prefix = super::infer::replay_prefix(features, ctx, history, params);
         let solved = check
             .solved(&prefix, id)
@@ -88,13 +105,18 @@ fn read(row: &Value, normal: V3, x_dir: V3, reply: &Value) -> Option<Solved> {
         places.push(serde_json::from_value(place.get("world")?.clone()).ok()?);
     }
     let radii = reply.get("curves")?.as_array()?;
-    let mut out = Solved { normal, ..Solved::default() };
+    let mut out = Solved {
+        normal,
+        ..Solved::default()
+    };
     for curve in row.pointer("/sketch/curves")?.as_array()? {
         if curve.get("construction").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         let place = |key: &str| -> Option<V3> {
-            places.get(usize::try_from(curve.get(key)?.as_u64()?).ok()?).copied()
+            places
+                .get(usize::try_from(curve.get(key)?.as_u64()?).ok()?)
+                .copied()
         };
         let mut round = |center: V3, radius: f64| {
             let mut out_from = center.iter().zip(x_dir).map(|(c, x)| c + radius * x);
@@ -177,14 +199,20 @@ fn draw(entities: &[Value], rounds: &[(P2, f64)], places: &[P2]) -> Option<Vec<V
             continue;
         }
         let arc = kind == "arc";
-        let (center, radius) = (point(geometry.get("center"))?, geometry.get("radius")?.as_f64()?);
+        let (center, radius) = (
+            point(geometry.get("center"))?,
+            geometry.get("radius")?.as_f64()?,
+        );
         let on: Vec<&(P2, f64)> = rounds
             .iter()
             .filter(|(c, r)| far(*c, center) <= REACH && (r - radius).abs() <= REACH)
             .collect();
         let mut seated = (center, radius);
         if let Some(first) = on.first() {
-            if on.iter().all(|(c, r)| far(*c, first.0) <= SAME && (r - first.1).abs() <= SAME) {
+            if on
+                .iter()
+                .all(|(c, r)| far(*c, first.0) <= SAME && (r - first.1).abs() <= SAME)
+            {
                 seated = **first;
                 *geometry.get_mut("center")? = written(first.0);
                 *geometry.get_mut("radius")? = json!(first.1);
@@ -195,7 +223,8 @@ fn draw(entities: &[Value], rounds: &[(P2, f64)], places: &[P2]) -> Option<Vec<V
         }
         for key in ["start_angle", "end_angle"] {
             let angle = geometry.get(key)?.as_f64()?;
-            let toward = |([u, v], r): (P2, f64), angle: f64| [u + r * angle.cos(), v + r * angle.sin()];
+            let toward =
+                |([u, v], r): (P2, f64), angle: f64| [u + r * angle.cos(), v + r * angle.sin()];
             let (was, mut now) = (toward((center, radius), angle), toward(seated, angle));
             if seated != (center, radius) {
                 if let Some(place) = only(now, places.iter().copied()) {
@@ -203,7 +232,8 @@ fn draw(entities: &[Value], rounds: &[(P2, f64)], places: &[P2]) -> Option<Vec<V
                     // Only along the circle; a place off it belongs to another curve.
                     if (far(place, seated.0) - seated.1).abs() <= SAME {
                         let turn = (v - cv).atan2(u - cu) - angle;
-                        let turn = turn - (turn / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+                        let turn =
+                            turn - (turn / std::f64::consts::TAU).round() * std::f64::consts::TAU;
                         *geometry.get_mut(key)? = json!(angle + turn);
                         now = place;
                     }
@@ -215,7 +245,8 @@ fn draw(entities: &[Value], rounds: &[(P2, f64)], places: &[P2]) -> Option<Vec<V
     // Two arcs that meet must still do so.
     let apart = |(was, now): &(P2, P2)| {
         ends.iter().any(|(other, there)| {
-            far(*was, *other) <= super::sketch::COINCIDENT && far(*now, *there) > super::sketch::COINCIDENT
+            far(*was, *other) <= super::sketch::COINCIDENT
+                && far(*now, *there) > super::sketch::COINCIDENT
         })
     };
     if ends.iter().any(apart) {
@@ -228,7 +259,10 @@ fn draw(entities: &[Value], rounds: &[(P2, f64)], places: &[P2]) -> Option<Vec<V
         }
         for key in ["start", "end"] {
             let at = point(geometry.get(key))?;
-            let now = match ends.iter().find(|(was, _)| far(*was, at) <= super::sketch::COINCIDENT) {
+            let now = match ends
+                .iter()
+                .find(|(was, _)| far(*was, at) <= super::sketch::COINCIDENT)
+            {
                 // The arc stays as recorded, and the line with it.
                 Some((was, now)) if was == now => None,
                 Some((_, now)) => Some(*now),
@@ -262,8 +296,10 @@ mod tests {
 
     /// A quarter of the disk about the origin: along +x, round the arc, back down +y.
     fn quarter() -> Vec<Value> {
-        let line = |a: P2, b: P2| json!({"geometry": {"kind": "line",
-            "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}});
+        let line = |a: P2, b: P2| {
+            json!({"geometry": {"kind": "line",
+            "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
         vec![
             line([0.0, 0.0], [2.0, 0.0]),
             json!({"geometry": {"kind": "arc", "center": {"u": 0.0, "v": 0.0}, "radius": 2.0,
@@ -316,8 +352,10 @@ mod tests {
         let row = json!({"sketch": {"points": [{"id": "origin", "pos": [0.0, 0.0]}, {"id": "p1", "pos": [1.0, 0.0]}],
             "curves": [{"id": "c1", "type": "circle", "c": 1, "r": 2.0}, {"id": "c2", "type": "circle", "c": 0, "r": 9.0,
                 "construction": true}]}});
-        let reply = |status: &str| json!({"status": status, "curves": [{"id": "c1", "radius": 2.0}],
-            "points": [{"id": "origin", "world": [0.0, 0.0, 0.0]}, {"id": "p1", "world": [1.0, 1e-7, 0.0]}]});
+        let reply = |status: &str| {
+            json!({"status": status, "curves": [{"id": "c1", "radius": 2.0}],
+            "points": [{"id": "origin", "world": [0.0, 0.0, 0.0]}, {"id": "p1", "world": [1.0, 1e-7, 0.0]}]})
+        };
         let ask = |reply: &Value| read(&row, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], reply);
         let found = ask(&reply("solved")).unwrap();
         assert_eq!(found.rounds, [([1.0, 1e-7, 0.0], 2.0, [3.0, 1e-7, 0.0])]);

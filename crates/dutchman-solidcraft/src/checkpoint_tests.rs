@@ -200,9 +200,7 @@ fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
         match fault {
             Fault::None => assert_eq!(outcomes[0], Some(None)),
             Fault::Difference => assert_eq!(outcomes[0].as_ref().unwrap().as_ref().unwrap().0, 2),
-            Fault::MissingBox => {
-                assert_unverified(&outcomes[0], 1)
-            }
+            Fault::MissingBox => assert_unverified(&outcomes[0], 1),
             _ => {}
         }
     }
@@ -439,14 +437,17 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
     let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
     let mut report = Report::default();
     // A body created by a replayed feature still stops the checkpoint.
-    assert_unverified(&writer.checkpoint_stop(
+    assert_unverified(
+        &writer.checkpoint_stop(
             &model,
             &history,
             &step,
             &host,
             Duration::from_secs(120),
-            &mut report
-        ), 0);
+            &mut report,
+        ),
+        0,
+    );
     assert!(report.losses().is_empty());
     history.features[1] = json!({"id":2,"type":"import","name":"Stored base",
         "body_names":["Stored shell"]});
@@ -519,14 +520,17 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
         assert!(format!("{:?}", report.losses()).contains("Stored shell"));
         // Naming a different imported body cannot excuse a replay-side error.
         history.features[1]["body_names"] = json!(["Other stored body"]);
-        assert_unverified(&writer.checkpoint_stop(
+        assert_unverified(
+            &writer.checkpoint_stop(
                 &model,
                 &history,
                 &step,
                 &host,
                 Duration::from_secs(120),
-                &mut Report::default()
-            ), 0);
+                &mut Report::default(),
+            ),
+            0,
+        );
         history.features[1]["body_names"] = json!(["Stored shell"]);
         history.stored_bodies.get_mut(&2).unwrap()[0].center = [50.0; 3];
         assert!(writer
@@ -872,8 +876,10 @@ struct Rebuilt(Option<(f64, u64)>);
 impl SolidCraftEvaluator for Rebuilt {
     fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
         let (volume, faces) = self.0.ok_or("Synthetic missing SolidCraft")?;
-        Ok(json!({"bodies":[{"name":"Synthetic cube","volume_mm3":volume,"faces":faces,
-            "bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}))
+        Ok(
+            json!({"bodies":[{"name":"Synthetic cube","volume_mm3":volume,"faces":faces,
+            "bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}),
+        )
     }
     fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
         Err("Synthetic commands were not requested".into())
@@ -891,9 +897,7 @@ fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
     };
     // Nothing was recovered, so there is nothing to confirm.
     assert_eq!(check(&history, None), None);
-    history
-        .measured
-        .insert(3, history::recovered_profile::KIND);
+    history.measured.insert(3, history::recovered_profile::KIND);
     // The source recorded no volume to compare with: not taken on trust.
     let (source, why) = check(&history, Some((1000.0, 6))).unwrap();
     assert_eq!(source, 1);
@@ -906,7 +910,10 @@ fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
     for (replay, part) in [((990.0, 6), "volume"), ((1000.0, 7), "face count")] {
         let (source, why) = check(&history, Some(replay)).unwrap();
         assert_eq!(source, 1);
-        assert!(why.contains("does not rebuild it") && why.contains(part), "{why}");
+        assert!(
+            why.contains("does not rebuild it") && why.contains(part),
+            "{why}"
+        );
     }
     // Without an answer from SolidCraft it is refused too.
     assert!(check(&history, None).is_some());
@@ -932,7 +939,10 @@ fn an_extrude_whose_selection_lost_curves_stays_only_when_every_body_it_made_is_
     // One body at the right place with another volume is refused.
     let (source, why) = check(&history, Some((990.0, 6))).unwrap();
     assert_eq!(source, 1);
-    assert!(why.contains("no longer has") && why.contains("volume"), "{why}");
+    assert!(
+        why.contains("no longer has") && why.contains("volume"),
+        "{why}"
+    );
     // Of two bodies it made, one measured is not enough; none recorded is never enough.
     for made in [2, 0] {
         history.stale.insert(3, made);
@@ -1082,7 +1092,10 @@ fn an_ordinary_extrude_is_held_to_the_volume_and_faces_recorded_after_it() {
     stored.volume = None;
     stored.faces = Some(6);
     assert_eq!(check(&history, Some((990.0, 6))), None);
-    assert!(check(&history, Some((990.0, 7))).unwrap().1.contains("face count"));
+    assert!(check(&history, Some((990.0, 7)))
+        .unwrap()
+        .1
+        .contains("face count"));
     // Without an answer from SolidCraft nothing is shown to differ.
     assert_eq!(check(&history, None), None);
 }
@@ -1106,7 +1119,10 @@ fn a_replay_that_cannot_be_measured_keeps_the_history_and_counts_nothing_as_comp
     assert_eq!(measured.differs, None);
     assert!(measured.compared.contains_key(&3));
     // No answer, and no budget to ask: neither ends the history, neither counts.
-    for measured in [walk(None, None), walk(Some((990.0, 7)), Some(Duration::ZERO))] {
+    for measured in [
+        walk(None, None),
+        walk(Some((990.0, 7)), Some(Duration::ZERO)),
+    ] {
         assert_eq!(measured.differs, None);
         assert!(!measured.compared.contains_key(&3));
         let mut kept = history.clone();
@@ -1185,7 +1201,10 @@ fn a_result_agrees_with_a_stored_state_in_box_volume_and_number() {
     let writer = SolidCraftWriter::new()
         .evaluator(host.clone())
         .target_version(Some(SolidCraftVersion::default()));
-    let cube = verify::StoredBody { complete: false, merged: None, volume_bound: 0.0,
+    let cube = verify::StoredBody {
+        complete: false,
+        merged: None,
+        volume_bound: 0.0,
         lengths: Some([10.0; 3]),
         center: [5.0; 3],
         exact: true,
@@ -1298,7 +1317,10 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         let measured = shape || known == Known::VolumeAtTheEnd;
         history.stored_bodies.insert(
             4,
-            vec![verify::StoredBody { complete: false, merged: None, volume_bound: 0.0,
+            vec![verify::StoredBody {
+                complete: false,
+                merged: None,
+                volume_bound: 0.0,
                 lengths: Some([0, 1, 2].map(|k: usize| high[k] - low[k])),
                 center,
                 exact: true,
@@ -1410,7 +1432,10 @@ fn a_fillet_with_the_wrong_edge_set_is_refused_against_the_body_recorded_after_i
     assert_eq!(check(Some((1000.0, 14))), None);
     let (source, why) = check(Some((1000.0, 10))).unwrap();
     assert_eq!(source, 1);
-    assert!(why.contains("not the body the source recorded after it"), "{why}");
+    assert!(
+        why.contains("not the body the source recorded after it"),
+        "{why}"
+    );
     assert!(why.contains("face count"), "{why}");
     // A fillet SolidCraft refuses is refused too, never accepted unchecked.
     assert!(check(None).unwrap().1.contains("could not be checked"));
@@ -1430,7 +1455,10 @@ fn a_cylinder_wall_extrude_stays_only_when_it_rebuilds_the_body_recorded_after_i
     // and unlike an edit it is refused rather than left unchecked.
     let (source, why) = check(&history, Some((990.0, 7))).unwrap();
     assert_eq!(source, 1);
-    assert!(why.contains("cylinder wall") && why.contains("could not be checked"), "{why}");
+    assert!(
+        why.contains("cylinder wall") && why.contains("could not be checked"),
+        "{why}"
+    );
     let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
     stored.volume = Some(1000.0);
     stored.faces = Some(6);
@@ -1446,5 +1474,8 @@ fn a_cylinder_wall_extrude_stays_only_when_it_rebuilds_the_body_recorded_after_i
         );
     }
     // A replay SolidCraft cannot give is no match either.
-    assert!(check(&history, None).unwrap().1.contains("could not be checked"));
+    assert!(check(&history, None)
+        .unwrap()
+        .1
+        .contains("could not be checked"));
 }

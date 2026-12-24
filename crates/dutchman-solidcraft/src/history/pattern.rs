@@ -179,7 +179,15 @@ pub(crate) fn map(
             fields.insert("bodies".to_owned(), json!(bodies));
         }
     } else if copies_bodies {
-        if let Some(names) = name_copies(feature, definition, seeds, &features, &out, preceding.as_slice(), ctx) {
+        if let Some(names) = name_copies(
+            feature,
+            definition,
+            seeds,
+            &features,
+            &out,
+            preceding.as_slice(),
+            ctx,
+        ) {
             if let Some(fields) = out.as_object_mut() {
                 fields.insert("body_names".to_owned(), json!(names));
             }
@@ -210,7 +218,9 @@ fn name_copies(
     let id = feature.get("id").and_then(Value::as_str)?;
     let [seed] = seeds else { return None };
     let seed_id = seed.get("value").and_then(Value::as_str)?;
-    let [seed_feature] = features else { return None };
+    let [seed_feature] = features else {
+        return None;
+    };
     let seed_body = preceding
         .iter()
         .find(|earlier| earlier.get("name").and_then(Value::as_str) == Some(seed_feature))
@@ -313,9 +323,14 @@ pub(super) fn copy_selection(
         return Err("it selects one body twice".to_owned());
     }
     let row = ctx.row("features", pattern);
-    let copy_slots: Option<Vec<u64>> = affected_slots(row)
-        .zip(copies.seed_slots.as_ref())
-        .map(|(all, seed)| all.into_iter().filter(|slot| !seed.contains(slot)).collect());
+    let copy_slots: Option<Vec<u64>> =
+        affected_slots(row)
+            .zip(copies.seed_slots.as_ref())
+            .map(|(all, seed)| {
+                all.into_iter()
+                    .filter(|slot| !seed.contains(slot))
+                    .collect()
+            });
     if let Some(copy_slots) = copy_slots
         .as_ref()
         .filter(|slots| slots.len() != copies.names.len())
@@ -419,7 +434,9 @@ impl PatternCopies {
         let instance = index as f64;
         match pattern.get("kind").and_then(Value::as_str)? {
             "linear" => {
-                if pattern.get("second").is_some_and(|second| !second.is_null())
+                if pattern
+                    .get("second")
+                    .is_some_and(|second| !second.is_null())
                     || pattern.get("symmetric").and_then(Value::as_bool) == Some(true)
                     || pattern
                         .get("omitted_instances")
@@ -447,7 +464,11 @@ impl PatternCopies {
                     span / (count - 1.0)
                 };
                 let (sin, cos) = (step * instance).sin_cos();
-                let rel = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
+                let rel = [
+                    point[0] - origin[0],
+                    point[1] - origin[1],
+                    point[2] - origin[2],
+                ];
                 let along = dot(rel, axis);
                 let across = cross(axis, rel);
                 Some([
@@ -1128,8 +1149,10 @@ mod tests {
     fn registered<'a>(model: &'a Value, layout: Value, names: &[&str]) -> Context<'a> {
         let mut ctx = Context::testing(model);
         for (index, name) in names.iter().enumerate() {
-            ctx.generated_bodies
-                .push((("copies".into(), format!("copy:{}", index + 1)), (*name).into()));
+            ctx.generated_bodies.push((
+                ("copies".into(), format!("copy:{}", index + 1)),
+                (*name).into(),
+            ));
         }
         ctx.pattern_copies.insert(
             "copies".into(),
@@ -1157,7 +1180,9 @@ mod tests {
         );
         // A selection of every copy needs no placement at all, whatever its identities.
         assert_eq!(
-            copy_selection("copies", &["a", "b", "c"], &ctx).unwrap().len(),
+            copy_selection("copies", &["a", "b", "c"], &ctx)
+                .unwrap()
+                .len(),
             3
         );
         // Some copies under identities that carry no placement cannot be told apart.
@@ -1203,12 +1228,21 @@ mod tests {
 
     #[test]
     fn instances_of_a_mapped_layout_are_counted() {
-        assert_eq!(layout_instances(&json!({"type": "circular", "count": "17"})), Some(17));
+        assert_eq!(
+            layout_instances(&json!({"type": "circular", "count": "17"})),
+            Some(17)
+        );
         assert_eq!(
             layout_instances(&json!({"type": "rectangular", "count1": "3", "count2": "4"})),
             Some(12)
         );
-        assert_eq!(layout_instances(&json!({"type": "rectangular", "count1": "n"})), None);
-        assert_eq!(layout_instances(&json!({"type": "path", "count": "3"})), None);
+        assert_eq!(
+            layout_instances(&json!({"type": "rectangular", "count1": "n"})),
+            None
+        );
+        assert_eq!(
+            layout_instances(&json!({"type": "path", "count": "3"})),
+            None
+        );
     }
 }
