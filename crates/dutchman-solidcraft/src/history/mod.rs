@@ -2775,7 +2775,13 @@ fn map_into(
             let mut bodies = source_ir.geometry.bodies.iter();
             bodies.any(|body| body.id.as_str() == id)
         };
-        recorded::attach(json, &states, &ends, &mut |id| check.step(id));
+        recorded::attach(
+            json,
+            &states,
+            &ends,
+            &mut |id| check.step(id),
+            source_losses,
+        );
     }
     if let Some(model) = document.get_mut("model") {
         if check.merges_fillets() {
@@ -7889,8 +7895,10 @@ mod tests {
             references: History::default(),
             keep_sketches: false,
         };
-        let mut writer = crate::SolidCraftWriter::default();
-        writer.evaluator = Some(std::sync::Arc::new(NoCommands));
+        let writer = crate::SolidCraftWriter {
+            evaluator: Some(std::sync::Arc::new(NoCommands)),
+            ..crate::SolidCraftWriter::default()
+        };
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
         let model = dutchman_core::read(

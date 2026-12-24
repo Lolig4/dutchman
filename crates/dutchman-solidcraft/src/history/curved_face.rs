@@ -67,9 +67,7 @@ pub(super) fn interior_point(feature: &Value, value: &Value, ctx: &Context) -> R
     let seam = surface.seam(&flat);
     for run in &points {
         let uv: Vec<[f64; 2]> = run.iter().map(|p| surface.uv(*p, seam)).collect();
-        for pair in uv.windows(2) {
-            segments.push((pair[0], pair[1]));
-        }
+        segments.extend(uv.iter().copied().zip(uv.iter().copied().skip(1)));
     }
     let (low, high) = segments
         .iter()
@@ -93,13 +91,13 @@ pub(super) fn interior_point(feature: &Value, value: &Value, ctx: &Context) -> R
             })
             .collect();
         crossings.sort_by(f64::total_cmp);
-        if crossings.len() % 2 != 0 {
+        if !crossings.len().is_multiple_of(2) {
             continue;
         }
-        for pair in crossings.chunks(2) {
-            let width = pair[1] - pair[0];
+        for [from, to] in crossings.as_chunks::<2>().0 {
+            let width = to - from;
             if best.is_none_or(|(widest, _)| width > widest) {
-                best = Some((width, [(pair[0] + pair[1]) / 2.0, v]));
+                best = Some((width, [(from + to) / 2.0, v]));
             }
         }
         if best.is_some_and(|(width, _)| width > 1e-6) {
@@ -330,13 +328,14 @@ impl Surface {
             .map(|p| Self::angle(origin, x, y, *p))
             .collect();
         angles.sort_by(f64::total_cmp);
+        // Past the last angle comes the first one, a turn on.
+        let turn = angles.first().map(|first| first + std::f64::consts::TAU);
         let mut seam = 0.0;
         let mut widest = -1.0;
-        for (index, angle) in angles.iter().enumerate() {
-            let next = angles
-                .get(index + 1)
-                .copied()
-                .unwrap_or(angles[0] + std::f64::consts::TAU);
+        for (angle, next) in angles
+            .iter()
+            .zip(angles.iter().copied().skip(1).chain(turn))
+        {
             if next - angle > widest {
                 widest = next - angle;
                 seam = (angle + next) / 2.0;

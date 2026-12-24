@@ -86,10 +86,12 @@ impl Move {
                     }
                 }
             }
-            other => return Err(format!(
+            other => {
+                return Err(format!(
                 "a profile group over sketches with different axes is not mapped yet for {} curves",
                 other.unwrap_or("unknown")
-            )),
+            ))
+            }
         }
         Ok(out)
     }

@@ -144,18 +144,22 @@ pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decode
 /// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
 /// subject or as a word of its detail.
 fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> bool {
-    let Some(id) = feature.get("id").and_then(Value::as_str) else {
-        return false;
-    };
     losses.iter().any(|loss| {
         loss.code
             .as_deref()
             .is_some_and(|code| code.ends_with(suffix))
-            && (loss.subject == id
-                || loss
-                    .detail
-                    .split_whitespace()
-                    .any(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id))
+            && names_feature(loss, feature)
+    })
+}
+
+/// Whether `loss` names this exact feature, as its subject or as a word of its detail.
+pub(super) fn names_feature(loss: &dutchman_core::Loss, feature: &Value) -> bool {
+    feature.get("id").and_then(Value::as_str).is_some_and(|id| {
+        loss.subject == id
+            || loss
+                .detail
+                .split_whitespace()
+                .any(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id)
     })
 }
 

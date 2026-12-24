@@ -1101,6 +1101,36 @@ fn feature_profile(selection: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// A native pick within a sketch, with that sketch and the row that carries it: the pick names
+/// curves the sketch no longer has, or a region nothing tells from the others.
+fn native_in_sketch(
+    selection: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Option<(Value, Vec<String>)> {
+    let picks = selection.pointer("/picks/value")?.as_array()?;
+    let mut sketch = None;
+    let mut names = Vec::new();
+    for pick in picks {
+        names.push(super::json::native_pick_text(pick)?);
+        let within = pick.pointer("/target/value/within")?;
+        let named = payload(within)
+            .as_str()
+            .filter(|_| kind(within) == Some("sketch"))?;
+        if sketch.is_some_and(|sketch| sketch != named) {
+            return None;
+        }
+        sketch = Some(named);
+    }
+    let sketch = sketch?;
+    let carrier = carrier(sketch, feature, plan, sketches).ok()?;
+    Some((
+        json!({"kind": "sketch_selection", "value": {"sketch": sketch, "selections": names}}),
+        vec![carrier.to_owned()],
+    ))
+}
+
 /// A feature's profile. `several` says that it takes one stated boundary that is several
 /// regions side by side.
 pub(super) fn swept_profile(
@@ -1120,7 +1150,12 @@ pub(super) fn swept_profile(
         ));
     }
     if let Some(native) = selection.and_then(native_profile) {
-        return Ok((native, Vec::new()));
+        // The bodies stored on both sides of the step can tell which region of the sketch it is.
+        let measured = selection
+            .filter(|_| kind(&native) == Some("native"))
+            .filter(|_| plan.recorded_extrudes.contains(feature))
+            .and_then(|selection| native_in_sketch(selection, feature, plan, sketches));
+        return Ok(measured.unwrap_or((native, Vec::new())));
     }
     if selection
         .and_then(|v| v.pointer("/picks/value"))
@@ -1321,7 +1356,8 @@ fn extrude(
         // reads it from them, or refuses the native one by its reason.
         profile => match swept_profile(profile, feature, plan, sketches, true) {
             Err(reason) if plan.recorded_extrudes.contains(feature) => {
-                (json!({"kind": "native", "value": reason}), Vec::new())
+                let picked = profile.and_then(|it| native_in_sketch(it, feature, plan, sketches));
+                picked.unwrap_or_else(|| (json!({"kind": "native", "value": reason}), Vec::new()))
             }
             selected => selected?,
         },
@@ -3385,6 +3421,52 @@ mod face_extent_tests {
         assert_eq!(dependencies, [feature_id(1)]);
         selection["picks"]["value"][1]["target"]["value"]["value"]["kind"] = json!("bytes");
         assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, true).is_err());
+    }
+
+    #[test]
+    fn a_native_pick_in_a_sketch_keeps_the_sketch_where_the_bodies_are_stored() {
+        let (sketch, entities) = square_sketch(1, 1);
+        let pick = |sketch: String| {
+            json!({"target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch}}},
+                "native":{"value":{"kind":"text","value":"synthetic-region"}}})
+        };
+        let select = |picks: Vec<Value>| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let mut plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let one = select(vec![pick(sketch_id(1))]);
+        let read = |plan: &Plan, selection: &Value| {
+            swept_profile(Some(selection), &feature_id(2), plan, &sketches, true)
+        };
+        // Without stored bodies to measure against, the pick stays the refusal operand it is.
+        assert_eq!(
+            read(&plan, &one).unwrap(),
+            (
+                json!({"kind":"native","value":"synthetic-region"}),
+                Vec::new()
+            )
+        );
+        plan.recorded_extrudes.insert(feature_id(2));
+        assert_eq!(
+            read(&plan, &one).unwrap(),
+            (
+                json!({"kind":"sketch_selection","value":{"sketch":sketch_id(1),"selections":["synthetic-region"]}}),
+                vec![feature_id(1)]
+            )
+        );
+        // Two sketches, or one the history does not hold, name no sketch to look in.
+        let split = select(vec![pick(sketch_id(1)), pick(sketch_id(3))]);
+        assert_eq!(
+            native_in_sketch(&split, &feature_id(2), &plan, &sketches),
+            None
+        );
+        let gone = select(vec![pick(sketch_id(3))]);
+        assert_eq!(read(&plan, &gone).unwrap().0["kind"], "native");
     }
 
     #[test]

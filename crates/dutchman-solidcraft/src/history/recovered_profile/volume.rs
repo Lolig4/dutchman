@@ -210,12 +210,15 @@ impl Surface {
 /// The span of `knots` that holds `t`: the last one at the end of the domain.
 fn span_at(knots: &[f64], degree: usize, t: f64) -> Option<usize> {
     let n = knots.len().checked_sub(degree + 1)?;
-    let found = (degree..n).find(|&s| knots[s] <= t && t < knots[s + 1]);
-    found.or_else(|| {
-        (degree..n)
-            .rev()
-            .find(|&s| knots[s] < knots[s + 1] && t == knots[s + 1])
-    })
+    let spans = || {
+        let ends = knots.iter().skip(1);
+        let spans = knots.iter().zip(ends).enumerate();
+        spans.skip(degree).take(n.saturating_sub(degree))
+    };
+    let found = spans().find(|(_, (from, to))| **from <= t && t < **to);
+    let mut ends = spans().rev();
+    let last = || ends.find(|(_, (from, to))| from < to && t == **to);
+    found.or_else(last).map(|(span, _)| span)
 }
 
 impl Surface {
@@ -263,7 +266,7 @@ impl Surface {
             let (g, h) = (dot(s_u, r), dot(s_v, r));
             let damp = 1e-12 * (a + c);
             let det = (a + damp) * (c + damp) - b * b;
-            if !(det.abs() > 0.0) {
+            if det.is_nan() || det == 0.0 {
                 break;
             }
             let du = -(g * (c + damp) - h * b) / det;
@@ -363,6 +366,9 @@ fn patch(
     Some((flux, vector, area))
 }
 
+/// A straight run between two points of a surface's parameters.
+type Segment = ((f64, f64), (f64, f64));
+
 /// The rectangle of the surface's parameters a face covers, when its one loop is exactly that
 /// rectangle drawn by straight parameter-space edges; `None` for any other trim.
 fn rectangle(
@@ -407,7 +413,7 @@ fn rectangle(
         let along = |t: f64| {
             let k = (t - k0) / (k1 - k0);
             ((-1e-9..=1.0 + 1e-9).contains(&k))
-                .then(|| (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k))
+                .then_some((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k))
         };
         let range = floats(Some(range))?;
         let [t0, t1] = range.as_slice() else {
@@ -432,19 +438,19 @@ fn rectangle(
     }
     let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + a.abs().max(b.abs()));
     // One side of the rectangle each, drawn end to end across it.
-    let side = |wanted: &dyn Fn(&((f64, f64), (f64, f64))) -> bool| {
+    let side = |wanted: &dyn Fn(&Segment) -> bool| {
         segments.iter().filter(|segment| wanted(segment)).count() == 1
     };
-    let bottom = |s: &((f64, f64), (f64, f64))| {
+    let bottom = |s: &Segment| {
         near(s.0 .1, v0) && near(s.1 .1, v0) && near((s.0 .0 - s.1 .0).abs(), u1 - u0)
     };
-    let top = |s: &((f64, f64), (f64, f64))| {
+    let top = |s: &Segment| {
         near(s.0 .1, v1) && near(s.1 .1, v1) && near((s.0 .0 - s.1 .0).abs(), u1 - u0)
     };
-    let left = |s: &((f64, f64), (f64, f64))| {
+    let left = |s: &Segment| {
         near(s.0 .0, u0) && near(s.1 .0, u0) && near((s.0 .1 - s.1 .1).abs(), v1 - v0)
     };
-    let right = |s: &((f64, f64), (f64, f64))| {
+    let right = |s: &Segment| {
         near(s.0 .0, u1) && near(s.1 .0, u1) && near((s.0 .1 - s.1 .1).abs(), v1 - v0)
     };
     (u1 > u0 && v1 > v0 && side(&bottom) && side(&top) && side(&left) && side(&right))
@@ -939,8 +945,7 @@ pub(super) fn cylinder_face(
         let (mut off, mut lever) = (0.0_f64, 0.0_f64);
         for point in run.dense()? {
             let distance = (norm(square_to(sub(point, origin))) - radius).abs();
-            // Refuses a distance that is not a number as well.
-            if !(distance <= OFF_CAP_MM) {
+            if distance.is_nan() || distance > OFF_CAP_MM {
                 return None;
             }
             off = off.max(distance);
@@ -1089,7 +1094,8 @@ pub(super) fn sphere_face(body: &Value, face: &Value, surface: &Value, base: V3)
         }
         if samples(conic)
             .iter()
-            .any(|p| !((norm(sub(*p, center)) - radius).abs() <= super::NEAR))
+            .map(|p| (norm(sub(*p, center)) - radius).abs())
+            .any(|off| off.is_nan() || off > super::NEAR)
         {
             return None;
         }
@@ -1294,7 +1300,7 @@ pub(super) fn boundary_vector(body: &Value, face: &Value, base: V3) -> Option<V3
                     .into_iter()
                     .map(|p| dot(sub(p, origin), normal).abs())
                     .fold(0.0, f64::max);
-                if !(off <= super::NEAR) {
+                if off > super::NEAR {
                     return None;
                 }
             }

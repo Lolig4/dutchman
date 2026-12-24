@@ -157,7 +157,7 @@ struct Span {
 
 impl Span {
     /// Whether the extrude starts on its profile plane, so the body decides which way it ran.
-    fn from_plane(self) -> bool {
+    fn on_plane(self) -> bool {
         self.before.abs() <= NEAR
     }
 
@@ -352,8 +352,8 @@ pub(super) fn map(
         // Either cap can be the one the extrude starts from, with the same solid; where the
         // plane lies between them then tells the two apart only for an uncentered extrude,
         // which starts from the cap its travel along the axis is canonical from.
-        assumed.set(!span.centered() && !span.from_plane());
-        let (a, b) = if !span.centered() && !span.from_plane() && !canonical(scale(*na, -1.0)) {
+        assumed.set(!span.centered() && !span.on_plane());
+        let (a, b) = if !span.centered() && !span.on_plane() && !canonical(scale(*na, -1.0)) {
             (b, a)
         } else {
             (a, b)
@@ -1000,7 +1000,7 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
         // Both ends of the cut lay in the air. It has to pass every rim of its walls and
         // must not reach other material, which the recorded body would show cut too.
         let profile: Vec<V3> = rims.iter().flat_map(|(_, edge)| edge.extremes()).collect();
-        let clear = |from: f64, to: f64| !tables.reaches(&faces, &profile, axis, from, to);
+        let clear = |from: f64, to: f64| !tables.reaches(faces, &profile, axis, from, to);
         if clear(low - (length - (high - low)), low) || !clear(high, low + length) {
             (high, high - length)
         } else {
@@ -1024,7 +1024,7 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
         };
         match (starts_at(low, high), starts_at(high, low)) {
             // A symmetric or two-sided extrude does not start at an end of its slab.
-            _ if !span.from_plane() => (low, high),
+            _ if !span.on_plane() => (low, high),
             (true, false) => (low, high),
             (false, true) => (high, low),
             // A cut as long as the material is thick, with no floor: it removes the same
@@ -1115,7 +1115,7 @@ fn orient(
     end: f64,
     assumed: &std::cell::Cell<bool>,
 ) -> (f64, f64) {
-    if span.from_plane() || span.centered() {
+    if span.on_plane() || span.centered() {
         return (start, end);
     }
     let (low, high) = (start.min(end), start.max(end));
@@ -1405,7 +1405,8 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     for axis in fitting {
         // The rims of the walls the feature made or consumed, and the new rims of those it
         // reshaped, with their heights.
-        let (mut sure, mut reshaped): (Vec<(f64, Edge)>, Vec<(f64, Edge)>) = (vec![], vec![]);
+        let mut sure: Vec<(f64, Edge)> = Vec::new();
+        let mut reshaped: Vec<(f64, Edge)> = Vec::new();
         let mut slanted = None;
         for (_, edges, change) in changed.iter().filter(|(face, ..)| face.parallel_to(axis)) {
             for edge in *edges {
@@ -1611,7 +1612,7 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
                 // for the replay's comparison to decide.
                 if rim.is_empty()
                     || !(at_end || at_start)
-                    || !(span.from_plane() || (at_start && at_end))
+                    || !(span.on_plane() || (at_start && at_end))
                 {
                     continue;
                 }
@@ -3569,7 +3570,7 @@ pub(in crate::history) mod tests {
             "origin": {"x": c[0], "y": c[1], "z": c[2] - 11.0}});
         // Each face: its surface and its loops, an edge with whether the loop runs along it
         // for a circle about +z.
-        let faces: Vec<(Value, Vec<Vec<(usize, bool)>>)> = if whole {
+        let faces: Vec<(Value, Loops)> = if whole {
             vec![
                 (plane(4), vec![vec![(0, false)]]),
                 (plane(5), vec![vec![(1, true)]]),
@@ -3678,10 +3679,13 @@ pub(in crate::history) mod tests {
         body
     }
 
+    /// The loops of a face, as `(edge, along)`.
+    type Loops = Vec<Vec<(usize, bool)>>;
+
     /// A closed body from its faces (a surface and its loops of `(edge, along)`), its edges
     /// (curve, parameter end, start vertex, end vertex) and its vertices.
     fn assemble(
-        faces: Vec<(Value, Vec<Vec<(usize, bool)>>)>,
+        faces: Vec<(Value, Loops)>,
         edges: Vec<(Value, f64, usize, usize)>,
         vertices: Vec<V3>,
     ) -> Value {
@@ -3723,8 +3727,8 @@ pub(in crate::history) mod tests {
 
     /// The cap of a sphere of radius 5 above a plane 3 over its centre, closed by a disc.
     fn cap(axis: V3) -> Value {
-        let (c, r, d) = ([3.0, -2.0, 1.0], 5.0, 3.0);
-        let rim = (r * r - d * d as f64).sqrt();
+        let (c, r, d) = ([3.0, -2.0, 1.0], 5.0_f64, 3.0);
+        let rim = (r * r - d * d).sqrt();
         let on = add(c, [0.0, 0.0, d]);
         let circle = json!({"kind": "circle", "radius": rim, "center": xyz(on),
             "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
@@ -5580,8 +5584,7 @@ pub(in crate::history) mod tests {
         };
         let axis = [0.0, 0.0, 1.0];
         let at = |x: f64, y: f64, slab: (f64, f64)| {
-            let intervals = classify::material_for_test(solid, [x, y, 0.0], axis, slab).unwrap();
-            intervals
+            classify::material_for_test(solid, [x, y, 0.0], axis, slab).unwrap()
         };
         // Over the boss the material runs to 4, over the plate to 2, off the plate there is none.
         assert_eq!(at(5.0, 3.0, (0.0, 6.0)), vec![(0.0, 4.0)]);

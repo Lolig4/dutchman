@@ -63,14 +63,30 @@ fn centers(step: &StoredStep) -> Option<(String, String)> {
     Some((all.join(";"), exact.join(",")))
 }
 
+/// Whether the decoder says that the profile of the extrude `feature` names curves its sketch
+/// does not hold: such a pick stays native, or reads without them.
+pub(super) fn lost_curves(feature: &Value, losses: &[dutchman_core::Loss]) -> bool {
+    super::operation_kind(feature) == Some("extrude")
+        && losses.iter().any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.contains("feature.profile-"))
+                && loss.detail.contains("does not hold")
+                && super::base::names_feature(loss, feature)
+        })
+}
+
 /// Adds to the JSON `model` the recorded bodies around each feature as `history_bodies`, and to
 /// each feature the slots it changed (`affected_bodies`) and where the bodies stood after it
-/// (`body_centers`), which `step` reads. What the source does not record is left out.
+/// (`body_centers`), which `step` reads. What the source does not record is left out. An extrude
+/// whose profile names curves its sketch lost, as `losses` say, is marked
+/// (`profile_from_bodies`) once the bodies after it are recorded.
 pub(super) fn attach(
     model: &mut Value,
     states: &StateIndex<'_>,
     ends: &dyn Fn(&str) -> bool,
     step: &mut dyn FnMut(&str) -> Option<StoredStep>,
+    losses: &[dutchman_core::Loss],
 ) {
     let mut bodies = Vec::new();
     let features = model.get_mut("features").and_then(Value::as_array_mut);
@@ -98,6 +114,9 @@ pub(super) fn attach(
             }
             if slots.is_empty() && after.complete && !after.may_be_short {
                 properties.insert("transition_geometry".to_owned(), json!("unchanged"));
+            }
+            if !recorded.after.is_empty() && lost_curves(feature, losses) {
+                properties.insert("profile_from_bodies".to_owned(), json!("deleted_curves"));
             }
             // What a join takes in is gone after it.
             let join = super::operation(feature).get("op").and_then(Value::as_str) == Some("join");
@@ -143,7 +162,37 @@ pub(super) fn attach(
 
 #[cfg(test)]
 mod tests {
-    use super::slot;
+    use super::{lost_curves, slot};
+    use serde_json::json;
+
+    #[test]
+    fn only_a_profile_loss_that_names_the_extrude_says_it_lost_curves() {
+        let extrude = |kind: &str| {
+            json!({"id": "f#4", "definition": {"kind": "operation",
+            "value": {"kind": kind, "value": {}}}})
+        };
+        let loss = |code: &str, detail: &str| dutchman_core::Loss {
+            severity: dutchman_core::Severity::Degraded,
+            subject: code.to_owned(),
+            code: Some(code.to_owned()),
+            detail: detail.to_owned(),
+            stage: dutchman_core::Stage::Decode,
+        };
+        let unresolved = "f3d/feature.profile-region-unresolved";
+        let lost = "Feature f#4 keeps its profile as a native pick: its curve selections name the curve identities {7}, which its Sketch does not hold.";
+        assert!(lost_curves(&extrude("extrude"), &[loss(unresolved, lost)]));
+        assert!(!lost_curves(&extrude("revolve"), &[loss(unresolved, lost)]));
+        assert!(!lost_curves(
+            &extrude("extrude"),
+            &[loss("f3d/history.other", lost)]
+        ));
+        for other in [
+            "Feature f#41 keeps its profile as a native pick: its curve selections name the curve identities {7}, which its Sketch does not hold.",
+            "Feature f#4 keeps its profile as a native pick: its boundary rings match no unique region.",
+        ] {
+            assert!(!lost_curves(&extrude("extrude"), &[loss(unresolved, other)]));
+        }
+    }
 
     #[test]
     fn a_slot_is_the_number_an_id_ends_in() {

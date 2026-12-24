@@ -1301,13 +1301,15 @@ impl SolidCraftWriter {
                     nest.records,
                 )
                 .ok()?;
-                let mut alone = history::History::default();
-                alone.features = vec![serde_json::json!({
-                    "id": 1, "name": "recorded", "type": "import", "suppressed": false,
-                    "file": "recorded.step", "step": "", history::base::STEP: text,
-                    "body_names": ["B"],
-                })];
-                alone.next_id = 2;
+                let alone = history::History {
+                    features: vec![serde_json::json!({
+                        "id": 1, "name": "recorded", "type": "import", "suppressed": false,
+                        "file": "recorded.step", "step": "", history::base::STEP: text,
+                        "body_names": ["B"],
+                    })],
+                    next_id: 2,
+                    ..history::History::default()
+                };
                 let design = self
                     .history_design(model, &alone, "", Live::History, false)
                     .ok()?;
@@ -1886,7 +1888,7 @@ impl SolidCraftWriter {
                                 Severity::Degraded,
                                 model.name.as_str(),
                                 "history/body-mismatch",
-                                &format!("{}: {reason}", name.unwrap_or("unnamed feature")),
+                                format!("{}: {reason}", name.unwrap_or("unnamed feature")),
                             );
                             history::shorten(mapping, source, reason);
                             continue;
@@ -2942,7 +2944,7 @@ impl SolidCraftWriter {
             self.sketches,
             &mut Measuring {
                 writer: &writer,
-                model: model,
+                model,
                 step,
                 progress,
                 stored,
@@ -3536,7 +3538,7 @@ fn report_joined_faces(history: &history::History, report: &mut Report) {
                 Severity::Info,
                 name,
                 "history/coplanar-faces-joined",
-                &format!(
+                format!(
                     "SolidCraft joins coplanar faces the source keeps apart: {} face \
                      boundaries fewer after this feature, with the same volume and place",
                     joints - before
