@@ -136,7 +136,7 @@ pub(super) fn generated_seeds(
     plan: &Plan,
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::selection::OrderedSelection =
-        serde_json::from_value(selection.clone())
+        super::json::typed(selection)
             .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let producer = selection
         .pointer("/at/value/value/value")

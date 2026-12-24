@@ -197,7 +197,7 @@ fn entity_row(
 /// particular, occurrence paths are part of identity: two instances of one edge
 /// must not collapse to one pick. Rules without a cached result are incomplete.
 fn ordered_selection(source: &Value) -> Result<(), String> {
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(source.clone())
+    let _: cadmpeg_ir::design::selection::OrderedSelection = super::json::typed(source)
         .map_err(|e| format!("spatial Include source instances cannot be read: {e}"))?;
     let picks = source
         .get("picks")

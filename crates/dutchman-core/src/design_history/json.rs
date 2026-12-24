@@ -136,3 +136,26 @@ mod reason_tests {
         assert_eq!(kind_reason("stop", None), "stop");
     }
 }
+
+/// Reads a selection as cadmpeg's typed `T` takes it, to check that nothing in it is lost.
+/// `native_picks` states a proven pick's topology identity as its target, which the typed target
+/// has no name for: there the identity is read from `resolved` alone.
+pub(super) fn typed<T: serde::de::DeserializeOwned>(value: &Value) -> serde_json::Result<T> {
+    let mut stored = value.clone();
+    let picks = stored
+        .pointer_mut("/picks/value")
+        .and_then(Value::as_array_mut);
+    for pick in picks.into_iter().flatten() {
+        let proven = pick.get("target").is_some_and(|target| {
+            matches!(kind(target), Some("face" | "edge" | "body"))
+                && pick
+                    .get("resolved")
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| rows.as_slice() == std::slice::from_ref(target))
+        });
+        if let Some(target) = pick.get_mut("target").filter(|_| proven) {
+            *target = json!({"kind":"native","value":{}});
+        }
+    }
+    serde_json::from_value(stored)
+}
