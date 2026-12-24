@@ -5265,7 +5265,6 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
-    history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -5279,6 +5278,15 @@ fn typed_part(
         .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
         .cloned()
         .collect();
+    // A constraint names its sketch, and nothing the slice follows names the constraint.
+    ir.design.sketch_constraints = source
+        .design
+        .sketch_constraints
+        .iter()
+        .filter(|constraint| sketch_ids.contains(constraint.sketch.as_str()))
+        .cloned()
+        .collect();
+    history_slice::parameters(&mut ir.design, &source.design)?;
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
@@ -7510,6 +7518,43 @@ mod tests {
     #[test]
     fn a_slice_keeps_a_path_dimension_parameter() {
         slice_design_parameter_binding("f3d:model:parameter#52:f3d%3ASynthetic[path]");
+    }
+
+    #[test]
+    fn a_slice_keeps_the_constraints_of_its_sketches_and_their_parameters() {
+        let model = repeated_sketch_part([100.0, 10.0], selected_layout_profile());
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let line = |n: u32| json!({"kind": "entity", "value": format!("synthetic:model:sketch-entity#{n}")});
+        let width = "synthetic:model:parameter#width";
+        let row = |n: u32, relation: Value| {
+            json!({"id": format!("synthetic:model:sketch-constraint#{n}"),
+                "sketch": "synthetic:model:sketch#layout", "relation": relation,
+                "native_options": {}})
+        };
+        wire["design"]["sketch_constraints"] = json!([
+            row(
+                1,
+                json!({"kind": "parallel", "value": {"a": line(0), "b": line(2)}})
+            ),
+            row(
+                2,
+                json!({"kind": "radial", "value": {"measure": "diameter",
+                "of": "synthetic:model:sketch-entity#unused",
+                "value": {"kind": "parameter", "value": width}}})
+            ),
+        ]);
+        wire["design"]["parameters"] = json!([{"id": width, "name": "Width",
+            "scope": "synthetic:fixture:definition#file",
+            "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+            "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+            "value": {"kind": "number", "value": 2.0}, "native_options": {}, "source_settings": {}}]);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let part = slice_repeated_sketch(&model);
+        assert_eq!(part.ir.design.sketch_constraints.len(), 2);
+        assert_eq!(part.ir.design.parameters.len(), 1);
     }
 
     #[test]
