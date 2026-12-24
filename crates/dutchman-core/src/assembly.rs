@@ -7585,23 +7585,28 @@ mod tests {
 
     #[test]
     fn a_parameter_of_a_feature_another_component_keeps_has_no_owner_in_a_slice() {
-        let model = repeated_sketch_part([100.0, 10.0], json!({"kind":"sketch_regions"}));
-        let mut slice = model.ir.design.clone();
+        let ir = crate::design_history::tests::design_only(
+            vec![crate::design_history::tests::feature(
+                1,
+                "Unread",
+                crate::design_history::tests::native("f3d:Unread"),
+            )],
+            Vec::new(),
+            None,
+        );
+        let mut slice = ir.design.clone();
         let owner = slice.features[0].id.as_str().to_owned();
         let parameter = |id: &str, owner: &str| {
             json!({"id":id,"name":id.rsplit('#').next().unwrap(),"position":0,
             "owner":{"kind":"feature","value":owner},
-            "scope":"synthetic:fixture:definition#file",
+            "scope":"test:design:product-definition#1",
             "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
             "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
             "value":{"kind":"number","value":3.0},"native_options":{},"source_settings":{}})
         };
         slice.parameters = serde_json::from_value(json!([
-            parameter("synthetic:model:parameter#own", &owner),
-            parameter(
-                "synthetic:model:parameter#other",
-                "synthetic:model:feature#elsewhere"
-            ),
+            parameter("test:design:parameter#own", &owner),
+            parameter("test:design:parameter#other", "test:design:feature#9"),
         ]))
         .unwrap();
         let source = slice.clone();

@@ -135,9 +135,8 @@ pub(super) fn generated_seeds(
     feature: &str,
     plan: &Plan,
 ) -> Result<(Value, Vec<String>), String> {
-    let _: cadmpeg_ir::design::selection::OrderedSelection =
-        super::json::typed(selection)
-            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
+    let _: cadmpeg_ir::design::selection::OrderedSelection = super::json::typed(selection)
+        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let producer = selection
         .pointer("/at/value/value/value")
         .and_then(Value::as_str)

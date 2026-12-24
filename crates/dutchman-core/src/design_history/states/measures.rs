@@ -419,6 +419,8 @@ struct Timeline {
     born: BTreeMap<String, Option<String>>,
     /// Where the first feature stands that may change bodies and has no state.
     first_gap: Option<usize>,
+    /// Whether the states around such a feature showed that it changed no body.
+    gap_closed: bool,
     /// Where the last feature stands that may move a body to another component.
     last_giver: Option<usize>,
     /// The features at which a body that a stored-geometry feature brought in is still missing.
@@ -511,6 +513,7 @@ impl Timeline {
                     gap = false;
                     if timeline.first_gap == opened {
                         timeline.first_gap = None;
+                        timeline.gap_closed = true;
                     }
                 }
                 last = state;
@@ -573,7 +576,10 @@ impl Timeline {
             .collect();
         // A feature without a state may have deleted a body that the later states still hold.
         // One the design ends with was not.
-        let after_gap = assumed.missing && self.first_gap.is_none_or(|gap| step.rank > gap);
+        let after_gap = assumed.missing
+            && self
+                .first_gap
+                .map_or(!self.gap_closed, |gap| step.rank > gap);
         step.counted = !assumed.too_few
             && assumed.bodies.is_empty()
             && !after_gap

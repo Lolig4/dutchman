@@ -2995,6 +2995,30 @@ fn map_into(
             || (kind(feature) == "extrude"
                 && recovered_profile::leaves_body_unchanged(feature, operation(feature), &ctx))
         {
+            let kept = (kind(feature) == "combine" && blocked.is_none())
+                .then(|| modify::combine_without_effect(feature, &mut ctx))
+                .flatten();
+            if let Some(mut kept) = kept {
+                let name = ctx.unique_name(&kept, history.features.iter());
+                if let Some(fields) = kept.as_object_mut() {
+                    fields.insert("name".to_owned(), Value::String(name));
+                }
+                report.push(
+                    Severity::Info,
+                    describe(feature),
+                    "changes no geometry in the source; kept suppressed",
+                );
+                let mut done = outcome(
+                    FeatureStatus::Mapped,
+                    Some("changes no geometry in the source; kept suppressed".to_owned()),
+                );
+                done.output.ids = kept.get("id").and_then(Value::as_u64).into_iter().collect();
+                history.features.push(kept);
+                history.total += 1;
+                history.mapped += 1;
+                out.push(done);
+                continue;
+            }
             report.push(
                 Severity::Info,
                 describe(feature),
@@ -7511,7 +7535,8 @@ mod tests {
             crate::SolidCraftVersion::default(),
         );
         // An image builds nothing: the history goes on to the feature after it.
-        assert!(mapping.result.unwrap_err().starts_with("feature \"Later\""));
+        let stop = mapping.result.unwrap_err();
+        assert!(stop.starts_with("feature \"Later\""), "{stop}");
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
             Some(FeatureStatus::LeftOut)

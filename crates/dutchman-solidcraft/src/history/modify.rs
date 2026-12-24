@@ -965,6 +965,32 @@ pub(super) fn combine(
     Ok(out)
 }
 
+/// The combine `source`, which the stored states show to change no body, suppressed and marked by
+/// name. None when its bodies are not known here.
+pub(super) fn combine_without_effect(source: &Value, ctx: &mut Context) -> Option<Value> {
+    let definition = super::operation(source);
+    let operands = definition.get("operands")?;
+    let target = body_names(source, operands.get("target")?, ctx).ok()?;
+    let [target] = target.as_slice() else {
+        return None;
+    };
+    let tools = body_names(source, operands.get("tools")?, ctx).ok()?;
+    let op = definition.get("op").and_then(Value::as_str)?;
+    if tools.is_empty() || tools.contains(target) || !matches!(op, "join" | "cut" | "intersect") {
+        return None;
+    }
+    let mut out = feature(
+        source,
+        ctx,
+        "combine",
+        json!({"suppressed": true, "target": target, "tools": tools, "operation": op,
+            "keep_tools": definition.get("keep_tools").and_then(Value::as_bool) == Some(true)}),
+    );
+    let name = format!("{} (no change)", out.get("name").and_then(Value::as_str)?);
+    out.as_object_mut()?.insert("name".to_owned(), json!(name));
+    Some(out)
+}
+
 /// Body seeds of a mirror pattern; feature seeds keep the existing pattern mapping.
 pub(super) fn mirror(
     source: &Value,
@@ -1775,6 +1801,25 @@ mod tests {
             ("f3d:history-body:entity#h1-3".into(), "Body 3".into()),
         ]);
         assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+    }
+
+    #[test]
+    fn a_combine_without_effect_stays_suppressed_and_takes_no_tool_away() {
+        let source = json!({"id": "f:join", "name": "Join", "definition": {"kind": "operation",
+            "value": {"kind": "combine", "value": {"op": "join", "keep_tools": false,
+            "operands": {"target": {"kind": "bodies", "value": ["b#1"]},
+                "tools": {"kind": "bodies", "value": ["b#2"]}}}}}});
+        let model = json!({"features": [source.clone()]});
+        let mut ctx = Context::testing(&model);
+        // A tool the history does not hold cannot be named.
+        ctx.named_bodies.push(("b#1".into(), "Body 1".into()));
+        assert!(combine_without_effect(&source, &mut ctx).is_none());
+        ctx.named_bodies.push(("b#2".into(), "Body 2".into()));
+        let kept = combine_without_effect(&source, &mut ctx).unwrap();
+        assert_eq!(kept["name"], "Join (no change)");
+        assert_eq!(kept["suppressed"], true);
+        assert_eq!(kept["tools"], json!(["Body 2"]));
+        assert_eq!(ctx.named_bodies.len(), 2);
     }
 
     #[test]
