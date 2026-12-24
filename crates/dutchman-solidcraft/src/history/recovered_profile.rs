@@ -514,6 +514,28 @@ pub(super) fn map(
                     "end_angle": start + sweep,
                 })
             }
+            Edge::Ellipse {
+                center,
+                major,
+                minor,
+                axis,
+                start,
+                sweep,
+                ..
+            } => {
+                if norm(cross(*axis, normal)) > ANGLE {
+                    return Err(format!(
+                        "{WHY}: an elliptical edge of the profile does not lie in its plane"
+                    ));
+                }
+                elliptical_entity(
+                    at(*center),
+                    [dot(*major, x), dot(*major, y)],
+                    norm(*minor),
+                    (*start, *sweep),
+                    dot(*axis, normal) > 0.0,
+                )
+            }
         };
         entities.push(json!({
             "id": format!("recovered-edge-{k}"),
@@ -988,6 +1010,16 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
                     }
                     dot(*center, axis)
                 }
+                Edge::Ellipse {
+                    center, axis: a, ..
+                } => {
+                    if norm(cross(*a, axis)) > ANGLE {
+                        return Err(format!(
+                            "{WHY}: a wall edge is an ellipse about another axis"
+                        ));
+                    }
+                    dot(*center, axis)
+                }
             };
             if !rims
                 .iter()
@@ -1267,6 +1299,33 @@ fn same_boundary(a: &[Edge], b: &[Edge]) -> bool {
             .all(|edge| a.iter().any(|other| same_edge(edge, other)))
 }
 
+/// The sketch entity of an elliptical edge whose major half axis is `major` in the sketch.
+/// Seen from a side its axis points away from, it turns clockwise: the parameters are those
+/// of the mirrored ellipse.
+fn elliptical_entity(
+    center: Value,
+    major: [f64; 2],
+    minor: f64,
+    (start, sweep): (f64, f64),
+    with_axis: bool,
+) -> Value {
+    let [u, v] = major;
+    let first = if with_axis { start } else { -(start + sweep) };
+    let bounds = if (sweep - TAU).abs() <= 1e-9 {
+        Value::Null
+    } else {
+        json!([first, first + sweep])
+    };
+    json!({
+        "kind": "ellipse",
+        "center": center,
+        "major_angle": v.atan2(u),
+        "major_radius": u.hypot(v),
+        "minor_radius": minor,
+        "bounds": bounds,
+    })
+}
+
 /// The height of a rim edge along `axis`: `None` for an edge along it, an error for an edge
 /// that is neither along it nor square to it.
 fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
@@ -1294,6 +1353,17 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
                 Ok(None)
             } else {
                 Err("a wall edge is a circle about a slanted axis".to_owned())
+            }
+        }
+        Edge::Ellipse {
+            center, axis: a, ..
+        } => {
+            if norm(cross(*a, axis)) <= ANGLE {
+                Ok(Some(dot(*center, axis)))
+            } else if dot(*a, axis).abs() <= ANGLE {
+                Ok(None)
+            } else {
+                Err("a wall edge is an ellipse about a slanted axis".to_owned())
             }
         }
     }
@@ -1831,7 +1901,8 @@ fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
                 to: seat(*to),
                 sweep: *sweep,
             },
-            circle @ Edge::Circle { .. } => circle.clone(),
+            // The ends of an ellipse stay on it, as those of a circle do not move.
+            curve @ (Edge::Circle { .. } | Edge::Ellipse { .. }) => curve.clone(),
         })
         .collect();
     moved.then_some(out)
@@ -2227,6 +2298,8 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 }
                 rings.push((*center, *radius, *start, *a));
             }
+            // Not split here: a rim with one is read as it closes, or not at all.
+            Edge::Ellipse { .. } => return None,
         }
     }
     // How far the recorded ends of an arc lie from its circle: recorded vertices and recorded
@@ -2679,12 +2752,50 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
                 && (r - s).abs() <= NEAR
                 && matches!((arc_middle(a), arc_middle(b)), (Some(m), Some(n)) if near(m, n))
         }
+        (
+            Edge::Ellipse {
+                center: c,
+                sweep: s,
+                ..
+            },
+            Edge::Ellipse {
+                center: d,
+                sweep: t,
+                ..
+            },
+        ) => {
+            // The box around the whole ellipse tells its half axes, whichever way they are
+            // named; the middle tells the two arcs between one pair of ends apart.
+            let same_curve = a
+                .extremes()
+                .into_iter()
+                .zip(b.extremes())
+                .all(|(p, q)| near(p, q));
+            let whole = (s - TAU).abs() <= 1e-9 && (t - TAU).abs() <= 1e-9;
+            near(*c, *d)
+                && same_curve
+                && (whole
+                    || ends
+                        && matches!((arc_middle(a), arc_middle(b)), (Some(m), Some(n)) if near(m, n)))
+        }
         _ => false,
     }
 }
 
 /// The point halfway along an arc.
 fn arc_middle(edge: &Edge) -> Option<V3> {
+    if let Edge::Ellipse {
+        center,
+        major,
+        minor,
+        start,
+        sweep,
+        ..
+    } = edge
+    {
+        let middle = start + sweep / 2.0;
+        return Some(on_ellipse(*center, *major, *minor, middle));
+    }
     let Edge::Arc {
         center,
         axis,
@@ -2985,6 +3096,12 @@ fn off_plane(edge: &Edge, normal: V3, origin: V3) -> f64 {
             axis,
             ..
         } => from(*center) + radius * norm(cross(normal, *axis)),
+        Edge::Ellipse {
+            center,
+            major,
+            minor,
+            ..
+        } => from(*center) + ellipse_reach(*major, *minor, normal),
     }
 }
 
@@ -3010,6 +3127,30 @@ enum Edge {
         to: V3,
         sweep: f64,
     },
+    /// The points `center + major cos t + minor sin t` from the parameter `start` over
+    /// `sweep`, counter-clockwise about `axis`; `minor` is as long as the minor radius and
+    /// points to `axis x major`. A whole ellipse has one point for both ends.
+    Ellipse {
+        center: V3,
+        major: V3,
+        minor: V3,
+        axis: V3,
+        from: V3,
+        to: V3,
+        start: f64,
+        sweep: f64,
+    },
+}
+
+/// The point of an ellipse at the parameter `t`.
+fn on_ellipse(center: V3, major: V3, minor: V3, t: f64) -> V3 {
+    let (sin, cos) = t.sin_cos();
+    add(center, add(scale(major, cos), scale(minor, sin)))
+}
+
+/// How far an ellipse with these half axes reaches from its centre along `way`.
+fn ellipse_reach(major: V3, minor: V3, way: V3) -> f64 {
+    dot(major, way).hypot(dot(minor, way))
 }
 
 impl Edge {
@@ -3046,6 +3187,25 @@ impl Edge {
                 to: add(to, by),
                 sweep,
             },
+            Edge::Ellipse {
+                center,
+                major,
+                minor,
+                axis,
+                from,
+                to,
+                start,
+                sweep,
+            } => Edge::Ellipse {
+                center: add(center, by),
+                major,
+                minor,
+                axis,
+                from: add(from, by),
+                to: add(to, by),
+                start,
+                sweep,
+            },
         }
     }
 
@@ -3075,6 +3235,21 @@ impl Edge {
                     })
                     .collect()
             }
+            Edge::Ellipse {
+                center,
+                major,
+                minor,
+                ..
+            } => {
+                let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                    .map(|way| ellipse_reach(*major, *minor, way));
+                (0..8)
+                    .map(|corner| {
+                        let side = |bit: usize, r: f64| if corner >> bit & 1 == 0 { -r } else { r };
+                        add(*center, [side(0, x), side(1, y), side(2, z)])
+                    })
+                    .collect()
+            }
         }
     }
 
@@ -3083,7 +3258,7 @@ impl Edge {
         match self {
             Edge::Line { start, end } => (*start, *end),
             Edge::Circle { start, .. } => (*start, *start),
-            Edge::Arc { from, to, .. } => (*from, *to),
+            Edge::Arc { from, to, .. } | Edge::Ellipse { from, to, .. } => (*from, *to),
         }
     }
 }
@@ -3095,7 +3270,7 @@ fn boundary(
     face: &Value,
     (loops, coedges, edges, curves, vertices, points): (&Rows, &Rows, &Rows, &Rows, &Rows, &Rows),
 ) -> Result<Vec<(Edge, bool)>, String> {
-    const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines and circular arcs";
+    const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines, circular arcs and elliptical arcs";
     let mut out = Vec::new();
     let ids = face
         .pointer("/loops/loops")
@@ -3172,6 +3347,44 @@ fn boundary(
                         return Err(BAD.to_owned());
                     }
                 }
+                // From the major direction towards `axis x major`, the parameter running
+                // from the start vertex to the end vertex.
+                Some("ellipse") => {
+                    let center = v3(curve.get("center")).ok_or(BAD)?;
+                    let axis = v3(curve.get("axis")).and_then(unit).ok_or(BAD)?;
+                    let u = v3(curve.get("major_direction"))
+                        .and_then(unit)
+                        .ok_or(BAD)?;
+                    let radius =
+                        |key: &str| curve.get(key).and_then(Value::as_f64).filter(|r| *r > 0.0);
+                    let (a, b) = (
+                        radius("major_radius").ok_or(BAD)?,
+                        radius("minor_radius").ok_or(BAD)?,
+                    );
+                    let sweep = range.1 - range.0;
+                    let major = scale(u, a);
+                    let minor = scale(cross(axis, u), b);
+                    let meets = |t: f64, p: V3| {
+                        norm(sub(on_ellipse(center, major, minor, t), p)) <= NEAR
+                    };
+                    if dot(u, axis).abs() > ANGLE
+                        || !(sweep > 0.0 && sweep <= TAU + 1e-9)
+                        || !meets(range.0, start)
+                        || !meets(range.1, end)
+                    {
+                        return Err(BAD.to_owned());
+                    }
+                    Edge::Ellipse {
+                        center,
+                        major,
+                        minor,
+                        axis,
+                        from: start,
+                        to: end,
+                        start: range.0,
+                        sweep,
+                    }
+                }
                 _ => return Err(BAD.to_owned()),
             };
             out.push((edge, reversed));
@@ -3236,7 +3449,16 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
         };
         let mut vector = [0.0; 3];
         let mut part = 0.0;
-        let boundary = match tables.oriented(face) {
+        // Elliptical edges are left to the integrators below, as curves not read here.
+        let read = tables.oriented(face).and_then(|edges| {
+            let elliptical = |(edge, _): &(Edge, bool)| matches!(edge, Edge::Ellipse { .. });
+            if edges.iter().any(elliptical) {
+                Err(String::new())
+            } else {
+                Ok(edges)
+            }
+        });
+        let boundary = match read {
             Ok(boundary) => boundary,
             // A planar face along NURBS curves: its area vector is integrated numerically.
             Err(_) if cylinder.is_none() => {
@@ -3285,6 +3507,7 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
                         scale(axis, std::f64::consts::PI * radius * radius * way),
                     );
                 }
+                (_, Edge::Ellipse { .. }) => return None,
                 (Some((_, axis, _)), Edge::Line { start, end }) => {
                     let along = sub(end, start);
                     if norm(cross(along, axis)) > ANGLE * norm(along) {
@@ -3309,7 +3532,7 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
                             axis,
                             ..
                         } => (center, axis, radius, None),
-                        Edge::Line { .. } => return None,
+                        Edge::Line { .. } | Edge::Ellipse { .. } => return None,
                     };
                     let center = sub(center, base);
                     let off = sub(center, origin);
@@ -3389,6 +3612,136 @@ pub(in crate::history) mod tests {
     use super::*;
 
     mod pool_tests;
+
+    /// A body with one face whose only edge is the elliptical arc from `from` to `to` in the
+    /// plane square to `axis`, its major half axis of length 5 along `u`, its minor one of 2.
+    fn elliptical(axis: V3, u: V3, from: f64, to: f64, ends: (V3, V3)) -> Value {
+        let at = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+        json!({"topology": {
+            "faces": [{"id": "f", "loops": {"loops": ["l"]}}],
+            "surfaces": [],
+            "loops": [{"id": "l", "boundary": {"coedges": ["c"]}}],
+            "coedges": [{"id": "c", "edge": "e"}],
+            "edges": [{"id": "e", "ends": {"start": "a", "end": "b"},
+                "carrier": {"curve": "k", "param_range": [from, to]}}],
+            "curves": [{"id": "k", "geometry": {"value": {"kind": "ellipse",
+                "center": at([7.0, -3.0, 4.0]), "axis": at(axis), "major_direction": at(u),
+                "major_radius": 5.0, "minor_radius": 2.0}}}],
+            "vertices": [{"id": "a", "point": "p"}, {"id": "b", "point": "q"}],
+            "points": [{"id": "p", "position": at(ends.0)}, {"id": "q", "position": at(ends.1)}],
+        }})
+    }
+
+    /// The point at the parameter `t` of the ellipse of `elliptical`.
+    fn ellipse_point(axis: V3, u: V3, t: f64) -> V3 {
+        on_ellipse([7.0, -3.0, 4.0], scale(u, 5.0), scale(cross(axis, u), 2.0), t)
+    }
+
+    fn only_edge(body: &Value) -> Result<Edge, String> {
+        let tables = Tables::new(body, WHY)?;
+        let face = body.pointer("/topology/faces/0").ok_or(WHY)?;
+        Ok(tables.boundary(face)?.remove(0))
+    }
+
+    #[test]
+    fn an_elliptical_arc_is_drawn_through_its_ends_and_middle() {
+        let (t0, t1) = (0.4, 1.9);
+        // The sketch plane is square to z; the major axis is turned in it.
+        let u = [30f64.to_radians().cos(), 30f64.to_radians().sin(), 0.0];
+        for side in [1.0, -1.0] {
+            let axis = [0.0, 0.0, side];
+            let ends = (ellipse_point(axis, u, t0), ellipse_point(axis, u, t1));
+            let edge = only_edge(&elliptical(axis, u, t0, t1, ends)).unwrap();
+            let middle = ellipse_point(axis, u, (t0 + t1) / 2.0);
+            assert!(norm(sub(arc_middle(&edge).unwrap(), middle)) < 1e-9);
+            let Edge::Ellipse {
+                center,
+                major,
+                minor,
+                start,
+                sweep,
+                ..
+            } = edge
+            else {
+                panic!("not an ellipse");
+            };
+            let drawn = elliptical_entity(
+                json!({}),
+                [major[0], major[1]],
+                norm(minor),
+                (start, sweep),
+                side > 0.0,
+            );
+            let number = |key: &str| drawn[key].as_f64().unwrap();
+            let (angle, a, b) = (
+                number("major_angle"),
+                number("major_radius"),
+                number("minor_radius"),
+            );
+            // In the sketch the arc runs counter-clockwise from its first bound.
+            let point = |t: f64| {
+                let (x, y) = (a * t.cos(), b * t.sin());
+                [
+                    center[0] + x * angle.cos() - y * angle.sin(),
+                    center[1] + x * angle.sin() + y * angle.cos(),
+                    center[2],
+                ]
+            };
+            let first = drawn["bounds"][0].as_f64().unwrap();
+            let last = drawn["bounds"][1].as_f64().unwrap();
+            assert!((last - first - (t1 - t0)).abs() < 1e-12);
+            let (from, to) = if side > 0.0 { ends } else { (ends.1, ends.0) };
+            assert!(norm(sub(point(first), from)) < 1e-9);
+            assert!(norm(sub(point(last), to)) < 1e-9);
+            assert!(norm(sub(point((first + last) / 2.0), middle)) < 1e-9);
+        }
+    }
+
+    #[test]
+    fn an_elliptical_edge_in_a_tilted_plane_is_read_and_is_a_rim_of_no_other_axis() {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let (axis, u) = ([half, 0.0, half], [half, 0.0, -half]);
+        let (t0, t1) = (std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+        let ends = (ellipse_point(axis, u, t0), ellipse_point(axis, u, t1));
+        let edge = only_edge(&elliptical(axis, u, t0, t1, ends)).unwrap();
+        // The box around the whole ellipse holds the arc.
+        for k in 0..=8 {
+            let p = ellipse_point(axis, u, t0 + (t1 - t0) * f64::from(k) / 8.0);
+            for way in 0..3 {
+                let range: Vec<f64> = edge.extremes().iter().map(|q| q[way]).collect();
+                assert!(range.iter().any(|q| *q <= p[way] + 1e-9));
+                assert!(range.iter().any(|q| *q >= p[way] - 1e-9));
+            }
+        }
+        assert_eq!(rim_height(&edge, axis), Ok(Some(dot([7.0, -3.0, 4.0], axis))));
+        // The plane holds the y axis: along it the edge is no rim.
+        assert_eq!(rim_height(&edge, [0.0, 1.0, 0.0]), Ok(None));
+        assert!(rim_height(&edge, [0.0, 0.0, 1.0]).is_err());
+    }
+
+    #[test]
+    fn an_elliptical_edge_is_refused_unless_its_range_runs_between_its_ends() {
+        let (axis, u) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let ends = (ellipse_point(axis, u, 0.0), ellipse_point(axis, u, 1.0));
+        assert!(only_edge(&elliptical(axis, u, 0.0, 1.0, ends)).is_ok());
+        for (from, to) in [(0.0, 1.2), (1.0, 0.0)] {
+            assert!(only_edge(&elliptical(axis, u, from, to, ends)).is_err());
+        }
+    }
+
+    #[test]
+    fn one_elliptical_arc_is_the_same_however_its_axes_are_named() {
+        let (axis, u) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let ends = (ellipse_point(axis, u, 0.3), ellipse_point(axis, u, 1.4));
+        let edge = only_edge(&elliptical(axis, u, 0.3, 1.4, ends)).unwrap();
+        // The major axis named the other way round: half a turn later in the parameter.
+        let pi = std::f64::consts::PI;
+        let turned = elliptical(axis, scale(u, -1.0), 0.3 + pi, 1.4 + pi, ends);
+        assert!(same_edge(&edge, &only_edge(&turned).unwrap()));
+        // The rest of the ellipse between the same ends is another edge.
+        let rest = elliptical(axis, u, 1.4, 0.3 + TAU, (ends.1, ends.0));
+        assert!(!same_edge(&edge, &only_edge(&rest).unwrap()));
+    }
 
     /// The recorded body of a box `x` by `y` by `z` from the origin.
     pub(in crate::history) fn block(feature: &str, x: f64, y: f64, z: f64) -> Value {

@@ -126,6 +126,12 @@ pub(super) fn widened(
     for edge in &rims {
         let (points, reach) = match edge {
             Edge::Line { start, end } => ([*start, *end], 0.0),
+            Edge::Ellipse {
+                center,
+                major,
+                minor,
+                ..
+            } => ([*center, *center], norm(*major).max(norm(*minor))),
             Edge::Circle { center, radius, .. } | Edge::Arc { center, radius, .. } => {
                 ([*center, *center], *radius)
             }
@@ -625,6 +631,8 @@ pub(super) fn traces<'a>(
                 }
                 Edge::Line { start: a, end: b }
             }
+            // No rim is read from the projection of an ellipse.
+            Edge::Ellipse { .. } => continue,
             Edge::Circle {
                 center,
                 radius,
@@ -845,6 +853,7 @@ fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
     let mut count = 0usize;
     for edge in edges {
         match edge {
+            Edge::Ellipse { .. } => return None,
             Edge::Line { start, end } => {
                 let (a, b) = (flat(*start), flat(*end));
                 let r = (b.0 - a.0, b.1 - a.1);
@@ -962,6 +971,7 @@ fn in_round_face(q: V3, axis: V3, origin: V3, edges: &[Edge]) -> Option<bool> {
                     return None;
                 }
             }
+            Edge::Ellipse { .. } => return None,
             Edge::Circle {
                 center,
                 axis: round,
