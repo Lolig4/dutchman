@@ -5385,6 +5385,10 @@ fn typed_part(
     if !ir.design.features.is_empty() {
         let states = crate::design_history::states::StateIndex::new(source);
         crate::design_history::states::mark_moved(&mut ir, &states.moved_bodies());
+        if let Some(definition) = definition {
+            let foreign = states.foreign_bodies(definition);
+            crate::design_history::states::mark_foreign(&mut ir, &foreign);
+        }
     }
     ir.set_scope(source.scope());
     Ok(ir)

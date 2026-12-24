@@ -1142,6 +1142,61 @@ fn a_body_a_base_feature_moves_elsewhere_is_marked_as_moved() {
 }
 
 #[test]
+fn a_body_another_component_made_is_no_change_of_a_step() {
+    let mut ir = history(|earlier, _| {
+        let text = earlier.to_string();
+        let other = text.replace("synthetic:earlier:", "synthetic:other:");
+        let other: Value = serde_json::from_str(&other).unwrap();
+        let mut both = earlier.clone();
+        for (name, arena) in both.as_object_mut().unwrap() {
+            let rows = arena.as_array_mut().unwrap();
+            rows.extend(other[name].as_array().unwrap().iter().cloned());
+        }
+        vec![state(1, 1, earlier), state(2, 2, &both)]
+    });
+    let (own, theirs) = (SCOPE, "test:design:product-definition#2");
+    for (feature, component) in ir.design.features.iter_mut().zip([own, theirs]) {
+        feature.component = Some(serde_json::from_value(json!(component)).unwrap());
+    }
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.recorded(&feature_id(2)).unwrap().after[0].id,
+        "synthetic:other:body#0"
+    );
+    let foreign = index.foreign_bodies(own);
+    assert_eq!(foreign, ["synthetic:other:body#0".to_owned()].into());
+    // A maker without a component: the definition that ends with the body tells.
+    let mut unnamed = ir.clone();
+    unnamed.design.features[1].component = None;
+    assert!(super::StateIndex::new(&unnamed).foreign_bodies(own).is_empty());
+    let mut definition = cadmpeg_ir::products::ProductDefinition::new(
+        serde_json::from_value(json!(theirs)).unwrap(),
+        serde_json::from_value(json!({"kind": "embedded"})).unwrap(),
+    );
+    definition
+        .bodies
+        .push(serde_json::from_value(json!("synthetic:other:body#0")).unwrap());
+    unnamed.model.product_definitions.push(definition);
+    assert_eq!(super::StateIndex::new(&unnamed).foreign_bodies(own), foreign);
+    let mut slice = ir.clone();
+    super::mark_foreign(&mut slice, &foreign);
+    let recorded = super::StateIndex::new(&slice)
+        .recorded(&feature_id(2))
+        .unwrap();
+    assert!(recorded.before.is_empty() && recorded.after.is_empty());
+
+    // Named by the step itself as an operand, it is part of the step.
+    let stored = json!({"kind": "stored", "value": {"bodies": ["synthetic:other:body#0"],
+        "tessellations": [], "origin": {"kind": "base"}, "native_options": {},
+        "source_settings": {}}});
+    slice.design.features[1].definition.operation = serde_json::from_value(stored).unwrap();
+    let recorded = super::StateIndex::new(&slice)
+        .recorded(&feature_id(2))
+        .unwrap();
+    assert_eq!(recorded.after[0].id, "synthetic:other:body#0");
+}
+
+#[test]
 fn the_last_feature_of_states_that_stand_by_themselves_ends_at_the_design() {
     let mut ir = history(|earlier, _| vec![state(1, 1, earlier)]);
     // Nothing says where the design ends: its geometry is no one step's result.

@@ -286,6 +286,33 @@ struct At<'a> {
 /// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
 /// change of the next later one, so each is one change away from the state just resolved, and
 /// only the bodies the change touches need measuring.
+/// The feature after which each body of a stored state first exists, where that is certain.
+pub(super) fn makers(index: &StateIndex<'_>) -> BTreeMap<String, String> {
+    let mut scopes: BTreeMap<&str, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for (feature, place) in &index.outputs.places {
+        let Some(evaluation) = index.pinned_evaluations.get(&place.after).copied().flatten() else {
+            continue;
+        };
+        if evaluation.scope != place.scope.definition {
+            continue;
+        }
+        let Some(state) = index.resolve(evaluation) else {
+            continue;
+        };
+        let bodies = state.state.records().bodies.iter();
+        scopes.entry(evaluation.scope.as_str()).or_default().insert(
+            feature.clone(),
+            bodies.map(|body| body.id.as_str().to_owned()).collect(),
+        );
+    }
+    let mut makers = BTreeMap::new();
+    for (scope, present) in &scopes {
+        let born = Timeline::read(index, scope, present).born;
+        makers.extend(born.into_iter().filter_map(|(body, by)| Some((body, by?))));
+    }
+    makers
+}
+
 fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
     let index = StateIndex::new(ir);
     let mut steps: Vec<(usize, &str, &Evaluation)> = index

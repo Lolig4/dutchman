@@ -1,14 +1,15 @@
 //! The bodies a feature changed, as the stored states on both sides of it hold them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::attributes::{AttributeTarget, AttributeValue, SourceAttribute};
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase};
-use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
 use cadmpeg_ir::design::refs::{Evaluated, Position};
 use cadmpeg_ir::document::{CadIr, Topology};
 use cadmpeg_ir::ids::AttributeId;
 use cadmpeg_ir::references::InstanceTarget;
+use serde_json::Value;
 
 use super::measures::{holders, touched, Holders};
 use super::{input_evaluation, StateIndex};
@@ -47,6 +48,43 @@ fn alone(records: &Topology, held: &Holders<'_>, body: &str) -> Topology {
 
 /// The attribute a component's history slice carries the bodies moved out of it in.
 const MOVED: &str = "dutchman:moved_bodies";
+
+/// The attribute a component's history slice carries the bodies other components made in.
+const FOREIGN: &str = "dutchman:foreign_bodies";
+
+/// The bodies `feature`'s operands name: by id, or by the slot of a selected body.
+fn named(feature: &Feature) -> (BTreeSet<String>, BTreeSet<u64>) {
+    let (mut ids, mut slots) = (BTreeSet::new(), BTreeSet::new());
+    let mut values: Vec<Value> = serde_json::to_value(&feature.definition)
+        .into_iter()
+        .collect();
+    while let Some(value) = values.pop() {
+        match value {
+            Value::String(text) => {
+                ids.insert(text);
+            }
+            Value::Array(rows) => values.extend(rows),
+            Value::Object(fields) => {
+                // A body selection lists its bodies as ids, or as a producer and its slot.
+                if let Some(Value::Array(bodies)) = fields.get("bodies") {
+                    slots.extend(bodies.iter().filter_map(|body| match body {
+                        Value::String(id) => slot(id),
+                        body => body.get("local_id")?.as_str()?.trim().parse().ok(),
+                    }));
+                }
+                values.extend(fields.into_iter().map(|(_, value)| value));
+            }
+            _ => {}
+        }
+    }
+    (ids, slots)
+}
+
+/// The number a body's id ends in.
+fn slot(id: &str) -> Option<u64> {
+    let digits = id.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    id.get(digits..)?.parse().ok()
+}
 
 /// The bodies of `records` that hold geometry. A body a feature emptied keeps its record, and
 /// counts as absent until a later one fills it.
@@ -91,19 +129,43 @@ fn shape(records: &Topology) -> Option<[Vec<String>; 3]> {
 
 /// Marks `slice`, the history of one component, with the bodies the design moves out of it.
 pub(crate) fn mark_moved(slice: &mut CadIr, moved: &BTreeSet<String>) {
-    let Ok(id) = AttributeId::mint("dutchman:slice:attribute#moved-bodies") else {
+    mark(slice, "dutchman:slice:attribute#moved-bodies", MOVED, moved);
+}
+
+/// Marks `slice`, the history of one component, with the bodies other components made.
+pub(crate) fn mark_foreign(slice: &mut CadIr, foreign: &BTreeSet<String>) {
+    let id = "dutchman:slice:attribute#foreign-bodies";
+    mark(slice, id, FOREIGN, foreign);
+}
+
+fn mark(slice: &mut CadIr, id: &str, name: &str, bodies: &BTreeSet<String>) {
+    let Ok(id) = AttributeId::mint(id) else {
         return;
     };
-    if moved.is_empty() {
+    if bodies.is_empty() {
         return;
     }
-    let values = moved.iter().cloned().map(AttributeValue::String).map(Some);
+    let values = bodies.iter().cloned().map(AttributeValue::String).map(Some);
     slice.model.attributes.push(SourceAttribute {
         id,
         target: InstanceTarget::new(AttributeTarget::Document),
-        name: MOVED.to_owned(),
+        name: name.to_owned(),
         values: values.collect(),
     });
+}
+
+/// The bodies `slice` carries in its attribute `name`.
+fn marked<'i>(slice: &'i CadIr, name: &'i str) -> impl Iterator<Item = &'i str> {
+    slice
+        .model
+        .attributes
+        .iter()
+        .filter(move |attribute| attribute.name == name)
+        .flat_map(|attribute| attribute.values.iter())
+        .filter_map(|value| match value {
+            Some(AttributeValue::String(id)) => Some(id.as_str()),
+            _ => None,
+        })
 }
 
 /// Whether `body` lies in the same place in both sets of records, by its transform, points,
@@ -121,19 +183,47 @@ pub(super) fn same_place(one: &Topology, other: &Topology, body: &str) -> bool {
 }
 
 impl StateIndex<'_> {
+    /// The bodies of the stored states that a feature of another component than `definition`
+    /// made, and that `definition` doesn't end with. Where the maker names no component, as a
+    /// base feature may, a body another definition ends with counts too. A state describes the
+    /// whole design, so between two states of one component lie the steps of others, whose
+    /// bodies would look changed by the component's own step.
+    pub(crate) fn foreign_bodies(&self, definition: &str) -> BTreeSet<String> {
+        let features = self.ir.design.features.iter();
+        let components: BTreeMap<&str, &str> = features
+            .filter_map(|f| Some((f.id.as_str(), f.component.as_ref()?.as_str())))
+            .collect();
+        let (mut own, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
+        for row in &self.ir.model.product_definitions {
+            let held = if row.id.as_str() == definition {
+                &mut own
+            } else {
+                &mut elsewhere
+            };
+            held.extend(row.bodies.iter().map(|body| body.as_str()));
+        }
+        // Nothing to tell apart, and no state to resolve for it.
+        if elsewhere.is_empty() && components.values().all(|component| *component == definition) {
+            return BTreeSet::new();
+        }
+        super::measures::makers(self)
+            .into_iter()
+            .filter(|(body, by)| {
+                !own.contains(body.as_str())
+                    && components.get(by.as_str()).map_or_else(
+                        || elsewhere.contains(body.as_str()),
+                        |component| *component != definition,
+                    )
+            })
+            .map(|(body, _)| body)
+            .collect()
+    }
+
     /// The bodies a base feature moves elsewhere, as into a new component: each is gone at
     /// the feature, and a new body with the same points and surfaces is there instead. Those
     /// marked on a component's slice, whose own history lacks that feature, count too.
     pub fn moved_bodies(&self) -> BTreeSet<String> {
-        let marked = self.ir.model.attributes.iter();
-        let mut moved: BTreeSet<String> = marked
-            .filter(|attribute| attribute.name == MOVED)
-            .flat_map(|attribute| attribute.values.iter())
-            .filter_map(|value| match value {
-                Some(AttributeValue::String(id)) => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
+        let mut moved: BTreeSet<String> = marked(self.ir, MOVED).map(str::to_owned).collect();
         for feature in &self.ir.design.features {
             let operation = &feature.definition.operation;
             if !matches!(operation, FeatureOperation::Stored { .. }) {
@@ -314,7 +404,20 @@ impl StateIndex<'_> {
             .cloned()
             .collect()
         };
-        let (had, has) = (ids(&every_old), ids(&every_new));
+        let (mut had, mut has) = (ids(&every_old), ids(&every_new));
+        let mut foreign: BTreeSet<&str> = marked(self.ir, FOREIGN).collect();
+        // A body the feature takes as its own operand is part of the step, whoever made it.
+        if !foreign.is_empty() {
+            let mut features = self.ir.design.features.iter();
+            if let Some(row) = features.find(|row| row.id.as_str() == feature) {
+                let (ids, slots) = named(row);
+                foreign.retain(|id| {
+                    !ids.contains(*id) && slot(id).is_none_or(|slot| !slots.contains(&slot))
+                });
+            }
+        }
+        had.retain(|id| !foreign.contains(id.as_str()));
+        has.retain(|id| !foreign.contains(id.as_str()));
         let mut found = Recorded {
             kept: every_old.intersection(&every_new).cloned().collect(),
             ..Recorded::default()
