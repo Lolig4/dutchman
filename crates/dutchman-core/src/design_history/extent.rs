@@ -137,7 +137,7 @@ pub(super) fn faces(
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
         return input_faces(value, feature, &plan.input_topologies);
     }
-    let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
+    let _: cadmpeg_ir::design::selection::SetSelection = super::json::typed(value)
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     if value.get("at") != Some(&json!({"kind":"current"})) {
@@ -195,6 +195,18 @@ pub(super) fn faces(
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
+    let (ids, state) = input_face_ids(value, feature, states)?;
+    Ok(
+        json!({"kind":"historical","value":{"state":state.get("id").ok_or("its input topology has no id")?,"faces":ids,"native":"design input faces"}}),
+    )
+}
+
+/// The faces `value` names in the input state of `feature`, and that state.
+pub(super) fn input_face_ids<'a>(
+    value: &'a Value,
+    feature: &str,
+    states: &'a [Value],
+) -> Result<(Vec<&'a str>, &'a Value), String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     if kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named") {
         return Err("its extent faces are not named input picks".into());
@@ -274,9 +286,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         }
         ids.push(id);
     }
-    Ok(
-        json!({"kind":"historical","value":{"state":state.get("id").ok_or("its input topology has no id")?,"faces":ids,"native":"design input faces"}}),
-    )
+    Ok((ids, state))
 }
 
 /// Recognize only a plane coincident with one face at the feature's input state.

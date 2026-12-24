@@ -195,15 +195,19 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
     }
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
     if let Some(feature) = text(state, "input_of") {
-        if let Ok(faces) =
-            super::extent::input_faces(&selection, feature, std::slice::from_ref(state))
+        if let Ok((faces, _)) =
+            super::extent::input_face_ids(&selection, feature, std::slice::from_ref(state))
         {
-            if let Some(id) = faces.pointer("/value/faces/0") {
+            if let Some(id) = faces.first() {
                 if state
                     .get("faces")
                     .and_then(Value::as_array)
                     .is_some_and(|members| {
-                        members.iter().filter(|member| *member == id).count() == 1
+                        members
+                            .iter()
+                            .filter(|member| member.as_str() == Some(id))
+                            .count()
+                            == 1
                     })
                 {
                     matches.push(json!({"kind":"face","value":id}));

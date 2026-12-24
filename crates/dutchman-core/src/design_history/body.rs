@@ -585,7 +585,7 @@ fn named_with_resolved_native(
             }
         }
     }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
+    let _: cadmpeg_ir::design::selection::OrderedSelection = super::json::typed(value)
         .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
@@ -649,8 +649,7 @@ fn named_with_resolved_native(
 /// A producer target with a resolved topology identity. The caller still proves
 /// that identity belongs to the selected state.
 pub(super) fn topology_target(target: &Value, expected: &str) -> bool {
-    kind(target) == Some(expected)
-        || kind(target) == Some("feature_result")
+    kind(target) == Some("feature_result")
         || (kind(target) == Some("entity")
             && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
             && target.pointer("/value/value/kind").and_then(Value::as_str) == Some(expected))
