@@ -1,0 +1,1 @@
+- Fusion: a slider joint keeps its limits.
