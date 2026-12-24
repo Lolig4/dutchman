@@ -137,7 +137,7 @@ pub(super) fn faces(
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
         return input_faces(value, feature, &plan.input_topologies);
     }
-    let _: cadmpeg_ir::design::selection::SetSelection = super::json::typed(value)
+    super::json::readable::<cadmpeg_ir::design::selection::SetSelection>(value)
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     if value.get("at") != Some(&json!({"kind":"current"})) {
@@ -161,9 +161,7 @@ pub(super) fn faces(
                 json!({"kind":"native","value":pick.pointer("/target/value").or_else(|| pick.get("native"))}),
             );
         }
-        if pick.get("native").is_some()
-            || !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "face")
-        {
+        if pick.get("native").is_some() || !super::body::picks_topology(pick, "face") {
             return Err("its extent pick is not a resolved face".into());
         }
         let resolved = pick
@@ -238,7 +236,7 @@ pub(super) fn input_face_ids<'a>(
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
         let target = pick.get("target").ok_or("its extent pick has no target")?;
-        if kind(target) != Some("native") && !super::body::topology_target(target, "face") {
+        if kind(target) != Some("native") && !super::body::picks_topology(pick, "face") {
             return Err("its extent pick is not a face".into());
         }
         let resolved = pick
@@ -321,7 +319,7 @@ fn face_surface_input(
     };
     super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
     super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
-    if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "face")
+    if !super::body::picks_topology(pick, "face")
         || !matches!(pick.get("resolved").and_then(Value::as_array).map(Vec::as_slice),
             Some([face]) if kind(face) == Some("face"))
     {

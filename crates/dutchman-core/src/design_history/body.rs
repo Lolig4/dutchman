@@ -616,7 +616,7 @@ fn named_with_resolved_native(
             }
         }
     }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = super::json::typed(value)
+    super::json::readable::<cadmpeg_ir::design::selection::OrderedSelection>(value)
         .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
@@ -675,6 +675,18 @@ fn named_with_resolved_native(
         out.push(id.to_owned());
     }
     Ok(out)
+}
+
+/// Whether `pick` names topology of the kind `expected`: by a target [`topology_target`] takes,
+/// or by the identity `native_picks` proved, stated as its target and as what it resolved to.
+pub(super) fn picks_topology(pick: &Value, expected: &str) -> bool {
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    topology_target(target, expected)
+        || (kind(target) == Some(expected)
+            && pick
+                .get("resolved")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| rows.as_slice() == std::slice::from_ref(target)))
 }
 
 /// A producer target with a resolved topology identity. The caller still proves

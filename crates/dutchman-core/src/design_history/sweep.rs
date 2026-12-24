@@ -394,7 +394,7 @@ fn targets(value: &Value) -> Result<Option<Value>, String> {
         let target = pick
             .get("target")
             .ok_or("its sweep target pick is not an explicit body")?;
-        let id = if super::body::topology_target(target, "body") {
+        let id = if super::body::picks_topology(pick, "body") {
             let resolved = pick
                 .get("resolved")
                 .and_then(Value::as_array)

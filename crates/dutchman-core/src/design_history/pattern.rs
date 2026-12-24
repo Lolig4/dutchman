@@ -135,7 +135,7 @@ pub(super) fn generated_seeds(
     feature: &str,
     plan: &Plan,
 ) -> Result<(Value, Vec<String>), String> {
-    let _: cadmpeg_ir::design::selection::OrderedSelection = super::json::typed(selection)
+    super::json::readable::<cadmpeg_ir::design::selection::OrderedSelection>(selection)
         .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let producer = selection
         .pointer("/at/value/value/value")
@@ -175,7 +175,7 @@ pub(super) fn generated_seeds(
     let mut seen = std::collections::BTreeSet::new();
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
-        if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
+        if !super::body::picks_topology(pick, "body")
             || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
                 && pick
                     .pointer("/target/value/value/feature")

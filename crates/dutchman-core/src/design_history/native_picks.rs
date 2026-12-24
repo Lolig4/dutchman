@@ -158,7 +158,26 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
     if let Some(rows) = pick.get("resolved").filter(|v| !v.is_null()) {
         if let Some([target]) = rows.as_array().map(Vec::as_slice) {
             if let Some(target) = held(target) {
-                if pick.get("witness").is_some_and(|v| !v.is_null()) {
+                let on_stated_surface = kind(&target) == Some("face")
+                    && pick.pointer("/witness/surface").is_some_and(|surface| {
+                        pick.pointer("/witness")
+                            .and_then(Value::as_object)
+                            .is_some_and(|witness| {
+                                witness.iter().all(|(key, value)| {
+                                    key == "surface" || value.as_array().is_some_and(Vec::is_empty)
+                                })
+                            })
+                            && state
+                                .get("face_geometry")
+                                .and_then(Value::as_array)
+                                .is_some_and(|rows| {
+                                    rows.iter().any(|row| {
+                                        row.get("face") == Some(payload(&target))
+                                            && row.get("surface") == Some(surface)
+                                    })
+                                })
+                    });
+                if !on_stated_surface && pick.get("witness").is_some_and(|v| !v.is_null()) {
                     let mut witnessed = pick.clone();
                     if let Some(fields) = witnessed.as_object_mut() {
                         fields.remove("resolved");
@@ -457,5 +476,25 @@ mod operation_tests {
             state["input_of"] = json!("other");
             assert_eq!(normalize(&operation, "f", &[state]), operation);
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_surface_tests {
+    use super::*;
+
+    #[test]
+    fn a_resolved_face_is_proven_by_a_surface_it_shares_with_another() {
+        let surface = json!({"kind":"plane"});
+        let pick = json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"face","value":"a"}],"witness":{"curves":[],"surface":surface}});
+        let mut state = json!({"input_of":"f","faces":["a","b"],"face_geometry":[
+            {"face":"a","surface":surface},{"face":"b","surface":surface}]});
+        assert_eq!(
+            resolve(&pick, &state, Some("face")),
+            Some(json!({"kind":"face","value":"a"}))
+        );
+        state["face_geometry"][0]["surface"] = json!({"kind":"cylinder"});
+        assert!(resolve(&pick, &state, Some("face")).is_none());
     }
 }

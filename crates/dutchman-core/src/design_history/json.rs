@@ -137,25 +137,44 @@ mod reason_tests {
     }
 }
 
-/// Reads a selection as cadmpeg's typed `T` takes it, to check that nothing in it is lost.
-/// `native_picks` states a proven pick's topology identity as its target, which the typed target
-/// has no name for: there the identity is read from `resolved` alone.
-pub(super) fn typed<T: serde::de::DeserializeOwned>(value: &Value) -> serde_json::Result<T> {
-    let mut stored = value.clone();
-    let picks = stored
-        .pointer_mut("/picks/value")
-        .and_then(Value::as_array_mut);
-    for pick in picks.into_iter().flatten() {
-        let proven = pick.get("target").is_some_and(|target| {
+/// Checks that cadmpeg's typed `T` can read a selection, so that nothing in it is lost.
+/// `native_picks` states a proven pick's topology identity as its target and marks a
+/// disagreeing one, neither of which the typed form has a name for. There the pick is read with
+/// a native target and without the mark, one pick at a time: all native targets look alike, and
+/// the typed list refuses a member stated twice. The readers refuse repeated identities.
+pub(super) fn readable<T: serde::de::DeserializeOwned>(value: &Value) -> serde_json::Result<()> {
+    let picks = value.pointer("/picks/value").and_then(Value::as_array);
+    let proven = |pick: &Value| {
+        pick.get("target").is_some_and(|target| {
             matches!(kind(target), Some("face" | "edge" | "body"))
                 && pick
                     .get("resolved")
                     .and_then(Value::as_array)
                     .is_some_and(|rows| rows.as_slice() == std::slice::from_ref(target))
-        });
-        if let Some(target) = pick.get_mut("target").filter(|_| proven) {
-            *target = json!({"kind":"native","value":{}});
+        })
+    };
+    let marked = |pick: &Value| {
+        pick.pointer("/resolution/reason").and_then(Value::as_str)
+            == Some(super::native_picks::DISAGREEMENT)
+    };
+    let Some(picks) = picks.filter(|picks| picks.iter().any(|p| proven(p) || marked(p))) else {
+        return serde_json::from_value::<T>(value.clone()).map(drop);
+    };
+    for pick in picks {
+        let mut stored = pick.clone();
+        if let Some(fields) = stored.as_object_mut() {
+            if marked(pick) {
+                fields.remove("resolution");
+            }
+            if proven(pick) {
+                fields.insert("target".to_owned(), json!({"kind":"native","value":{}}));
+            }
         }
+        let mut one = value.clone();
+        if let Some(list) = one.pointer_mut("/picks/value") {
+            *list = Value::Array(vec![stored]);
+        }
+        serde_json::from_value::<T>(one)?;
     }
-    serde_json::from_value(stored)
+    Ok(())
 }
