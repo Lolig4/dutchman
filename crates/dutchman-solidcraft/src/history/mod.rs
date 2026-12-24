@@ -7519,7 +7519,7 @@ mod tests {
             .features
             .get(1)
             .and_then(|f| f.reason.as_deref())
-            .is_some_and(|reason| reason.contains("native record")));
+            .is_some_and(|reason| reason.contains("its image is not in the decoded design")));
 
         // A display name alone must never exempt an unknown geometry operation.
         let model = with(
