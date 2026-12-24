@@ -2345,7 +2345,7 @@ mod tests {
 
     #[test]
     fn a_piece_the_step_leaves_alone_is_no_target() {
-        let run = |pieces: Value, unchanged: &[&str]| {
+        let run = |pieces: serde_json::Value, unchanged: &[&str]| {
             let selection = json!({"kind": "bodies", "value": ["a", "b", "c"], "pieces": pieces});
             super::changed_pieces(&selection, |id| unchanged.contains(&id))["value"].clone()
         };
