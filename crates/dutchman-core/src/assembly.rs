@@ -1102,13 +1102,40 @@ fn local_components_with_threads(
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
+    let mut built: BTreeMap<String, usize> = BTreeMap::new();
+    for owner in builders(&document) {
+        *built.entry(owner.to_owned()).or_default() += 1;
+    }
     let split = local_components_in_document(
         model, external, threads, positions, report, &source, document,
     )?;
     if let Some((assembly, _)) = &split {
         note_lost_constraints(model, assembly, report);
+        note_lost_histories(&built, assembly, report);
     }
     Ok(split)
+}
+
+/// Reports each component that owns features in the source, as `built` counts them, and comes
+/// without any history.
+fn note_lost_histories(built: &BTreeMap<String, usize>, assembly: &Assembly, report: &mut Report) {
+    for (part, definition) in assembly.parts.iter().zip(&assembly.definitions) {
+        if let Some(inner) = &part.assembly {
+            note_lost_histories(built, inner, report);
+        }
+        let features = definition.as_ref().and_then(|id| built.get(id));
+        let (Some(features), true) = (features, part.ir.design.features.is_empty()) else {
+            continue;
+        };
+        report.push(
+            Severity::Degraded,
+            format!("component \"{}\"", part.name),
+            format!(
+                "its {features} source feature{} not carried: it comes without a history",
+                if *features == 1 { " is" } else { "s are" }
+            ),
+        );
+    }
 }
 
 /// Reports each sketch that has fewer constraints in a component than in the design it was
@@ -4685,9 +4712,14 @@ impl<'a> Tree<'a> {
     }
 }
 
-/// Whether component `definition` owns a feature that changes bodies: not a sketch, a datum,
-/// an assembly record or a native record that maps to nothing.
+/// Whether component `definition` owns a feature that builds something.
 fn owns_builders(document: &Value, definition: &str) -> bool {
+    builders(document).any(|owner| owner == definition)
+}
+
+/// The component of each feature that changes bodies: not a suppressed one, a sketch, a datum,
+/// an assembly record or a native record that maps to nothing.
+fn builders(document: &Value) -> impl Iterator<Item = &str> {
     const NOT_BUILDERS: [&str; 10] = [
         "sketch",
         "spatial_sketch",
@@ -4705,14 +4737,14 @@ fn owns_builders(document: &Value, definition: &str) -> bool {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .any(|feature| {
-            feature.get("product_definition").and_then(Value::as_str) == Some(definition)
-                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        .filter(|feature| {
+            feature.get("suppressed").and_then(Value::as_bool) != Some(true)
                 && feature
                     .pointer("/definition/value/kind")
                     .and_then(Value::as_str)
                     .is_some_and(|kind| !NOT_BUILDERS.contains(&kind) && !kind.starts_with("datum"))
         })
+        .filter_map(|feature| feature.get("product_definition").and_then(Value::as_str))
 }
 
 /// Whether an occurrence places a component of this design (`local`) or another design
@@ -12792,6 +12824,28 @@ mod tests {
             let name = &assembly.parts[placement.part].name;
             assert_eq!(placement.hidden, name == "Other", "{name}");
         }
+    }
+
+    #[test]
+    fn a_component_that_loses_its_history_is_reported() {
+        let mut assembly = local_assembly(&without_body(false)).unwrap().unwrap();
+        let built: BTreeMap<String, usize> = assembly
+            .definitions
+            .iter()
+            .flatten()
+            .map(|id| (id.clone(), 2))
+            .collect();
+        let mut report = Report::default();
+        note_lost_histories(&built, &assembly, &mut report);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        for part in &mut assembly.parts {
+            if part.name == "Other" {
+                part.ir.design.features.clear();
+            }
+        }
+        note_lost_histories(&built, &assembly, &mut report);
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(report.losses()[0].subject, "component \"Other\"");
     }
 
     #[test]
