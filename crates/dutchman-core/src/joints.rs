@@ -1106,11 +1106,18 @@ fn export_joint(
             );
         }
     }
+    // Fusion measures a slider's limits from where its offset puts it, while a slider's
+    // `distance` here includes the offset.
+    let zero = match legacy.get("distance").and_then(Value::as_f64) {
+        Some(offset) if legacy["kind"] == "slider" && id.starts_with("f3d:") => offset,
+        _ => 0.0,
+    };
     for (key, range) in bounds {
+        let zero = if key == "linear_limits" { zero } else { 0.0 };
         let mut out = json!({});
         for (design, legacy) in [("min", "minimum"), ("max", "maximum")] {
             if let Some(number) = range.get(design) {
-                *slot(&mut out, legacy)? = json!(literal(number)?);
+                *slot(&mut out, legacy)? = json!(literal(number)? + zero);
             }
         }
         *slot(&mut legacy, key)? = out;

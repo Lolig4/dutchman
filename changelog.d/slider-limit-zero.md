@@ -1,0 +1,1 @@
+- Fusion: the limits of a slider joint with an offset are measured from the offset, as Fusion does.
