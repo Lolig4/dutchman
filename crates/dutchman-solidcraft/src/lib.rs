@@ -1351,18 +1351,7 @@ impl SolidCraftWriter {
                 .entry(feature.to_owned())
                 .or_insert_with(|| states.bodies_after(feature).unwrap_or_default());
             let nest = bodies.iter().find(|nest| nest.id == body)?;
-            // A placement of the body's own would not survive being imported alone.
-            if nest.records.bodies.iter().any(history::base::placed_apart) {
-                return None;
-            }
-            let text = history::base::recorded_step(
-                "recorded body",
-                "recorded",
-                model,
-                &nest.id,
-                nest.records.clone(),
-            )
-            .ok()?;
+            let text = history::base::recorded_alone(model, nest)?;
             if let Some(known) = measured.get(&text) {
                 return *known;
             }
@@ -1377,14 +1366,9 @@ impl SolidCraftWriter {
         });
     }
 
-    /// The exact STEP body `text` as SolidCraft holds it.
-    fn measure_alone(
-        &self,
-        model: &Model,
-        cli: &(impl SolidCraftEvaluator + ?Sized),
-        text: &str,
-    ) -> Option<verify::Placed> {
-        let alone = history::History {
+    /// The history that imports the exact STEP body `text` and nothing else, as feature 1.
+    fn alone(text: &str) -> history::History {
+        history::History {
             features: vec![serde_json::json!({
                 "id": 1, "name": "recorded", "type": "import", "suppressed": false,
                 "file": "recorded.step", "step": "", history::base::STEP: text,
@@ -1392,7 +1376,17 @@ impl SolidCraftWriter {
             })],
             next_id: 2,
             ..history::History::default()
-        };
+        }
+    }
+
+    /// The exact STEP body `text` as SolidCraft holds it.
+    fn measure_alone(
+        &self,
+        model: &Model,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        text: &str,
+    ) -> Option<verify::Placed> {
+        let alone = Self::alone(text);
         let design = self
             .history_design(model, &alone, "", Live::History, false)
             .ok()?;
@@ -1767,6 +1761,64 @@ impl SolidCraftWriter {
                 .is_ok_and(|history| history.stop.is_some());
         if partial && self.selected_evaluator(&self.verification).is_ok() {
             history::stored_states::measure(mapping, stored, part);
+            self.measure_stored(mapping, part);
+        }
+    }
+
+    /// Measures the stored solids whose volume or center of mass the reader does not know, such
+    /// as those with free-form faces: each alone, from the state's own shape and in the way the
+    /// replayed one is measured.
+    fn measure_stored(&self, mapping: &mut history::Mapping, part: &Model) {
+        const MOST: usize = 256;
+        let history::Mapping {
+            result, features, ..
+        } = mapping;
+        let (Ok(history), Ok(cli)) = (result, self.selected_evaluator(&self.verification)) else {
+            return;
+        };
+        let states = dutchman_core::design_history::states::StateIndex::new(&part.ir);
+        let mut known = std::collections::BTreeMap::new();
+        for (row, step) in &mut history.stored_states {
+            let open = |body: &dutchman_core::design_history::states::measures::MeasuredBody| {
+                body.pieces > 0 && (body.volume.is_none() || body.centroid.is_none())
+            };
+            if !step.bodies.iter().any(open) {
+                continue;
+            }
+            let source = features.get(*row).and_then(|row| row.source_id.as_deref());
+            let Some(records) = source.and_then(|source| states.bodies_after(source)) else {
+                continue;
+            };
+            for body in step.bodies.iter_mut().filter(|body| open(body)) {
+                let Some(record) = records.iter().find(|record| record.id == body.id) else {
+                    continue;
+                };
+                let Some(text) = history::base::recorded_alone(part, record) else {
+                    continue;
+                };
+                if !known.contains_key(&text) {
+                    if known.len() >= MOST || self.memory_refusal().is_some() {
+                        return;
+                    }
+                    let found = self
+                        .history_design(part, &Self::alone(&text), "", Live::History, false)
+                        .ok()
+                        .and_then(|design| {
+                            let mut found = verify::checkpoints::states(
+                                cli.as_ref(),
+                                self.timeout,
+                                &design,
+                                &[1],
+                            )?;
+                            let [body] = found.remove(&1)?.try_into().ok()?;
+                            Some(body)
+                        });
+                    known.insert(text.clone(), found);
+                }
+                if let Some(found) = known.get(&text).copied().flatten() {
+                    verify::states::measured_alone(body, &found);
+                }
+            }
         }
     }
 

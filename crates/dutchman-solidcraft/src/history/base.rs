@@ -582,6 +582,19 @@ pub(super) fn import_consumed(
     Ok(Some(body))
 }
 
+/// The recorded `body` as STEP, to be imported alone and measured. `None` for one with a
+/// placement of its own, which would not survive that.
+pub(crate) fn recorded_alone(
+    model: &Model,
+    body: &dutchman_core::design_history::states::RecordedBody,
+) -> Option<String> {
+    if body.records.bodies.iter().any(placed_apart) {
+        return None;
+    }
+    let records = body.records.clone();
+    recorded_step("recorded body", "recorded", model, &body.id, records).ok()
+}
+
 /// Whether a transform of its own places `body` somewhere other than its records say.
 pub(crate) fn placed_apart(body: &cadmpeg_ir::topology::Body) -> bool {
     let placed = serde_json::to_value(body)

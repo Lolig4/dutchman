@@ -333,6 +333,13 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     faces && volume && center
 }
 
+/// Takes for the stored body `want` the measures `alone` that SolidCraft has of the same shape:
+/// made in the way the replay's are, so they are as exact as those.
+pub(crate) fn measured_alone(want: &mut MeasuredBody, alone: &Replayed) {
+    want.volume = Some((alone.volume, 0.0));
+    want.centroid = alone.centroid.map(|at| (at, 0.0));
+}
+
 fn diagonal((low, high): Corners) -> f64 {
     low.iter()
         .zip(high)
@@ -577,6 +584,19 @@ mod tests {
         let mut short = got;
         short.bounds = ([0.0; 3], [10.0, 10.0, 4.0]);
         assert!(why(against(&stored, &[short])).contains("4.0 mm off"));
+    }
+
+    #[test]
+    fn a_stored_body_measured_from_its_own_shape_can_confirm_a_step() {
+        let (mut want, got) = cube_at(0.0);
+        (want.volume, want.centroid) = (None, None);
+        assert_eq!(against(&[want.clone()], &[got.clone()]), PLACE);
+        measured_alone(&mut want, &got);
+        assert_eq!(against(&[want.clone()], &[got.clone()]), SHAPE);
+        // Another shape in the same place is told apart by the same measures.
+        let mut other = got.clone();
+        other.volume *= 0.9;
+        assert_ne!(against(&[want], &[other]), SHAPE);
     }
 
     #[test]
