@@ -355,6 +355,13 @@ fn is_other_history(source: &Value, producer: &str, ctx: &Context) -> bool {
         && !ctx.feature_names.contains_key(producer)
 }
 
+/// The slot a generated body's `local_id` states: a number, or the body's own id, as for a
+/// body a step pasted as a copy.
+fn local_slot(local: &str) -> Option<u64> {
+    let local = local.trim();
+    local.parse().ok().or_else(|| final_body_slot(local))
+}
+
 /// The import standing for the generated body `local` of `producer`, a feature of another
 /// component's history, once it was brought in.
 fn imported_generated(
@@ -363,7 +370,7 @@ fn imported_generated(
     local: &str,
     ctx: &Context,
 ) -> Option<String> {
-    let slot: u64 = local.trim().parse().ok()?;
+    let slot = local_slot(local)?;
     if !is_other_history(source, producer, ctx) {
         return None;
     }
@@ -393,7 +400,7 @@ pub(super) fn bring_in_other_history_bodies(
                 body.get("feature").and_then(Value::as_str),
                 body.get("local_id")
                     .and_then(Value::as_str)
-                    .and_then(|local| local.trim().parse::<u64>().ok()),
+                    .and_then(local_slot),
             ) else {
                 continue;
             };
@@ -1859,6 +1866,24 @@ mod tests {
             ("f3d:history-body:entity#h1-3".into(), "Body 3".into()),
         ]);
         assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+    }
+
+    #[test]
+    fn a_pasted_body_picked_by_its_own_id_is_the_import_of_its_slot() {
+        let model = json!({"features": [
+            {"id": "f:paste", "ordinal": 1},
+            {"id": "f:join", "ordinal": 2, "product_definition": "part"}]});
+        let mut ctx = Context::testing(&model);
+        ctx.imported_slots.push((16, "Body".into()));
+        let source = json!({"id": "f:join", "ordinal": 2, "product_definition": "part"});
+        for local in ["16", "f3d:brep/g.smbh/brep:entity#16"] {
+            let found = imported_generated(&source, "f:paste", local, &ctx);
+            assert_eq!(found.as_deref(), Some("Body"), "{local}");
+        }
+        assert_eq!(
+            imported_generated(&source, "f:paste", "f3d:brep/g.smbh/brep:face#16", &ctx),
+            None
+        );
     }
 
     #[test]
