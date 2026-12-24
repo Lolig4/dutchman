@@ -802,7 +802,6 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-f3d"
 version = "0.7.15"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=0db0991116d1815c4a49e16c195be6210f33d438#0db0991116d1815c4a49e16c195be6210f33d438"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",

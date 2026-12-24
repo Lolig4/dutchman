@@ -90,3 +90,6 @@ strip = "symbols"
 [profile.test]
 debug = 0
 strip = "symbols"
+
+[patch."https://github.com/cadmpeg/cadmpeg"]
+cadmpeg-codec-f3d = { path = "../../up/codec-f3d-patch" }
