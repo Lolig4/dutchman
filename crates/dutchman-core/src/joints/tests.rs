@@ -84,7 +84,7 @@ fn incomplete_second_joint_discards_the_complete_prefix_and_keeps_the_reason() {
     assert_eq!(result.source, Source::Declined);
     assert!(result.rows.is_empty(), "{:?}", result.rows);
     assert!(
-        matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("resolved"))
+        matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("where it connects its parts"))
     );
 }
 #[test]
@@ -279,20 +279,90 @@ fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
     );
 }
 
-#[test]
-fn a_joint_named_by_way_of_its_assembly_is_not_blamed_on_another_design() {
+/// A rigid joint whose sides are named from `assembly`, each by the path of occurrences given.
+fn in_context_joint(assembly: &str, targets: [&[&str]; 2]) -> Value {
     let mut value = joint(json!({"kind":"rigid"}));
-    for (index, id) in ["a", "b"].into_iter().enumerate() {
-        let step = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+    for (index, target) in targets.into_iter().enumerate() {
+        let steps: Vec<_> = target
+            .iter()
+            .map(|id| json!({"occurrence":{"kind":"occurrence","value":id}}))
+            .collect();
+        let mut context = json!({"assembly":{"definition":assembly},
+            "own":[{"occurrence":{"kind":"occurrence","value":"a"}}]});
+        if !steps.is_empty() {
+            context["target"] = json!(steps);
+        }
         value["connectors"][index]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
-            ["context"] = json!({"kind":"in_context","value":{
-            "assembly":{"definition":"assembly"},"own":step("a"),"target":step(id)}});
+            ["context"] = json!({"kind":"in_context","value":context});
     }
+    value
+}
+
+#[test]
+fn a_joint_named_by_way_of_an_assembly_holds_the_same_parts() {
+    let value = in_context_joint("assembly", [&["a"], &["b"]]);
     let result = read_document(document(vec![feature("named", value)]));
     assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows, [expected("named", "fixed")]);
+
+    let value = in_context_joint("assembly", [&["a", "inner"], &["b"]]);
+    let wire = document(vec![feature("nested", value)]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    let side = &result.rows[0]["operands"]["value"]["connectors"][0]["operand"]["container"];
     assert_eq!(
-        result.rows[0]["frame_projection_error"],
-        "its parts are named by way of the assembly they are in, which can't be read yet"
+        side,
+        &json!({"kind":"occurrence","occurrence":"a","occurrence_path":["inner"]})
+    );
+}
+
+#[test]
+fn a_joint_to_the_assembly_it_is_named_from_holds_that_assembly() {
+    let read_side = |assembly: &str, occurrences: Value| {
+        let value = in_context_joint(assembly, [&[], &["b"]]);
+        let mut wire = document(vec![feature("origin", value)]);
+        wire["model"]["occurrences"] = occurrences;
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        let row = result.rows[0].clone();
+        match row.get("frame_projection_error") {
+            Some(reason) => reason.clone(),
+            None => row["operands"]["value"]["connectors"][0]["operand"]["container"].clone(),
+        }
+    };
+    let plain = json!([{"id":"a"},{"id":"b"}]);
+    assert_eq!(read_side("assembly", plain.clone()), json!({"kind":"root"}));
+    // A component inside the design, placed once: its own occurrence, not the design.
+    let once = json!([{"id":"a","prototype":"part"},{"id":"b"}]);
+    assert_eq!(
+        read_side("part", once),
+        json!({"kind":"occurrence","occurrence":"a"})
+    );
+    let twice = json!([{"id":"a","prototype":"part"},{"id":"b"},{"id":"c","prototype":"part"}]);
+    assert_eq!(
+        read_side("part", twice),
+        "it joins the origin of a component placed more than once, which is not supported yet"
+    );
+    assert_eq!(
+        read_side("part", plain),
+        "it joins a component the design does not place"
+    );
+}
+
+#[test]
+fn a_joint_to_a_component_without_one_place_is_not_blamed_on_another_design() {
+    let read = |occurrences: Value| {
+        let mut value = frame("a");
+        value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"] =
+            json!({"kind":"definition","value":{"definition":"part"}});
+        let rows = index(occurrences.as_array().unwrap()).unwrap();
+        connector_impl(&value, "assembly", &rows, true).unwrap_err()
+    };
+    assert_eq!(
+        read(json!([{"id":"a"}])),
+        "left out: it joins a component the design does not place"
+    );
+    assert_eq!(
+        read(json!([{"id":"a","prototype":"part"},{"id":"b","prototype":"part"}])),
+        "left out: it joins a component placed more than once, and the design does not say which copy"
     );
 }
 
@@ -300,7 +370,7 @@ fn a_joint_named_by_way_of_its_assembly_is_not_blamed_on_another_design() {
 fn an_empty_occurrence_path_names_the_design_root() {
     let mut value = frame("a");
     value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"] = json!([]);
-    let row = connector(&value, &BTreeMap::new()).unwrap();
+    let row = connector(&value, "assembly", &BTreeMap::new()).unwrap();
     assert_eq!(row["operand"]["container"], json!({"kind": "root"}));
     assert_eq!(row["frame"], json!(IDENTITY));
 }
@@ -313,7 +383,7 @@ fn an_unqualified_connector_keeps_its_root_frame() {
         .unwrap()
         .remove("context");
     root["resolved"]["origin"]["x"] = json!(12.0);
-    let mapped = connector(&root, &BTreeMap::new()).unwrap();
+    let mapped = connector(&root, "assembly", &BTreeMap::new()).unwrap();
     assert_eq!(mapped["operand"]["container"], json!({"kind":"root"}));
     assert_eq!(mapped["frame"][0][3], json!(12.0));
 }
@@ -836,12 +906,31 @@ fn duplicate_frame_tolerances_do_not_apply_the_frame_twice() {
         connector["after"] = json!([{"kind":"fixed","value":[
             [1. + axis_delta,0.,0.,4. + origin_delta],
             [0.,1.,0.,0.],[0.,0.,1.,0.]]}]);
-        let result = connector_impl(&connector, &BTreeMap::new(), true);
+        let result = connector_impl(&connector, "assembly", &BTreeMap::new(), true);
         assert_eq!(result.is_ok(), accepted);
         if accepted {
             assert_eq!(result.unwrap()["frame"][0][3], 4.);
         }
     }
+}
+
+#[test]
+fn a_connector_without_its_frame_is_left_out_with_a_readable_reason() {
+    let mut connector = frame("a");
+    connector.as_object_mut().unwrap().remove("resolved");
+    let result = connector_impl(&connector, "assembly", &BTreeMap::new(), true);
+    assert_eq!(
+        result.unwrap_err(),
+        "where it connects its parts can't be read yet"
+    );
+    connector["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    assert_eq!(
+        connector_impl(&connector, "assembly", &BTreeMap::new(), true).unwrap_err(),
+        "which parts it connects can't be read yet"
+    );
 }
 
 #[test]

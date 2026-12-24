@@ -10467,6 +10467,73 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_named_by_way_of_an_assembly_places_the_same_parts() {
+        /// Names every joint pick by way of `assembly`, and counts them.
+        fn by_way_of(assembly: &str, value: &mut Value) -> usize {
+            match value {
+                Value::Array(rows) => rows.iter_mut().map(|row| by_way_of(assembly, row)).sum(),
+                Value::Object(fields) => {
+                    let mut count = 0;
+                    if let Some(context) = fields.get_mut("context") {
+                        if context["kind"] == "occurrence" {
+                            *context = json!({"kind": "in_context", "value": {
+                                "assembly": {"definition": assembly},
+                                "target": context["value"].take()}});
+                            count += 1;
+                        }
+                    }
+                    count
+                        + fields
+                            .values_mut()
+                            .map(|row| by_way_of(assembly, row))
+                            .sum::<usize>()
+                }
+                _ => 0,
+            }
+        }
+        // Block 2 is turned in its holder, so its frame differs in the two spaces.
+        let mut turned = placed(2, "block", inside(0), 30.0);
+        turned["transform"] = json!(at([30.0, 0.0, 0.0], 0.5));
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                turned
+            ])),
+        );
+        let plain = with_joints(
+            model,
+            json!([joint(
+                1,
+                json!({"kind": "fixed"}),
+                connector_at(2, &[], at([4.0, 0.0, 0.0], 0.0)),
+                connector_at(1, &[], facing(at([10.0, 0.0, 0.0], 0.0)))
+            )]),
+        );
+        let mut wire = serde_json::to_value(&plain.ir).unwrap();
+        let named = by_way_of("f3d:model:component#frame", &mut wire["design"]["features"]);
+        assert_eq!(named, 2);
+        let in_context = Model {
+            ir: serde_json::from_value(wire).unwrap(),
+            ..plain.clone()
+        };
+        for mode in [
+            crate::PartPositions::Smart,
+            crate::PartPositions::FirstPlaced,
+        ] {
+            let read = |model: &Model| {
+                let assembly = local_assembly_with_positions(model, mode).unwrap().unwrap();
+                assert_eq!(assembly.joints.len(), 1);
+                world_at(&assembly, &[0, 1]).unwrap()
+            };
+            let (first, second) = (read(&plain), read(&in_context));
+            assert!(near(&first, &second), "{first:?} {second:?}");
+            assert!((second[0][3] - 130.0).abs() > 1.0, "the joint moves it");
+        }
+    }
+
+    #[test]
     fn a_joint_moves_its_first_part_to_where_its_frames_meet() {
         // A hinge at block 2's own origin and 10 mm past block 1's, facing it: whatever block
         // 2's stored placement, the joint puts it at x = 110, and block 1 stays.

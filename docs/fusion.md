@@ -968,9 +968,9 @@ transform, and each component as a product definition.
   joint is left out. A grounded part that isn't written, and a part named only by a key that
   nothing in the design has, still hold the component around them without a note. A joint is left out, and reported as
   Dropped (`joints`), when it is of another kind, joins a component to itself, to one in
-  another design or to one this design does not place, names its parts by way of the assembly
-  they are in (not supported yet), or grounds a part inside a component placed more than once
-  (grounding it would ground every copy).
+  another design or to one this design does not place, joins a component placed more than once
+  when the file does not say which copy (or joins such a component's origin), or grounds a part
+  inside a component placed more than once (grounding it would ground every copy).
 
 ### Upstream gaps
 

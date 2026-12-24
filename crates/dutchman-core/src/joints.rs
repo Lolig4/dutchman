@@ -197,6 +197,7 @@ fn feature_rows(
             feature.get("name"),
             suppressed,
             field(operation, "value")?,
+            definition_id,
             occurrences,
             export,
         )?),
@@ -216,6 +217,7 @@ fn feature_rows(
                     feature.get("name"),
                     suppressed,
                     joint,
+                    definition_id,
                     occurrences,
                     export,
                 )?);
@@ -356,13 +358,10 @@ fn rigid_group(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     // The empty path is the owning definition's origin: its one occurrence, or the document.
-    let mut holders = occurrences
-        .iter()
-        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(owner));
-    let origin = match (holders.next(), holders.next()) {
-        (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
-        (None, _) => Some(json!({"kind":"root"})),
-        _ => None,
+    let origin = match holders(owner, occurrences) {
+        Holders::One(holder) => Some(json!({"kind":"occurrence","occurrence":holder})),
+        Holders::None => Some(json!({"kind":"root"})),
+        Holders::Several => None,
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
@@ -426,6 +425,24 @@ fn rigid_group(
         );
     }
     Ok(())
+}
+
+/// The occurrences that place a definition.
+enum Holders<'a> {
+    None,
+    One(&'a str),
+    Several,
+}
+
+fn holders<'a>(definition: &str, occurrences: &BTreeMap<&'a str, &Value>) -> Holders<'a> {
+    let mut placed = occurrences
+        .iter()
+        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(definition));
+    match (placed.next(), placed.next()) {
+        (None, _) => Holders::None,
+        (Some((holder, _)), None) => Holders::One(holder),
+        _ => Holders::Several,
+    }
 }
 
 /// One member of a rigid group, in the group's own order.
@@ -691,10 +708,11 @@ fn project_or_leave_out(
     name: Option<&Value>,
     suppressed: bool,
     joint: &Value,
+    root: &str,
     occurrences: &BTreeMap<&str, &Value>,
     export: bool,
 ) -> Result<Value, String> {
-    match project(id, name, suppressed, joint, occurrences, export) {
+    match project(id, name, suppressed, joint, root, occurrences, export) {
         Err(reason) if export || reason.starts_with(LEFT_OUT) => Ok(json!({"id":id,"name":name,
             "suppressed":suppressed,
             "frame_projection_error":reason.trim_start_matches(LEFT_OUT)})),
@@ -707,11 +725,12 @@ fn project(
     name: Option<&Value>,
     suppressed: bool,
     joint: &Value,
+    root: &str,
     occurrences: &BTreeMap<&str, &Value>,
     export: bool,
 ) -> Result<Value, String> {
     if export {
-        return export_joint(id, name, suppressed, joint, occurrences);
+        return export_joint(id, name, suppressed, joint, root, occurrences);
     }
     for key in ["native_options", "source_settings"] {
         if joint.get(key).is_some_and(nonempty) {
@@ -722,7 +741,10 @@ fn project(
     let [a, b] = connectors else {
         return Err("joint needs exactly two connectors".to_owned());
     };
-    let connectors = [connector(a, occurrences)?, connector(b, occurrences)?];
+    let connectors = [
+        connector(a, root, occurrences)?,
+        connector(b, root, occurrences)?,
+    ];
     let kind = field(joint, "kind")?;
     if text(kind, "kind")? != "motion" {
         return Err("joint relation is not supported yet".to_owned());
@@ -805,12 +827,18 @@ fn project(
     )
 }
 
-fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Value, String> {
-    connector_impl(value, occurrences, false)
+fn connector(
+    value: &Value,
+    root: &str,
+    occurrences: &BTreeMap<&str, &Value>,
+) -> Result<Value, String> {
+    connector_impl(value, root, occurrences, false)
 }
 
+/// One side of a joint. `root` is the definition whose steps state the joint.
 fn connector_impl(
     value: &Value,
+    root: &str,
     occurrences: &BTreeMap<&str, &Value>,
     export: bool,
 ) -> Result<Value, String> {
@@ -821,7 +849,16 @@ fn connector_impl(
     if !export && value.get("after").is_some_and(nonempty) {
         return Err("joint connector evaluation dependencies are not supported yet".to_owned());
     }
-    let resolved = field(value, "resolved")?;
+    let resolved = value.get("resolved").ok_or_else(|| {
+        let names_a_part = value
+            .pointer("/inputs/0/reference/value/picks/value/0/context")
+            .is_some_and(|context| !context.is_null());
+        if names_a_part {
+            "where it connects its parts can't be read yet"
+        } else {
+            "which parts it connects can't be read yet"
+        }
+    })?;
     let mut matrix = [[0.0; 4]; 3];
     for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
         let vector = field(resolved, name)?;
@@ -881,17 +918,52 @@ fn connector_impl(
             "subelements":[]}}),
         );
     };
-    match text(context, "kind")? {
-        "occurrence" => {}
-        // Both sides can be parts of this design: the path starts at the assembly they are in.
+    let path = match text(context, "kind")? {
+        "occurrence" => list(context, "value")?,
+        // The path starts at an assembly that is not the joint's own component. Occurrence ids
+        // are the design's own, so it names the same parts wherever it starts. Without one, the
+        // pick is in the assembly itself.
         "in_context" => {
-            return Err(format!(
-                "{LEFT_OUT}its parts are named by way of the assembly they are in, which can't be read yet"
-            ))
+            let value = field(context, "value")?;
+            let assembly = field(value, "assembly")?;
+            if assembly.get("configuration").is_some_and(nonempty) {
+                return Err("joint path configuration is not supported yet".to_owned());
+            }
+            let path = match value.get("target") {
+                None | Some(Value::Null) => &[],
+                Some(_) => list(value, "target")?,
+            };
+            let assembly = text(assembly, "definition")?;
+            if path.is_empty() {
+                let container = match holders(assembly, occurrences) {
+                    Holders::One(holder) => json!({"kind":"occurrence","occurrence":holder}),
+                    Holders::None if assembly == root => json!({"kind":"root"}),
+                    Holders::None => {
+                        return Err(format!(
+                            "{LEFT_OUT}it joins a component the design does not place"
+                        ))
+                    }
+                    Holders::Several => {
+                        return Err(format!(
+                            "{LEFT_OUT}it joins the origin of a component placed more than once, which is not supported yet"
+                        ))
+                    }
+                };
+                return Ok(json!({"frame":matrix,"operand":{"container":container,
+                    "subelements":[]}}));
+            }
+            path
+        }
+        // A component of this design that has no one place in it.
+        "definition" => {
+            let definition = text(field(context, "value")?, "definition")?;
+            return Err(match holders(definition, occurrences) {
+                Holders::None => format!("{LEFT_OUT}it joins a component the design does not place"),
+                _ => format!("{LEFT_OUT}it joins a component placed more than once, and the design does not say which copy"),
+            });
         }
         _ => return Err(format!("{LEFT_OUT}it joins a component of another design")),
-    }
-    let path = list(context, "value")?;
+    };
     if path.is_empty() {
         return Ok(json!({"frame": matrix, "operand": {
             "container": {"kind": "root"}, "subelements": []}}));
@@ -940,6 +1012,7 @@ fn export_joint(
     name: Option<&Value>,
     suppressed: bool,
     joint: &Value,
+    root: &str,
     occurrences: &BTreeMap<&str, &Value>,
 ) -> Result<Value, String> {
     let native = joint.get("native_options").and_then(Value::as_object);
@@ -977,8 +1050,8 @@ fn export_joint(
         return Err("joint needs exactly two connectors".into());
     };
     let connectors = [
-        connector_impl(a, occurrences, true)?,
-        connector_impl(b, occurrences, true)?,
+        connector_impl(a, root, occurrences, true)?,
+        connector_impl(b, root, occurrences, true)?,
     ];
     let kind = field(joint, "kind")?;
     let family = text(kind, "kind")?;
