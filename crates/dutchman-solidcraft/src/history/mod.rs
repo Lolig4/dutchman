@@ -5719,7 +5719,8 @@ fn map_feature(
             let kept = replayed.as_ref().map(|(slot, _)| *slot);
             let targets = replayed
                 .map(|(_, names)| names)
-                .or_else(|| infer::stated_targets(feature, ctx));
+                .or_else(|| infer::stated_targets(feature, ctx))
+                .or_else(|| infer::selected_targets(feature, ctx));
             let copy = modify::copy_for_join(feature, ctx)?;
             let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if proven {
@@ -5742,7 +5743,7 @@ fn map_feature(
                     if written.get("type").and_then(Value::as_str) == Some("extrude")
                         && matches!(
                             written.get("operation").and_then(Value::as_str),
-                            Some("join")
+                            Some("join" | "cut" | "intersect")
                         )
                     {
                         if let Some(fields) = written.as_object_mut() {
