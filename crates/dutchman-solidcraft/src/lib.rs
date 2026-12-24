@@ -1119,9 +1119,12 @@ impl SolidCraftWriter {
         let design = self
             .history_design(model, prefix, step, Live::History, false)
             .map_err(|_| "the result could not be prepared for verification".to_owned())?;
-        let (outcome, bodies) = verify::replay(cli, self.timeout, &design);
+        let (outcome, mut bodies) = verify::replay(cli, self.timeout, &design);
         if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
             return Err(why);
+        }
+        if let Some(bodies) = &mut bodies {
+            verify::joined::recount(cli, self.timeout, &design, stored, bodies);
         }
         verify::outside_bodies_match(stored, bodies.as_deref()).map_err(|_| {
             "its result differs from the bodies the source stores at this step".to_owned()
@@ -1703,7 +1706,10 @@ impl SolidCraftWriter {
         let Some(stored) = stored.filter(|stored| !stored.is_empty()) else {
             return Fit::Unknown;
         };
-        let (outcome, bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
+        let (outcome, mut bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
+        if let Some(bodies) = &mut bodies {
+            verify::joined::recount(cli.as_ref(), self.timeout, &design, stored, bodies);
+        }
         match (outcome, bodies) {
             (verify::Outcome::Matches, Some(bodies))
                 if bodies
@@ -2049,7 +2055,7 @@ impl SolidCraftWriter {
                 let (names, placed) = bodies.into_iter().unzip();
                 (verify::Outcome::Matches, Some(placed), Some(names))
             });
-            let (outcome, bodies, names) =
+            let (outcome, mut bodies, names) =
                 stepwise.unwrap_or_else(|| verify::replay_named(&counted, remaining, &design));
             if let Some(why) = calls.refusal() {
                 mapping.result = Err(why.clone());
@@ -2101,6 +2107,9 @@ impl SolidCraftWriter {
                             history::shorten(mapping, source, reason);
                             continue;
                         }
+                    }
+                    if let Some((stored, bodies)) = stored.zip(bodies.as_deref_mut()) {
+                        verify::joined::recount(&counted, remaining, &design, stored, bodies);
                     }
                     let differs = verify::profile_bodies_differ(stored, bodies.as_deref());
                     // A whole-sketch profile of several stays only when the source's bodies
@@ -2241,7 +2250,17 @@ impl SolidCraftWriter {
             work: &work,
         };
         let steps = history::stored_states::steps(history);
-        let (agreements, replays) = self.compared_states(model, history, step, &cli, &steps);
+        let (mut agreements, mut replays) =
+            self.compared_states(model, history, step, &cli, &steps);
+        self.recount_states(
+            model,
+            history,
+            step,
+            &cli,
+            &steps,
+            &mut agreements,
+            &mut replays,
+        );
         for ((id, row), agreement) in steps.iter().zip(&agreements) {
             let stored = history.stored_states.get(row).map(|s| {
                 (
@@ -2321,6 +2340,57 @@ impl SolidCraftWriter {
         }
         walk.stop = Some((*row, reason));
         walk
+    }
+
+    /// Compares those of `steps` again that differ from the stored state in nothing but how many
+    /// faces a body shows, with the faces counted as those of the record are.
+    #[allow(clippy::too_many_arguments)]
+    fn recount_states(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        steps: &[(u64, usize)],
+        agreements: &mut [verify::states::Agreement],
+        replays: &mut [Option<Replay>],
+    ) {
+        let miscounted: Vec<(usize, u64, &StoredStep)> = steps
+            .iter()
+            .zip(replays.iter())
+            .enumerate()
+            .filter_map(|(at, ((id, row), replay))| {
+                let stored = history.stored_states.get(row)?;
+                let replay = replay.as_deref()?;
+                verify::states::only_miscounted(stored, replay).then_some((at, *id, stored))
+            })
+            .collect();
+        for chunk in miscounted.chunks(verify::checkpoints::LIMIT) {
+            let ids: Vec<u64> = chunk.iter().map(|(_, id, _)| *id).collect();
+            let Some(last) = ids.last().filter(|_| cli.supports_measured_rollbacks()) else {
+                return;
+            };
+            let prefix = through_last(history, &[*last]);
+            let prefix = prefix.as_ref().unwrap_or(history);
+            let Ok(design) = self.history_design(model, prefix, step, Live::History, false) else {
+                return;
+            };
+            let counts = verify::joined::after_steps(cli, self.timeout, &design, &ids);
+            for ((at, _, stored), counts) in chunk.iter().zip(counts) {
+                let (Some(agreement), Some(Some(replay)), Some(counts)) =
+                    (agreements.get_mut(*at), replays.get_mut(*at), counts)
+                else {
+                    continue;
+                };
+                if counts.len() != replay.len() {
+                    continue;
+                }
+                for (body, joined) in replay.iter_mut().zip(counts) {
+                    body.joined = joined;
+                }
+                *agreement = verify::states::compare(stored, replay);
+            }
+        }
     }
 
     /// How the replay after each of `steps` compares with the state the source stores there: many
@@ -3351,8 +3421,12 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.contradicted(id)
     }
 
-    fn bodies(&mut self, prefix: &history::History) -> Option<Vec<(String, verify::Placed)>> {
-        self.0.bodies(prefix)
+    fn bodies(
+        &mut self,
+        prefix: &history::History,
+        stored: &[verify::StoredBody],
+    ) -> Option<Vec<(String, verify::Placed)>> {
+        self.0.bodies(prefix, stored)
     }
 
     fn solved(&mut self, prefix: &history::History, sketch: u64) -> Option<Value> {
@@ -3488,7 +3562,11 @@ impl history::infer::Host for Measuring<'_, '_> {
         )
     }
 
-    fn bodies(&mut self, prefix: &history::History) -> Option<Vec<(String, verify::Placed)>> {
+    fn bodies(
+        &mut self,
+        prefix: &history::History,
+        stored: &[verify::StoredBody],
+    ) -> Option<Vec<(String, verify::Placed)>> {
         let writer = self.writer;
         if writer.memory_refusal().is_some() {
             return None;
@@ -3498,9 +3576,11 @@ impl history::infer::Host for Measuring<'_, '_> {
             .history_design(self.model, prefix, self.step, Live::History, false)
             .ok()?;
         match verify::replay_named(cli.as_ref(), writer.timeout, &design) {
-            (verify::Outcome::Matches, Some(placed), Some(names))
+            (verify::Outcome::Matches, Some(mut placed), Some(names))
                 if placed.len() == names.len() =>
             {
+                let (cli, timeout) = (cli.as_ref(), writer.timeout);
+                verify::joined::recount_each(cli, timeout, &design, stored, &mut placed);
                 Some(names.into_iter().zip(placed).collect())
             }
             _ => None,

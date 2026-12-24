@@ -16,6 +16,8 @@ pub(crate) struct Replayed {
     /// The faces, with pieces of one surface counted once. `None` for a body with free-form or
     /// mesh faces, whose pieces SolidCraft and the source cut in their own ways.
     pub(crate) faces: Option<u64>,
+    /// The faces counted as those of the recorded bodies are, where [`only_miscounted`] asked.
+    pub(crate) joined: Option<u64>,
     pub(crate) volume: f64,
     pub(crate) area: Option<f64>,
     pub(crate) centroid: Option<[f64; 3]>,
@@ -164,6 +166,7 @@ pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
             Some(Replayed {
                 bounds: body.bounds?,
                 faces: body.faces.filter(|_| !own_way),
+                joined: None,
                 volume: body.volume,
                 area: body.area,
                 centroid: super::evidence::vector(row.get("center_of_mass")),
@@ -304,9 +307,11 @@ fn position_allowance(size: f64) -> f64 {
 fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     let faces = match (want.faces, got.faces) {
         // Either the count of one surface's pieces, or exactly the one a replay shows once the
-        // record's faces of one plane are joined.
+        // record's faces of one surface are joined, or both joined by one rule.
         (Some((joined, stored)), Some(faces)) => {
-            (joined..=stored).contains(&faces) || want.shown == Some(faces)
+            (joined..=stored).contains(&faces)
+                || want.shown == Some(faces)
+                || got.joined == Some(want.shown.unwrap_or(stored))
         }
         _ => true,
     };
@@ -326,8 +331,15 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     };
     if !(faces && volume && center) {
         eprintln!(
-            "HDBG shape faces {faces} {:?} {:?} volume {volume} {:?} {} center {center} {:?} {:?}",
-            want.faces, got.faces, want.volume, got.volume, want.centroid, got.centroid
+            "HDBG shape faces {faces} shown {:?} joined {:?} {:?} {:?} volume {volume} {:?} {} center {center} {:?} {:?}",
+            want.shown,
+            got.joined,
+            want.faces,
+            got.faces,
+            want.volume,
+            got.volume,
+            want.centroid,
+            got.centroid
         );
     }
     faces && volume && center
@@ -441,6 +453,19 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     Agreement::Matches { shape }
 }
 
+/// Whether every body after a step has the shape the source stores, but for how many faces it
+/// shows. How SolidCraft joins faces differs between its versions, so only then is it worth
+/// counting them by the rule the recorded ones are counted by.
+pub(crate) fn only_miscounted(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    let shape = Agreement::Matches { shape: true };
+    let uncounted = |body: &Replayed| Replayed {
+        faces: None,
+        ..*body
+    };
+    compare(stored, replayed) != shape
+        && compare(stored, &replayed.iter().map(uncounted).collect::<Vec<_>>()) == shape
+}
+
 /// The bodies on both sides of a step: the ones the source stores and the ones the replay has.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Side<'a> {
@@ -551,6 +576,7 @@ mod tests {
             Replayed {
                 bounds,
                 faces: Some(6),
+                joined: None,
                 volume: 1000.0,
                 area: Some(600.0),
                 centroid: Some([x + 5.0, 5.0, 5.0]),
@@ -627,7 +653,15 @@ mod tests {
         assert_eq!(against(&[want.clone()], &[got.clone()]), SHAPE);
         got.faces = Some(7);
         assert_eq!(against(&[want.clone()], &[got.clone()]), PLACE);
+        // The replayed faces joined by the same rule: to the joined count, or to the stored one
+        // when none of the record's join.
+        got.joined = Some(6);
+        assert_eq!(against(&[want.clone()], &[got.clone()]), SHAPE);
+        got.joined = Some(9);
+        assert_eq!(against(&[want.clone()], &[got.clone()]), PLACE);
         want.shown = None;
+        assert_eq!(against(&[want.clone()], &[got.clone()]), SHAPE);
+        got.joined = None;
         got.faces = Some(6);
         assert_eq!(against(&[want], &[got]), PLACE);
     }

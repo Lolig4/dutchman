@@ -7,6 +7,7 @@ use crate::SolidCraftEvaluator;
 
 pub(crate) mod checkpoints;
 mod evidence;
+pub(crate) mod joined;
 mod regions;
 pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]
@@ -1818,7 +1819,7 @@ pub(crate) fn source_checkpoint(
     if let Some(outcome) = timeline_outcome(&eval) {
         return (outcome, None, notes);
     }
-    let placed: Vec<_> = eval
+    let mut placed: Vec<_> = eval
         .bodies
         .iter()
         .enumerate()
@@ -1850,6 +1851,7 @@ pub(crate) fn source_checkpoint(
                 .and_then(Value::as_u64),
         })
         .collect();
+    joined::recount(cli, timeout, design, stored, &mut placed);
     if !notes.is_empty() {
         // Match each measured body to a distinct stored center before allowing the
         // explicitly unmeasured source bodies to account for remaining centers.
@@ -2467,7 +2469,7 @@ pub(crate) struct StoredBody {
     /// How far `volume` may be from the stored body's, counted as part of any difference.
     pub volume_bound: f64,
     pub faces: Option<u64>,
-    /// The faces left when those of the recorded body that share an edge and lie in one plane
+    /// The faces left when those of the recorded body that share an edge and lie on one surface
     /// are one face, as SolidCraft shows them; `None` when the body has no such faces.
     pub merged: Option<u64>,
     /// The source records a body gone at this point, so a replay holding more bodies than it
@@ -3735,14 +3737,16 @@ fn replayed_face(row: &Value) -> Result<ReplayedFace, String> {
         })
     };
     (|| {
+        let cylinder = cylinder(row);
         Some(ReplayedFace {
             name: row.get("name")?.as_str()?.to_owned(),
             area: row
                 .get("area")
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && *v >= 0.0)?,
-            normal: triple(row, "plane_normal"),
-            cylinder: cylinder(row),
+            // SolidCraft 0.69.1 can give a round face a plane's normal as well.
+            normal: triple(row, "plane_normal").filter(|_| cylinder.is_none()),
+            cylinder,
             point: triple(row, "point")?,
         })
     })()

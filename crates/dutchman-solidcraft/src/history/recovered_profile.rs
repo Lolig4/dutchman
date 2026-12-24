@@ -46,6 +46,7 @@ use serde_json::{json, Value};
 
 use super::sketch::{cross, dot, synthesized, unit, v3, Mapped, V3};
 use super::Context;
+use crate::verify::joined::Surface;
 
 /// What the refusals say first.
 const WHY: &str = "its profile is native because the source sketch is gone, and the recorded result body does not prove it";
@@ -123,6 +124,19 @@ impl Face<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Its surface, when a plane or a cylinder.
+    fn surface(&self) -> Option<Surface> {
+        if let Some((normal, point)) = self.plane {
+            return Some(Surface::Plane { normal, point });
+        }
+        let (axis, (origin, radius)) = self.cylinder.zip(self.round)?;
+        Some(Surface::Cylinder {
+            axis,
+            origin,
+            radius,
+        })
     }
 
     /// Whether the face runs along `axis`: a plane square to it or a cylinder around it.
@@ -875,8 +889,7 @@ fn holds_touching(
             .iter()
             .zip(next)
             .filter(|&(a, b)| {
-                (a[1] > v) != (b[1] > v)
-                    && u < a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+                (a[1] > v) != (b[1] > v) && u < a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
             })
             .count();
         crossings % 2 == 1
@@ -3117,12 +3130,12 @@ impl<'a> Tables<'a> {
     }
 }
 
-/// The faces of the recorded `body` when those that share an edge and lie in one plane with
-/// their material on one side count as one; `None` when none do. Faces are joined only
-/// while the plane of one of the joined faces holds every one of them, over its whole
-/// boundary, within the coordinate tolerance of the face proof. SolidCraft 0.69.1 shows
-/// walls of one outline as one face up to a looser limit (extrudes of an outline with one
-/// side drawn as two lines at a growing angle: joined at 6e-5 rad, apart from 2e-4 rad).
+/// The faces of the recorded `body` when those that share an edge and lie on one plane or
+/// cylinder with their material on one side count as one; `None` when none do. The rule is
+/// [`crate::verify::joined::joined`], which the replayed bodies are counted by too, with the
+/// coordinate tolerance of the face proof. SolidCraft 0.69.1 shows walls of one outline as one
+/// face up to a looser limit (extrudes of an outline with one side drawn as two lines at a
+/// growing angle: joined at 6e-5 rad, apart from 2e-4 rad).
 pub(super) fn merged_faces(body: &Value) -> Option<u64> {
     let tables = Tables::new(body, WHY).ok()?;
     let faces = tables.faces(WHY).ok()?;
@@ -3153,48 +3166,30 @@ pub(super) fn merged_faces(body: &Value) -> Option<u64> {
         })
         .collect();
     shared.sort_unstable();
-    let mut groups: Vec<usize> = (0..faces.len()).collect();
-    let mut joined = 0u64;
-    for (a, b) in shared {
-        let (Some(&first), Some(&second)) = (groups.get(a), groups.get(b)) else {
-            continue;
-        };
-        if first == second {
-            continue;
-        }
-        let members: Vec<usize> = (0..faces.len())
-            .filter(
-                |at| matches!(groups.get(*at), Some(&group) if group == first || group == second),
-            )
-            .collect();
-        let in_one = members.iter().any(|host| {
-            let Some((normal, origin)) = faces.get(*host).and_then(|face| face.plane) else {
-                return false;
-            };
-            members.iter().all(|other| {
-                let towards = faces.get(*other).and_then(|face| face.plane);
-                towards.is_some_and(|(other, _)| dot(normal, other) > 0.0)
-                    && boundaries
-                        .get(*other)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|edges| {
-                            edges
-                                .iter()
-                                .all(|edge| off_plane(edge, normal, origin) <= NEAR)
-                        })
-            })
-        });
-        if in_one {
-            for group in &mut groups {
-                if *group == second {
-                    *group = first;
-                }
-            }
-            joined += 1;
-        }
+    let surfaces: Vec<Option<Surface>> = faces.iter().map(Face::surface).collect();
+    let joined = crate::verify::joined::joined(&surfaces, &shared, |surface, at| {
+        let edges = boundaries.get(at).and_then(Option::as_ref);
+        edges.is_some_and(|edges| edges.iter().all(|edge| reach(edge, surface) <= NEAR))
+    });
+    let count = u64::try_from(faces.len().checked_sub(joined)?).ok()?;
+    (joined > 0).then_some(count)
+}
+
+/// How far `edge` gets from `surface`: anywhere from a plane, at its ends and halfway from a
+/// cylinder.
+fn reach(edge: &Edge, surface: &Surface) -> f64 {
+    if let Surface::Plane { normal, point } = surface {
+        return off_plane(edge, *normal, *point);
     }
-    let count = u64::try_from(faces.len()).ok()?;
-    (joined > 0).then(|| count.saturating_sub(joined))
+    let off = |edge: &Edge| {
+        let (from, to) = edge.ends();
+        let middle = arc_middle(edge).unwrap_or_else(|| scale(add(from, to), 0.5));
+        [from, middle, to]
+            .into_iter()
+            .map(|p| surface.off(p))
+            .fold(0.0, f64::max)
+    };
+    halves(edge.clone()).iter().map(off).fold(0.0, f64::max)
 }
 
 /// The farthest `edge` gets from the plane through `origin` square to `normal`.
@@ -4958,6 +4953,42 @@ pub(in crate::history) mod tests {
             ([0.0, 6.0], 18),
         ]);
         assert_eq!(merged_faces(&notched), None);
+    }
+
+    #[test]
+    fn the_halves_of_a_round_wall_count_as_one_face() {
+        let halves = |second: f64| {
+            let mut pin = prism(&[([-2.0, 0.0], 11), ([2.0, 0.0], 12)]);
+            for (row, radius) in [(0, 2.0), (1, second)] {
+                pin["topology"]["surfaces"][row]["geometry"]["value"] = json!({
+                    "kind": "cylinder", "radius": radius,
+                    "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                    "origin": {"x": 0.0, "y": 0.0, "z": -1.0}});
+            }
+            for (edge, z) in [("b-0", 0.0), ("b-1", 0.0), ("t-0", 4.0), ("t-1", 4.0)] {
+                let row = |rows: &mut Value, id: String, to: &dyn Fn(&mut Value)| {
+                    let mut rows = rows.as_array_mut().unwrap().iter_mut();
+                    to(rows.find(|row| row["id"] == json!(id)).unwrap());
+                };
+                row(
+                    &mut pin["topology"]["curves"],
+                    format!("ce{edge}"),
+                    &|row| {
+                        row["geometry"]["value"] = json!({"kind": "circle", "radius": 2.0,
+                        "center": {"x": 0.0, "y": 0.0, "z": z},
+                        "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+                    },
+                );
+                row(&mut pin["topology"]["edges"], format!("e{edge}"), &|row| {
+                    row["carrier"]["param_range"] = json!([0.0, std::f64::consts::PI]);
+                });
+            }
+            pin
+        };
+        assert_eq!(merged_faces(&halves(2.0)), Some(3));
+        assert_eq!(merged_faces(&halves(2.1)), None, "another radius");
+        // One full round wall is one face already.
+        assert_eq!(merged_faces(&round(TAU, 1.0)), None);
     }
 
     #[test]

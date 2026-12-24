@@ -133,7 +133,7 @@ pub(crate) struct History {
     /// same tool then stands on both sides of the comparison.
     pub(crate) measured_alone: BTreeSet<usize>,
     /// Of each source row, the bodies its feature made or changed and their number of faces when
-    /// those of one plane count once ([`recovered_profile::merged_faces`]).
+    /// those of one surface count once ([`recovered_profile::merged_faces`]).
     pub(crate) shown_faces: BTreeMap<usize, Vec<(String, Option<u64>)>>,
     /// The features whose changed bodies all have a recorded volume.
     pub(crate) changed_volumes: BTreeSet<u64>,

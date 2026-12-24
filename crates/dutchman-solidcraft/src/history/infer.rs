@@ -66,8 +66,13 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
-    /// The bodies the replay of `prefix` holds, each with its name in SolidCraft.
-    fn bodies(&mut self, _prefix: &History) -> Option<Vec<(String, crate::verify::Placed)>> {
+    /// The bodies the replay of `prefix` holds, each with its name in SolidCraft, their faces
+    /// counted so that they compare with the bodies `stored`.
+    fn bodies(
+        &mut self,
+        _prefix: &History,
+        _stored: &[crate::verify::StoredBody],
+    ) -> Option<Vec<(String, crate::verify::Placed)>> {
         None
     }
 
@@ -1314,20 +1319,20 @@ pub(super) fn name_bodies(
     if ids.is_empty() {
         return;
     }
-    let stored: Vec<(String, crate::verify::StoredBody)> = ids
+    let (ids, stored): (Vec<String>, Vec<crate::verify::StoredBody>) = ids
         .into_iter()
         .filter_map(|id| {
             let body = super::recovered_pool::last_stored(ctx, feature, &id)?;
             Some((id, body))
         })
-        .collect();
+        .unzip();
     if stored.is_empty() {
         return;
     }
-    let Some(replayed) = check.bodies(&so_far(ctx, history, params)) else {
+    let Some(replayed) = check.bodies(&so_far(ctx, history, params), &stored) else {
         return;
     };
-    for (id, body) in stored {
+    for (id, body) in ids.into_iter().zip(stored) {
         let Some(name) = name_at(&body, &replayed) else {
             continue;
         };
@@ -1481,7 +1486,7 @@ fn names_at(
     replayed: &History,
     check: &mut Check<'_>,
 ) -> Option<Vec<String>> {
-    let replayed = check.bodies(replayed)?;
+    let replayed = check.bodies(replayed, stored)?;
     let mut names: Vec<String> = Vec::new();
     for body in stored {
         let name = name_at(body, &replayed)?;
@@ -2019,7 +2024,11 @@ mod tests {
         ) -> Fit {
             Fit::Unknown
         }
-        fn bodies(&mut self, _: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
+        fn bodies(
+            &mut self,
+            _: &super::History,
+            _: &[crate::verify::StoredBody],
+        ) -> Option<Vec<(String, crate::verify::Placed)>> {
             let placed = |(name, center, volume): &(&str, [f64; 3], f64)| {
                 let placed = crate::verify::Placed {
                     lengths: None,
@@ -2176,9 +2185,10 @@ mod tests {
         fn bodies(
             &mut self,
             prefix: &super::History,
+            _: &[crate::verify::StoredBody],
         ) -> Option<Vec<(String, crate::verify::Placed)>> {
             // The bodies here are no blocks: only their places and volumes are given.
-            let mut bodies = self.0.bodies(prefix)?;
+            let mut bodies = self.0.bodies(prefix, &[])?;
             for (_, placed) in &mut bodies {
                 (placed.faces, placed.kernel_faces) = (None, None);
             }
