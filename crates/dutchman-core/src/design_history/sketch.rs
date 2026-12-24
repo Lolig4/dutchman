@@ -1481,31 +1481,69 @@ pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
     }
 }
 
+/// The pairs an equality `row` of more than two members states beside `projected`, its first
+/// two: the first member with each further one.
+fn more_equal(row: &Value, projected: &Value) -> Vec<Value> {
+    if projected
+        .pointer("/definition/kind")
+        .and_then(Value::as_str)
+        != Some("equal")
+    {
+        return Vec::new();
+    }
+    let members = row
+        .pointer("/relation/value/members")
+        .and_then(Value::as_array);
+    members
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .skip(2)
+        .filter_map(|(n, member)| {
+            let mut pair = projected.clone();
+            let id = format!("{}:{n}", text(projected, "id")?);
+            pair.as_object_mut()?.insert("id".into(), json!(id));
+            let definition = pair.get_mut("definition")?.as_object_mut()?;
+            definition.insert("second".into(), payload(member).clone());
+            Some(pair)
+        })
+        .collect()
+}
+
 /// Relations whose operands have a direct counterpart in the mapper's planar rows.
 pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
     let roles = loci::Roles::new(design);
-    let mut projected_rows: Vec<Value> = rows(design, "sketch_constraints").filter_map(|row| {
+    let project = |row: &Value| -> Option<Value> {
         let sketch = text(row, "sketch")?;
-        if !sketches.iter().any(|s| text(s, "id") == Some(sketch)) { return None; }
         let relation = row.get("relation")?;
         let v = payload(relation);
         let entity = |key: &str| v.get(key).and_then(|o| payload(o).as_str());
         let parameter = || {
             let quantity = v.get("value")?;
-            if kind(quantity) != Some("parameter") { return None; }
+            if kind(quantity) != Some("parameter") {
+                return None;
+            }
             let id = payload(quantity).as_str()?;
-            let mut matches = rows(design, "parameters").filter(|p| text(p,"id") == Some(id));
+            let mut matches = rows(design, "parameters").filter(|p| text(p, "id") == Some(id));
             let parameter = matches.next()?;
-            if matches.next().is_some() { return None; }
+            if matches.next().is_some() {
+                return None;
+            }
             // A binding does not require a cached number. The writer can use the
             // solved geometry while retaining the source expression's identity.
-            parameter.get("value").is_none_or(|value| {
-                kind(value) == Some("number") && payload(value).as_f64().is_some_and(f64::is_finite)
-            }).then_some(id)
+            parameter
+                .get("value")
+                .is_none_or(|value| {
+                    kind(value) == Some("number")
+                        && payload(value).as_f64().is_some_and(f64::is_finite)
+                })
+                .then_some(id)
         };
         let locus = |key: &str| {
             let operand = v.get(key)?;
-            if kind(operand) != Some("entity") { return None; }
+            if kind(operand) != Some("entity") {
+                return None;
+            }
             roles.locus(sketch, payload(operand).as_str()?)
         };
         let dimension_locus = |key: &str| {
@@ -1527,22 +1565,30 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             curve.and_then(kind) == Some("line")
         };
         let definition = match kind(relation)? {
-            "length" | "distance" | "radial" | "angle" if parameter().is_none() =>
+            "length" | "distance" | "radial" | "angle" if parameter().is_none() => {
                 json!({"kind":"native", "native_kind":"dimension with unresolved parameter",
-                    "entities":[], "operands":[], "native_properties":{}}),
-            "coincident" if v.get("contact").is_none_or(Value::is_null)
-                && (locus("a").is_some() || locus("b").is_some())
-                && ((v.pointer("/a/kind").and_then(Value::as_str) == Some("frame")
-                    && v.pointer("/a/value").and_then(Value::as_str) == Some("origin"))
-                    || (v.pointer("/b/kind").and_then(Value::as_str) == Some("frame")
-                        && v.pointer("/b/value").and_then(Value::as_str) == Some("origin"))) => {
+                    "entities":[], "operands":[], "native_properties":{}})
+            }
+            "coincident"
+                if v.get("contact").is_none_or(Value::is_null)
+                    && (locus("a").is_some() || locus("b").is_some())
+                    && ((v.pointer("/a/kind").and_then(Value::as_str) == Some("frame")
+                        && v.pointer("/a/value").and_then(Value::as_str) == Some("origin"))
+                        || (v.pointer("/b/kind").and_then(Value::as_str) == Some("frame")
+                            && v.pointer("/b/value").and_then(Value::as_str)
+                                == Some("origin"))) =>
+            {
                 let point = locus("a").or_else(|| locus("b"))?;
                 json!({"kind":"point_coordinate_values", "point":point,
                     "values":[0.0,0.0]})
             }
-            "coincident" if locus("a").is_some() && locus("b").is_some()
-                && v.get("contact").is_none_or(Value::is_null) =>
-                json!({"kind":"coincident_loci", "loci":[locus("a")?, locus("b")?]}),
+            "coincident"
+                if locus("a").is_some()
+                    && locus("b").is_some()
+                    && v.get("contact").is_none_or(Value::is_null) =>
+            {
+                json!({"kind":"coincident_loci", "loci":[locus("a")?, locus("b")?]})
+            }
             // Two points at one height or one above the other.
             k @ ("horizontal" | "vertical") if v.get("b").is_some_and(|b| !b.is_null()) => {
                 let point = |key: &str| -> Option<Value> {
@@ -1560,24 +1606,40 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     "first": point("a")?, "second": point("b")?}})
             }
             k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
-            "tangent" if v.get("contact").is_some() => {
-                match roles.contact(sketch, v) {
-                    Some((first,second)) => json!({"kind":"tangent_loci","first":first,"second":second}),
-                    None => json!({"kind":"native","native_kind":"tangent with unresolved contact",
-                        "entities":[],"operands":[],"native_properties":{}}),
+            "tangent" if v.get("contact").is_some() => match roles.contact(sketch, v) {
+                Some((first, second)) => {
+                    json!({"kind":"tangent_loci","first":first,"second":second})
                 }
-            }
-            k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature") =>
-                json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
+                None => json!({"kind":"native","native_kind":"tangent with unresolved contact",
+                        "entities":[],"operands":[],"native_properties":{}}),
+            },
+            k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent"
+            | "curvature") => json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
             "midpoint" if entity("of").is_some() => {
                 let point = v.get("point").and_then(Value::as_str)?;
                 json!({"kind": "midpoint", "point": roles.locus(sketch, point)?, "entity": entity("of")?})
             }
             "fixed" => json!({"kind": "fixed", "entity": entity("of")?}),
             "equal" => {
+                // Every further member is paired with the first in `more_equal`.
                 let members = v.get("members")?.as_array()?;
-                let [a, b] = members.as_slice() else { return None };
+                let [a, b, ..] = members.as_slice() else {
+                    return None;
+                };
                 json!({"kind": "equal", "first": payload(a), "second": payload(b)})
+            }
+            // Between two lines: neither has a point to measure from.
+            "distance"
+                if v.get("doubled").and_then(Value::as_bool) != Some(true)
+                    && v.get("along")
+                        .and_then(kind)
+                        .is_none_or(|along| along == "aligned")
+                    && entity("a").is_some_and(is_line)
+                    && entity("b").is_some_and(is_line)
+                    && entity("a") != entity("b") =>
+            {
+                json!({"kind":"distance", "entities":[entity("a")?, entity("b")?],
+                    "parameter":parameter()?})
             }
             "distance" if v.get("doubled").and_then(Value::as_bool) != Some(true) => {
                 let first = dimension_locus("a")?;
@@ -1588,18 +1650,20 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     && v.get("along").is_none_or(Value::is_null)
                     && payload(&first).as_str().is_some_and(is_line)
                     && first.get("value") == second.get("value")
-                    && matches!((kind(&first), kind(&second)),
-                        (Some("start"), Some("end")) | (Some("end"), Some("start")))
+                    && matches!(
+                        (kind(&first), kind(&second)),
+                        (Some("start"), Some("end")) | (Some("end"), Some("start"))
+                    )
                 {
                     json!({"kind":"distance", "entities":[payload(&first)], "parameter":parameter()?})
                 } else {
-                let axis = match v.get("along").and_then(kind) {
-                    None | Some("aligned") => "distance_loci",
-                    Some("horizontal") => "horizontal_distance",
-                    Some("vertical") => "vertical_distance",
-                    _ => return None,
-                };
-                json!({"kind":axis, "first":first, "second":second,
+                    let axis = match v.get("along").and_then(kind) {
+                        None | Some("aligned") => "distance_loci",
+                        Some("horizontal") => "horizontal_distance",
+                        Some("vertical") => "vertical_distance",
+                        _ => return None,
+                    };
+                    json!({"kind":axis, "first":first, "second":second,
                     "parameter":parameter()?})
                 }
             }
@@ -1607,11 +1671,15 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             // the distance between a point and the axis, or between two parallel lines. The
             // writer keeps it only when the solved sketch shows exactly half the value.
             "distance"
-                if v.get("along").and_then(kind).is_none_or(|along| along == "aligned") =>
+                if v.get("along")
+                    .and_then(kind)
+                    .is_none_or(|along| along == "aligned") =>
             {
                 let operand = |key: &str| {
                     let operand = v.get(key)?;
-                    (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
+                    (kind(operand) == Some("entity"))
+                        .then(|| payload(operand).as_str())
+                        .flatten()
                 };
                 match (operand("a"), operand("b"), parameter()) {
                     (Some(a), Some(b), Some(parameter)) => {
@@ -1623,22 +1691,52 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                         "entities":[], "operands":[], "native_properties":{}}),
                 }
             }
-            "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
-            "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
+            "length" => {
+                json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?})
+            }
+            "radial" => {
+                json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?})
+            }
             "angle" => {
                 let operands = v.pointer("/between/value")?.as_array()?;
-                let [a, b] = operands.as_slice() else { return None };
+                let [a, b] = operands.as_slice() else {
+                    return None;
+                };
                 json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
             }
             "native" if text(v, "kind") == Some("polygon") => {
-                let operands = v.get("operands")?.as_array().filter(|rows| rows.len() <= 10_000)?.iter()
-                    .map(|operand| (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten())
+                let operands = v
+                    .get("operands")?
+                    .as_array()
+                    .filter(|rows| rows.len() <= 10_000)?
+                    .iter()
+                    .map(|operand| {
+                        (kind(operand) == Some("entity"))
+                            .then(|| payload(operand).as_str())
+                            .flatten()
+                    })
                     .collect::<Option<Vec<_>>>()?;
-                if operands.len() > 10_000 || !v.get("values")?.as_array()?.is_empty() { return None; }
+                if operands.len() > 10_000 || !v.get("values")?.as_array()?.is_empty() {
+                    return None;
+                }
                 json!({"kind":"polygon","polygon":{"entities":operands}})
             }
-            "native" if matches!(text(v, "kind"), Some("arc_angle" | "polar_distance" | "equal_distance" | "midpoint_coordinate" | "parallel_line_set_distance")) => {
-                let operands = v.get("operands")?.as_array().filter(|rows| rows.len() <= 10_000)?;
+            "native"
+                if matches!(
+                    text(v, "kind"),
+                    Some(
+                        "arc_angle"
+                            | "polar_distance"
+                            | "equal_distance"
+                            | "midpoint_coordinate"
+                            | "parallel_line_set_distance"
+                    )
+                ) =>
+            {
+                let operands = v
+                    .get("operands")?
+                    .as_array()
+                    .filter(|rows| rows.len() <= 10_000)?;
                 let values = v.get("values")?.as_array()?;
                 let point = |index: usize| {
                     let operand = operands.get(index)?;
@@ -1655,19 +1753,36 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     payload(value).as_str()
                 };
                 match text(v, "kind")? {
-                    "arc_angle" if operands.len() == 1 && values.len() == 1 => json!({"kind":"arc_angle","entity":payload(operands.first()?),"angle":number(0)?}),
-                    "polar_distance" if operands.len() == 2 && values.len() == 3 => json!({"kind":"polar_distance","first":point(0)?,"second":point(1)?,"distance":number(0)?,"angle":number(1)?,"distance_parameter":parameter(2)?}),
-                    "equal_distance" if operands.len() == 4 && values.is_empty() => json!({"kind":"equal_distance","first":{"first":point(0)?,"second":point(1)?},"second":{"first":point(2)?,"second":point(3)?}}),
+                    "arc_angle" if operands.len() == 1 && values.len() == 1 => {
+                        json!({"kind":"arc_angle","entity":payload(operands.first()?),"angle":number(0)?})
+                    }
+                    "polar_distance" if operands.len() == 2 && values.len() == 3 => {
+                        json!({"kind":"polar_distance","first":point(0)?,"second":point(1)?,"distance":number(0)?,"angle":number(1)?,"distance_parameter":parameter(2)?})
+                    }
+                    "equal_distance" if operands.len() == 4 && values.is_empty() => {
+                        json!({"kind":"equal_distance","first":{"first":point(0)?,"second":point(1)?},"second":{"first":point(2)?,"second":point(3)?}})
+                    }
                     "midpoint_coordinate" if operands.len() == 2 && values.len() == 2 => {
-                        let axis = match number(0)? { 0.0 => "u", 1.0 => "v", _ => return None };
+                        let axis = match number(0)? {
+                            0.0 => "u",
+                            1.0 => "v",
+                            _ => return None,
+                        };
                         json!({"kind":"midpoint_coordinate","first":point(0)?,"second":point(1)?,"axis":axis,"value":number(1)?})
                     }
                     "parallel_line_set_distance" if values.len() == 2 => {
                         let split = number(0)?;
-                        if split < 1.0 || split.fract() != 0.0 || split >= operands.len() as f64 { return None; }
-                        let ids = operands.iter().map(|operand| {
-                            (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
-                        }).collect::<Option<Vec<_>>>()?;
+                        if split < 1.0 || split.fract() != 0.0 || split >= operands.len() as f64 {
+                            return None;
+                        }
+                        let ids = operands
+                            .iter()
+                            .map(|operand| {
+                                (kind(operand) == Some("entity"))
+                                    .then(|| payload(operand).as_str())
+                                    .flatten()
+                            })
+                            .collect::<Option<Vec<_>>>()?;
                         let (first, second) = ids.split_at(split as usize);
                         json!({"kind":"parallel_line_set_distance","first":first,"second":second,"parameter":parameter(1)?})
                     }
@@ -1678,20 +1793,36 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             "native" => {
                 // Preserve only a complete list of neutral entity identities. Dropping
                 // an unresolved operand could turn a different relation into a pair.
-                let entities = v.get("operands").and_then(Value::as_array)
+                let entities = v
+                    .get("operands")
+                    .and_then(Value::as_array)
                     .filter(|operands| operands.len() <= 10_000)
-                    .and_then(|operands| operands.iter().map(|operand| {
-                        (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
-                    }).collect::<Option<Vec<_>>>())
-                    .filter(|_| v.get("values").and_then(Value::as_array).is_some_and(Vec::is_empty))
+                    .and_then(|operands| {
+                        operands
+                            .iter()
+                            .map(|operand| {
+                                (kind(operand) == Some("entity"))
+                                    .then(|| payload(operand).as_str())
+                                    .flatten()
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .filter(|_| {
+                        v.get("values")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    })
                     .unwrap_or_default();
                 json!({"kind":"native", "native_kind":text(v,"kind").unwrap_or("design relation"),
                     "entities":entities, "operands":[], "native_properties":{}})
             }
-            _ => json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or("design relation"),
-                "entities": [], "operands": [], "native_properties": {}}),
+            _ => {
+                json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or("design relation"),
+                "entities": [], "operands": [], "native_properties": {}})
+            }
         };
-        let mut projected = json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
+        let mut projected =
+            json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
         // A dimension whose parameter geometry determines is a reference dimension: it reports
         // the value the sketch has and drives nothing.
         let reference = v
@@ -1700,7 +1831,10 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             .and_then(|quantity| payload(quantity).as_str())
             .and_then(|id| rows(design, "parameters").find(|p| text(p, "id") == Some(id)))
             .is_some_and(|parameter| {
-                parameter.pointer("/definition/kind").and_then(Value::as_str) == Some("driven")
+                parameter
+                    .pointer("/definition/kind")
+                    .and_then(Value::as_str)
+                    == Some("driven")
             });
         if let (true, Some(fields)) = (reference, projected.as_object_mut()) {
             fields.insert("driving".into(), json!(false));
@@ -1730,7 +1864,25 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             }
         }
         Some(projected)
-    }).collect();
+    };
+    let mut projected_rows: Vec<Value> = rows(design, "sketch_constraints")
+        .filter(|row| {
+            text(row, "sketch")
+                .is_some_and(|sketch| sketches.iter().any(|s| text(s, "id") == Some(sketch)))
+        })
+        .flat_map(|row| match project(row) {
+            Some(projected) => {
+                let mut out = more_equal(row, &projected);
+                out.insert(0, projected);
+                out
+            }
+            // Not read, which the writer counts as not carried.
+            None => vec![json!({"id": row.get("id"), "sketch": row.get("sketch"),
+                "definition": {"kind":"native", "native_kind": format!("{} relation",
+                    row.get("relation").and_then(kind).unwrap_or("unknown")),
+                    "entities":[], "operands":[], "native_properties":{}}})],
+        })
+        .collect();
     // A same-plane, whole-curve derivation whose exact solved geometry agrees
     // is the editable projected-copy relation the sketch writer can retain.
     for entity in rows(design, "sketch_entities") {
@@ -1916,6 +2068,52 @@ mod curve_tests {
                 "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
             );
         }
+    }
+
+    #[test]
+    fn a_distance_between_two_lines_names_the_lines_themselves() {
+        let line = |id: &str| json!({"id":id,"sketch":"s","definition":{"kind":"free","value":{"kind":"line"}}});
+        let mut design = json!({"parameters":[{"id":"d","value":{"kind":"number","value":1.0}}],
+            "sketch_entities":[line("a"),line("b")],
+            "sketch_constraints":[{"id":"c","sketch":"s","relation":{"kind":"distance","value":{
+                "a":{"kind":"entity","value":"a"},"b":{"kind":"entity","value":"b"},
+                "along":{"kind":"aligned"},"value":{"kind":"parameter","value":"d"}}}}]});
+        let definition =
+            |design: &Value| constraints(design, &[json!({"id":"s"})])[0]["definition"].clone();
+        assert_eq!(
+            definition(&design),
+            json!({"kind":"distance","entities":["a","b"],"parameter":"d"})
+        );
+        // One of them a point: measured from it, as before.
+        design["sketch_entities"][1]["definition"]["value"]["kind"] = json!("point");
+        assert_eq!(definition(&design)["kind"], "distance_loci");
+    }
+
+    #[test]
+    fn an_equality_of_many_members_ties_each_to_the_first() {
+        let member = |id: &str| json!({"kind":"entity","value":id});
+        let design = json!({"sketch_constraints":[{"id":"c","sketch":"s","relation":{
+            "kind":"equal","value":{"members":[member("a"),member("b"),member("d"),member("e")]}}}]});
+        let projected = constraints(&design, &[json!({"id":"s"})]);
+        let ties: Vec<_> = projected
+            .iter()
+            .map(|row| (&row["definition"]["first"], &row["definition"]["second"]))
+            .collect();
+        assert_eq!(json!(ties), json!([["a", "b"], ["a", "d"], ["a", "e"]]));
+        let ids: std::collections::BTreeSet<_> =
+            projected.iter().map(|row| row["id"].as_str()).collect();
+        assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn a_relation_that_is_not_read_stays_as_a_native_one() {
+        let design = json!({"sketch_constraints":[
+            {"id":"c","sketch":"s","relation":{"kind":"equal","value":{"members":[]}}},
+            {"id":"other","sketch":"elsewhere","relation":{"kind":"equal","value":{"members":[]}}}]});
+        let projected = constraints(&design, &[json!({"id":"s"})]);
+        assert_eq!(projected.len(), 1);
+        assert_eq!(projected[0]["id"], "c");
+        assert_eq!(projected[0]["definition"]["native_kind"], "equal relation");
     }
 
     #[test]
