@@ -335,9 +335,26 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
 
 /// Takes for the stored body `want` the measures `alone` that SolidCraft has of the same shape:
 /// made in the way the replay's are, so they are as exact as those.
+/// What the reader knows itself stays.
 pub(crate) fn measured_alone(want: &mut MeasuredBody, alone: &Replayed) {
-    want.volume = Some((alone.volume, 0.0));
-    want.centroid = alone.centroid.map(|at| (at, 0.0));
+    if unplaced(want) {
+        want.bounds = Some(StoredBox {
+            outer: alone.bounds,
+            inner: Some(alone.bounds),
+        });
+    }
+    want.volume = want.volume.or(Some((alone.volume, 0.0)));
+    want.centroid = want.centroid.or_else(|| alone.centroid.map(|at| (at, 0.0)));
+}
+
+/// Whether nothing says where the stored body lies.
+pub(crate) fn unplaced(body: &MeasuredBody) -> bool {
+    body.pieces > 0 && body.bounds.is_none()
+}
+
+/// Whether the reader does not know the stored body well enough for a match to confirm it.
+pub(crate) fn unmeasured(body: &MeasuredBody) -> bool {
+    body.pieces > 0 && (body.bounds.is_none() || body.volume.is_none() || body.centroid.is_none())
 }
 
 fn diagonal((low, high): Corners) -> f64 {
@@ -589,7 +606,7 @@ mod tests {
     #[test]
     fn a_stored_body_measured_from_its_own_shape_can_confirm_a_step() {
         let (mut want, got) = cube_at(0.0);
-        (want.volume, want.centroid) = (None, None);
+        (want.bounds, want.volume, want.centroid) = (None, None, None);
         assert_eq!(against(&[want.clone()], &[got.clone()]), PLACE);
         measured_alone(&mut want, &got);
         assert_eq!(against(&[want.clone()], &[got.clone()]), SHAPE);

@@ -50,6 +50,7 @@ mod verdicts;
 mod verify;
 pub use verdicts::{FeatureVerdict, PartVerdicts, Verdict};
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -1765,62 +1766,84 @@ impl SolidCraftWriter {
         }
     }
 
-    /// Measures the stored solids whose volume or center of mass the reader does not know, such
-    /// as those with free-form faces: each alone, from the state's own shape and in the way the
-    /// replayed one is measured.
+    /// Measures the stored bodies the reader does not know well enough to compare, such as
+    /// those with free-form faces.
     fn measure_stored(&self, mapping: &mut history::Mapping, part: &Model) {
-        const MOST: usize = 256;
         let history::Mapping {
             result, features, ..
         } = mapping;
-        let (Ok(history), Ok(cli)) = (result, self.selected_evaluator(&self.verification)) else {
+        let Ok(history) = result else {
             return;
         };
-        let states = dutchman_core::design_history::states::StateIndex::new(&part.ir);
-        let mut known = std::collections::BTreeMap::new();
+        let states = OnceLock::new();
+        let mut known = BTreeMap::new();
         for (row, step) in &mut history.stored_states {
-            let open = |body: &dutchman_core::design_history::states::measures::MeasuredBody| {
-                body.pieces > 0 && (body.volume.is_none() || body.centroid.is_none())
-            };
-            if !step.bodies.iter().any(open) {
-                continue;
-            }
             let source = features.get(*row).and_then(|row| row.source_id.as_deref());
-            let Some(records) = source.and_then(|source| states.bodies_after(source)) else {
+            let Some(source) = source else {
                 continue;
             };
-            for body in step.bodies.iter_mut().filter(|body| open(body)) {
-                let Some(record) = records.iter().find(|record| record.id == body.id) else {
-                    continue;
-                };
-                let Some(text) = history::base::recorded_alone(part, record) else {
-                    continue;
-                };
-                if !known.contains_key(&text) {
-                    if known.len() >= MOST || self.memory_refusal().is_some() {
-                        return;
-                    }
-                    let found = self
-                        .history_design(part, &Self::alone(&text), "", Live::History, false)
-                        .ok()
-                        .and_then(|design| {
-                            let mut found = verify::checkpoints::states(
-                                cli.as_ref(),
-                                self.timeout,
-                                &design,
-                                &[1],
-                            )?;
-                            let [body] = found.remove(&1)?.try_into().ok()?;
-                            Some(body)
-                        });
-                    known.insert(text.clone(), found);
-                }
-                if let Some(found) = known.get(&text).copied().flatten() {
-                    verify::states::measured_alone(body, &found);
-                    history.measured_alone.insert(*row);
-                }
+            if self.measure_step(part, &states, &mut known, source, step) {
+                history.measured_alone.insert(*row);
             }
         }
+    }
+
+    /// Measures each body of `step`, the state stored after the feature `source`, whose box,
+    /// volume or center of mass the reader does not know: alone, from the state's own shape and
+    /// in the way the replayed one is measured. `known` keeps the shapes measured already.
+    /// Whether it learned anything.
+    fn measure_step<'m>(
+        &self,
+        part: &'m Model,
+        states: &OnceLock<dutchman_core::design_history::states::StateIndex<'m>>,
+        known: &mut BTreeMap<String, Option<verify::states::Replayed>>,
+        source: &str,
+        step: &mut StoredStep,
+    ) -> bool {
+        const MOST: usize = 256;
+        if !step.bodies.iter().any(verify::states::unmeasured) {
+            return false;
+        }
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return false;
+        };
+        let states =
+            states.get_or_init(|| dutchman_core::design_history::states::StateIndex::new(&part.ir));
+        let Some(records) = states.bodies_after(source) else {
+            return false;
+        };
+        let mut learned = false;
+        for body in &mut step.bodies {
+            if !verify::states::unmeasured(body) {
+                continue;
+            }
+            let record = records.iter().find(|record| record.id == body.id);
+            let text = record.and_then(|record| history::base::recorded_alone(part, record));
+            let Some(text) = text else {
+                continue;
+            };
+            if !known.contains_key(&text) {
+                if known.len() >= MOST || self.memory_refusal().is_some() {
+                    return learned;
+                }
+                let found = self
+                    .history_design(part, &Self::alone(&text), "", Live::History, false)
+                    .ok()
+                    .and_then(|design| {
+                        let cli = cli.as_ref();
+                        let mut found =
+                            verify::checkpoints::states(cli, self.timeout, &design, &[1])?;
+                        let [body] = found.remove(&1)?.try_into().ok()?;
+                        Some(body)
+                    });
+                known.insert(text.clone(), found);
+            }
+            if let Some(found) = known.get(&text).copied().flatten() {
+                verify::states::measured_alone(body, &found);
+                learned = true;
+            }
+        }
+        learned
     }
 
     /// Keeps the prefix before SolidCraft's first error or a measured geometry difference,
@@ -3152,6 +3175,7 @@ impl SolidCraftWriter {
                 step,
                 progress,
                 stored,
+                known: BTreeMap::new(),
             },
             progress,
             source_losses,
@@ -3305,6 +3329,8 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) progress: Option<&'a dutchman_core::Progress<'p>>,
     /// The states the design stores, `model`'s own or those of the design it is a slice of.
     pub(crate) stored: &'a DesignStates<'a>,
+    /// The stored shapes SolidCraft measured for this inference.
+    pub(crate) known: BTreeMap<String, Option<verify::states::Replayed>>,
 }
 
 /// [`Measuring`] for a part with no geometry of its own: an inferred selection is measured
@@ -3362,11 +3388,19 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
 
 impl history::infer::Host for Measuring<'_, '_> {
     fn step(&mut self, feature: &str) -> Option<StoredStep> {
-        self.stored.after(self.model, feature)
+        let mut step = self.stored.after(self.model, feature)?;
+        // One body without a box would leave the whole state unusable.
+        if step.bodies.iter().any(verify::states::unplaced) {
+            let states = OnceLock::new();
+            let known = &mut self.known;
+            self.writer
+                .measure_step(self.model, &states, known, feature, &mut step);
+        }
+        Some(step)
     }
 
     fn stored(&mut self, feature: &str) -> Option<Vec<verify::StoredBody>> {
-        history::stored_states::exact(&self.stored.after(self.model, feature)?)
+        history::stored_states::exact(&self.step(feature)?)
     }
 
     fn contradicted(&self, id: &str) -> bool {
@@ -4469,6 +4503,7 @@ impl SolidCraftWriter {
                     step: &step,
                     progress,
                     stored: &stored,
+                    known: BTreeMap::new(),
                 },
                 progress,
                 report.losses(),

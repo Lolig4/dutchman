@@ -3352,9 +3352,7 @@ fn boundary(
                 Some("ellipse") => {
                     let center = v3(curve.get("center")).ok_or(BAD)?;
                     let axis = v3(curve.get("axis")).and_then(unit).ok_or(BAD)?;
-                    let u = v3(curve.get("major_direction"))
-                        .and_then(unit)
-                        .ok_or(BAD)?;
+                    let u = v3(curve.get("major_direction")).and_then(unit).ok_or(BAD)?;
                     let radius =
                         |key: &str| curve.get(key).and_then(Value::as_f64).filter(|r| *r > 0.0);
                     let (a, b) = (
@@ -3364,9 +3362,8 @@ fn boundary(
                     let sweep = range.1 - range.0;
                     let major = scale(u, a);
                     let minor = scale(cross(axis, u), b);
-                    let meets = |t: f64, p: V3| {
-                        norm(sub(on_ellipse(center, major, minor, t), p)) <= NEAR
-                    };
+                    let meets =
+                        |t: f64, p: V3| norm(sub(on_ellipse(center, major, minor, t), p)) <= NEAR;
                     if dot(u, axis).abs() > ANGLE
                         || !(sweep > 0.0 && sweep <= TAU + 1e-9)
                         || !meets(range.0, start)
@@ -3634,7 +3631,12 @@ pub(in crate::history) mod tests {
 
     /// The point at the parameter `t` of the ellipse of `elliptical`.
     fn ellipse_point(axis: V3, u: V3, t: f64) -> V3 {
-        on_ellipse([7.0, -3.0, 4.0], scale(u, 5.0), scale(cross(axis, u), 2.0), t)
+        on_ellipse(
+            [7.0, -3.0, 4.0],
+            scale(u, 5.0),
+            scale(cross(axis, u), 2.0),
+            t,
+        )
     }
 
     fn only_edge(body: &Value) -> Result<Edge, String> {
@@ -3713,7 +3715,10 @@ pub(in crate::history) mod tests {
                 assert!(range.iter().any(|q| *q >= p[way] - 1e-9));
             }
         }
-        assert_eq!(rim_height(&edge, axis), Ok(Some(dot([7.0, -3.0, 4.0], axis))));
+        assert_eq!(
+            rim_height(&edge, axis),
+            Ok(Some(dot([7.0, -3.0, 4.0], axis)))
+        );
         // The plane holds the y axis: along it the edge is no rim.
         assert_eq!(rim_height(&edge, [0.0, 1.0, 0.0]), Ok(None));
         assert!(rim_height(&edge, [0.0, 0.0, 1.0]).is_err());
