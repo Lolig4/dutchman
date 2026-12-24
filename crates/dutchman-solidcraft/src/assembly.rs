@@ -662,15 +662,7 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
 
 /// Whether `part` has features but no faces: no geometry to write, yet a history to keep.
 fn faceless_history(part: &Model) -> bool {
-    part.ir.geometry.faces.is_empty()
-        && part.ir.model.features.iter().any(|feature| {
-            !matches!(
-                feature.evaluation.definition(),
-                cadmpeg_ir::features::FeatureDefinition::Operation(
-                    cadmpeg_ir::features::FeatureOperation::TreeNode { .. }
-                )
-            )
-        })
+    part.ir.geometry.faces.is_empty() && crate::states_steps(part)
 }
 
 fn plan_parts(
@@ -965,12 +957,12 @@ fn prepare_history(
     if let Ok(evaluator) = writer.selected_evaluator(&writer.verification) {
         writer.evaluator = Some(std::sync::Arc::new(crate::evaluator::Remembering::new(evaluator)));
     }
-    let mut best = map_and_check(&writer, part, step, source_losses, progress)?;
+    let mut best = map_and_check(&writer, design, part, step, source_losses, progress)?;
     while let Some(id) = contradicted(&best.mapping) {
         if !writer.contradicted.insert(id) {
             break;
         }
-        let next = map_and_check(&writer, part, step, source_losses, progress)?;
+        let next = map_and_check(&writer, design, part, step, source_losses, progress)?;
         if rebuilt(&next.mapping) <= rebuilt(&best.mapping) {
             break;
         }
@@ -999,6 +991,7 @@ fn rebuilt(mapping: &history::Mapping) -> usize {
 
 fn map_and_check(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     part: &Model,
     step: &str,
     source_losses: &[dutchman_core::Loss],
@@ -1087,16 +1080,6 @@ fn map_and_check(
         partial_check,
         evaluator: writer.evaluator.clone(),
     })
-}
-
-/// The names of the parameters of `history` that belong to a component other than the one
-/// `part` builds: a sketch carried in from another component brings its dimensions along,
-/// but that component writes them.
-fn foreign_parameters(part: &Model, written: &BTreeMap<String, String>) -> BTreeSet<String> {
-    dutchman_core::contents::foreign_parameters(part)
-        .iter()
-        .filter_map(|id| written.get(id).cloned())
-        .collect()
 }
 
 fn prepare_part(
@@ -2244,6 +2227,13 @@ impl Builder<'_> {
         }
         let file = part.source_file.as_deref().unwrap_or(&part.name).to_owned();
         let mut part_report = Report::default();
+        let own;
+        let stored = if part.ir.fragment {
+            self.design
+        } else {
+            own = DesignStates::new(part, &self.source_losses, false);
+            &own
+        };
         let mut mapping = history::map_with_source_profile_check(
             part,
             &mut part_report,
@@ -2255,6 +2245,7 @@ impl Builder<'_> {
                 // Replayed without the source's solid: this part has none.
                 step: "",
                 progress: self.progress,
+                stored,
             }),
             self.progress,
             &own_losses(&part.name, &self.source_losses),
@@ -2303,14 +2294,6 @@ impl Builder<'_> {
             .features
             .iter()
             .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"));
-        // Parameters of sketches another component owns stay with it.
-        let foreign = foreign_parameters(part, &history.param_ids);
-        history.params.retain(|param| {
-            !param
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| foreign.contains(name))
-        });
         if !builds {
             // Nothing of it survives the check but sketches the owners write: its parameters
             // are all it adds.
@@ -2354,7 +2337,7 @@ impl Builder<'_> {
             );
             return Ok(false);
         };
-        for sketch in &part.ir.model.sketches {
+        for sketch in &part.ir.design.sketches {
             self.slice_sketches
                 .entry(sketch.id.to_string())
                 .or_insert(component);
@@ -2426,14 +2409,7 @@ impl Builder<'_> {
         part_report: Report,
     ) -> Result<bool, Error> {
         let mut notes = Report::default();
-        let (mut params, written) = history::params::map(part, &mut notes);
-        let foreign = foreign_parameters(part, &written);
-        params.retain(|param| {
-            !param
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| foreign.contains(name))
-        });
+        let (mut params, _) = history::params::map(part, &mut notes);
         if params.is_empty() {
             return Ok(false);
         }

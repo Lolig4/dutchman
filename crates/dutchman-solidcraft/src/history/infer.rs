@@ -77,6 +77,11 @@ pub(crate) trait Host {
         false
     }
 
+    /// Whether the edge groups of one size of a fillet are read as one ([`crate::fillet_merge`]).
+    fn merges_fillets(&self) -> bool {
+        false
+    }
+
     /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
@@ -1741,7 +1746,7 @@ mod tests {
         }
         fn bodies(&mut self, _: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
             let placed = |(name, center, volume): &(&str, [f64; 3], f64)| {
-                let placed = crate::verify::Placed {
+                let placed = crate::verify::Placed { lengths: None,
                     center: Some(*center),
                     size: Some(5.0),
                     volume: Some(*volume),

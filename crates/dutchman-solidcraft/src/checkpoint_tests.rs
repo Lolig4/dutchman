@@ -1185,7 +1185,7 @@ fn a_result_agrees_with_a_stored_state_in_box_volume_and_number() {
     let writer = SolidCraftWriter::new()
         .evaluator(host.clone())
         .target_version(Some(SolidCraftVersion::default()));
-    let cube = verify::StoredBody {
+    let cube = verify::StoredBody { complete: false, merged: None, volume_bound: 0.0,
         lengths: Some([10.0; 3]),
         center: [5.0; 3],
         exact: true,
@@ -1298,7 +1298,7 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         let measured = shape || known == Known::VolumeAtTheEnd;
         history.stored_bodies.insert(
             4,
-            vec![verify::StoredBody {
+            vec![verify::StoredBody { complete: false, merged: None, volume_bound: 0.0,
                 lengths: Some([0, 1, 2].map(|k: usize| high[k] - low[k])),
                 center,
                 exact: true,

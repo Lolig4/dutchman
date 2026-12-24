@@ -148,6 +148,8 @@ pub struct SolidCraftWriter {
     /// The source features whose given profile a replay contradicted, to be read from the
     /// recorded bodies instead.
     contradicted: std::collections::BTreeSet<String>,
+    /// Read the edge groups of one size of a fillet as one ([`fillet_merge`]).
+    merge_fillets: bool,
 }
 
 impl Default for SolidCraftWriter {
@@ -181,6 +183,7 @@ impl Default for SolidCraftWriter {
             memory_budget: None,
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             contradicted: Default::default(),
+            merge_fillets: false,
         }
     }
 }
@@ -1198,6 +1201,8 @@ impl SolidCraftWriter {
             })),
             verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) => Err(why),
         }
+    }
+
     /// Ends the history before the first profile recovered from recorded bodies that does not
     /// rebuild them: SolidCraft's replay up to the feature has to give the body the source
     /// recorded there, by place, face count and volume. True when it ended the history.
@@ -2212,6 +2217,8 @@ impl SolidCraftWriter {
             }
         }
         (agreements, replays)
+    }
+
     /// Checks the history of a part with no geometry of its own to compare it with: a
     /// component whose bodies were moved to another component or consumed by a combine, or
     /// whose only body is a wire. The history is replayed in SolidCraft and every feature
@@ -2359,25 +2366,6 @@ impl SolidCraftWriter {
             break;
         }
         Check::Flattened("no replayable prefix remains".to_owned())
-    }
-
-    /// The first checkpoint at which a history with an unconfirmed feature differs from the
-    /// source. Checkpoints that cannot be checked are passed over: they show no difference,
-    /// and the shortened prefix still has to be confirmed.
-    fn divergence(
-        &self,
-        model: &Model,
-        history: &history::History,
-        step: &str,
-        cli: &(impl SolidCraftEvaluator + ?Sized),
-        report: &mut Report,
-    ) -> Option<(usize, String)> {
-        history.first_unconfirmed()?;
-        let compared = &mut Default::default();
-        let walk = Walk::Divergence;
-        self.checkpoint_walk(model, history, step, cli, self.timeout, report, walk, compared)
-            .flatten()
-            .filter(|(_, why)| !why.starts_with(CHECKPOINT_UNVERIFIED))
     }
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
@@ -2922,37 +2910,30 @@ impl SolidCraftWriter {
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
         source_losses: &[dutchman_core::Loss],
+        stored: &DesignStates<'_>,
     ) -> Option<(history::Mapping, Report)> {
         if matches!(self.verification, Verification::Off) || self.memory_refusal().is_some() {
             return None;
         }
-        let edits = fillet_merge::candidates(model);
-        if edits.is_empty() {
+        let mut document = dutchman_core::ir_wire::to_value(&model.ir).ok()?;
+        if !fillet_merge::apply(document.get_mut("model")?) {
             return None;
         }
-        let mut candidate = model.clone();
-        for (index, definition) in edits {
-            candidate
-                .ir
-                .model
-                .features
-                .get_mut(index)?
-                .evaluation
-                .edit(|current, _| *current = definition);
-        }
         let mut writer = self.clone();
+        writer.merge_fillets = true;
         writer.timeout = self.timeout.min(Duration::from_secs(120));
         let mut notes = Report::default();
         let mut mapping = history::map_with_source_profile_check(
-            &candidate,
+            model,
             &mut notes,
             self.resolved_version(),
             self.sketches,
             &mut Measuring {
                 writer: &writer,
-                model: &candidate,
+                model: model,
                 step,
                 progress,
+                stored,
             },
             progress,
             source_losses,
@@ -2966,7 +2947,7 @@ impl SolidCraftWriter {
             }
             history::base::restate(history, model).ok()?;
         }
-        writer.prove_blends(&candidate, &mut mapping, step, progress).ok()?;
+        writer.prove_blends(model, &mut mapping, step, progress).ok()?;
         let history = mapping.result.as_ref().ok()?;
         if history.stop.is_some() || !history.blends.is_empty() {
             return None;
@@ -3112,6 +3093,14 @@ pub(crate) struct Measuring<'a, 'p> {
 pub(crate) struct MeasuringStored<H>(pub(crate) H);
 
 impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
+    fn step(&mut self, feature: &str) -> Option<StoredStep> {
+        self.0.step(feature)
+    }
+
+    fn stored(&mut self, feature: &str) -> Option<Vec<verify::StoredBody>> {
+        self.0.stored(feature)
+    }
+
     fn contradicted(&self, id: &str) -> bool {
         self.0.contradicted(id)
     }
@@ -3162,6 +3151,10 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn contradicted(&self, id: &str) -> bool {
         self.writer.contradicted.contains(id)
+    }
+
+    fn merges_fillets(&self) -> bool {
+        self.writer.merge_fillets
     }
 
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
@@ -3493,8 +3486,6 @@ fn unconfirmed_stop(
 enum Walk {
     /// Every checkpoint has to pass: the first that differs or cannot be checked ends it.
     Strict,
-    /// The first difference, passing over checkpoints that cannot be checked.
-    Divergence,
     /// The first difference after a feature with a recorded volume or face count.
     Measures,
 }
@@ -3610,9 +3601,12 @@ pub(crate) fn design_only_history(model: &Model) -> bool {
 /// layer of stored solids alone (a base body), or of joints and component inserts, builds
 /// nothing a history could: that is a design without history, not a stop.
 pub(crate) fn design_history_to_rebuild(model: &Model) -> bool {
-    if !design_only_history(model) {
-        return false;
-    }
+    design_only_history(model) && states_steps(model)
+}
+
+/// Whether the design layer of `model` states a step that changes a shape or draws a sketch,
+/// not only stored solids and placements.
+pub(crate) fn states_steps(model: &Model) -> bool {
     let Ok(rows) = serde_json::to_value(&model.ir.design.features) else {
         return true;
     };
@@ -4280,7 +4274,7 @@ impl SolidCraftWriter {
             }
             if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
                 if let Some((merged, notes)) =
-                    self.confirm_merged_fillets(model, &step, progress, report.losses())
+                    self.confirm_merged_fillets(model, &step, progress, report.losses(), &stored)
                 {
                     mapping = merged;
                     history_report = notes;

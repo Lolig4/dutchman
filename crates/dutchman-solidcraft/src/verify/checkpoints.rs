@@ -24,7 +24,7 @@ pub(crate) fn replay(
             .into_iter()
             .map(|(_, body)| {
                 Some(Placed {
-                    lengths: box_lengths(body.bounds),
+                    lengths: body.lengths,
                     center: Some(body.center?),
                     size: Some(body.size?),
                     volume: None,

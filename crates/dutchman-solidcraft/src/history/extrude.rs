@@ -1527,6 +1527,8 @@ mod tests {
                        "distance": "Depth"})
             );
         }
+    }
+
     /// A quarter of a cylinder wall of radius 4 about (10, 20), between z = 1 and z = 4, as the
     /// input topology of an extrude of that face.
     fn wall_model() -> Value {
@@ -2132,7 +2134,7 @@ mod measured_outside_tests {
             features: vec![original, cut],
             ..Default::default()
         };
-        let body = crate::verify::Placed {
+        let body = crate::verify::Placed { kernel_faces: None,
             center: Some([10.0; 3]),
             lengths: Some([8.0; 3]),
             size: None,

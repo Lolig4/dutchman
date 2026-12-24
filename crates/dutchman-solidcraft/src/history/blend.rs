@@ -6082,7 +6082,7 @@ mod tests {
         // A quarter circle that runs on tangentially from the end of the top front edge.
         let arc = |y: f64| {
             let turn = std::f64::consts::FRAC_PI_4;
-            super::Input {
+            super::Input { recorded: None,
                 point: [10.0 + 5.0 * turn.sin(), y + 5.0 - 5.0 * turn.cos(), 10.0],
                 ends: ([10.0, y, 10.0], [15.0, y + 5.0, 10.0]),
                 tangent: [turn.cos(), turn.sin(), 0.0],
