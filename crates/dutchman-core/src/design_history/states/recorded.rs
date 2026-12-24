@@ -55,6 +55,13 @@ pub(super) fn same_place(one: &Topology, other: &Topology, body: &str) -> bool {
 }
 
 impl StateIndex<'_> {
+    /// Whether two stored states hold the same bodies, whatever their components' poses.
+    pub(super) fn same_bodies(&self, one: &Evaluation, other: &Evaluation) -> bool {
+        self.resolve(one)
+            .zip(self.resolve(other))
+            .is_some_and(|(one, other)| one.state.records() == other.state.records())
+    }
+
     /// Whether `feature` never changes the shape of a body: a sketch, a datum, or a step that
     /// only places components.
     fn shapeless(&self, feature: &str) -> bool {

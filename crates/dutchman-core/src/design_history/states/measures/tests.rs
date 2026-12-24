@@ -392,6 +392,15 @@ fn a_component_reads_its_own_bodies_from_the_whole_design() {
     // Before the feature that made it, the component had no body.
     let first = states.after(&part, &feature_id(1)).unwrap();
     assert!(first.bodies.is_empty());
+    // A component whose body is another's by the end is named by its features.
+    let mut emptied = part.clone();
+    emptied.ir.geometry = Default::default();
+    assert_eq!(states.after(&emptied, &feature_id(2)), None);
+    for feature in &mut emptied.ir.design.features {
+        feature.component = Some(serde_json::from_value(json!(OTHER)).unwrap());
+    }
+    let step = states.after(&emptied, &feature_id(2)).unwrap();
+    assert_eq!(ids(&step), [PART_BODY]);
     // Two components in one body list can't be told apart.
     assert_eq!(states.after(&whole, &feature_id(2)), None);
     // Another file's ids mean nothing here, and a slice can't resolve a state itself.
@@ -583,6 +592,32 @@ fn after_a_step_without_a_state_only_bodies_the_design_ends_with_are_compared() 
     // Without the loss, the missing state is one the reader had no doubt about.
     let clean = states(&part, &[]).after(&part, &feature_id(3)).unwrap();
     assert_eq!(clean.bodies.len(), 2);
+}
+
+#[test]
+fn a_step_without_a_state_between_equal_bodies_leaves_the_later_states_whole() {
+    let two = feature_id(2);
+    let text = format!("the states after features {two} are not stated: they store no history state, and the members and poses after them are not read.");
+    let counted = |records: &dyn Fn(&Value, &Value) -> Value| {
+        let part = model(design_of(
+            [
+                extrude(1, Some(blind(5.0)), new_body()),
+                native("f3d:Unknown"),
+                native("f3d:Position"),
+            ],
+            |cube, nothing| {
+                vec![
+                    state(3, nothing, &current()),
+                    state(1, &records(cube, nothing), &after(3)),
+                ]
+            },
+        ));
+        let states = states(&part, &[("history.state-unread", &text)]);
+        states.after(&part, &feature_id(3)).unwrap().counted
+    };
+    assert!(counted(&|_, nothing| nothing.clone()));
+    // The state before the unread step holds one body more.
+    assert!(!counted(&|cube, _| moved(cube, "synthetic:second:", 100.0)));
 }
 
 #[test]
