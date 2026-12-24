@@ -1937,7 +1937,7 @@ pub(crate) struct Context<'a> {
     turned: BTreeSet<String>,
     /// The bodies the join being mapped takes part with, named as SolidCraft's replay names them.
     /// With the slot of the body the join leaves, which is the first of them.
-    replayed_targets: Option<(i64, Vec<String>)>,
+    replayed_targets: Option<(u64, Vec<String>)>,
     /// Set by the recovery when the profile it wrote draws the one it read another way.
     redrawn: Option<recovered_profile::Redrawn>,
     /// Set with `measured` by a removal written for an emptying cut.
@@ -5749,7 +5749,7 @@ fn map_feature(
                 // The body the join leaves keeps the name its first target has in SolidCraft.
                 let output = kept.and_then(|slot| {
                     let mut outputs = feature.get("outputs")?.as_array()?.iter().filter_map(Value::as_str);
-                    let ends = |id: &&str| id.rsplit(['#', '-']).next().and_then(|n| n.parse().ok()) == Some(slot);
+                    let ends = |id: &&str| recorded::slot(id) == Some(slot);
                     outputs.find(ends)
                 });
                 if let (Some(output), Some(name)) = (output, targets.first()) {

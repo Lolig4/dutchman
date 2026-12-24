@@ -31,7 +31,7 @@ pub(super) fn bodies<'a>(ctx: &Context<'a>, feature: &str, consumed: bool) -> Ve
 }
 
 /// The slot of a recorded body in its state: the number its identity ends in.
-pub(super) fn slot(body: &Value) -> Option<i64> {
+pub(super) fn slot(body: &Value) -> Option<u64> {
     super::recorded::slot(body.pointer("/topology/body/id")?.as_str()?)
 }
 
@@ -86,7 +86,7 @@ pub(super) fn merged(bodies: &[&Value], why: &str) -> Result<Value, String> {
 
 /// The body of `slot` in the recorded `state`, as the feature that made that state stores it:
 /// its place, volume and face count.
-pub(super) fn stored(ctx: &Context<'_>, state: &Value, slot: i64) -> Option<crate::verify::StoredBody> {
+pub(super) fn stored(ctx: &Context<'_>, state: &Value, slot: u64) -> Option<crate::verify::StoredBody> {
     let maker = ctx.arena("history_bodies").iter().find_map(|body| {
         (body.pointer("/state/identifier") == Some(state) && self::slot(body) == Some(slot))
             .then(|| body.get("produced_by")?.as_str())
@@ -111,7 +111,7 @@ pub(super) fn measures(
     feature: &str,
     key: &str,
 ) -> Option<(Option<super::recovered_profile::Recorded>, Option<u64>, Option<u64>)> {
-    let key: i64 = key.trim().parse().ok()?;
+    let key: u64 = key.trim().parse().ok()?;
     let mut found = bodies(ctx, feature, false)
         .into_iter()
         .filter(|body| slot(body) == Some(key));

@@ -1177,7 +1177,7 @@ pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<Strin
         let body = ctx.arena("history_bodies").iter().rev().find_map(|body| {
             let id = body.pointer("/topology/body/id")?.as_str()?;
             let made_before = dependencies?.contains(body.get("produced_by")?);
-            (made_before && id.rsplit('-').next() == Some(slot)).then_some(id)
+            (made_before && super::recorded::slot(id).is_some_and(|own| own.to_string() == slot)).then_some(id)
         })?;
         ids.push(body);
     }
@@ -1201,7 +1201,7 @@ pub(super) fn replayed_targets(
     history: &History,
     params: &[Value],
     check: &mut Check<'_>,
-) -> Option<(i64, Vec<String>)> {
+) -> Option<(u64, Vec<String>)> {
     let consumed = consumed_slots(feature);
     if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
         || super::operation_kind(feature) != Some("extrude")
@@ -1211,7 +1211,7 @@ pub(super) fn replayed_targets(
         return None;
     }
     let (state, mut slots) = changed_slots(feature, ctx)?;
-    let gone: Vec<i64> = consumed.iter().map(|slot| slot.parse().ok()).collect::<Option<_>>()?;
+    let gone: Vec<u64> = consumed.iter().map(|slot| slot.parse().ok()).collect::<Option<_>>()?;
     slots.retain(|slot| !gone.contains(slot));
     // One body stays; which of several would is not recorded.
     let [kept] = *slots.as_slice() else { return None };
@@ -1227,7 +1227,7 @@ pub(super) fn replayed_targets(
 /// The recorded state before `feature` and the slots of the bodies in it that the feature
 /// changed: those it took in, without the ones the record shows as they were. `None` unless
 /// they are all of one state.
-fn changed_slots<'a>(feature: &Value, ctx: &Context<'a>) -> Option<(&'a Value, Vec<i64>)> {
+fn changed_slots<'a>(feature: &Value, ctx: &Context<'a>) -> Option<(&'a Value, Vec<u64>)> {
     let id = feature.get("id")?.as_str()?;
     let before = super::recovered_pool::bodies(ctx, id, true);
     let state = before.first()?.pointer("/state/identifier")?;
@@ -1278,7 +1278,7 @@ fn changed_bodies(
 /// far. `None` unless each fits exactly one replayed body by place and measures, each another.
 fn names_in_replay(
     state: &Value,
-    slots: &[i64],
+    slots: &[u64],
     ctx: &Context,
     history: &History,
     params: &[Value],
@@ -1868,7 +1868,7 @@ mod tests {
         // A cut left two pieces of one body; the join after it merges both and leaves a third
         // body that it touches alone.
         // The join names that third body among those it affects, though it left it as it was.
-        let recorded = |slot: i64, size: f64| {
+        let recorded = |slot: u64, size: f64| {
             let mut body = crate::history::recovered_profile::tests::block("cut", size, size, size);
             body["id"] = json!(format!("nest-{slot}"));
             body["state"] = json!({"identifier": 7});
@@ -1943,7 +1943,7 @@ mod tests {
     fn a_cut_that_fits_nowhere_is_tried_on_the_bodies_it_changed() {
         use crate::history::recovered_profile::{tests::chamfered, volume};
         // The cut takes the boss off a plate; it also passes a body it left as it was.
-        let body = |boss: bool, slot: i64, state: i64| {
+        let body = |boss: bool, slot: u64, state: u64| {
             let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
             body["id"] = json!(format!("nest-{state}-{slot}"));
             body["state"] = json!({"identifier": state});
@@ -1988,7 +1988,7 @@ mod tests {
     #[test]
     fn the_bodies_a_join_changed_are_named_as_those_of_a_cut_are() {
         use crate::history::recovered_profile::{tests::chamfered, volume};
-        let body = |boss: bool, state: i64| {
+        let body = |boss: bool, state: u64| {
             let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
             body["id"] = json!(format!("nest-{state}-2"));
             body["state"] = json!({"identifier": state});
@@ -2041,7 +2041,7 @@ mod tests {
     #[test]
     fn a_refusal_at_a_seam_names_the_sketch_whose_circle_starts_there() {
         use crate::history::recovered_profile::tests::chamfered;
-        let body = |boss: bool, state: i64| {
+        let body = |boss: bool, state: u64| {
             let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
             body["id"] = json!(format!("nest-{state}-2"));
             body["state"] = json!({"identifier": state});
@@ -2112,7 +2112,7 @@ mod tests {
     #[test]
     fn a_profile_the_record_contradicts_is_read_from_the_recorded_body() {
         use crate::history::recovered_profile::tests::chamfered;
-        let body = |boss: bool, state: i64| {
+        let body = |boss: bool, state: u64| {
             let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
             body["id"] = json!(format!("nest-{state}-2"));
             body["state"] = json!({"identifier": state});

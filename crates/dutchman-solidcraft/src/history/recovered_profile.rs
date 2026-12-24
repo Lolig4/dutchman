@@ -281,7 +281,7 @@ pub(super) fn map(
         .ok_or("it has no identity")?;
     let pool = |consumed: bool| {
         let mut found = super::recovered_pool::bodies(ctx, id, consumed);
-        if let Some(piece) = feature.get(super::new_piece::RECOVER).and_then(Value::as_i64) {
+        if let Some(piece) = feature.get(super::new_piece::RECOVER).and_then(Value::as_u64) {
             found.retain(|body| super::recovered_pool::slot(body) == Some(piece));
         }
         found
@@ -2311,7 +2311,7 @@ fn arc_middle(edge: &Edge) -> Option<V3> {
 }
 
 /// The ASM slot of a face, the number after the last `-` of its identity.
-fn slot(row: &Value) -> Option<i64> {
+fn slot(row: &Value) -> Option<u64> {
     super::recorded::slot(row.get("id")?.as_str()?)
 }
 
@@ -2417,7 +2417,7 @@ impl<'a> Tables<'a> {
             .collect()
     }
 
-    fn face_slots(&self) -> std::collections::HashSet<i64> {
+    fn face_slots(&self) -> std::collections::HashSet<u64> {
         self.topology
             .get("faces")
             .and_then(Value::as_array)
