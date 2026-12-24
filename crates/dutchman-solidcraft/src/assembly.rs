@@ -980,10 +980,17 @@ fn contradicted(mapping: &history::Mapping) -> Option<String> {
         .features
         .iter()
         .find(|feature| feature.status == FeatureStatus::Blocked)?;
-    first
-        .reason
-        .as_ref()
-        .filter(|why| why.starts_with(history::CONTRADICTED))?;
+    let why = first.reason.as_deref()?;
+    // The comparison step by step puts the name of the step that differs first: another name
+    // than this one's says that the steps between were not compared.
+    let why = first
+        .name
+        .as_deref()
+        .and_then(|name| why.strip_prefix(name)?.strip_prefix(": "))
+        .unwrap_or(why);
+    if !why.starts_with(history::CONTRADICTED) {
+        return None;
+    }
     first.source_id.clone()
 }
 

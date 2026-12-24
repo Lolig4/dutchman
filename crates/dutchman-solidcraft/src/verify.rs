@@ -2537,8 +2537,9 @@ pub(crate) fn not_only_removed(
     }
     match left.as_slice() {
         [gone]
-            if (has_face_count(gone, faces)
-                || merged.is_some_and(|merged| has_face_count(gone, merged)))
+            // Shown faces against the record's joined ones, or the kernel's against its own:
+            // never one kind against the other.
+            if (gone.faces == Some(merged.unwrap_or(faces)) || gone.kernel_faces == Some(faces))
                 && gone.volume.is_some_and(|found| same(volume, found, bound)) =>
         {
             None
@@ -7808,8 +7809,9 @@ mod removal_tests {
         );
         // Or the source keeps faces of one plane apart that SolidCraft joins.
         let split = |merged| not_only_removed(&before, &[body(0.0, 500.0)], 25.0, 0.0, 8, merged);
-        assert_eq!(split(Some(6)), None);
-        assert!(split(Some(7)).is_some());
+        assert_eq!(split(Some(5)), None);
+        // The kernel's count is not held against the record's joined one.
+        assert!(split(Some(6)).is_some());
         assert!(split(None).is_some());
     }
 
