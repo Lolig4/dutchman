@@ -826,10 +826,11 @@ fn recorded(
     };
     let mut candidate = feature.clone();
     *candidate.pointer_mut(&path)? = json!({"kind": "native", "value": native});
-    let trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
+    let mut trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
     if trial.ctx.measured != Some(super::recovered_profile::KIND) {
         return None;
     }
+    name_pieces(id, &mut trial, check);
     *ctx = trial.ctx;
     history.features = trial.preceding;
     report.append(trial.notes);
@@ -1183,13 +1184,47 @@ pub(super) fn replayed_targets(
         return None;
     };
     slots.extend(gone);
-    let names = names_in_replay(state, &slots, ctx, history, params, check)?;
+    let names = names_in_replay(state, &slots, ctx, &so_far(ctx, history, params), check)?;
     // The same bodies under names already known: which of them comes first is then only the
     // name of the result, and the known order keeps it.
     let known = stated_targets(feature, ctx).is_some_and(|stated| {
         stated.len() == names.len() && stated.iter().all(|name| names.contains(name))
     });
     (!known).then_some((kept, names))
+}
+
+/// Tells which of the names the new-body extrude `id` gave its bodies each recorded body has,
+/// by where they stand in the replay. The names stay without a body when that is not proven.
+fn name_pieces(id: &str, trial: &mut Trial<'_>, check: &mut Check<'_>) {
+    let given = |ctx: &Context| -> Vec<String> {
+        let open = ctx.named_bodies.iter().filter(|(body, _)| body.is_empty());
+        open.map(|(_, name)| name.clone()).collect()
+    };
+    let open = given(&trial.ctx);
+    if open.is_empty() {
+        return;
+    }
+    let made: Vec<(String, u64)> = super::recovered_pool::bodies(&trial.ctx, id, false)
+        .iter()
+        .filter_map(|body| {
+            let name = body.pointer("/topology/body/id")?.as_str()?;
+            Some((name.to_owned(), super::recovered_pool::slot(body)?))
+        })
+        .collect();
+    let state = super::recovered_pool::bodies(&trial.ctx, id, false)
+        .first()
+        .and_then(|body| body.pointer("/state/identifier").cloned());
+    let slots: Vec<u64> = made.iter().map(|(_, slot)| *slot).collect();
+    let names = state
+        .and_then(|state| names_in_replay(&state, &slots, &trial.ctx, &trial.prefix, check))
+        .filter(|names| names.iter().all(|name| open.contains(name)));
+    for ((body, _), name) in made.iter().zip(names.into_iter().flatten()) {
+        for entry in &mut trial.ctx.named_bodies {
+            if entry.0.is_empty() && entry.1 == name {
+                entry.0.clone_from(body);
+            }
+        }
+    }
 }
 
 /// The recorded state before `feature` and the slots of the bodies in it that the feature
@@ -1241,7 +1276,7 @@ fn changed_bodies(
         return None;
     }
     let (state, slots) = changed_slots(feature, ctx)?;
-    let names = names_in_replay(state, &slots, ctx, history, params, check)?;
+    let names = names_in_replay(state, &slots, ctx, &so_far(ctx, history, params), check)?;
     (!names.is_empty()).then_some(names)
 }
 
@@ -1251,15 +1286,14 @@ fn names_in_replay(
     state: &Value,
     slots: &[u64],
     ctx: &Context,
-    history: &History,
-    params: &[Value],
+    replayed: &History,
     check: &mut Check<'_>,
 ) -> Option<Vec<String>> {
     let stored: Vec<crate::verify::StoredBody> = slots
         .iter()
         .map(|slot| super::recovered_pool::stored(ctx, state, *slot))
         .collect::<Option<_>>()?;
-    let replayed = check.bodies(&so_far(ctx, history, params))?;
+    let replayed = check.bodies(replayed)?;
     let mut names: Vec<String> = Vec::new();
     for body in &stored {
         let mut fits = replayed.iter().filter(|(_, placed)| {

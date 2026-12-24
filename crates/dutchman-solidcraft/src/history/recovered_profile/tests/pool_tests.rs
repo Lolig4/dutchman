@@ -113,15 +113,6 @@ fn a_cut_that_splits_a_body_is_read_from_all_its_pieces() {
 }
 
 #[test]
-fn several_bodies_are_not_read_for_a_new_body() {
-    let model = split_model([2, 7]);
-    let mut ctx = Context::testing(&model);
-    let why = map(&json!({"id": "cut"}), &blind(4.0, "new_body"), &mut ctx).unwrap_err();
-    assert!(why.contains("several recorded bodies"), "{why}");
-    assert!(ctx.extra.is_empty());
-}
-
-#[test]
 fn bodies_placed_differently_are_not_read_together() {
     let mut model = split_model([2, 7]);
     model["history_bodies"][2]["topology"]["body"]["transform"][0][3] = json!(5.0);

@@ -592,6 +592,9 @@ fn input_state_body(
         .map(Vec::as_slice)
         .unwrap_or_default();
     if held_bodies.len() > 1 {
+        if let Some(found) = same_bodies(held_bodies, selection, ctx) {
+            return Ok(found);
+        }
         return slot_bodies(source, held_bodies, selection, ctx)
             .ok_or_else(|| UNSUPPORTED.to_owned());
     }
@@ -630,6 +633,27 @@ fn input_state_body(
         (Some(body), None) => Ok(vec![body]),
         _ => Err("its one input body is not the one body an earlier feature named".to_owned()),
     }
+}
+
+/// The selected bodies of a state by their own identities, when an earlier feature named each.
+fn same_bodies(
+    held: &[Value],
+    selection: &Value,
+    ctx: &Context,
+) -> Option<Vec<(Option<String>, String)>> {
+    let mut found: Vec<(Option<String>, String)> = Vec::new();
+    for body in selection.pointer("/value/bodies")?.as_array()? {
+        let id = body.as_str().filter(|_| held.contains(body))?;
+        let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
+        let ((_, name), None) = (named.next()?, named.next()) else {
+            return None;
+        };
+        if ctx.body_name_shared(id, name) || found.iter().any(|(_, other)| other == name) {
+            return None;
+        }
+        found.push((Some(id.to_owned()), name.clone()));
+    }
+    (!found.is_empty()).then_some(found)
 }
 
 /// The earlier-named bodies that the selected bodies of a several-body input state are.

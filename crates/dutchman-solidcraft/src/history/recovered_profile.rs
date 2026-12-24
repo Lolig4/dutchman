@@ -298,13 +298,8 @@ pub(super) fn map(
         match pool(consumed).as_slice() {
             [] => Ok(None),
             [one] => Ok(Some(std::borrow::Cow::Borrowed(*one))),
-            several if op != "new_body" => {
-                super::recovered_pool::merged(several, WHY).map(|body| Some(std::borrow::Cow::Owned(body)))
-            }
-            _ => Err(format!(
-                "{WHY}: the feature has several recorded bodies in the state {} it makes a new body from",
-                if consumed { "before" } else { "after" }
-            )),
+            several => super::recovered_pool::merged(several, WHY)
+                .map(|body| Some(std::borrow::Cow::Owned(body))),
         }
     };
     let result = find(false)?
@@ -320,53 +315,25 @@ pub(super) fn map(
     let assumed = std::cell::Cell::new(false);
     let mut touching = false;
     let (boundary_cap, plane_origin, travel, shift) = if op == "new_body" {
-        // The two end caps: opposite outward normals, the extrude length apart.
-        let mut caps = Vec::new();
-        for (i, a) in faces.iter().enumerate() {
-            for b in faces.iter().skip(i.saturating_add(1)) {
-                let (Some((na, oa)), Some((nb, ob))) = (a.plane, b.plane) else {
-                    continue;
-                };
-                if norm(add(na, nb)) <= ANGLE && (dot(sub(ob, oa), na).abs() - length).abs() <= NEAR
-                {
-                    caps.push((a, b, na));
+        // Outlines apart from each other give one body each, all with the same two end planes.
+        let mut ends: Option<(Vec<Edge>, V3, V3)> = None;
+        for body in pool(false) {
+            let tables = Tables::new(body, WHY)?;
+            let travel = ends.as_ref().map(|(.., travel)| *travel);
+            let (outline, origin, travel) = end_face(&tables, span, length, travel, &assumed)?;
+            match &mut ends {
+                None => ends = Some((outline, origin, travel)),
+                Some((outlines, first, _)) => {
+                    if dot(sub(origin, *first), travel).abs() > NEAR {
+                        return Err(format!(
+                            "{WHY}: the recorded bodies do not start from one plane"
+                        ));
+                    }
+                    outlines.extend(outline);
                 }
             }
         }
-        let [(a, b, na)] = caps.as_slice() else {
-            return Err(format!(
-                "{WHY}: {} pairs of opposite planar faces lie the extrude length apart, not one",
-                caps.len()
-            ));
-        };
-        for face in &faces {
-            if !face.parallel_to(*na)
-                && !std::ptr::eq(face.row, a.row)
-                && !std::ptr::eq(face.row, b.row)
-            {
-                return Err(format!(
-                    "{WHY}: a face of the recorded body is not parallel to the extrude axis"
-                ));
-            }
-        }
-        // Either cap can be the one the extrude starts from, with the same solid; where the
-        // plane lies between them then tells the two apart only for an uncentered extrude,
-        // which starts from the cap its travel along the axis is canonical from.
-        assumed.set(!span.centered() && !span.on_plane());
-        let (a, b) = if !span.centered() && !span.on_plane() && !canonical(scale(*na, -1.0)) {
-            (b, a)
-        } else {
-            (a, b)
-        };
-        let na = a.plane.map(|(normal, _)| normal).ok_or(WHY)?;
-        let travel = scale(na, -1.0);
-        let origin = a.plane.map(|(_, origin)| origin).ok_or(WHY)?;
-        let (from, to) = (tables.boundary(a.row)?, tables.boundary(b.row)?);
-        if !congruent(&from, &to, scale(travel, length)) {
-            return Err(format!(
-                "{WHY}: the two end faces do not have the same boundary"
-            ));
-        }
+        let (from, origin, travel) = ends.ok_or(WHY)?;
         // The profile plane is `before` from the cap the extrude starts from.
         (
             from,
@@ -569,6 +536,65 @@ pub(super) fn map(
     ctx.measured = Some(KIND);
     ctx.assumed = assumed.get();
     Ok((key, selection))
+}
+
+/// The end face the extrude of a recorded body starts from: its boundary, a point on it, and the
+/// direction the extrude travels, which is `travel` where another body of the extrude gave it.
+fn end_face(
+    tables: &Tables,
+    span: Span,
+    length: f64,
+    travel: Option<V3>,
+    assumed: &std::cell::Cell<bool>,
+) -> Result<(Vec<Edge>, V3, V3), String> {
+    let faces = tables.faces(WHY)?;
+    // The two end caps: opposite outward normals, the extrude length apart.
+    let mut caps = Vec::new();
+    for (i, a) in faces.iter().enumerate() {
+        for b in faces.iter().skip(i.saturating_add(1)) {
+            let (Some((na, oa)), Some((nb, ob))) = (a.plane, b.plane) else {
+                continue;
+            };
+            if norm(add(na, nb)) <= ANGLE && (dot(sub(ob, oa), na).abs() - length).abs() <= NEAR {
+                caps.push((a, b, na));
+            }
+        }
+    }
+    let [(a, b, na)] = caps.as_slice() else {
+        return Err(format!(
+            "{WHY}: {} pairs of opposite planar faces lie the extrude length apart, not one",
+            caps.len()
+        ));
+    };
+    for face in &faces {
+        if !face.parallel_to(*na)
+            && !std::ptr::eq(face.row, a.row)
+            && !std::ptr::eq(face.row, b.row)
+        {
+            return Err(format!(
+                "{WHY}: a face of the recorded body is not parallel to the extrude axis"
+            ));
+        }
+    }
+    // Either cap can be the one the extrude starts from, with the same solid; where the
+    // plane lies between them then tells the two apart only for an uncentered extrude,
+    // which starts from the cap its travel along the axis is canonical from.
+    assumed.set(!span.centered() && !span.on_plane());
+    let turned = match travel {
+        Some(travel) => dot(*na, travel) > 0.0,
+        None => !span.centered() && !span.on_plane() && !canonical(scale(*na, -1.0)),
+    };
+    let (a, b) = if turned { (b, a) } else { (a, b) };
+    let na = a.plane.map(|(normal, _)| normal).ok_or(WHY)?;
+    let travel = scale(na, -1.0);
+    let origin = a.plane.map(|(_, origin)| origin).ok_or(WHY)?;
+    let (from, to) = (tables.boundary(a.row)?, tables.boundary(b.row)?);
+    if !congruent(&from, &to, scale(travel, length)) {
+        return Err(format!(
+            "{WHY}: the two end faces do not have the same boundary"
+        ));
+    }
+    Ok((from, origin, travel))
 }
 
 /// A face as the record states it: its surface, side and vertex positions, rounded.
@@ -4406,6 +4432,49 @@ pub(in crate::history) mod tests {
         let at = |key: &str, i: usize| plane[key][i].as_f64().unwrap();
         let normal_z = at("x_dir", 0) * at("y_dir", 1) - at("x_dir", 1) * at("y_dir", 0);
         (at("origin", 2), normal_z)
+    }
+
+    /// `block` moved by `by`, its rows under names of their own.
+    fn apart(block: &Value, by: V3) -> Value {
+        fn shift(value: &mut Value, by: V3) {
+            match value {
+                Value::Array(items) => items.iter_mut().for_each(|item| shift(item, by)),
+                Value::Object(fields) => {
+                    for (key, item) in fields {
+                        if key == "position" || key == "origin" {
+                            for (axis, by) in ["x", "y", "z"].into_iter().zip(by) {
+                                item[axis] = json!(item[axis].as_f64().unwrap() + by);
+                            }
+                        } else {
+                            shift(item, by);
+                        }
+                    }
+                }
+                Value::String(id) if id.contains('-') => id.insert_str(0, "other "),
+                _ => {}
+            }
+        }
+        let mut moved = block.clone();
+        shift(&mut moved, by);
+        moved
+    }
+
+    #[test]
+    fn a_new_body_of_separate_prisms_gives_the_outline_of_each() {
+        let one = block("extrude", 10.0, 6.0, 4.0);
+        let feature = json!({"id": "extrude"});
+        let two = |by| json!({"history_bodies": [one.clone(), apart(&one, by)]});
+        let model = two([20.0, 0.0, 0.0]);
+        let mut ctx = Context::testing(&model);
+        map(&feature, &blind(4.0, "new_body"), &mut ctx).unwrap();
+        let edges = ctx.extra[0].to_string().matches("recovered-edge-").count();
+        assert_eq!(ctx.extra.len(), 1);
+        assert!(edges == 0 || edges >= 8, "{edges}");
+        assert_eq!(ctx.sketches.len(), 1);
+        // One extrude starts from one plane.
+        let model = two([20.0, 0.0, 1.0]);
+        let mut ctx = Context::testing(&model);
+        assert!(map(&feature, &blind(4.0, "new_body"), &mut ctx).is_err());
     }
 
     #[test]

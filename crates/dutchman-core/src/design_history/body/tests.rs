@@ -198,6 +198,52 @@ fn accepted_combine_operands_do_not_require_stored_result_resolution() {
 }
 
 #[test]
+fn a_combine_target_read_as_several_bodies_is_the_one_the_step_leaves() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let body = |n: u32| format!("test:model:body#{n}");
+    let set = |bodies: &[u32]| {
+        bodies
+            .iter()
+            .map(|n| body(*n))
+            .collect::<BTreeSet<String>>()
+    };
+    let open = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}}}]}});
+    let candidates = [1, 2, 3].map(|n| json!({"kind":"body","value":body(n)}));
+    let mut target = open.clone();
+    target["picks"]["value"][0]["resolution"] = json!({"kind":"unresolved",
+        "reason":"multiple_candidates","candidates":candidates});
+    let row = json!({"keep_tools":false,"operands":{"target":target,"tools":open}});
+    let told = |kept: &[u32], gone: &[u32], row: &Value| {
+        let mut plan = Plan::new(&design).unwrap();
+        plan.merged_bodies
+            .insert("consumer".into(), (set(kept), set(gone)));
+        told_by_states(row, "consumer", &plan)
+    };
+    assert_eq!(
+        told(&[2, 9], &[1, 3], &row),
+        Some((
+            json!({"kind":"bodies","value":[body(2)]}),
+            json!({"kind":"bodies","value":[body(1), body(3)]}),
+        ))
+    );
+    // Two left, none left, one that was never there, and a body gone that is no candidate.
+    assert!(told(&[2, 3], &[1], &row).is_none());
+    assert!(told(&[9], &[1, 2, 3], &row).is_none());
+    assert!(told(&[2], &[1], &row).is_none());
+    assert!(told(&[2], &[1, 3, 9], &row).is_none());
+    // Tools that stay do not vanish.
+    let mut kept = row.clone();
+    kept["keep_tools"] = json!(true);
+    assert!(told(&[2], &[1, 3], &kept).is_none());
+    // A target with no candidates is not guessed.
+    let mut unread = row.clone();
+    unread["operands"]["target"] = open.clone();
+    assert!(told(&[2], &[1, 3], &unread).is_none());
+}
+
+#[test]
 fn body_operands_bind_only_to_the_consumers_evaluation() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});

@@ -1331,6 +1331,34 @@ pub(super) fn body_names(
     names
 }
 
+/// Names for the several bodies of a new-body extrude that later features take in. Which name
+/// SolidCraft gives which body is not known here, so each is kept without a body.
+fn piece_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        return None;
+    }
+    let made = ctx.states()?.made_by(feature.get("id")?.as_str()?);
+    let outputs = feature.get("outputs").and_then(Value::as_array);
+    let unknown = |id: &Value| {
+        made.iter()
+            .filter(|body| Some(body.id.as_str()) == id.as_str())
+            .count()
+            != 1
+    };
+    if made.len() < 2 || outputs.is_some_and(|outputs| outputs.iter().any(unknown)) {
+        return None;
+    }
+    let mut names = Vec::new();
+    for _ in &made {
+        let name = (1..)
+            .map(|next| format!("Body {next}"))
+            .find(|candidate| !ctx.body_name_taken(candidate))?;
+        ctx.named_bodies.push((String::new(), name.clone()));
+        names.push(name);
+    }
+    Some(names)
+}
+
 fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     if feature
         .pointer("/source_properties/historical_bodies")
@@ -1353,7 +1381,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         .and_then(Value::as_array)
         .filter(|outputs| !outputs.is_empty())
     else {
-        return generated_body_name(feature, ctx);
+        return generated_body_name(feature, ctx).or_else(|| piece_names(feature, ctx));
     };
     let rows: Vec<Option<Value>> = outputs
         .iter()
@@ -1366,7 +1394,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     // all-or-nothing naming.
     if rows.iter().any(Option::is_none) {
         if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) || outputs.len() != 1 {
-            return None;
+            return piece_names(feature, ctx);
         }
         if !ctx.confirming_consumed_bodies {
             let producer = feature.get("id")?.as_str()?;

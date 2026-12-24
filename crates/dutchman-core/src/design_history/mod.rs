@@ -394,9 +394,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 == Some("extrude")
         })
         .filter(|id| {
-            outputs_index
-                .recorded(id)
-                .is_some_and(|recorded| !recorded.after.is_empty() || !recorded.before.is_empty())
+            // Equal bodies on both sides are evidence too: the step is left out by its name.
+            outputs_index.recorded(id).is_some()
         })
         .cloned()
         .collect();
@@ -417,6 +416,24 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 .is_some_and(|recorded| recorded.before.is_empty() && recorded.after.is_empty())
         })
         .cloned()
+        .collect();
+    plan.merged_bodies = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .and_then(kind)
+                == Some("combine")
+        })
+        .filter_map(|id| {
+            let recorded = outputs_index.recorded(id)?;
+            let gone = recorded.before.into_iter().map(|body| body.id);
+            let gone = gone.filter(|body| !recorded.kept.contains(body)).collect();
+            Some((id.clone(), (recorded.kept, gone)))
+        })
         .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
@@ -772,6 +789,9 @@ struct Plan {
     recorded_extrudes: BTreeSet<String>,
     /// The operations the source only names whose stored states before and after are equal.
     effectless: BTreeSet<String>,
+    /// Of each combine with stored states on both sides, the bodies that are in both and those
+    /// only the state before it holds.
+    merged_bodies: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
     unevaluated_blends: BTreeSet<String>,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
@@ -935,6 +955,7 @@ impl Plan {
             target_producers: BTreeMap::new(),
             recorded_extrudes: BTreeSet::new(),
             effectless: BTreeSet::new(),
+            merged_bodies: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             final_body_count: None,

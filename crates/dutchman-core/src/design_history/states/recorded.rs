@@ -30,6 +30,8 @@ pub struct Recorded {
     pub before: Vec<RecordedBody>,
     /// Those bodies after it.
     pub after: Vec<RecordedBody>,
+    /// Every body the states on both sides of the feature hold, changed or not.
+    pub kept: BTreeSet<String>,
 }
 
 /// The records of `body` in `records`, with those it shares.
@@ -177,7 +179,17 @@ impl StateIndex<'_> {
                 .collect()
         };
         let (had, has) = (ids(old), ids(new));
-        let mut found = Recorded::default();
+        let every = |records: &Topology| -> BTreeSet<String> {
+            let ids = records
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str().to_owned());
+            ids.collect()
+        };
+        let mut found = Recorded {
+            kept: every(old).intersection(&every(new)).cloned().collect(),
+            ..Recorded::default()
+        };
         for id in had.union(&has) {
             let one = had.contains(id).then(|| alone(old, &held_old, id));
             let other = has.contains(id).then(|| alone(new, &held_new, id));

@@ -7524,7 +7524,7 @@ mod tests {
             cube(),
             vec![
                 datum(1),
-                design::native(2, "Reference", "Canvas"),
+                design::native(2, "Reference", "f3d:Canvas"),
                 opaque(3, "Later"),
             ],
             Vec::new(),

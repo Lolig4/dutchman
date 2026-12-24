@@ -21,12 +21,17 @@ pub(super) fn project(
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
             if label == "combine" {
-                let (target, target_dependencies) =
-                    combine_selection(row.pointer("/operands/target"), feature, plan)?;
-                let (tools, tool_dependencies) =
-                    combine_selection(row.pointer("/operands/tools"), feature, plan)?;
-                dependencies.extend(target_dependencies);
-                dependencies.extend(tool_dependencies);
+                let (target, tools) = if let Some(told) = told_by_states(&row, feature, plan) {
+                    told
+                } else {
+                    let (target, target_dependencies) =
+                        combine_selection(row.pointer("/operands/target"), feature, plan)?;
+                    let (tools, tool_dependencies) =
+                        combine_selection(row.pointer("/operands/tools"), feature, plan)?;
+                    dependencies.extend(target_dependencies);
+                    dependencies.extend(tool_dependencies);
+                    (target, tools)
+                };
                 if let Some(fields) = row.as_object_mut() {
                     fields.insert("operands".into(), json!({"target":target,"tools":tools}));
                 }
@@ -951,6 +956,59 @@ mod topology_target_tests {
 
 #[cfg(test)]
 mod tests;
+
+/// The target and the tools of a combine that takes its tools away and whose target record reads
+/// as several bodies: the one of them still there after the step is the target, and the others,
+/// all gone, are the tools. `None` unless the stored states show exactly that and nothing else
+/// about the bodies.
+fn told_by_states(row: &Value, feature: &str, plan: &Plan) -> Option<(Value, Value)> {
+    let only = |operand: &str| -> Option<&Value> {
+        let selection = row.pointer(&format!("/operands/{operand}"))?;
+        if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+            return None;
+        }
+        let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let open = kind(pick.get("target")?) == Some("native") && pick.get("resolved").is_none();
+        open.then_some(pick)
+    };
+    if row.get("keep_tools").and_then(Value::as_bool) != Some(false) {
+        return None;
+    }
+    let (target, tools) = (only("target")?, only("tools")?);
+    if tools.get("resolution").is_some_and(|it| !it.is_null())
+        || target.pointer("/resolution/reason").and_then(Value::as_str)
+            != Some("multiple_candidates")
+    {
+        return None;
+    }
+    let candidates: BTreeSet<String> = target
+        .pointer("/resolution/candidates")?
+        .as_array()?
+        .iter()
+        .map(|it| (kind(it) == Some("body")).then(|| payload(it).as_str().map(str::to_owned))?)
+        .collect::<Option<_>>()?;
+    let (kept, gone) = plan.merged_bodies.get(feature)?;
+    let mut left = candidates.intersection(kept);
+    let (target, None) = (left.next()?, left.next()) else {
+        return None;
+    };
+    let others: BTreeSet<String> = candidates.difference(kept).cloned().collect();
+    if others.is_empty() || others != *gone {
+        return None;
+    }
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|state| text(state, "input_of") == Some(feature));
+    let state = states.next().and_then(|state| state.get("id"));
+    let bodies = |bodies: Vec<&String>| match state {
+        Some(state) => json!({"kind":"historical","value":{"state":state,"bodies":bodies}}),
+        None => json!({"kind":"bodies","value":bodies}),
+    };
+    Some((bodies(vec![target]), bodies(others.iter().collect())))
+}
 
 /// Bind combine operands to stored result identities, never to display names or
 /// a guessed single output. The downstream mapper proves the producer replayed.
