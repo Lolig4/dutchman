@@ -155,7 +155,7 @@ fn picked(feature: &Value, ctx: &Context) -> Result<Option<Vec<Region>>, String>
     else {
         return Ok(None);
     };
-    let mut regions = Vec::new();
+    let mut targets = Vec::new();
     for pick in picks {
         let target = pick.get("target");
         if target.and_then(|t| t.get("kind")).and_then(Value::as_str) != Some("sketch_region") {
@@ -168,6 +168,15 @@ fn picked(feature: &Value, ctx: &Context) -> Result<Option<Vec<Region>>, String>
         ) else {
             return Ok(None);
         };
+        targets.push((sketch, region));
+    }
+    let sketches: BTreeSet<&str> = targets.iter().map(|(sketch, _)| *sketch).collect();
+    // Regions of one sketch are no group, whatever their boundaries are.
+    if sketches.len() < 2 {
+        return Ok(None);
+    }
+    let mut regions = Vec::new();
+    for (sketch, region) in targets {
         let holes = region
             .get("holes")
             .and_then(Value::as_array)
@@ -181,8 +190,7 @@ fn picked(feature: &Value, ctx: &Context) -> Result<Option<Vec<Region>>, String>
             holes,
         });
     }
-    let sketches: BTreeSet<&str> = regions.iter().map(|r| r.sketch.as_str()).collect();
-    Ok((sketches.len() > 1).then_some(regions))
+    Ok(Some(regions))
 }
 
 /// The one sketch holding the loops that the grouped profile of `feature` picks, and its
@@ -361,9 +369,13 @@ mod tests {
 
     #[test]
     fn picks_of_one_sketch_are_left_to_the_ordinary_mapping() {
-        let (found, extras) = run((O, X, Y), vec![pick("s1", "a")]);
-        assert!(found.unwrap().is_none());
-        assert_eq!(extras, 0);
+        let mut cut = pick("s1", "a");
+        cut["target"]["value"]["region"]["outer"][0]["fragment"] = json!({"from": 0, "to": 1});
+        for picks in [vec![pick("s1", "a")], vec![pick("s1", "a"), cut]] {
+            let (found, extras) = run((O, X, Y), picks);
+            assert!(found.unwrap().is_none());
+            assert_eq!(extras, 0);
+        }
     }
 
     #[test]
