@@ -22,6 +22,8 @@ dutchman-solidworks = { path = "crates/dutchman-solidworks", version = "0.6.2" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cadeeaadf22b343e936c38f9dd4fc007dcfc3" }
 aho-corasick = "1.1"
+# Reads a font's capital height, to size sketch text.
+ttf-parser = "0.25"
 # A commit of cadmpeg main.
 cadmpeg-codec-f3d = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438" }
 cadmpeg-codec-onshape = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438" }

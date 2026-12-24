@@ -1418,7 +1418,7 @@ impl Builder {
 ///
 /// SolidCraft sets the letters when it opens the sketch, from the text, the font, the height
 /// (the capital height), the baseline start, the angle and the alignment. The source's
-/// width scaling and a medium weight have no counterpart.
+/// width scaling and weights other than regular and bold have no counterpart.
 fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, String> {
     let bad = || "its text sketch curve is malformed".to_owned();
     let text = geometry
@@ -1443,14 +1443,18 @@ fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, Str
     let angle = number(placement.get("rotation")).unwrap_or(0.0);
     let mut style = serde_json::Map::new();
     let mut notes: Vec<&str> = Vec::new();
-    match number(geometry.get("font_weight")) {
-        Some(weight) if weight >= 700.0 => {
+    // SolidCraft has the regular and the bold face; another weight takes the nearer one.
+    if let Some(weight) = number(geometry.get("font_weight")) {
+        if weight >= 550.0 {
             style.insert("bold".to_owned(), json!(true));
         }
-        Some(weight) if weight > 450.0 => {
-            notes.push("a medium weight is set in the regular weight");
+        if weight != 400.0 && weight != 700.0 && weight != 750.0 {
+            notes.push(if weight >= 550.0 {
+                "its weight is set in the bold face"
+            } else {
+                "its weight is set in the regular face"
+            });
         }
-        _ => {}
     }
     let kind_of = |key: &str| {
         geometry
@@ -2800,7 +2804,7 @@ mod tests {
         let notes: Vec<&str> = report.losses().iter().map(|l| l.detail.as_str()).collect();
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert!(notes.iter().any(|n| n.contains("width scaling")));
-        assert!(notes.iter().any(|n| n.contains("medium weight")));
+        assert!(notes.iter().any(|n| n.contains("regular face")));
         assert!(notes.iter().any(|n| n.contains("top or bottom anchoring")));
         assert!(report
             .losses()

@@ -55,7 +55,9 @@ mod reference;
 pub mod retention;
 mod shape_binder;
 mod sheet;
+mod font;
 mod sketch;
+mod sketch_text;
 mod spatial;
 mod spatial_profiles;
 pub mod states;
@@ -317,7 +319,8 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let design = serde_json::to_value(&ir.design).ok()?;
+    let mut design = serde_json::to_value(&ir.design).ok()?;
+    sketch_text::project(&mut design, &sketch_text::Native::read(ir), report);
     project_design(ir, &design, report)
 }
 

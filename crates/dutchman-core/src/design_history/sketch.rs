@@ -674,7 +674,8 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
         Some("defined") => {
             let body = payload(definition);
             let form = body.get("form").unwrap_or(&Value::Null);
-            // Text and block instances put more than a curve on the sketch.
+            // Text and block instances put more than a curve on the sketch; a text this far is
+            // one `sketch_text` could not read.
             if matches!(kind(form), Some("text" | "block_instance")) {
                 return Err(format!(
                     "the entity {id} is defined by a {}, which is not projected yet",
@@ -774,6 +775,14 @@ fn curve(curve: &Value) -> Result<Value, String> {
     let body = payload(curve);
     match kind(curve) {
         Some("point") => Ok(json!({"kind": "point", "position": point(body)?})),
+        // Already the row the writer reads (`sketch_text`).
+        Some("text") => {
+            let mut row = body.clone();
+            if let Some(object) = row.as_object_mut() {
+                object.insert("kind".to_owned(), json!("text"));
+            }
+            Ok(row)
+        }
         Some("line") => Ok(json!({
             "kind": "line",
             "start": point(field(body, "start")?)?,
