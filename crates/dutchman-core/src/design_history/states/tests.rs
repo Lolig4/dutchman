@@ -1103,3 +1103,26 @@ fn an_emptied_body_is_gone_at_the_step_that_empties_it() {
     assert_eq!((recorded.before.len(), recorded.after.len()), (1, 0));
     assert!(recorded.kept.is_empty());
 }
+
+#[test]
+fn a_body_a_base_feature_moves_elsewhere_is_marked_as_moved() {
+    let stored = json!({"kind": "stored", "value": {"bodies": ["synthetic:moved:body#0"],
+        "tessellations": [], "origin": {"kind": "base"}, "native_options": {},
+        "source_settings": {}}});
+    let mut ir = history(|earlier, _| {
+        let text = earlier.to_string();
+        let copy = text.replace("synthetic:earlier:", "synthetic:moved:");
+        let copy: Value = serde_json::from_str(&copy).unwrap();
+        vec![state(1, 1, earlier), state(2, 2, &copy)]
+    });
+    ir.design.features[1].definition.operation = serde_json::from_value(stored).unwrap();
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.moved_bodies(),
+        ["synthetic:earlier:body#0".to_owned()].into()
+    );
+    // A component's slice carries the mark, without the feature that moves.
+    let mut slice = history(|_, _| Vec::new());
+    super::mark_moved(&mut slice, &index.moved_bodies());
+    assert_eq!(super::StateIndex::new(&slice).moved_bodies().len(), 1);
+}

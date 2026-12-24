@@ -2,10 +2,13 @@
 
 use std::collections::BTreeSet;
 
+use cadmpeg_ir::attributes::{AttributeTarget, AttributeValue, SourceAttribute};
 use cadmpeg_ir::design::evaluation::{Evaluation, StateBase};
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::refs::{Evaluated, Position};
-use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::document::{CadIr, Topology};
+use cadmpeg_ir::ids::AttributeId;
+use cadmpeg_ir::references::InstanceTarget;
 
 use super::measures::{holders, touched, Holders};
 use super::{input_evaluation, StateIndex};
@@ -42,6 +45,9 @@ fn alone(records: &Topology, held: &Holders<'_>, body: &str) -> Topology {
     })
 }
 
+/// The attribute a component's history slice carries the bodies moved out of it in.
+const MOVED: &str = "dutchman:moved_bodies";
+
 /// The bodies of `records` that hold geometry. A body a feature emptied keeps its record, and
 /// counts as absent until a later one fills it.
 fn filled<'t>(records: &Topology, held: &Holders<'t>) -> BTreeSet<String> {
@@ -54,6 +60,50 @@ fn filled<'t>(records: &Topology, held: &Holders<'t>) -> BTreeSet<String> {
         .filter_map(|id| held.get(id).copied().flatten())
         .map(str::to_owned)
         .collect()
+}
+
+/// The records of a body without their ids: equal for a body and its copy in another file.
+fn shape(records: &Topology) -> Option<[Vec<String>; 3]> {
+    fn without_ids<'r, T: serde::Serialize + 'r>(
+        rows: impl IntoIterator<Item = &'r T>,
+    ) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for row in rows {
+            let mut row = serde_json::to_value(row).ok()?;
+            let fields = row.as_object_mut()?;
+            fields.remove("id");
+            fields.remove("source_object");
+            out.push(row.to_string());
+        }
+        out.sort_unstable();
+        Some(out)
+    }
+    let transforms = records.bodies.iter().map(|body| &body.transform);
+    let transforms = transforms
+        .map(|transform| serde_json::to_string(transform).ok())
+        .collect::<Option<_>>()?;
+    Some([
+        transforms,
+        without_ids(&records.points)?,
+        without_ids(&records.surfaces)?,
+    ])
+}
+
+/// Marks `slice`, the history of one component, with the bodies the design moves out of it.
+pub(crate) fn mark_moved(slice: &mut CadIr, moved: &BTreeSet<String>) {
+    let Ok(id) = AttributeId::mint("dutchman:slice:attribute#moved-bodies") else {
+        return;
+    };
+    if moved.is_empty() {
+        return;
+    }
+    let values = moved.iter().cloned().map(AttributeValue::String).map(Some);
+    slice.model.attributes.push(SourceAttribute {
+        id,
+        target: InstanceTarget::new(AttributeTarget::Document),
+        name: MOVED.to_owned(),
+        values: values.collect(),
+    });
 }
 
 /// Whether `body` lies in the same place in both sets of records, by its transform, points,
@@ -71,6 +121,45 @@ pub(super) fn same_place(one: &Topology, other: &Topology, body: &str) -> bool {
 }
 
 impl StateIndex<'_> {
+    /// The bodies a base feature moves elsewhere, as into a new component: each is gone at
+    /// the feature, and a new body with the same points and surfaces is there instead. Those
+    /// marked on a component's slice, whose own history lacks that feature, count too.
+    pub fn moved_bodies(&self) -> BTreeSet<String> {
+        let marked = self.ir.model.attributes.iter();
+        let mut moved: BTreeSet<String> = marked
+            .filter(|attribute| attribute.name == MOVED)
+            .flat_map(|attribute| attribute.values.iter())
+            .filter_map(|value| match value {
+                Some(AttributeValue::String(id)) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for feature in &self.ir.design.features {
+            let operation = &feature.definition.operation;
+            if !matches!(operation, FeatureOperation::Stored { .. }) {
+                continue;
+            }
+            let Some(recorded) = self.recorded(feature.id.as_str()) else {
+                continue;
+            };
+            let only = |rows: &[RecordedBody], others: &[RecordedBody]| {
+                rows.iter()
+                    .filter(|row| others.iter().all(|other| other.id != row.id))
+                    .filter_map(|row| Some((row.id.clone(), shape(&row.records)?)))
+                    .collect::<Vec<_>>()
+            };
+            let mut new = only(&recorded.after, &recorded.before);
+            for (id, gone) in only(&recorded.before, &recorded.after) {
+                // Each new body accounts for one that is gone.
+                if let Some(at) = new.iter().position(|(_, shape)| *shape == gone) {
+                    new.swap_remove(at);
+                    moved.insert(id);
+                }
+            }
+        }
+        moved
+    }
+
     /// Whether two stored states hold the same bodies, whatever their components' poses.
     pub(super) fn same_bodies(&self, one: &Evaluation, other: &Evaluation) -> bool {
         self.resolve(one)

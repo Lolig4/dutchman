@@ -95,7 +95,7 @@ pub(super) fn attach(
     losses: &[dutchman_core::Loss],
 ) {
     let mut bodies = Vec::new();
-    let mut lost = super::lost_bodies::LostBodies::default();
+    let mut lost = super::lost_bodies::LostBodies::new(states.moved_bodies());
     let features = model.get_mut("features").and_then(Value::as_array_mut);
     for feature in features.into_iter().flatten() {
         let Some(id) = feature.get("id").and_then(Value::as_str).map(str::to_owned) else {

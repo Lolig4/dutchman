@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 pub mod measures;
 mod qualified;
 mod recorded;
+pub(crate) use recorded::mark_moved;
 pub use recorded::{Recorded, RecordedBody};
 
 /// A body only a stored state of the history holds.

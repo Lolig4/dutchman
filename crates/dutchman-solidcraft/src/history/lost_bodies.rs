@@ -23,7 +23,11 @@ struct Followed {
 
 /// The bodies of every component's history.
 #[derive(Default)]
-pub(super) struct LostBodies(BTreeMap<String, Followed>);
+pub(super) struct LostBodies {
+    components: BTreeMap<String, Followed>,
+    /// The bodies the source moves into another component: gone, but not lost.
+    moved: BTreeSet<String>,
+}
 
 /// Whether `text` or a text in it is one of `wanted`.
 fn mentions(value: &Value, wanted: &BTreeSet<&str>) -> bool {
@@ -52,11 +56,19 @@ fn takes(feature: &Value, recorded: &Recorded, body: &str) -> bool {
 }
 
 impl LostBodies {
+    pub(super) fn new(moved: BTreeSet<String>) -> Self {
+        Self {
+            moved,
+            ..Self::default()
+        }
+    }
+
     /// Takes in the states around `feature`. The reason they prove nothing about it, when a body
     /// is missing from them.
     pub(super) fn follow(&mut self, feature: &Value, recorded: &Recorded) -> Option<String> {
         let scope = feature.get("product_definition").and_then(Value::as_str);
-        let Followed { held, lost } = self.0.entry(scope.unwrap_or_default().into()).or_default();
+        let scope = scope.unwrap_or_default().to_owned();
+        let Followed { held, lost } = self.components.entry(scope).or_default();
         let name = super::describe(feature);
         let here = |rows: &[dutchman_core::design_history::states::RecordedBody], id: &str| {
             recorded.kept.contains(id) || rows.iter().any(|row| row.id == id)
@@ -64,6 +76,8 @@ impl LostBodies {
         for id in std::mem::take(held) {
             if here(&recorded.after, &id) {
                 held.insert(id);
+            } else if self.moved.contains(&id) {
+                continue;
             } else if !here(&recorded.before, &id) || !takes(feature, recorded, &id) {
                 lost.insert(id, name.clone());
             }
@@ -160,6 +174,12 @@ mod tests {
         ] {
             assert_eq!(run(&taker, &gone), None);
         }
+        // A body moved into another component is not lost.
+        let mut moved = LostBodies::new(["b".to_owned()].into());
+        let base = step("Base", "extrude", json!({"op": "new_body"}));
+        assert_eq!(moved.follow(&base, &states(&[], &["a", "b"], &[])), None);
+        let idle = step("Idle", "move_face", json!({}));
+        assert_eq!(moved.follow(&idle, &states(&[], &[], &["a"])), None);
         // A combine takes only what it names.
         let other = step("Merge", "combine", json!({"op": "join", "tools": ["c"]}));
         assert!(run(&other, &gone).is_some());
