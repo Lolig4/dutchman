@@ -389,6 +389,23 @@ fn an_unqualified_connector_keeps_its_root_frame() {
 }
 
 #[test]
+fn a_side_without_a_part_or_a_stored_frame_is_not_taken_for_the_root() {
+    // How cadmpeg writes a side it cannot tie to a part: no context, as on a root side, but
+    // no frame either. A root side states its frame.
+    let mut side = frame("a");
+    side["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    side.as_object_mut().unwrap().remove("resolved");
+    side["after"] = json!([{"kind": "fixed", "value": IDENTITY}]);
+    assert_eq!(
+        connector_impl(&side, "assembly", &BTreeMap::new(), true).unwrap_err(),
+        "which parts it connects can't be read yet"
+    );
+}
+
+#[test]
 fn export_keeps_independent_bounds_and_relation_values() {
     let mut cylinder = joint(json!({"kind":"cylindrical","value":{"axis":"z"}}));
     cylinder["kind"]["value"]["offset"] = json!({"z":{"kind":"literal","value":2.0}});
