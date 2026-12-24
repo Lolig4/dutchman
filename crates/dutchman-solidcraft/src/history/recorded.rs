@@ -95,6 +95,7 @@ pub(super) fn attach(
     losses: &[dutchman_core::Loss],
 ) {
     let mut bodies = Vec::new();
+    let mut lost = super::lost_bodies::LostBodies::default();
     let features = model.get_mut("features").and_then(Value::as_array_mut);
     for feature in features.into_iter().flatten() {
         let Some(id) = feature.get("id").and_then(Value::as_str).map(str::to_owned) else {
@@ -106,6 +107,7 @@ pub(super) fn attach(
         };
         let mut properties: Map<String, Value> = Map::new();
         if let Some(recorded) = states.recorded(&id) {
+            let incomplete = lost.follow(feature, &recorded);
             let mut slots: Vec<u64> = recorded
                 .before
                 .iter()
@@ -118,7 +120,7 @@ pub(super) fn attach(
                 let list: Vec<String> = slots.iter().map(u64::to_string).collect();
                 properties.insert("affected_bodies".to_owned(), json!(list.join(",")));
             }
-            if slots.is_empty() && after.complete && !after.may_be_short {
+            if slots.is_empty() && after.complete && !after.may_be_short && incomplete.is_none() {
                 properties.insert("transition_geometry".to_owned(), json!("unchanged"));
             }
             if !recorded.after.is_empty() && lost_curves(feature, losses) {
@@ -126,7 +128,11 @@ pub(super) fn attach(
             }
             // Both states are stored, and no body differs between them.
             if recorded.before.is_empty() && recorded.after.is_empty() {
-                properties.insert(UNCHANGED.to_owned(), json!("true"));
+                let (key, value) = match incomplete {
+                    Some(why) => (super::lost_bodies::INCOMPLETE, why),
+                    None => (UNCHANGED, "true".to_owned()),
+                };
+                properties.insert(key.to_owned(), json!(value));
             }
             // What a join takes in is gone after it.
             let join = super::operation(feature).get("op").and_then(Value::as_str) == Some("join");
