@@ -797,14 +797,38 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
         .filter(|v| v.iter().all(|n| n.is_finite()))
         .ok_or_else(|| "its body transform has no finite coordinates".into())
 }
-fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
-    if value.get("resolved").is_some() {
-        return Err("composed body transform caches are not supported yet".into());
+/// The shift of a rigid matrix that turns nothing.
+fn fixed_translation(matrix: &Value) -> Result<[f64; 3], String> {
+    let rows: [[f64; 4]; 3] = serde_json::from_value(matrix.clone())
+        .map_err(|_| "its body transform matrix is not readable".to_owned())?;
+    let mut shift = [0.0; 3];
+    for (at, ([x, y, z, by], shift)) in rows.into_iter().zip(&mut shift).enumerate() {
+        let turned = [x, y, z]
+            .iter()
+            .enumerate()
+            .any(|(column, n)| *n != f64::from(u8::from(column == at)));
+        if turned {
+            return Err("a fixed body transform that turns the body is not supported yet".into());
+        }
+        *shift = by;
     }
+    Ok(shift)
+}
+
+fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
     let steps = value
         .get("steps")
         .and_then(Value::as_array)
         .ok_or("its transform steps are absent")?;
+    // The composed motion says no more than the one fixed matrix it repeats.
+    if let Some(composed) = value.get("resolved") {
+        let [step] = steps.as_slice() else {
+            return Err("composed body transform caches are not supported yet".into());
+        };
+        if kind(step) != Some("fixed") || payload(step) != composed {
+            return Err("composed body transform caches are not supported yet".into());
+        }
+    }
     if steps.is_empty() {
         return Err("its body transform is not resolved".into());
     }
@@ -889,6 +913,7 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                     Some(json!({"origin":xyz(origin),"direction":xyz(direction),"angle":angle}));
                 [0.0; 3]
             }
+            Some("fixed") => fixed_translation(v)?,
             Some(other) => return Err(format!("a {other} body transform is not supported yet")),
             None => return Err("its body transform kind is absent".into()),
         };
