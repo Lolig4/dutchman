@@ -3872,7 +3872,7 @@ fn joint(
                 // Further motion is measured from the placements once the parts are placed.
                 (
                     Motion::Revolute { angle: 0.0, limits },
-                    compose(&frame_b, &turn(number("angle"))),
+                    offset(number("angle")),
                 )
             }
             "slider" => {
@@ -3889,7 +3889,7 @@ fn joint(
                         },
                         limits,
                     },
-                    offset(0.0),
+                    offset(number("angle")),
                 )
             }
             other => return Err(format!("{other} joints are not converted yet")),
@@ -11144,6 +11144,64 @@ mod tests {
         let b = compose(&world_at(&assembly, &[0, 0]).unwrap(), &joint.frame_b);
         assert!(near(&compose(&a, &joint.meeting()), &b), "{joint:?}");
         (world, joint, notes)
+    }
+
+    #[test]
+    fn a_joint_applies_its_whole_offset_to_parts_not_placed_as_jointed() {
+        // Both connectors at their blocks' own origins, the blocks 30 apart.
+        for (kind, offset) in [
+            (json!({"kind": "fixed", "angle": 0.4}), [4.0, 6.0, 8.0]),
+            (json!({"kind": "revolute", "angle": 0.4}), [4.0, 6.0, 8.0]),
+            (json!({"kind": "slider", "angle": 0.4, "distance": 7.0}), [4.0, 6.0, 0.0]),
+        ] {
+            let mut kind = kind;
+            kind["translation_offset"] = json!(offset);
+            let identity = || connector_at(2, &[], IDENTITY);
+            let other = connector_at(1, &[], IDENTITY);
+            let (_, joint, notes) = joined(kind.clone(), identity(), other);
+            assert!(near(&joint.frame_b, &at(offset, 0.4)), "{kind} {joint:?} {notes:?}");
+        }
+    }
+
+    #[test]
+    fn a_joint_keeps_parts_placed_as_jointed_without_counting_its_offset_twice() {
+        // Block 2 is placed 10 along the axis from block 1 and turned 0.3 rad about it, and
+        // set off sideways by the offset the joint states.
+        for (kind, sideways) in [
+            (json!({"kind": "revolute", "angle": 0.5, "translation_offset": [0.0, 0.0, -2.0]}), 0.0),
+            (json!({"kind": "revolute", "angle": 0.5, "translation_offset": [2.0, 0.0, -2.0]}), 2.0),
+            (json!({"kind": "slider", "angle": 0.5, "distance": 10.0,
+                "translation_offset": [2.0, 0.0, 0.0]}), 2.0),
+        ] {
+            let mut turned = placed(2, "block", inside(0), 0.0);
+            turned["transform"] = json!(at([sideways, 0.0, 10.0], 0.3));
+            let rows = json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                turned
+            ]);
+            let model = with_joints(
+                nested(false, Some(rows)),
+                json!([joint(
+                    1,
+                    kind.clone(),
+                    connector_at(2, &[], facing(IDENTITY)),
+                    connector_at(1, &[], IDENTITY)
+                )]),
+            );
+            let (assembly, notes) = local_components(&model).unwrap().unwrap();
+            let world = world_at(&assembly, &[0, 1]).unwrap();
+            let kept = at([100.0 + sideways, 0.0, 10.0], 0.3);
+            assert!(near(&world, &kept), "{kind} {world:?} {notes:?}");
+            let joint = &assembly.joints[0];
+            // B's frame is where A's meets it: the shift along the axis is the placements'.
+            let a = compose(&world, &joint.frame_a);
+            let b = compose(&world_at(&assembly, &[0, 0]).unwrap(), &joint.frame_b);
+            assert!(near(&compose(&a, &joint.meeting()), &b), "{kind} {joint:?}");
+            if let Motion::Slider { distance, .. } = joint.motion {
+                assert!((distance.abs() - 10.0).abs() < 1e-9, "{distance}");
+            }
+        }
     }
 
     #[test]
