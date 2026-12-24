@@ -206,9 +206,21 @@ pub struct Projected {
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
-    let Ok(design) = serde_json::to_value(&ir.design) else {
+    // Only these two arenas: the stored states can hold far more than the rest of the design.
+    let (Ok(containers), Ok(features)) = (
+        serde_json::to_value(&ir.design.containers),
+        serde_json::to_value(&ir.design.features),
+    ) else {
         return false;
     };
+    let design = Value::Object(
+        [
+            ("containers".to_owned(), containers),
+            ("features".to_owned(), features),
+        ]
+        .into_iter()
+        .collect(),
+    );
     let containers: Vec<_> = json::rows(&design, "containers").collect();
     let [container] = containers.as_slice() else {
         return false;
@@ -375,6 +387,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .order
         .members
         .iter()
+        // The states around a feature are its results too: read them while they are at hand.
+        .inspect(|id| outputs_index.read_results(id))
         .filter(|id| plan.reads_input_topology(id))
         .filter_map(|id| {
             if plan
@@ -475,7 +489,17 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
-    let mut design = design.clone();
+    // The readers below take no stored state, which can outweigh the rest of the design.
+    let mut design = match design.as_object() {
+        Some(arenas) => Value::Object(
+            arenas
+                .iter()
+                .filter(|(arena, _)| *arena != "evaluations")
+                .map(|(arena, rows)| (arena.clone(), rows.clone()))
+                .collect(),
+        ),
+        None => design.clone(),
+    };
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.
     if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {

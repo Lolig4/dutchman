@@ -24,7 +24,7 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     }
     parameter_history(ir, &mut document);
     onshape_history(&mut document);
-    let joints = design_joints(&document);
+    let joints = design_joints(&mut document);
     if let (Some(model), false) = (
         document.get_mut("model").and_then(Value::as_object_mut),
         joints.is_empty(),
@@ -56,7 +56,8 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
         })
         .collect();
     // Read from the document built so far: ReadView::new would call to_value again.
-    let view = crate::ir_read::ReadView::from_document(document.clone());
+    // The view takes the document and gives it back, as a copy would hold the geometry twice.
+    let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
     let mut parameters = crate::design_history::parameters_in(&view);
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
     let mut ordinals = std::collections::BTreeMap::new();
@@ -89,6 +90,7 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
             row
         })
         .collect();
+    *document = view.into_document();
     if let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) {
         model.insert("parameters".to_owned(), Value::Array(rows));
     }
@@ -145,7 +147,7 @@ pub(crate) const HISTORY_ARENAS: [&str; 7] = [
 
 /// The joint rows the assembly mappers read, from each scope of the design layer. A joint that
 /// can't be read is a row that says why, so the report names every joint that isn't written.
-fn design_joints(document: &Value) -> Vec<Value> {
+fn design_joints(document: &mut Value) -> Vec<Value> {
     let scopes: Vec<String> = document
         .pointer("/design/scopes")
         .and_then(Value::as_array)
@@ -160,8 +162,8 @@ fn design_joints(document: &Value) -> Vec<Value> {
     // Each definition is read once: a reading already covers all of its scopes.
     let mut read_already = std::collections::BTreeSet::new();
     use crate::ir_read::Fallback;
-    let view = crate::ir_read::ReadView::from_document(document.clone());
-    scopes
+    let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
+    let joints = scopes
         .iter()
         .filter(|definition| read_already.insert(definition.as_str()))
         .flat_map(|definition| {
@@ -174,9 +176,11 @@ fn design_joints(document: &Value) -> Vec<Value> {
                 }
                 Some(Fallback::Incomplete(reason)) => reason,
             };
-            crate::joints::unread(document, definition, &reason)
+            crate::joints::unread(view.document(), definition, &reason)
         })
-        .collect()
+        .collect();
+    *document = view.into_document();
+    joints
 }
 
 /// [`to_value`], as text.

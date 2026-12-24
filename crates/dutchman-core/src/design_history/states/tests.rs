@@ -1033,3 +1033,34 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
     let own = refusal(&itself, Value::clone);
     assert!(own.contains("does not come earlier"), "{own}");
 }
+
+#[test]
+fn results_read_ahead_match_direct_reads_and_resolve_no_state_again() {
+    let ir = history(|earlier, nothing| {
+        // A captured tool result that names a body without a face for it.
+        let mut named = nothing.clone();
+        named["bodies"] = json!([earlier["bodies"][0].clone()]);
+        named["bodies"][0]["id"] = json!("synthetic:tool:body#0");
+        let mut tool = state(3, 2, &named);
+        tool["of"] = json!({"kind": "tool", "value": feature_id(2)});
+        vec![state(1, 1, earlier), state(2, 2, nothing), tool]
+    });
+    let direct = super::StateIndex::new(&ir);
+    let ahead = super::StateIndex::new(&ir);
+    let features = [feature_id(1), feature_id(2)];
+    for id in &features {
+        ahead.read_results(id);
+    }
+    let resolved = ahead.resolve_calls.get();
+    for id in &features {
+        assert_eq!(ahead.identity_results(id), direct.identity_results(id));
+        assert_eq!(ahead.made_by(id), direct.made_by(id));
+        assert_eq!(ahead.final_outputs(id), direct.final_outputs(id));
+    }
+    assert_eq!(ahead.made_by(&features[0]).len(), 1);
+    assert_eq!(
+        ahead.identity_results(&features[1]),
+        ["synthetic:tool:body#0"]
+    );
+    assert_eq!(ahead.resolve_calls.get(), resolved);
+}
