@@ -1101,7 +1101,22 @@ impl History {
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
-    pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) -> bool {
+    ///
+    /// The bodies of a `temporary` history are removed again or never shown: its names are kept
+    /// apart from those the design holds, and take none from the bodies named after it.
+    pub(crate) fn rename_bodies(
+        &mut self,
+        label: &str,
+        taken: &mut BodyNames,
+        temporary: bool,
+    ) -> bool {
+        let mut apart;
+        let taken = if temporary {
+            apart = taken.clone();
+            &mut apart
+        } else {
+            taken
+        };
         let names: std::collections::BTreeSet<String> = self
             .features
             .iter()
@@ -1231,7 +1246,7 @@ impl History {
 
 /// Explicit CADIR names keep their existing component disambiguation; newly
 /// matched default imports use the names previously allocated by SolidCraft.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct BodyNames {
     explicit: BTreeSet<String>,
     all: BTreeSet<String>,
@@ -4638,7 +4653,7 @@ mod tests {
             ..History::default()
         };
         let mut taken = ["Part".to_owned()].into_iter().collect();
-        history.rename_bodies("Second", &mut taken);
+        history.rename_bodies("Second", &mut taken, false);
         assert_eq!(history.features[0]["body_names"], json!(["Part (Second)"]));
         assert_eq!(history.features[1]["target"], "Part (Second)");
         assert_eq!(history.features[1]["tools"], json!(["Part (Second)"]));
@@ -4660,7 +4675,7 @@ mod tests {
             ..History::default()
         };
         let mut taken = ["Part".to_owned()].into_iter().collect();
-        history.rename_bodies("Second", &mut taken);
+        history.rename_bodies("Second", &mut taken, false);
         // A name of its own that only looks like a piece's stays.
         assert_eq!(
             history.features[1]["targets"],
@@ -4679,11 +4694,28 @@ mod tests {
             ..History::default()
         };
         let mut taken = ["Body 1".to_owned()].into_iter().collect();
-        assert!(history.rename_bodies("Panel", &mut taken));
+        assert!(history.rename_bodies("Panel", &mut taken, false));
         assert_eq!(history.features[0]["body_names"], json!(["Body 1 (Panel)"]));
         // An entirely explicit prefix can still use the textual rename directly.
         history.replayed_bodies = Some(vec!["Body 1 (Panel)".into()]);
-        assert!(!history.rename_bodies("Panel", &mut taken));
+        assert!(!history.rename_bodies("Panel", &mut taken, false));
+    }
+
+    #[test]
+    fn a_history_whose_bodies_do_not_stay_takes_no_name() {
+        let history = || History {
+            features: vec![json!({"type": "import", "body_names": ["Body"]})],
+            default_bodies: BTreeMap::from([("Body".to_owned(), "Body".to_owned())]),
+            ..History::default()
+        };
+        let mut taken = BodyNames::default();
+        history().rename_bodies("First", &mut taken, true);
+        let mut second = history();
+        second.rename_bodies("Second", &mut taken, false);
+        assert!(second.default_bodies.contains_key("Body"));
+        let mut third = history();
+        third.rename_bodies("Third", &mut taken, false);
+        assert!(third.default_bodies.contains_key("Body (2)"));
     }
 
     #[test]
@@ -4699,7 +4731,7 @@ mod tests {
             face_looks: vec![json!({"body": "Block (2)", "color": [0, 0, 255]})],
             ..History::default()
         };
-        history.rename_bodies("Component", &mut taken);
+        history.rename_bodies("Component", &mut taken, false);
         assert!(history.features[0].get("body_names").is_none());
         assert_eq!(
             history.default_bodies.keys().cloned().collect::<Vec<_>>(),
@@ -4712,7 +4744,7 @@ mod tests {
             features: vec![json!({"body_names": ["Block (2)"]})],
             ..History::default()
         };
-        next.rename_bodies("Later", &mut taken);
+        next.rename_bodies("Later", &mut taken, false);
         assert_eq!(next.features[0]["body_names"], json!(["Block (2)"]));
     }
 
