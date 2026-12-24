@@ -3391,6 +3391,42 @@ pub(crate) struct ReplayedEdge {
     pub circle: Option<ReplayedCircle>,
 }
 
+impl ReplayedEdge {
+    /// The names of the faces this edge joins. SolidCraft writes them separated by `|`, a
+    /// name of its own holding one in parentheses (`F5:blend(A|B)`), and ends the whole with
+    /// `~k` where several edges join the same faces. None for unbalanced parentheses.
+    pub(crate) fn faces(&self) -> Option<Vec<&str>> {
+        let name = match self.name.rsplit_once('~') {
+            Some((name, tie))
+                if !tie.is_empty() && tie.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                name
+            }
+            _ => &self.name,
+        };
+        let mut faces = Vec::new();
+        let (mut depth, mut start) = (0usize, 0usize);
+        for (at, byte) in name.bytes().enumerate() {
+            match byte {
+                b'(' => depth = depth.checked_add(1)?,
+                b')' => depth = depth.checked_sub(1)?,
+                b'|' if depth == 0 => {
+                    faces.push(name.get(start..at)?);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        faces.push(name.get(start..)?);
+        (depth == 0).then_some(faces)
+    }
+
+    /// Whether `face` is one of the faces this edge joins.
+    pub(crate) fn joins(&self, face: &str) -> bool {
+        self.faces().is_some_and(|faces| faces.contains(&face))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReplayedCircle {
     pub center: [f64; 3],
@@ -7837,5 +7873,31 @@ mod measured_body_tests {
             ..placed
         };
         assert!(StoredBody::measured(&unmeasured).is_none());
+    }
+}
+
+#[cfg(test)]
+mod edge_name_tests {
+    use super::ReplayedEdge;
+
+    #[test]
+    fn an_edge_joins_the_faces_its_name_lists() {
+        let edge = |name: &str| ReplayedEdge {
+            start: [0.0; 3],
+            end: [1.0, 0.0, 0.0],
+            mid: [0.5, 0.0, 0.0],
+            length: 1.0,
+            name: name.to_owned(),
+            index: None,
+            circle: None,
+        };
+        // A number after the whole name tells edges between the same faces apart.
+        assert!(edge("F1:face:2|F1:face:3~2").joins("F1:face:3"));
+        assert!(!edge("F1:face:2|F1:face:3~2").joins("F1:face:3~2"));
+        // A face made by a blend names that edge inside its own name.
+        let blended = edge("F5:blend(A|B)|C");
+        assert_eq!(blended.faces(), Some(vec!["F5:blend(A|B)", "C"]));
+        assert!(!blended.joins("B)"));
+        assert_eq!(edge("F5:blend(A|B").faces(), None);
     }
 }

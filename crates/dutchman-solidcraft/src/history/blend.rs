@@ -2488,26 +2488,15 @@ fn curvature_geometry(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[Repl
 }
 
 fn edge_faces<'a>(edge: &ReplayedEdge, faces: &'a [ReplayedFace]) -> Option<[&'a ReplayedFace; 2]> {
-    let mut depth = 0usize;
-    let mut split = None;
-    for (at, c) in edge.name.char_indices() {
-        match c {
-            '(' => depth = depth.checked_add(1)?,
-            ')' => depth = depth.checked_sub(1)?,
-            '|' if depth == 0 && split.replace(at).is_some() => return None,
-            _ => {}
-        }
-    }
-    let at = split.filter(|_| depth == 0)?;
+    let [first, second] = edge.faces()?[..] else {
+        return None;
+    };
     let face = |name: &str| -> Option<&'a ReplayedFace> {
         let mut found = faces.iter().filter(|face| face.name == name);
         let face = found.next()?;
         found.next().is_none().then_some(face)
     };
-    Some([
-        face(edge.name.get(..at)?)?,
-        face(edge.name.get(at.checked_add(1)?..)?)?,
-    ])
+    Some([face(first)?, face(second)?])
 }
 
 /// Whether the faces of the rebuilt `edge` the `input` edge matched meet square, so a 45-degree

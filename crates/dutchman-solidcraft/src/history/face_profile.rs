@@ -2028,7 +2028,7 @@ fn prove_selected(
                 let named: Vec<&ReplayedEdge> = edges
                     .iter()
                     .filter(|rebuilt| {
-                        rebuilt.name.split('|').any(|name| name == candidate.name)
+                        rebuilt.joins(&candidate.name)
                             || (cylindrical.is_none()
                                 && inherited_side(face, candidate, outward, rebuilt))
                     })
@@ -2200,7 +2200,7 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
     };
     let named: Vec<&ReplayedEdge> = edges
         .iter()
-        .filter(|rebuilt| rebuilt.name.split('|').any(|name| name == candidate.name))
+        .filter(|rebuilt| rebuilt.joins(&candidate.name))
         .collect();
     let unmatched = face
         .edges
@@ -3796,7 +3796,7 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                     // cylinders cannot supply a unique target proof without their trims.
                     let rims: Vec<_> = edges
                         .iter()
-                        .filter(|e| e.name.split('|').any(|name| name == face.name))
+                        .filter(|e| e.joins(&face.name))
                         .filter_map(|e| e.circle.as_ref())
                         .filter(|c| {
                             c.whole
@@ -4014,10 +4014,7 @@ fn inferred_boundary(face: &ReplayedFace, edges: &[ReplayedEdge]) -> Result<Boun
         edges: Vec::new(),
         area: face.area,
     };
-    for edge in edges
-        .iter()
-        .filter(|e| e.name.split('|').any(|name| name == face.name))
-    {
+    for edge in edges.iter().filter(|e| e.joins(&face.name)) {
         boundary.edges.push(if is_straight(edge) {
             Edge::Line {
                 start: edge.start,
