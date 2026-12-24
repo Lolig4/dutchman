@@ -7763,6 +7763,111 @@ fn assembly_of_histories() -> Model {
     }
 }
 
+/// The recorded evaluator with every body named, as SolidCraft names those of a replay.
+#[derive(Debug, Default)]
+struct NamedBodies(RecordedEvaluator);
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NamedBodies {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut value = self.0.evaluate(design, timeout, label)?;
+        for body in value["bodies"].as_array_mut().into_iter().flatten() {
+            body["name"] = json!("Body");
+        }
+        Ok(value)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.0.run(design, commands, timeout, label)
+    }
+}
+
+/// A part that makes a cube by history but owns no geometry (its body was moved to another
+/// component), with the cube's stored state after its extrude when `stored`, placed once.
+fn assembly_of_a_part_without_geometry(stored: bool) -> Model {
+    let mut part = cube_with_history(10.0, first_profile(), None);
+    part.name = "Moved away".to_owned();
+    part.source_file = Some("Moved away.ipt".to_owned());
+    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
+    for arena in wire["geometry"].as_object_mut().unwrap().values_mut() {
+        if arena.is_array() {
+            *arena = json!([]);
+        }
+    }
+    let extrude = &mut wire["model"]["features"][1];
+    extrude["outputs"] = json!([]);
+    if stored {
+        extrude["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+    }
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut model = assembly_of_histories();
+    // The assembly's own file holds nothing: no body, no feature, no parameter.
+    let mut root = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for home in ["geometry", "model"] {
+        for arena in root[home].as_object_mut().unwrap().values_mut() {
+            if arena.is_array() {
+                *arena = json!([]);
+            }
+        }
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&root.to_string()).unwrap();
+    if let Some(assembly) = &mut model.assembly {
+        assembly.parts = vec![part];
+        assembly.placements = vec![dutchman_core::Placement {
+            unproven: false,
+            hidden: false,
+            name: None,
+            part: 0,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        }];
+    }
+    model
+}
+
+#[test]
+fn a_part_without_geometry_keeps_the_history_the_stored_bodies_confirm_and_removes_its_bodies() {
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamedBodies::default()));
+    let (document, report) = convert(&assembly_of_a_part_without_geometry(true), &writer);
+    let features = document["features"].as_array().unwrap();
+    let kinds: Vec<&str> = features.iter().filter_map(|f| f["type"].as_str()).collect();
+    assert_eq!(kinds, ["sketch", "extrude", "remove"], "{report:?}");
+    // No import: the part has no geometry, and what its history made is taken away again.
+    assert_eq!(features[2]["bodies"], json!(["Body"]));
+    // Its parameters come with it.
+    let params = document["params"].as_array().unwrap();
+    assert!(!params.is_empty());
+    assert!(params.iter().all(|p| p["name"].as_str().is_some()));
+}
+
+#[test]
+fn a_part_without_geometry_whose_bodies_the_source_does_not_state_keeps_only_its_parameters() {
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamedBodies::default()));
+    let (document, report) = convert(&assembly_of_a_part_without_geometry(false), &writer);
+    let features = document["features"].as_array().unwrap();
+    assert!(
+        features
+            .iter()
+            .all(|f| f["type"] != "extrude" && f["type"] != "remove"),
+        "{report:?}"
+    );
+    assert!(!document["params"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn each_sketch_sits_under_the_part_that_owns_it_and_a_consumed_one_stays_shown() {
     let _integration_test = crate::parallel_test();
@@ -7976,6 +8081,24 @@ fn inspecting_an_assembly_maps_each_parts_history() {
         ]
     );
 }
+#[test]
+fn inspecting_a_part_without_geometry_maps_its_history_as_conversion_writes_it() {
+    let mut report = Report::default();
+    let outcome = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(NamedBodies::default()))
+        .plan(&assembly_of_a_part_without_geometry(true), &mut report);
+    let names: Vec<String> = outcome
+        .features
+        .iter()
+        .map(|f| f.name.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        names,
+        ["Moved away.ipt: Base sketch", "Moved away.ipt: Block"],
+        "{report:?}"
+    );
+}
+
 /// The cube history followed by a pattern of its extrude, laid out by `layout`.
 fn patterned(layout: Value) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
@@ -18821,7 +18944,7 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
             m["feature_input_topologies"][0]["edge_geometry"][0]["interior"] =
                 json!({"x": 1.0, "y": 1.0, "z": 4.0})
         },
-        "other than circular arcs",
+        "other than circular, elliptical and NURBS arcs",
     );
     check(
         cli,
@@ -22229,6 +22352,203 @@ fn offset_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
             .unwrap()
             .iter()
             .any(|f| f["type"] == "offset_face"));
+    }
+}
+
+/// A two-body input state whose deleted faces belong to the body the first feature made.
+fn two_body_face_delete(owners: &[(&str, &str)], faces: &[&str]) -> Model {
+    let mut model = face_delete(
+        |state, face| {
+            json!({"kind": "historical", "value": {
+                "state": state, "faces": [face], "native": "synthetic selection"}})
+        },
+        true,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1"});
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    state["bodies"] = json!(["test:face:historical-body:1", "test:face:historical-body:2"]);
+    state["face_owners"] = json!(owners
+        .iter()
+        .map(
+            |(face, body)| json!({"face": format!("test:face:historical-face#{face}"),
+            "body": format!("test:face:historical-body:{body}")})
+        )
+        .collect::<Vec<_>>());
+    wire["model"]["features"][2]["definition"]["value"]["value"]["faces"]["value"]["faces"] =
+        json!(faces
+            .iter()
+            .map(|face| format!("test:face:historical-face#{face}"))
+            .collect::<Vec<_>>());
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn deleted_faces_name_the_one_body_that_owns_them_in_a_several_body_input() {
+    let model = two_body_face_delete(&[("target", "1"), ("side0", "2")], &["target"]);
+    for (target, scoped) in [("0.52.0", true), ("0.44.1", false)] {
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(target.parse().unwrap()))
+            .verification(Verification::Off);
+        let (doc, report) = convert(&model, &writer);
+        let features = doc["features"].as_array().unwrap();
+        let deleted = features
+            .iter()
+            .find(|f| f["type"] == "delete_face")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        if scoped {
+            let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+            assert_eq!(deleted["body"], extrude["body_names"][0]);
+            assert!(deleted["body"].is_string());
+        } else {
+            assert!(deleted.get("body").is_none());
+        }
+    }
+}
+
+/// The several body input of `two_body_face_delete`, where the faces' owner is the body of slot 2,
+/// which no feature of the history made. With `recorded`, the source keeps that body as the
+/// one the delete consumed.
+fn delete_in_a_body_of_another_history(recorded: bool, made_here: bool) -> Model {
+    let model = two_body_face_delete(&[("target", "2"), ("side0", "1")], &["target"]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    if made_here {
+        wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1,2"});
+    }
+    if recorded {
+        let delete = wire["model"]["features"][2]["id"].clone();
+        let original = wire["geometry"]["bodies"][0]["id"].as_str().unwrap().to_owned();
+        let renamed = |value: &Value| -> Value {
+            serde_json::from_str(
+                &value.to_string().replace(&original, "test:nest:body#state-2"),
+            )
+            .unwrap()
+        };
+        let mut topology = serde_json::Map::new();
+        for arena in [
+            "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
+            "curves", "pcurves", "points",
+        ] {
+            topology.insert(arena.to_owned(), renamed(&wire["geometry"][arena]));
+        }
+        topology.insert("body".to_owned(), renamed(&wire["geometry"]["bodies"][0]));
+        wire["model"]["history_bodies"] = json!([{
+            "id": "test:history-body:nest#h0",
+            "consumed_by": delete,
+            "state": {"ordinal": 3, "identifier": 7},
+            "topology": topology,
+        }]);
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_delete_in_a_body_another_history_made_works_on_its_recorded_import() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let features = |model: &Model| {
+        let (doc, report) = convert(model, &writer);
+        (doc["features"].as_array().cloned().unwrap_or_default(), history_line(&report))
+    };
+    // No recorded body, or a slot an earlier feature of this history claims: refused as before.
+    for (recorded, made_here) in [(false, false), (true, true)] {
+        let (features, line) = features(&delete_in_a_body_of_another_history(recorded, made_here));
+        assert!(features.iter().all(|f| f["type"] != "delete_face"), "{line}");
+    }
+    let (features, line) = features(&delete_in_a_body_of_another_history(true, false));
+    let at = |kind: &str| features.iter().position(|f| f["type"] == kind);
+    let (import, delete) = (at("import").expect(&line), at("delete_face").expect(&line));
+    assert!(import < delete, "{features:?}");
+    assert_eq!(features[delete]["body"], features[import]["body_names"][0]);
+}
+
+#[test]
+fn a_recorded_body_placed_by_its_own_transform_is_not_imported_and_a_body_is_imported_once() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = delete_in_a_body_of_another_history(true, false);
+    let imports = |model: &Model| {
+        let (doc, report) = convert(model, &writer);
+        let features = doc["features"].as_array().cloned().unwrap_or_default();
+        let count = |kind: &str| features.iter().filter(|f| f["type"] == kind).count();
+        (count("import"), count("delete_face"), history_line(&report))
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Another place than the model's own: no way to say where this history holds the body.
+    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] =
+        json!([[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    let moved = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model.clone()
+    };
+    let (_, deletes, line) = imports(&moved);
+    assert_eq!(deletes, 0, "{line}");
+    assert!(line.contains("placed by a transform of its own"), "{line}");
+    // The identity places it where the model is.
+    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] =
+        json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    let placed = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model.clone()
+    };
+    let (before, _, _) = imports(&delete_in_a_body_of_another_history(false, false));
+    let (imported, deletes, line) = imports(&placed);
+    assert_eq!((imported, deletes), (before + 1, 1), "{line}");
+    // A second feature on the same slot edits the one import: no body is imported twice.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut again = wire["model"]["features"][2].clone();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    again["id"] = json!("f3d:model:feature#99");
+    again["name"] = json!("Delete again");
+    again["ordinal"] = json!(features.len() + 10);
+    again["dependencies"] = json!([features[2]["id"].clone()]);
+    features.push(again);
+    let twice = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (imported, _, line) = imports(&twice);
+    assert_eq!(imported, before + 1, "{line}");
+}
+
+#[test]
+fn deleted_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
+    for (owners, faces, reason) in [
+        (
+            vec![("target", "1"), ("side0", "2")],
+            vec!["target", "side0"],
+            "its faces belong to several bodies",
+        ),
+        (
+            vec![("target", "1")],
+            vec!["target", "side0"],
+            "has no single owner body",
+        ),
+        (
+            vec![],
+            vec!["target"],
+            "several bodies without face ownership",
+        ),
+    ] {
+        let model = two_body_face_delete(&owners, &faces);
+        let (doc, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some("0.52.0".parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+        assert!(!doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "delete_face"));
     }
 }
 
@@ -29188,6 +29508,56 @@ fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
 }
 
 #[test]
+fn an_offset_of_a_whole_cylinder_wall_is_a_point_on_it_from_052() {
+    let model = face_move(json!({"kind": "offset", "distance": -0.5}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([circle(1, [0.0, 0.0], 3.0)]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
+    let wall = "test:face:historical-face#target";
+    let ring = |i: usize, z: f64| {
+        json!({"edge":format!("ring{i}"),"faces":[wall],"supports":[],
+            "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":3.0,"y":0.0,"z":z},
+            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":1.0,"z":0.0}})
+    };
+    wire["model"]["feature_input_topologies"][0]["edges"] = json!(["ring0", "ring1"]);
+    wire["model"]["feature_input_topologies"][0]["faces"] = json!([wall]);
+    wire["model"]["feature_input_topologies"][0]["edge_geometry"] =
+        json!([ring(0, 0.0), ring(1, 10.0)]);
+    let whole = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    for (target, expected) in [("0.52.0", true), ("0.51.2", false)] {
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(target.parse().unwrap()))
+            .verification(Verification::Off);
+        let (document, report) = convert(&whole, &writer);
+        let offset = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "offset_face");
+        assert_eq!(offset.is_some(), expected, "{target}: {report:?}");
+        if let Some(offset) = offset {
+            let point: Vec<f64> = offset["faces"][0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect();
+            assert!(
+                (point[0].hypot(point[1]) - 3.0).abs() < 1e-9 && (point[2] - 5.0).abs() < 1e-9,
+                "a point on the wall, half way up: {point:?}"
+            );
+            assert_eq!(offset["distance"], json!("-0.5 mm"));
+        } else {
+            assert!(history_line(&report).contains("a face that is not planar cannot be moved yet"));
+        }
+    }
+}
+
+#[test]
 fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix() {
     let _integration_test = crate::parallel_test();
     let mut model = partial_history_model();
@@ -33999,4 +34369,50 @@ fn a_piece_that_makes_no_solid_stops_the_history_with_its_reason() {
             .any(|loss| format!("{loss:?}").contains("enclose no solid")),
         "{report:?}"
     );
+}
+
+/// The first extrude takes the whole of a sketch with two profiles, which only a body check
+/// can confirm; a later edit differs from the source. The edits before that one stay.
+#[test]
+fn a_later_difference_does_not_cut_at_an_earlier_unconfirmed_profile() {
+    let mut model = cube_with_history(10.0, whole_sketch(), None);
+    let two = two_square_selection();
+    let two = dutchman_core::ir_wire::to_value(&two.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for key in ["sketch_entities", "sketch_constraints"] {
+        wire["model"][key] = two["model"][key].clone();
+    }
+    wire["model"]["sketches"][0]["profiles"] = two["model"]["sketches"][0]["profiles"].clone();
+    let rows = wire["model"]["features"].as_array_mut().unwrap();
+    let extrude = rows[1].clone();
+    let centers = |z: u32| json!({"body_centers": format!("1:5,5,{z}"), "body_centers_exact": "1"});
+    rows[1]["source_properties"] = centers(5);
+    for n in 0..3 {
+        let mut row = extrude.clone();
+        row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+        row["ordinal"] = json!(10 + n);
+        row["name"] = json!(format!("Edit {n}"));
+        row["definition"]["value"]["value"]["profile"] = json!({"kind": "planar", "value": first_profile()});
+        row["source_properties"] = centers(if n == 2 { 12 } else { 5 });
+        rows.push(row);
+    }
+    let mut blocker = extrude.clone();
+    blocker["id"] = json!("f3d:model:feature#30");
+    blocker["ordinal"] = json!(20);
+    blocker["name"] = json!("Blocker");
+    blocker["definition"] =
+        json!({"kind": "operation", "value": {"kind": "native",
+            "value": {"kind": "Reference blocker", "parameters": {}}}});
+    rows.push(blocker);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    let (document, report) = convert(&model, &writer);
+    let extrudes = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "extrude")
+        .count();
+    assert_eq!(extrudes, 3, "{report:?}");
 }

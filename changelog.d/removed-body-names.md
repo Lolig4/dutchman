@@ -1,0 +1,1 @@
+- Bodies of a history that are removed again or kept hidden no longer take the plain name from the body the design keeps.

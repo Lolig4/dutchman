@@ -1,0 +1,1 @@
+- Fusion: a face extrude on an imported base in a component history is checked against the recorded bodies when there is no final surface to compare.
