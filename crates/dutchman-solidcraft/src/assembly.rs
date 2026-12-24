@@ -224,6 +224,7 @@ pub(crate) fn write(
         params: Vec::new(),
         sheet_rules: Vec::new(),
         taken: BTreeSet::new(),
+        written_params: Default::default(),
         looks: BTreeMap::new(),
         face_looks: Vec::new(),
         has_appearances,
@@ -1237,6 +1238,8 @@ struct Builder<'r> {
     sheet_rules: Vec<Value>,
     /// Parameter names given so far.
     taken: BTreeSet<String>,
+    /// The parameters written so far, which two parts of one design may share.
+    written_params: history::WrittenParams,
     /// Looks of the bodies the parts' histories make, by body name.
     looks: BTreeMap<String, Value>,
     /// Looks of those bodies' faces, each by a point in its part's own frame, which SolidCraft
@@ -1941,11 +1944,13 @@ impl Builder<'_> {
                         crate::output_links::retain(rows, &references.features, self.next_id - 1);
                     }
                     self.remember_sketch_outputs(&references);
-                    references.relocate(
+                    references.relocate_part(
                         self.next_id - 1,
                         component,
                         &prefix(name),
                         &mut self.taken,
+                        part.source_file.as_deref(),
+                        &mut self.written_params,
                     );
                     self.next_id = references.next_id;
                     self.reference_sketches.extend(
@@ -1957,7 +1962,8 @@ impl Builder<'_> {
                     self.features.append(&mut references.features);
                     self.params.append(&mut references.params);
                 } else {
-                    self.keep_parameters(&mut references.params, &mut Vec::new());
+                    let ids = std::mem::take(&mut references.param_ids);
+                    self.keep_parameters(part, &mut references.params, ids, &mut Vec::new());
                 }
                 if self.writer.sketches && (kept > 0 || left_out > 0) {
                     let noun = if kept == 1 { "sketch" } else { "sketches" };
@@ -2038,7 +2044,8 @@ impl Builder<'_> {
                     ));
                     self.histories
                         .push((part.name.clone(), Check::Flattened(reason)));
-                    self.keep_parameters(&mut history.params, &mut Vec::new());
+                    let ids = std::mem::take(&mut history.param_ids);
+                    self.keep_parameters(part, &mut history.params, ids, &mut Vec::new());
                     return Ok(Replay::None);
                 }
             }
@@ -2055,7 +2062,8 @@ impl Builder<'_> {
             self.report
                 .push_part(part_history(part, &mapping.features, check.clone()));
             self.histories.push((part.name.clone(), check));
-            self.keep_parameters(&mut history.params, &mut Vec::new());
+            let ids = std::mem::take(&mut history.param_ids);
+            self.keep_parameters(part, &mut history.params, ids, &mut Vec::new());
             return Ok(Replay::None);
         }
         let remeasure = history.rename_bodies(name, &mut self.bodies, partial);
@@ -2114,7 +2122,14 @@ impl Builder<'_> {
             crate::output_links::history(rows, &history, self.next_id - 1);
         }
         self.remember_sketch_outputs(&history);
-        history.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
+        history.relocate_part(
+            self.next_id - 1,
+            component,
+            &prefix(name),
+            &mut self.taken,
+            part.source_file.as_deref(),
+            &mut self.written_params,
+        );
         if rest {
             // The bodies it made are removed before the import, which takes their names.
             history.looks.clear();
@@ -2323,7 +2338,8 @@ impl Builder<'_> {
                 format!("{file}: no rebuilt feature of it is confirmed; its parameters are kept"),
             );
             let mut params = std::mem::take(&mut history.params);
-            self.keep_parameters(&mut params, &mut history.sheet_rules);
+            let ids = std::mem::take(&mut history.param_ids);
+            self.keep_parameters(part, &mut params, ids, &mut history.sheet_rules);
             self.report
                 .push_part(part_history(part, &features, check.clone()));
             self.histories.push((part.name.clone(), check));
@@ -2374,7 +2390,14 @@ impl Builder<'_> {
             crate::output_links::history(rows, &history, self.next_id - 1);
         }
         self.remember_sketch_outputs(&history);
-        history.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
+        history.relocate_part(
+            self.next_id - 1,
+            component,
+            &prefix(name),
+            &mut self.taken,
+            part.source_file.as_deref(),
+            &mut self.written_params,
+        );
         // The bodies it makes are removed again below.
         history.looks.clear();
         history.face_looks.clear();
@@ -2428,7 +2451,7 @@ impl Builder<'_> {
         part_report: Report,
     ) -> Result<bool, Error> {
         let mut notes = Report::default();
-        let (mut params, _) = history::params::map(part, &mut notes);
+        let (mut params, ids) = history::params::map(part, &mut notes);
         if params.is_empty() {
             return Ok(false);
         }
@@ -2438,7 +2461,7 @@ impl Builder<'_> {
             HISTORY,
             format!("{file}: no feature of it is rebuilt ({reason}); its parameters are kept"),
         );
-        self.keep_parameters(&mut params, &mut Vec::new());
+        self.keep_parameters(part, &mut params, ids, &mut Vec::new());
         let check = Check::Flattened(reason);
         self.report
             .push_part(part_history(part, features, check.clone()));
@@ -2446,14 +2469,28 @@ impl Builder<'_> {
         Ok(false)
     }
 
-    fn keep_parameters(&mut self, params: &mut Vec<Value>, sheet_rules: &mut Vec<Value>) {
+    fn keep_parameters(
+        &mut self,
+        part: &Model,
+        params: &mut Vec<Value>,
+        param_ids: BTreeMap<String, String>,
+        sheet_rules: &mut Vec<Value>,
+    ) {
         let mut kept = history::History {
             params: std::mem::take(params),
             sheet_rules: std::mem::take(sheet_rules),
+            param_ids,
             next_id: self.next_id,
             ..history::History::default()
         };
-        kept.relocate(self.next_id - 1, 0, "", &mut self.taken);
+        kept.relocate_part(
+            self.next_id - 1,
+            0,
+            "",
+            &mut self.taken,
+            part.source_file.as_deref(),
+            &mut self.written_params,
+        );
         self.params.append(&mut kept.params);
     }
 

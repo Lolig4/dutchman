@@ -88,6 +88,10 @@ pub(crate) const WALL_KIND: &str = "flat region of a cylinder wall";
 /// The label of a removal written for a cut that left nothing of a body.
 pub(crate) const REMOVAL_KIND: &str = "removal of the body a cut empties";
 
+/// The parameters the parts of an assembly have written, by their file and source id: the row
+/// before any renaming, and the name it stands under.
+pub(crate) type WrittenParams = BTreeMap<(String, String), (Value, String)>;
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -1220,11 +1224,82 @@ impl History {
         prefix: &str,
         taken: &mut std::collections::BTreeSet<String>,
     ) {
+        self.relocate_with(offset, component, prefix, taken, &BTreeMap::new());
+    }
+
+    /// [`Self::relocate`] for one of several parts of the design `file`. A parameter another of
+    /// them wrote already, such as a dimension of a sketch both use, is not written again: what
+    /// uses it here follows the one that stands. `written` holds those parameters.
+    pub(crate) fn relocate_part(
+        &mut self,
+        offset: u64,
+        component: u64,
+        prefix: &str,
+        taken: &mut BTreeSet<String>,
+        file: Option<&str>,
+        written: &mut WrittenParams,
+    ) {
+        let Some(file) = file else {
+            return self.relocate(offset, component, prefix, taken);
+        };
+        let own: BTreeMap<String, Value> = self
+            .params
+            .iter()
+            .filter_map(|row| Some((row.get("name")?.as_str()?.to_owned(), row.clone())))
+            .collect();
+        let mut shared = BTreeMap::new();
+        for (id, name) in &self.param_ids {
+            let known = written.get(&(file.to_owned(), id.clone()));
+            if let Some((_, stands)) = known.filter(|(row, _)| own.get(name) == Some(row)) {
+                shared.insert(name.clone(), stands.clone());
+            }
+        }
+        // One that names a parameter written again here has another meaning.
+        loop {
+            let again: BTreeMap<String, String> = own
+                .keys()
+                .filter(|name| !shared.contains_key(*name))
+                .map(|name| (name.clone(), String::new()))
+                .collect();
+            let before = shared.len();
+            shared.retain(|name, _| {
+                let expr = own.get(name).and_then(|row| row.get("expr")?.as_str());
+                expr.is_none_or(|expr| params::rename_in(expr, &again) == expr)
+            });
+            if shared.len() == before {
+                break;
+            }
+        }
+        let renamed = self.relocate_with(offset, component, prefix, taken, &shared);
+        for (id, name) in &self.param_ids {
+            if let Some(row) = own.get(name) {
+                let stands = renamed.get(name).unwrap_or(name).clone();
+                written
+                    .entry((file.to_owned(), id.clone()))
+                    .or_insert_with(|| (row.clone(), stands));
+            }
+        }
+    }
+
+    /// Relocates, with the parameters of `shared` left out and their uses given the name there.
+    /// The new names of the parameters that did not keep theirs.
+    fn relocate_with(
+        &mut self,
+        offset: u64,
+        component: u64,
+        prefix: &str,
+        taken: &mut BTreeSet<String>,
+        shared: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        self.params.retain(|row| {
+            let name = row.get("name").and_then(Value::as_str);
+            !name.is_some_and(|name| shared.contains_key(name))
+        });
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
             .collect();
-        let mut renamed = BTreeMap::new();
+        let mut renamed = shared.clone();
         for param in &self.params {
             let Some(name) = param.get("name").and_then(Value::as_str) else {
                 continue;
@@ -1334,6 +1409,7 @@ impl History {
             *id = id.saturating_add(offset);
         }
         self.next_id = self.next_id.saturating_add(offset);
+        renamed
     }
 
     /// The ids of the sketch features some feature of the history is built on.
@@ -6491,6 +6567,52 @@ mod tests {
             "Part_rise"
         );
         assert_eq!(history.features[0]["id"], 11);
+    }
+
+    #[test]
+    fn a_dimension_two_parts_use_is_one_parameter() {
+        let part = |expr: &str| History {
+            params: vec![
+                json!({"name":"base", "expr":expr, "unit":"mm"}),
+                json!({"name":"rise", "expr":"base * 2", "unit":"mm"}),
+                json!({"name":"own", "expr":"1 mm", "unit":"mm"}),
+            ],
+            param_ids: [("p1", "base"), ("p2", "rise")]
+                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                .into(),
+            features: vec![json!({"id":1, "type":"sketch", "sketch":{"constraints":[
+                {"type":"distance","param":"rise"}, {"type":"distance","param":"own"}]}})],
+            ..History::default()
+        };
+        let names = |history: &History| -> Vec<String> {
+            let rows = history.params.iter();
+            rows.map(|row| row["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let uses = |history: &History| {
+            let rows = &history.features[0]["sketch"]["constraints"];
+            [rows[0]["param"].clone(), rows[1]["param"].clone()]
+        };
+        let write = |second: &str, file: &str| {
+            let mut taken = ["rise".to_owned()].into();
+            let mut written = WrittenParams::new();
+            let mut first = part("3 mm");
+            first.relocate_part(0, 1, "A", &mut taken, Some("one"), &mut written);
+            assert_eq!(names(&first), ["base", "A_rise", "own"]);
+            let mut next = part(second);
+            next.relocate_part(5, 2, "B", &mut taken, Some(file), &mut written);
+            next
+        };
+        let same = write("3 mm", "one");
+        assert_eq!(names(&same), ["B_own"]);
+        assert_eq!(uses(&same), ["A_rise", "B_own"]);
+        // Another value is another parameter, and so is one that depends on it.
+        let other = write("4 mm", "one");
+        assert_eq!(names(&other), ["B_base", "B_rise", "B_own"]);
+        assert_eq!(uses(&other), ["B_rise", "B_own"]);
+        assert_eq!(other.params[1]["expr"], "B_base * 2");
+        // An id means nothing in another file.
+        assert_eq!(names(&write("3 mm", "two")), ["B_base", "B_rise", "B_own"]);
     }
 
     #[test]
