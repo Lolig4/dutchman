@@ -2150,6 +2150,23 @@ impl SolidCraftWriter {
         };
         let steps = history::stored_states::steps(history);
         let (agreements, replays) = self.compared_states(model, history, step, &cli, &steps);
+        for ((id, row), agreement) in steps.iter().zip(&agreements) {
+            let stored = history.stored_states.get(row).map(|s| {
+                (
+                    s.bodies.len(),
+                    s.complete,
+                    s.may_be_short,
+                    s.bodies
+                        .iter()
+                        .map(|b| b.volume.is_some())
+                        .collect::<Vec<_>>(),
+                )
+            });
+            eprintln!(
+                "HDBG walk {} {agreement:?} {stored:?}",
+                step_name(history, *id)
+            );
+        }
         walk.confirmed = steps
             .iter()
             .zip(&agreements)
