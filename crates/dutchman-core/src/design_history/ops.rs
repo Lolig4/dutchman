@@ -1113,7 +1113,11 @@ fn native_in_sketch(
     let mut sketch = None;
     let mut names = Vec::new();
     for pick in picks {
-        names.push(super::json::native_pick_text(pick)?);
+        // What the source calls the pick: a text, or the numbers of its own records.
+        names.push(match super::json::native_pick_text(pick) {
+            Some(name) => name.to_owned(),
+            None => payload(pick.pointer("/native/value")?).to_string(),
+        });
         let within = pick.pointer("/target/value/within")?;
         let named = payload(within)
             .as_str()
@@ -3459,6 +3463,10 @@ mod face_extent_tests {
                 vec![feature_id(1)]
             )
         );
+        let mut numbered = one.clone();
+        numbered["picks"]["value"][0]["native"]["value"] = json!({"kind":"integers","value":[7]});
+        let (kept, _) = native_in_sketch(&numbered, &feature_id(2), &plan, &sketches).unwrap();
+        assert_eq!(kept["value"]["selections"], json!(["[7]"]));
         // Two sketches, or one the history does not hold, name no sketch to look in.
         let split = select(vec![pick(sketch_id(1)), pick(sketch_id(3))]);
         assert_eq!(

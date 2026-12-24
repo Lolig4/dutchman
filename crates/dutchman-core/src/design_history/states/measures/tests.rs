@@ -868,7 +868,10 @@ fn a_recorded_step_names_only_the_bodies_it_changed_or_consumed() {
     let second = "synthetic:second:body#0".to_owned();
     // The second feature takes the second cube away and the third changes nothing.
     let ir = chain();
-    assert_eq!(recorded(&ir, 2), Some((vec![second], Vec::new())));
+    assert_eq!(recorded(&ir, 2), Some((vec![second.clone()], Vec::new())));
+    // Before the first body the design is empty, which no state says.
+    let made = vec![CUBE.to_owned(), second];
+    assert_eq!(recorded(&ir, 1), Some((Vec::new(), made)));
     assert_eq!(recorded(&ir, 3), Some((Vec::new(), Vec::new())));
     // The cube is the same body before and after a step that moves its points.
     let changed = design(|cube, nothing| {
