@@ -229,3 +229,29 @@ fn a_join_takes_part_with_its_output_and_the_bodies_it_consumed() {
     feature["source_properties"]["consumed_bodies"] = json!("7");
     assert_eq!(crate::history::infer::stated_targets(&feature, &ctx), None);
 }
+
+#[test]
+fn a_consumed_body_is_found_when_the_join_names_several_others() {
+    // The join also names a body beside the two it merges, and leaves that one as it was.
+    let mut model = bridged_model();
+    let beside = prism(&[([20.0, 0.0], 31), ([24.0, 0.0], 32), ([24.0, 6.0], 33), ([20.0, 6.0], 34)]);
+    let mut before = owned(tagged(&beside, "beside", 4), "consumed_by", "join");
+    before["state"] = json!({"identifier": 7});
+    let after = owned(tagged(&beside, "still", 4), "produced_by", "join");
+    model["history_bodies"].as_array_mut().unwrap().extend([before, after]);
+    let mut ctx = Context::testing(&model);
+    let feature = json!({"id": "join", "source_properties": {"consumed_bodies": "3"}});
+    map(&feature, &blind(4.0, "join"), &mut ctx).unwrap();
+    // Only the bridge between the two is its profile.
+    let points = ctx.extra[0]["sketch"]["points"].as_array().unwrap().iter()
+        .filter(|point| point["id"] != "origin")
+        .map(|point| (point["pos"][0].as_f64().unwrap(), point["pos"][1].as_f64().unwrap()));
+    let points: Vec<(f64, f64)> = points.collect();
+    let span = |pick: fn(&(f64, f64)) -> f64| {
+        let values = points.iter().map(pick);
+        values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min)
+    };
+    let mut sides = [span(|p| p.0), span(|p| p.1)];
+    sides.sort_by(f64::total_cmp);
+    assert!((sides[0] - 2.0).abs() < 1e-9 && (sides[1] - 6.0).abs() < 1e-9, "{sides:?}");
+}

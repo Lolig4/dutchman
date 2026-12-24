@@ -1,0 +1,1 @@
+- A body with a whole cylinder, cone or torus face whose two circles start at different angles now passes SolidCraft's kernel check after import, so later features can work on it.

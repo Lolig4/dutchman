@@ -1,0 +1,1 @@
+- Fusion: a fillet or chamfer edge along an ellipse is found by the recorded curve even where its midpoint differs.

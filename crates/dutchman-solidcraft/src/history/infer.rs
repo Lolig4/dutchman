@@ -63,6 +63,11 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
+    /// The bodies the replay of `prefix` holds, each with its name in SolidCraft.
+    fn bodies(&mut self, _prefix: &History) -> Option<Vec<(String, crate::verify::Placed)>> {
+        None
+    }
+
     /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
@@ -209,12 +214,12 @@ pub(super) fn map(
     let mut tried = 0usize;
     let mut difference = None;
     // Only final-source comparison can establish every participant in a scope.
-    let trials: Vec<_> = scope
+    let mut trials: std::collections::VecDeque<_> = scope
         .iter()
         .flat_map(|targets| {
             candidates
                 .iter()
-                .map(move |candidate| (candidate, Some(targets)))
+                .map(move |candidate| (candidate, Some(targets.clone())))
         })
         .chain(
             candidates
@@ -223,10 +228,22 @@ pub(super) fn map(
                 .map(|candidate| (candidate, None)),
         )
         .collect();
-    for (candidate, targets) in trials {
+    // A cut takes every body in its way when it names none, also one the source kept out of it.
+    // When no trial fits, each is tried once more on the bodies the record shows it changed.
+    let mut scoped = inferred_profile && !final_state;
+    loop {
+        let Some((candidate, targets)) = trials.pop_front() else {
+            if std::mem::take(&mut scoped) && tried > 0 {
+                if let Some(names) = changed_by_cut(feature, ctx, history, params, check) {
+                    trials.extend(candidates.iter().map(|candidate| (candidate, Some(names.clone()))));
+                    continue;
+                }
+            }
+            break;
+        };
         let Some(trial) = Trial::map(
             candidate,
-            targets,
+            targets.as_ref(),
             ctx,
             history,
             params,
@@ -870,16 +887,8 @@ fn choices(count: usize, picks: usize) -> Result<Vec<Vec<usize>>, String> {
     Ok(choices)
 }
 
-/// Refuse discovery without a proven selection for every region. Do not deduplicate
-/// centroid points: equal points need not identify equal regions.
-fn solidcraft_regions(
-    sketch: &str,
-    ctx: &Context,
-    history: &History,
-    params: &[Value],
-    check: &mut Check<'_>,
-) -> Option<Result<Vec<Value>, String>> {
-    let id = ctx.sketches.get(sketch)?.feature;
+/// The history mapped so far, as it replays.
+fn so_far(ctx: &Context, history: &History, params: &[Value]) -> History {
     let mut prefix = history.clone();
     prefix.params = params.to_vec();
     prefix.next_id = ctx.next_id;
@@ -891,6 +900,20 @@ fn solidcraft_regions(
         .iter()
         .map(super::sheet::SheetRule::value)
         .collect();
+    prefix
+}
+
+/// Refuse discovery without a proven selection for every region. Do not deduplicate
+/// centroid points: equal points need not identify equal regions.
+fn solidcraft_regions(
+    sketch: &str,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Result<Vec<Value>, String>> {
+    let id = ctx.sketches.get(sketch)?.feature;
+    let prefix = so_far(ctx, history, params);
     let remaining = MEASURE_BUDGET;
     let count = check.regions(&prefix, id, remaining)?;
     Some(Err(format!(
@@ -1030,6 +1053,124 @@ pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<Strin
     let mut names = super::modify::body_names(feature, &selection, ctx).ok()?;
     let mut seen = std::collections::BTreeSet::new();
     names.retain(|name| seen.insert(name.clone()));
+    Some(names)
+}
+
+/// As [`stated_targets`], with the names the bodies have in SolidCraft's replay of the history
+/// before the join. A cut that splits a body leaves pieces SolidCraft names itself, so no name
+/// given here says which piece is in which of the source's slots; the place and the measures
+/// the source recorded of each do. The body the join leaves comes first, and its slot is given
+/// with the names; one the record shows unchanged takes no part. `None` unless every
+/// participant fits exactly one replayed body, each another, and where the stated names are
+/// the same ones.
+pub(super) fn replayed_targets(
+    feature: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<(i64, Vec<String>)> {
+    let consumed = consumed_slots(feature);
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+        || consumed.is_empty()
+    {
+        return None;
+    }
+    let (state, mut slots) = changed_slots(feature, ctx)?;
+    let gone: Vec<i64> = consumed.iter().map(|slot| slot.parse().ok()).collect::<Option<_>>()?;
+    slots.retain(|slot| !gone.contains(slot));
+    // One body stays; which of several would is not recorded.
+    let [kept] = *slots.as_slice() else { return None };
+    slots.extend(gone);
+    let names = names_in_replay(state, &slots, ctx, history, params, check)?;
+    // The same bodies under names already known: which of them comes first is then only the
+    // name of the result, and the known order keeps it.
+    let known = stated_targets(feature, ctx)
+        .is_some_and(|stated| stated.len() == names.len() && stated.iter().all(|name| names.contains(name)));
+    (!known).then_some((kept, names))
+}
+
+/// The recorded state before `feature` and the slots of the bodies in it that the feature
+/// changed: those it took in, without the ones the record shows as they were. `None` unless
+/// they are all of one state.
+fn changed_slots<'a>(feature: &Value, ctx: &Context<'a>) -> Option<(&'a Value, Vec<i64>)> {
+    let id = feature.get("id")?.as_str()?;
+    let before = super::recovered_pool::bodies(ctx, id, true);
+    let state = before.first()?.pointer("/state/identifier")?;
+    if before.iter().any(|body| body.pointer("/state/identifier") != Some(state)) {
+        return None;
+    }
+    let after = super::recovered_pool::bodies(ctx, id, false);
+    let unchanged = |body: &Value| {
+        after.iter().any(|left| {
+            super::recovered_pool::slot(left) == super::recovered_pool::slot(body)
+                && super::recovered_profile::same_faces(body, left)
+        })
+    };
+    let slots = before
+        .iter()
+        .filter(|body| !unchanged(body))
+        .map(|body| super::recovered_pool::slot(body))
+        .collect::<Option<_>>()?;
+    Some((state, slots))
+}
+
+/// The names the bodies a cut changed have in SolidCraft's replay of the history before it.
+/// `None` for another feature, and unless the replay holds each of them exactly once.
+fn changed_by_cut(
+    feature: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Vec<String>> {
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("cut")
+    {
+        return None;
+    }
+    let (state, slots) = changed_slots(feature, ctx)?;
+    let names = names_in_replay(state, &slots, ctx, history, params, check)?;
+    (!names.is_empty()).then_some(names)
+}
+
+/// The names the recorded bodies in `slots` of `state` have in the replay of the history so
+/// far. `None` unless each fits exactly one replayed body by place and measures, each another.
+fn names_in_replay(
+    state: &Value,
+    slots: &[i64],
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Vec<String>> {
+    let stored: Vec<crate::verify::StoredBody> = slots
+        .iter()
+        .map(|slot| super::recovered_pool::stored(ctx, state, *slot))
+        .collect::<Option<_>>()?;
+    let replayed = check.bodies(&so_far(ctx, history, params))?;
+    let mut names: Vec<String> = Vec::new();
+    for body in &stored {
+        let mut fits = replayed.iter().filter(|(_, placed)| {
+            placed.center.is_some()
+                && placed.size.is_some()
+                && crate::verify::profile_bodies_differ(
+                    Some(std::slice::from_ref(body)),
+                    Some(std::slice::from_ref(placed)),
+                )
+                .is_none()
+        });
+        let ((name, _), None) = (fits.next()?, fits.next()) else {
+            return None;
+        };
+        if names.contains(name) || replayed.iter().filter(|(other, _)| other == name).count() != 1 {
+            return None;
+        }
+        names.push(name.clone());
+    }
     Some(names)
 }
 
@@ -1419,6 +1560,157 @@ mod tests {
                 assert_eq!(result, Some(Err(work.reason())));
             }
         }
+    }
+
+    use serde_json::json;
+
+    /// Replays to these bodies: a name, the box center and the volume.
+    struct Replayed(Vec<(&'static str, [f64; 3], f64)>);
+    impl super::Host for Replayed {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            Fit::Unknown
+        }
+        fn bodies(&mut self, _: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
+            let placed = |(name, center, volume): &(&str, [f64; 3], f64)| {
+                let placed = crate::verify::Placed {
+                    center: Some(*center),
+                    size: Some(5.0),
+                    volume: Some(*volume),
+                    faces: Some(6),
+                    kernel_faces: Some(6),
+                };
+                ((*name).to_owned(), placed)
+            };
+            Some(self.0.iter().map(placed).collect())
+        }
+    }
+
+    #[test]
+    fn a_join_names_the_pieces_of_a_split_as_the_replay_does() {
+        // A cut left two pieces of one body; the join after it merges both and leaves a third
+        // body that it touches alone.
+        // The join names that third body among those it affects, though it left it as it was.
+        let recorded = |slot: i64, size: f64| {
+            let mut body = crate::history::recovered_profile::tests::block("cut", size, size, size);
+            body["id"] = json!(format!("nest-{slot}"));
+            body["state"] = json!({"identifier": 7});
+            body["topology"]["body"]["id"] = json!(format!("h#s-{slot}"));
+            body
+        };
+        let mut before = recorded(2, 2.0);
+        before["consumed_by"] = json!("join");
+        let (mut apart, mut left_alone) = (recorded(4, 3.0), recorded(4, 3.0));
+        apart["consumed_by"] = json!("join");
+        left_alone["produced_by"] = json!("join");
+        let model = json!({"history_bodies": [before, recorded(3, 2.0), apart, left_alone],
+            "features": [
+                {"id": "cut", "source_properties": {"body_centers": "2:0,0,0;3:30,0,0;4:15,0,0",
+                    "body_centers_exact": "2,3,4"}},
+                {"id": "join", "source_properties": {"consumed_bodies": "3"},
+                    "definition": {"kind": "operation", "value": {"kind": "extrude",
+                        "value": {"op": "join"}}}},
+            ]});
+        let ctx = super::Context::testing(&model);
+        let names = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
+            let history = super::History::default();
+            super::replayed_targets(&model["features"][1], &ctx, &history, &[], &mut Replayed(bodies))
+                .map(|(kept, names)| {
+                    assert_eq!(kept, 2);
+                    names
+                })
+        };
+        let (left, right, middle) = ([0.0; 3], [30.0, 0.0, 0.0], [15.0, 0.0, 0.0]);
+        // The slot that stays is the piece SolidCraft numbered, and comes first.
+        assert_eq!(
+            names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Other", middle, 27.0)]),
+            Some(vec!["Part (1)".to_owned(), "Part".to_owned()])
+        );
+        // Another volume there, two bodies at one place, or two of one name prove nothing.
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 9.0)]), None);
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Copy", left, 8.0)]), None);
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part", left, 8.0)]), None);
+    }
+
+    /// Replays to the bodies of `Replayed`; a cut fits only when it names `target` alone.
+    struct Scoped(Replayed, &'static str, usize);
+    impl super::Host for Scoped {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.2 += 1;
+            if prefix.features.last().unwrap()["targets"] == json!([self.1]) {
+                Fit::Matches(Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                })
+            } else {
+                Fit::Differs("a retained body sits elsewhere".to_owned())
+            }
+        }
+        fn bodies(&mut self, prefix: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
+            // The bodies here are no blocks: only their places and volumes are given.
+            let mut bodies = self.0.bodies(prefix)?;
+            for (_, placed) in &mut bodies {
+                (placed.faces, placed.kernel_faces) = (None, None);
+            }
+            Some(bodies)
+        }
+    }
+
+    #[test]
+    fn a_cut_that_fits_nowhere_is_tried_on_the_bodies_it_changed() {
+        use crate::history::recovered_profile::{tests::chamfered, volume};
+        // The cut takes the boss off a plate; it also passes a body it left as it was.
+        let body = |boss: bool, slot: i64, state: i64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-{slot}"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-{slot}"));
+            body
+        };
+        let size = volume(&body(true, 2, 1)).unwrap().volume;
+        let (mut before, mut after) = (body(true, 2, 1), body(false, 2, 2));
+        before["produced_by"] = json!("base");
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after], "features": [
+            {"id": "base", "source_properties": {"affected_bodies": "2",
+                "body_centers": "1:50,0,0;2:0,0,0", "body_centers_exact": "1,2"}},
+            {"id": "cut", "name": "Cut", "source_properties": {"affected_bodies": "2",
+                "body_centers": "1:50,0,0;2:0,0,-1", "body_centers_exact": "1,2"},
+             "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
+                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 2.0}}},
+                "start": {"kind": "profile_plane"},
+                "profile": {"kind": "planar", "value": {"kind": "native", "value": "gone"}}}}}},
+        ]});
+        let run = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
+            let mut ctx = super::Context::testing(&model);
+            ctx.builds = true;
+            let mut history = super::History::default();
+            let mut host = Scoped(Replayed(bodies), "Plate", 0);
+            let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
+                &mut history, &[], false, &mut host);
+            (mapped, host.2)
+        };
+        let (mapped, tried) = run(vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size)]);
+        let Some(Ok(super::Mapped::Feature(mapped))) = mapped else { panic!("not mapped") };
+        assert_eq!(mapped["targets"], json!(["Plate"]));
+        // Every reading was tried without a scope first.
+        assert!(tried > 1);
+        // No body of the replay is the one the record names: nothing is scoped.
+        let (mapped, _) = run(vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size + 1.0)]);
+        assert!(!matches!(mapped, Some(Ok(_))));
     }
 
     #[test]

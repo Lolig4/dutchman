@@ -481,6 +481,50 @@ impl SolidCraftWriter {
         self.hide_unverified || self.memory_skip.get().is_some()
     }
 
+    /// The bodies of `history` after each of its features, as far as SolidCraft replays it.
+    fn steps(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+    ) -> history::as_written::Steps {
+        let mut steps = history::as_written::Steps::new();
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return steps;
+        };
+        let ids: Vec<(usize, u64)> = history
+            .features
+            .iter()
+            .enumerate()
+            .filter(|(_, feature)| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            .filter_map(|(at, feature)| Some((at, feature.get("id")?.as_u64()?)))
+            .collect();
+        let design = |history: &history::History| {
+            self.history_design(model, history, step, Live::History, false)
+        };
+        if cli.supports_measured_rollbacks() {
+            let ids: Vec<u64> = ids.iter().map(|(_, id)| *id).collect();
+            return design(history).map_or(steps, |design| {
+                verify::checkpoints::named(cli.as_ref(), self.timeout, &design, &ids)
+            });
+        }
+        for (at, id) in ids {
+            if self.memory_refusal().is_some() {
+                break;
+            }
+            let mut prefix = history.clone();
+            prefix.features.truncate(at + 1);
+            let Ok(design) = design(&prefix) else { break };
+            match verify::replay_named(cli.as_ref(), self.timeout, &design) {
+                (verify::Outcome::Matches, Some(placed), Some(names)) => {
+                    steps.insert(id, names.into_iter().zip(placed).collect());
+                }
+                _ => break,
+            }
+        }
+        steps
+    }
+
     /// Whether a partial history is written as its features, a Remove of the bodies they
     /// make, and the Import of the rest: when SolidCraft has the Remove feature and a replay
     /// of the features gave the bodies' names.
@@ -854,7 +898,7 @@ impl SolidCraftWriter {
             if live != Live::Partial {
                 taken.add_defaults(history.default_bodies.keys().cloned());
             }
-            looks.rename_bodies("Original geometry", &mut taken);
+            looks.rename_bodies("Original geometry", &mut taken, false);
             document::original_looks(&mut doc, &looks);
         }
         linked::store(&mut doc, &mut design)?;
@@ -2478,6 +2522,10 @@ pub(crate) struct Measuring<'a, 'p> {
 pub(crate) struct MeasuringStored<H>(pub(crate) H);
 
 impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
+    fn bodies(&mut self, prefix: &history::History) -> Option<Vec<(String, verify::Placed)>> {
+        self.0.bodies(prefix)
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
@@ -2581,6 +2629,21 @@ impl history::infer::Host for Measuring<'_, '_> {
             budget,
             self.progress,
         )
+    }
+
+    fn bodies(&mut self, prefix: &history::History) -> Option<Vec<(String, verify::Placed)>> {
+        let writer = self.writer;
+        if writer.memory_refusal().is_some() {
+            return None;
+        }
+        let cli = writer.selected_evaluator(&writer.verification).ok()?;
+        let design = writer.history_design(self.model, prefix, self.step, Live::History, false).ok()?;
+        match verify::replay_named(cli.as_ref(), writer.timeout, &design) {
+            (verify::Outcome::Matches, Some(placed), Some(names)) if placed.len() == names.len() => {
+                Some(names.into_iter().zip(placed).collect())
+            }
+            _ => None,
+        }
     }
 
     fn regions(
