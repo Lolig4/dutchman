@@ -1428,6 +1428,36 @@ fn intersection(a: P2, b: P2, c: P2, d: P2) -> Result<Option<(f64, f64)>, ()> {
     )
 }
 
+/// Where two lines along one another start and end on each other, as parameters of each: the
+/// cuts that leave the stretch they share as a piece of both. `None` when they are not along one
+/// another or one has no length.
+fn overlap_cuts(a: P2, b: P2, c: P2, d: P2) -> Option<(Vec<f64>, Vec<f64>)> {
+    let u = subtract(b, a);
+    let v = subtract(d, c);
+    let (length, other) = (u[0].hypot(u[1]), v[0].hypot(v[1]));
+    if length <= EPS
+        || other <= EPS
+        || determinant(u, v).abs() > EPS * length * other
+        || determinant(subtract(c, a), u).abs() > EPS * length
+    {
+        return None;
+    }
+    let onto = |p: P2, origin: P2, direction: P2, size: f64| {
+        let delta = subtract(p, origin);
+        (delta[0] * direction[0] + delta[1] * direction[1]) / (size * size)
+    };
+    let inside = |t: f64| t > EPS && t < 1.0 - EPS;
+    let on_a = [onto(c, a, u, length), onto(d, a, u, length)]
+        .into_iter()
+        .filter(|t| inside(*t))
+        .collect();
+    let on_b = [onto(a, c, v, other), onto(b, c, v, other)]
+        .into_iter()
+        .filter(|t| inside(*t))
+        .collect();
+    Some((on_a, on_b))
+}
+
 /// Follow one source loop, including retraced curves, for even-odd membership tests.
 fn polygon(members: &[Value], entities: &[&Value]) -> Option<Vec<P2>> {
     Some(sampled_loop_ring(members, entities, false)?.0)
@@ -1990,14 +2020,29 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
         for j in i + 1..segments.len() {
             let a = segments.get(i)?;
             let b = segments.get(j)?;
-            if let Some((t, s)) = intersection(a.a, a.b, b.a, b.b).ok()? {
-                segments.get_mut(i)?.cuts.push(t);
-                segments.get_mut(j)?.cuts.push(s);
+            match intersection(a.a, a.b, b.a, b.b) {
+                Ok(Some((t, s))) => {
+                    segments.get_mut(i)?.cuts.push(t);
+                    segments.get_mut(j)?.cuts.push(s);
+                }
+                Ok(None) => {}
+                // Two curves along one another: each is cut where the other starts or ends, and
+                // the stretch they share becomes one edge that both name.
+                Err(()) => {
+                    let (on_a, on_b) = overlap_cuts(a.a, a.b, b.a, b.b)?;
+                    // Two curves on one stretch cannot be told apart by name: refused.
+                    if on_a.is_empty() && on_b.is_empty() {
+                        return None;
+                    }
+                    segments.get_mut(i)?.cuts.extend(on_a);
+                    segments.get_mut(j)?.cuts.extend(on_b);
+                }
             }
         }
     }
     let mut points: Vec<P2> = Vec::new();
     let mut links: Vec<(usize, usize, &str)> = Vec::new();
+    let mut shared: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
     for segment in &mut segments {
         segment.cuts.sort_by(f64::total_cmp);
         segment.cuts.dedup_by(|a, b| (*a - *b).abs() <= EPS);
@@ -2018,6 +2063,12 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
             let b = vertex(*pair.get(1)?);
             if a == b || links.len() >= MAX_EDGES {
                 return None;
+            }
+            // A stretch two curves share is one edge, named by both.
+            if let Some(index) = links.iter().position(|link| link.0 == a && link.1 == b) {
+                shared.entry(index).or_default().push(segment.id);
+                shared.entry(index ^ 1).or_default().push(segment.id);
+                continue;
             }
             links.push((a, b, segment.id));
             links.push((b, a, segment.id));
@@ -2048,8 +2099,14 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
     let mut connected = BTreeSet::new();
     let mut pending: Vec<usize> = links
         .iter()
-        .filter(|(_, _, id)| source_ids.contains(id))
-        .map(|(a, _, _)| *a)
+        .enumerate()
+        .filter(|(index, (_, _, id))| {
+            source_ids.contains(id)
+                || shared
+                    .get(index)
+                    .is_some_and(|names| names.iter().any(|name| source_ids.contains(name)))
+        })
+        .map(|(_, (a, _, _))| *a)
         .collect();
     while let Some(vertex) = pending.pop() {
         if connected.insert(vertex) {
@@ -2078,6 +2135,9 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
             let &(a, b, id) = links.get(edge)?;
             ring.push(*points.get(a)?);
             ids.insert(id.to_owned());
+            for other in shared.get(&edge).into_iter().flatten() {
+                ids.insert((*other).to_owned());
+            }
             let exits = outgoing.get(b)?;
             let reverse = edge ^ 1;
             let index = exits.iter().position(|candidate| *candidate == reverse)?;
@@ -2975,6 +3035,51 @@ mod tests {
             &pieces_loop(&["a", "b", "c", "d"]),
             &square
         ));
+    }
+
+    #[test]
+    fn two_walls_along_one_another_cut_a_loop_into_two_regions_both_name_them() {
+        // A box cut in two by a wall drawn as two overlapping lines: neither covers the other.
+        let all = [
+            line("bottom", [0.0, 0.0], [8.0, 0.0]),
+            line("right", [8.0, 0.0], [8.0, 4.0]),
+            line("top", [8.0, 4.0], [0.0, 4.0]),
+            line("left", [0.0, 4.0], [0.0, 0.0]),
+            line("high", [4.0, 4.0], [4.0, 1.0]),
+            line("low", [4.0, 0.0], [4.0, 3.0]),
+        ];
+        let all: Vec<&Value> = all.iter().collect();
+        let members = pieces_loop(&["bottom", "right", "top", "left"]);
+        let regions = split(&members, &all).expect("two regions");
+        assert_eq!(regions.len(), 2, "{regions:?}");
+        for ids in &regions {
+            assert!(ids.contains(&"high".to_owned()) && ids.contains(&"low".to_owned()));
+        }
+        assert_ne!(regions[0], regions[1]);
+        // Two walls on exactly the same stretch cannot be told apart by name.
+        let twins = [
+            line("bottom", [0.0, 0.0], [8.0, 0.0]),
+            line("right", [8.0, 0.0], [8.0, 4.0]),
+            line("top", [8.0, 4.0], [0.0, 4.0]),
+            line("left", [0.0, 4.0], [0.0, 0.0]),
+            line("one", [4.0, 0.0], [4.0, 4.0]),
+            line("two", [4.0, 0.0], [4.0, 4.0]),
+        ];
+        let twins: Vec<&Value> = twins.iter().collect();
+        assert_eq!(split(&members, &twins), None);
+        // Without a wall there is nothing to cut.
+        let plain: Vec<&Value> = all.iter().copied().take(4).collect();
+        assert_eq!(split(&members, &plain).map(|r| r.len()), Some(1));
+    }
+
+    #[test]
+    fn lines_along_one_another_without_a_shared_stretch_are_not_cut() {
+        assert_eq!(
+            super::overlap_cuts([0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0])
+                .map(|(a, b)| (a.len(), b.len())),
+            Some((0, 0))
+        );
+        assert!(super::overlap_cuts([0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 2.0]).is_none());
     }
 
     #[test]

@@ -112,6 +112,7 @@ pub(crate) fn map(
                     .and_then(Value::as_str)
                     .is_some_and(|name| features.iter().any(|seed| seed == name))
         });
+    let unnamed_before = ctx.unnamed_bodies;
     if copies_bodies {
         ctx.unnamed_bodies = true;
     }
@@ -177,8 +178,287 @@ pub(crate) fn map(
         if let Some(fields) = out.as_object_mut() {
             fields.insert("bodies".to_owned(), json!(bodies));
         }
+    } else if copies_bodies {
+        if let Some(names) = name_copies(feature, definition, seeds, &features, &out, preceding.as_slice(), ctx) {
+            if let Some(fields) = out.as_object_mut() {
+                fields.insert("body_names".to_owned(), json!(names));
+            }
+            ctx.unnamed_bodies = unnamed_before;
+        }
     }
     Ok(out)
+}
+
+/// The names of the bodies a pattern of one new-body feature makes, written with the pattern
+/// so that later features can select them. SolidCraft names the copies of a body after the
+/// seed body, counting from 2 and skipping taken names; the history chooses those names and
+/// stores them in the pattern's `body_names`, so they do not depend on that rule. Only one
+/// seed body with a known instance count is named: with several seeds the order of the
+/// copies is not known.
+fn name_copies(
+    feature: &Value,
+    definition: &Value,
+    seeds: &[Value],
+    features: &[String],
+    mapped: &Value,
+    preceding: &[Value],
+    ctx: &mut Context,
+) -> Option<Vec<String>> {
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        return None;
+    }
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let [seed] = seeds else { return None };
+    let seed_id = seed.get("value").and_then(Value::as_str)?;
+    let [seed_feature] = features else { return None };
+    let seed_body = preceding
+        .iter()
+        .find(|earlier| earlier.get("name").and_then(Value::as_str) == Some(seed_feature))
+        .filter(|earlier| earlier.get("operation").and_then(Value::as_str) == Some("new_body"))
+        .and_then(|earlier| earlier.get("body_names"))
+        .and_then(Value::as_array)
+        .filter(|names| names.len() == 1)
+        .and_then(|names| names.first())
+        .and_then(Value::as_str)?;
+    let copies = layout_instances(mapped.get("pattern")?)?.checked_sub(1)?;
+    if copies == 0 {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    for number in 2.. {
+        if names.len() as u64 == copies {
+            break;
+        }
+        let candidate = format!("{seed_body} ({number})");
+        if !ctx.body_name_taken(&candidate) {
+            names.push(candidate);
+        }
+    }
+    for (index, name) in names.iter().enumerate() {
+        ctx.generated_bodies
+            .push(((id.to_owned(), format!("copy:{}", index + 1)), name.clone()));
+    }
+    ctx.pattern_copies.insert(
+        id.to_owned(),
+        PatternCopies {
+            seed_slots: affected_slots(ctx.row("features", seed_id)),
+            names: names.clone(),
+            pattern: definition.get("pattern").cloned().unwrap_or(Value::Null),
+        },
+    );
+    Some(names)
+}
+
+/// The bodies a pattern makes from one new-body feature, named by the history.
+#[derive(Clone)]
+pub(super) struct PatternCopies {
+    /// The body slots the repeated feature affects, when the source lists them.
+    seed_slots: Option<Vec<u64>>,
+    /// The copies' names in instance order, the first copy being the second instance.
+    names: Vec<String>,
+    /// The CADIR layout of the pattern.
+    pattern: Value,
+}
+
+/// The body slots a feature lists as affected.
+fn affected_slots(row: Option<&Value>) -> Option<Vec<u64>> {
+    row?.pointer("/source_properties/affected_bodies")?
+        .as_str()?
+        .split(',')
+        .map(|slot| slot.trim().parse().ok())
+        .collect()
+}
+
+/// How many instances, the original included, a mapped layout places.
+fn layout_instances(layout: &Value) -> Option<u64> {
+    let count = |key: &str| layout.get(key)?.as_str()?.trim().parse::<u64>().ok();
+    match layout.get("type").and_then(Value::as_str)? {
+        "circular" => count("count"),
+        "rectangular" => count("count1")?.checked_mul(match layout.get("count2") {
+            Some(_) => count("count2")?,
+            None => 1,
+        }),
+        _ => None,
+    }
+    .filter(|total| (1..=MAX_INSTANCES).contains(total))
+}
+
+/// The bodies of a pattern's result that the given feature-local ids select, named by the
+/// history. Ids that are body slots of the pattern's own result are told apart by where the
+/// instance they belong to stands: a body's center is the seed body's center moved by one
+/// instance's placement, and each instance moves it to a different place. Any other identity
+/// (a stored body binding) names a body only through the whole set: selecting every body the
+/// pattern adds cannot pick a wrong one.
+pub(super) fn copy_selection(
+    pattern: &str,
+    locals: &[&str],
+    ctx: &Context,
+) -> Result<Vec<String>, String> {
+    let copies = ctx
+        .pattern_copies
+        .get(pattern)
+        .ok_or("its generated body has no earlier mapped producer")?;
+    let live = copies.names.iter().all(|name| {
+        ctx.generated_bodies
+            .iter()
+            .any(|((owner, _), known)| owner == pattern && known == name)
+    });
+    if !live {
+        return Err(
+            "it selects a body its pattern made that an earlier feature consumed".to_owned(),
+        );
+    }
+    let unique: std::collections::BTreeSet<&str> = locals.iter().copied().collect();
+    if unique.len() != locals.len() {
+        return Err("it selects one body twice".to_owned());
+    }
+    let row = ctx.row("features", pattern);
+    let copy_slots: Option<Vec<u64>> = affected_slots(row)
+        .zip(copies.seed_slots.as_ref())
+        .map(|(all, seed)| all.into_iter().filter(|slot| !seed.contains(slot)).collect());
+    if let Some(copy_slots) = copy_slots
+        .as_ref()
+        .filter(|slots| slots.len() != copies.names.len())
+    {
+        return Err(format!(
+            "its pattern makes {} bodies, but the source lists {} bodies added by it",
+            copies.names.len(),
+            copy_slots.len()
+        ));
+    }
+    let ambiguous = "it selects some of the bodies its pattern makes, and the source does not say which instance each one belongs to";
+    let slot_ids: Option<Vec<u64>> = locals.iter().map(|local| local.parse().ok()).collect();
+    if let (Some(selected), Some(copy_slots)) = (slot_ids, copy_slots.as_ref()) {
+        if selected.iter().all(|slot| copy_slots.contains(slot)) {
+            let placed = row
+                .and_then(|row| placed_slots(row, copies, copy_slots))
+                .ok_or(ambiguous)?;
+            return selected
+                .iter()
+                .map(|slot| {
+                    placed
+                        .iter()
+                        .find(|(known, _)| known == slot)
+                        .and_then(|(_, index)| copies.names.get(*index))
+                        .cloned()
+                        .ok_or_else(|| ambiguous.to_owned())
+                })
+                .collect();
+        }
+    }
+    if copy_slots.is_some() && locals.len() == copies.names.len() {
+        return Ok(copies.names.clone());
+    }
+    Err(ambiguous.to_owned())
+}
+
+/// Each added body slot with the index of the copy (the first is 0) whose placement puts the
+/// seed body's center at that slot's center, when every slot has exactly one such copy and
+/// no copy serves two slots.
+fn placed_slots(
+    pattern: &Value,
+    copies: &PatternCopies,
+    copy_slots: &[u64],
+) -> Option<Vec<(u64, usize)>> {
+    let centers = body_centers(pattern)?;
+    let center_of = |slot: u64| {
+        centers
+            .iter()
+            .find(|(known, _)| *known == slot)
+            .map(|(_, center)| *center)
+    };
+    let [seed_slot] = copies.seed_slots.as_deref()? else {
+        return None;
+    };
+    let seed = center_of(*seed_slot)?;
+    let mut placed = Vec::new();
+    let mut used = std::collections::BTreeSet::new();
+    for slot in copy_slots {
+        let center = center_of(*slot)?;
+        let mut matches = (0..copies.names.len()).filter(|index| {
+            copies
+                .place(seed, *index + 1)
+                .is_some_and(|at| distance(at, center) <= PLACEMENT_TOLERANCE)
+        });
+        let index = matches.next()?;
+        if matches.next().is_some() || !used.insert(index) {
+            return None;
+        }
+        placed.push((*slot, index));
+    }
+    Some(placed)
+}
+
+/// How near (mm) a body's stored center must be to the center an instance placement gives.
+const PLACEMENT_TOLERANCE: f64 = 1e-6;
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The centers a feature stores for the body slots of its result state: `slot:x,y,z;...`.
+fn body_centers(feature: &Value) -> Option<Vec<(u64, [f64; 3])>> {
+    feature
+        .pointer("/source_properties/body_centers")?
+        .as_str()?
+        .split(';')
+        .map(|entry| {
+            let (slot, point) = entry.split_once(':')?;
+            let mut axes = point.split(',').map(|axis| axis.trim().parse::<f64>().ok());
+            let center = [axes.next()??, axes.next()??, axes.next()??];
+            axes.next().is_none().then_some(())?;
+            Some((slot.trim().parse().ok()?, center))
+        })
+        .collect()
+}
+
+impl PatternCopies {
+    /// Where instance `number` (the original is 0) puts a point of the seed body.
+    fn place(&self, point: [f64; 3], index: usize) -> Option<[f64; 3]> {
+        let pattern = &self.pattern;
+        let instance = index as f64;
+        match pattern.get("kind").and_then(Value::as_str)? {
+            "linear" => {
+                if pattern.get("second").is_some_and(|second| !second.is_null())
+                    || pattern.get("symmetric").and_then(Value::as_bool) == Some(true)
+                    || pattern
+                        .get("omitted_instances")
+                        .and_then(Value::as_array)
+                        .is_some_and(|omitted| !omitted.is_empty())
+                {
+                    return None;
+                }
+                let dir = v3(pattern.get("direction")).and_then(unit)?;
+                let spacing = number(pattern.get("spacing"))?;
+                Some([
+                    point[0] + dir[0] * spacing * instance,
+                    point[1] + dir[1] * spacing * instance,
+                    point[2] + dir[2] * spacing * instance,
+                ])
+            }
+            "circular" => {
+                let origin = v3(pattern.get("axis_origin"))?;
+                let axis = v3(pattern.get("axis_dir")).and_then(unit)?;
+                let span = number(pattern.get("angle"))?;
+                let count = pattern.get("count").and_then(Value::as_u64)? as f64;
+                let step = if (TAU - span).abs() <= FULL_TURN {
+                    span / count
+                } else {
+                    span / (count - 1.0)
+                };
+                let (sin, cos) = (step * instance).sin_cos();
+                let rel = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
+                let along = dot(rel, axis);
+                let across = cross(axis, rel);
+                Some([
+                    origin[0] + rel[0] * cos + across[0] * sin + axis[0] * along * (1.0 - cos),
+                    origin[1] + rel[1] * cos + across[1] * sin + axis[1] * along * (1.0 - cos),
+                    origin[2] + rel[2] * cos + across[2] * sin + axis[2] * along * (1.0 - cos),
+                ])
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Each stage adds copies of the whole instance set produced so far. A pattern feature
@@ -836,5 +1116,99 @@ mod tests {
             layout(Some(&json!({"kind": "unresolved", "form": "mirror"}))).unwrap_err(),
             "cadmpeg does not decode its mirror pattern layout yet"
         );
+    }
+    fn pattern_model(centers: &str, affected: &str, kind: Value) -> Value {
+        json!({"features": [
+            {"id": "seed", "source_properties": {"affected_bodies": "2"}},
+            {"id": "copies", "source_properties": {
+                "affected_bodies": affected, "body_centers": centers}}
+        ], "_kind": kind})
+    }
+
+    fn registered<'a>(model: &'a Value, layout: Value, names: &[&str]) -> Context<'a> {
+        let mut ctx = Context::testing(model);
+        for (index, name) in names.iter().enumerate() {
+            ctx.generated_bodies
+                .push((("copies".into(), format!("copy:{}", index + 1)), (*name).into()));
+        }
+        ctx.pattern_copies.insert(
+            "copies".into(),
+            PatternCopies {
+                seed_slots: Some(vec![2]),
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+                pattern: layout,
+            },
+        );
+        ctx
+    }
+
+    #[test]
+    fn copies_of_a_circular_pattern_are_told_apart_by_instance_placement() {
+        let layout = json!({"kind": "circular", "axis_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0}, "angle": TAU, "count": 4});
+        // Instances turn a quarter each; the slots are stored out of instance order.
+        let centers = "2:2,0,1;3:0,-2,1;4:-2,0,1;5:0,2,1";
+        let model = pattern_model(centers, "2,3,4,5", Value::Null);
+        let ctx = registered(&model, layout.clone(), &["P (2)", "P (3)", "P (4)"]);
+        assert_eq!(copy_selection("copies", &["5"], &ctx).unwrap(), ["P (2)"]);
+        assert_eq!(
+            copy_selection("copies", &["4", "3"], &ctx).unwrap(),
+            ["P (3)", "P (4)"]
+        );
+        // A selection of every copy needs no placement at all, whatever its identities.
+        assert_eq!(
+            copy_selection("copies", &["a", "b", "c"], &ctx).unwrap().len(),
+            3
+        );
+        // Some copies under identities that carry no placement cannot be told apart.
+        assert!(copy_selection("copies", &["a", "b"], &ctx)
+            .unwrap_err()
+            .contains("does not say which instance"));
+        assert!(copy_selection("copies", &["5", "5"], &ctx)
+            .unwrap_err()
+            .contains("twice"));
+        // A center that no instance reaches leaves the whole selection unresolved.
+        let off = pattern_model("2:2,0,1;3:0,-2,1;4:-2,0,1;5:0,2,3", "2,3,4,5", Value::Null);
+        let ctx = registered(&off, layout.clone(), &["P (2)", "P (3)", "P (4)"]);
+        assert!(copy_selection("copies", &["5"], &ctx).is_err());
+        // The source lists a different number of added bodies than the pattern makes.
+        let more = pattern_model(centers, "2,3,4,5,6", Value::Null);
+        let ctx = registered(&more, layout, &["P (2)", "P (3)", "P (4)"]);
+        assert!(copy_selection("copies", &["a", "b", "c"], &ctx)
+            .unwrap_err()
+            .contains("lists 4 bodies"));
+    }
+
+    #[test]
+    fn copies_of_a_linear_pattern_follow_the_direction_and_spacing() {
+        let layout = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 5.0, "count": 3, "omitted_instances": [], "symmetric": false});
+        let model = pattern_model("2:0,0,0;3:10,0,0;4:5,0,0", "2,3,4", Value::Null);
+        let ctx = registered(&model, layout, &["L (2)", "L (3)"]);
+        assert_eq!(copy_selection("copies", &["3"], &ctx).unwrap(), ["L (3)"]);
+        assert_eq!(copy_selection("copies", &["4"], &ctx).unwrap(), ["L (2)"]);
+    }
+
+    #[test]
+    fn a_consumed_copy_cannot_be_selected_again() {
+        let layout = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 5.0, "count": 2, "omitted_instances": [], "symmetric": false});
+        let model = pattern_model("2:0,0,0;3:5,0,0", "2,3", Value::Null);
+        let mut ctx = registered(&model, layout, &["L (2)"]);
+        ctx.generated_bodies.clear();
+        assert!(copy_selection("copies", &["3"], &ctx)
+            .unwrap_err()
+            .contains("consumed"));
+    }
+
+    #[test]
+    fn instances_of_a_mapped_layout_are_counted() {
+        assert_eq!(layout_instances(&json!({"type": "circular", "count": "17"})), Some(17));
+        assert_eq!(
+            layout_instances(&json!({"type": "rectangular", "count1": "3", "count2": "4"})),
+            Some(12)
+        );
+        assert_eq!(layout_instances(&json!({"type": "rectangular", "count1": "n"})), None);
+        assert_eq!(layout_instances(&json!({"type": "path", "count": "3"})), None);
     }
 }

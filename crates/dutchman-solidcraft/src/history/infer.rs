@@ -66,9 +66,38 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
+    /// The bodies the replay of `prefix` holds, each with its name in SolidCraft.
+    fn bodies(&mut self, _prefix: &History) -> Option<Vec<(String, crate::verify::Placed)>> {
+        None
+    }
+
+    /// Whether an earlier replay showed that the profile given for the source feature `id` does
+    /// not rebuild the body recorded after it.
+    fn contradicted(&self, _id: &str) -> bool {
+        false
+    }
+
+    /// The sketches to write with their axes turned round, by CADIR id.
+    fn turned(&self) -> std::collections::BTreeSet<String> {
+        Default::default()
+    }
+
+    /// SolidCraft refused every reading of a feature, at least one because an edge of it ends on
+    /// the seam of a round wall that a circle of each of `sketches` swept.
+    fn on_seams(&mut self, _sketches: std::collections::BTreeSet<String>) {}
+
     /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
+        None
+    }
+
+    /// The bodies a Fusion design stores right after the source feature with this id, as closely
+    /// as each is known.
+    fn step(
+        &mut self,
+        _feature: &str,
+    ) -> Option<dutchman_core::design_history::states::measures::StoredStep> {
         None
     }
 
@@ -120,6 +149,10 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    // A cut that empties a body is written as its removal, which needs no profile.
+    if super::new_piece::emptied(feature, ctx).is_some() {
+        return None;
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -158,20 +191,56 @@ pub(super) fn map(
     } else {
         candidates(feature, ctx)
     };
+    // A selection the source reports as naming curves its sketch no longer has can read as
+    // another region than the feature used, at the same place: only the recorded body's
+    // volume and face count tell. Without them there is nothing to hold it to.
+    let contradicted = !spatial
+        && feature.get("id").and_then(Value::as_str).is_some_and(|id| check.contradicted(id))
+        && has_measured_result(feature, ctx);
+    let stale = contradicted
+        || !spatial && names_deleted_curves(feature) && has_measured_result(feature, ctx);
     let unconfirmed = if spatial {
         "its planar 3D sketch profile has not been confirmed against the source body"
     } else {
         UNCONFIRMED
     };
-    let inferred_profile = !spatial && !first.is_empty();
-    if first.is_empty() && scope.is_none() {
+    let inferred_profile = !spatial && (!first.is_empty() || stale);
+    if first.is_empty() && scope.is_none() && !stale {
         return None;
     }
-    let candidates = if first.is_empty() {
+    let mut candidates = if contradicted {
+        // Only the recorded body is left to read it from.
+        Vec::new()
+    } else if first.is_empty() {
         vec![feature.clone()]
     } else {
         first
     };
+    if inferred_profile {
+        // The last candidate, when no reading of the selection fits: the profile read from the
+        // one recorded body the feature made or changed.
+        let slot = match super::new_piece::separate(feature, ctx) {
+            Ok(Some(slots)) => match slots.as_slice() {
+                [slot] => Some(*slot),
+                _ => None,
+            },
+            Ok(None) => super::new_piece::copied(feature, ctx)
+                .map(|copied| copied.slot)
+                .or_else(|| super::new_piece::changed(feature, ctx)),
+            Err(why) => return Some(Err(why)),
+        };
+        let mut piece = feature.clone();
+        if let (Some(slot), Some(profile)) = (
+            slot,
+            piece.pointer_mut("/definition/value/value/profile"),
+        ) {
+            *profile = json!({"kind": "planar", "value": {"kind": "native"}});
+            if let Some(fields) = piece.as_object_mut() {
+                fields.insert(super::new_piece::RECOVER.to_owned(), json!(slot));
+                candidates.extend(readings_of(piece, ctx));
+            }
+        }
+    }
     // Design history stores checkpoint topology, not the legacy body's center
     // strings. Use the same complete, current, local-state proof used when
     // retaining a checkpoint; do not infer from final-geometry alias caches.
@@ -181,6 +250,7 @@ pub(super) fn map(
             // Candidate admission precedes checkpoint insertion: load the stored
             // topology's measures here too, before the first fit can accept it.
             super::stored_body_faces(feature, ctx, centers);
+            super::attach_recorded_result(feature, ctx, centers);
         }
     }
     // A Fusion design stores whole states: a candidate is confirmed by the volume and the faces
@@ -194,13 +264,14 @@ pub(super) fn map(
     let mut mapping_failure = None;
     let mut tried = 0usize;
     let mut difference = None;
+    let mut seams = std::collections::BTreeSet::new();
     // Only final-source comparison can establish every participant in a scope.
-    let trials: Vec<_> = scope
+    let mut trials: std::collections::VecDeque<_> = scope
         .iter()
         .flat_map(|targets| {
             candidates
                 .iter()
-                .map(move |candidate| (candidate, Some(targets)))
+                .map(move |candidate| (candidate, Some(targets.clone())))
         })
         .chain(
             candidates
@@ -209,10 +280,23 @@ pub(super) fn map(
                 .map(|candidate| (candidate, None)),
         )
         .collect();
-    for (candidate, targets) in trials {
+    // A cut takes every body in its way when it names none, and a join merges every one it
+    // touches, also one the source kept out of it.
+    // When no trial fits, each is tried once more on the bodies the record shows it changed.
+    let mut scoped = inferred_profile && !final_state;
+    loop {
+        let Some((candidate, targets)) = trials.pop_front() else {
+            if std::mem::take(&mut scoped) && tried > 0 {
+                if let Some(names) = changed_bodies(feature, ctx, history, params, check) {
+                    trials.extend(candidates.iter().map(|candidate| (candidate, Some(names.clone()))));
+                    continue;
+                }
+            }
+            break;
+        };
         let Some(trial) = Trial::map(
             candidate,
-            targets,
+            targets.as_ref(),
             ctx,
             history,
             params,
@@ -224,6 +308,9 @@ pub(super) fn map(
         let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
             Fit::Matches(measure) => measure,
             Fit::Differs(why) => {
+                if why.contains(SEAM_REFUSED) {
+                    seams.extend(trial.on_seams());
+                }
                 difference = Some(why);
                 continue;
             }
@@ -246,7 +333,8 @@ pub(super) fn map(
             report.push(Severity::Info, describe(feature), "its planar 3D sketch profile is written as a separate planar sketch; the source body check confirmed it");
             return Some(Ok(Mapped::Feature(trial.mapped)));
         }
-        let mapped = if inferred_profile {
+        let recovered = candidate.get(super::new_piece::RECOVER).is_some();
+        let mapped = if inferred_profile && !recovered {
             trial.admit(ctx, history, report, measure, tried, 1)
         } else {
             *ctx = trial.ctx;
@@ -262,7 +350,15 @@ pub(super) fn map(
                 "The source body check confirmed the extrude's selected target bodies",
             );
         }
-        if inferred_profile {
+        if recovered {
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-inferred",
+                "No reading of the sketch selection rebuilds the body this feature records; its profile was recovered from that recorded body and the source body check confirmed it",
+            );
+        }
+        if inferred_profile && !recovered && candidate.get("recovered_choice").is_none() {
             report.push_coded(
             Severity::Degraded,
             describe(feature),
@@ -280,6 +376,14 @@ pub(super) fn map(
         if let Some(found) = measured(feature, ctx, report, history, params, final_state, check) {
             return Some(found);
         }
+    }
+    if inferred_profile {
+        if let Some(found) = recorded(feature, ctx, report, history, params, final_state, check) {
+            return Some(found);
+        }
+    }
+    if !seams.is_empty() {
+        check.on_seams(seams);
     }
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
@@ -394,7 +498,68 @@ struct Trial<'a> {
     prefix: History,
 }
 
+/// How SolidCraft's kernel says that an edge ends too near the seam of a round wall.
+const SEAM_REFUSED: &str = "Face Near missing Seam";
+
+/// How near (mm) the end of a curve lies to a seam that it is on.
+const ON_SEAM: f64 = 1e-3;
+
 impl<'a> Trial<'a> {
+    /// The source sketches with a circle whose swept wall has its seam at an end of a curve of
+    /// this trial's profile. SolidCraft starts a circle, and so the wall, at its sketch's x axis.
+    fn on_seams(&self) -> std::collections::BTreeSet<String> {
+        let rows = |sketch: &super::sketch::Mapped, key: &str| -> Vec<Value> {
+            self.prefix
+                .features
+                .iter()
+                .find(|row| {
+                    row.get("id").and_then(Value::as_u64) == Some(sketch.feature)
+                        && row.get("type").and_then(Value::as_str) == Some("sketch")
+                })
+                .and_then(|row| row.pointer(&format!("/sketch/{key}"))?.as_array().cloned())
+                .unwrap_or_default()
+        };
+        let own = self.mapped.get("sketch").and_then(Value::as_u64);
+        let sketches = &self.ctx.sketches;
+        let Some(profile) = sketches.values().find(|sketch| Some(sketch.feature) == own) else {
+            return Default::default();
+        };
+        let at = |sketch: &super::sketch::Mapped, curve: &Value, key: &str| {
+            let index = usize::try_from(curve.get(key)?.as_u64()?).ok()?;
+            sketch.points.get(index).map(|(_, at)| *at)
+        };
+        let ends: Vec<_> = rows(profile, "curves")
+            .iter()
+            .flat_map(|curve| ["a", "b"].map(|key| at(profile, curve, key)))
+            .flatten()
+            .map(|end| profile.world(end))
+            .collect();
+        let seam_met = |sketch: &super::sketch::Mapped| {
+            rows(sketch, "curves").iter().any(|curve| {
+                let circle = curve.get("type").and_then(Value::as_str) == Some("circle");
+                let radius = curve.get("r").and_then(Value::as_f64);
+                let (true, Some([u, v]), Some(radius)) = (circle, at(sketch, curve, "c"), radius) else {
+                    return false;
+                };
+                let seam = sketch.world([u + radius, v]);
+                // The wall runs along the normal: only the way across it counts.
+                ends.iter().any(|end| {
+                    let across = |axis: [f64; 3]| -> f64 {
+                        end.iter().zip(seam).zip(axis).map(|((p, q), a)| (p - q) * a).sum()
+                    };
+                    across(sketch.x_dir).hypot(across(sketch.y_dir)) <= ON_SEAM
+                })
+            })
+        };
+        sketches
+            .iter()
+            // Only a sketch the source has can be turned.
+            .filter(|(id, _)| self.ctx.row("sketches", id.as_str()).is_some())
+            .filter(|(_, sketch)| Some(sketch.feature) != own && seam_met(sketch))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     fn map(
         candidate: &Value,
         targets: Option<&Vec<String>>,
@@ -434,20 +599,10 @@ impl<'a> Trial<'a> {
         if let Some(fields) = mapped.as_object_mut() {
             fields.insert("name".to_owned(), json!(name));
         }
-        let mut prefix = history.clone();
-        prefix.features = preceding.clone();
-        prefix.features.extend(trial.extra.iter().cloned());
-        prefix.features.push(mapped.clone());
-        prefix.params = params.to_vec();
-        prefix.next_id = trial.next_id;
-        prefix.looks = trial.looks.clone();
-        prefix.default_bodies = trial.default_bodies.clone();
-        super::params::unsigned_dimensions(&mut prefix, &trial);
-        prefix.sheet_rules = trial
-            .sheet_rules
-            .iter()
-            .map(super::sheet::SheetRule::value)
-            .collect();
+        let mut features = preceding.clone();
+        features.extend(trial.extra.iter().cloned());
+        features.push(mapped.clone());
+        let prefix = replay_prefix(features, &trial, history, params);
         Some(Trial {
             ctx: trial,
             notes,
@@ -619,6 +774,126 @@ fn measured(
     Some(Ok(mapped))
 }
 
+/// Whether the source reports that the feature's selection names curves its sketch lost.
+pub(super) fn names_deleted_curves(feature: &Value) -> bool {
+    feature
+        .pointer("/source_properties/profile_from_bodies")
+        .is_some()
+}
+
+/// The bodies the source records after `feature`, when at least one has a volume and a face
+/// count to hold a rebuilt body to.
+fn measured_result(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+    let mut stored = stored_body_centers(feature)?;
+    super::stored_body_faces(feature, ctx, &mut stored);
+    super::stored_body_volumes(feature, ctx, &mut stored);
+    stored
+        .iter()
+        .any(|body| body.volume.is_some() && body.faces.is_some())
+        .then_some(stored)
+}
+
+fn has_measured_result(feature: &Value, ctx: &Context) -> bool {
+    super::operation_kind(feature) == Some("extrude")
+        && measured_result(feature, ctx).is_some()
+}
+
+/// The profile regions of an extrude chosen by the body the source recorded after it.
+///
+/// Every region set the pick can name is rebuilt in SolidCraft and compared with that body
+/// (body count, volume, face count and place); the only one that matches is kept, and the
+/// source body check stays the final judge. When the current sketch cannot express the
+/// selection (its curves were deleted after the feature), the profile is read from the
+/// recorded body as for a deleted sketch: the real sketch is left as it is and a recovered
+/// profile sketch is written beside it. `None` when no body was recorded after the feature.
+fn recorded(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) -> Option<Result<Mapped, String>> {
+    if super::operation_kind(feature) != Some("extrude") {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    if super::recovered_pool::bodies(ctx, id, false).is_empty() {
+        return None;
+    }
+    let stored = measured_result(feature, ctx)?;
+    let mut failure = None;
+    let discovery = Budget::new(1, "profile region discovery");
+    let features = discover(&discovery, MEASURE_BUDGET, |_| {
+        regions(feature, ctx, history, params, check)
+    });
+    // Too many candidate regions to measure is no refusal here: the recorded body still reads.
+    if let Some(Ok(features)) = features {
+        let work = Budget::new(MAX_CANDIDATES, "profile region inference");
+        let mut found: Vec<(Trial, Measure)> = Vec::new();
+        let mut measured = 0usize;
+        for candidate in &features {
+            if let Err(why) = work.charge() {
+                return Some(Err(why));
+            }
+            let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut failure)
+            else {
+                continue;
+            };
+            measured += 1;
+            match check.fit_bounded(&trial.prefix, Some(&stored), final_state, MEASURE_BUDGET) {
+                Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
+                    found.push((trial, measure));
+                }
+                Fit::Exhausted(why) => return Some(Err(why)),
+                _ => {}
+            }
+        }
+        if let (1, Some((trial, measure))) = (found.len(), found.pop()) {
+            let mapped = trial.admit(ctx, history, report, measure, measured, 1);
+            ctx.measured = Some("profile region");
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-measured",
+                format!(
+                    "Dutchman inferred the profile region by rebuilding {measured} candidate regions in SolidCraft; it is the only one that matches the body the source recorded after the feature"
+                ),
+            );
+            return Some(Ok(mapped));
+        }
+    }
+    // The sketch's current regions do not give the recorded body: read the profile from it.
+    let (path, native) = match unresolved(feature, ctx).as_deref() {
+        Some([(path, selection)]) => (
+            path.clone(),
+            selection.pointer("/value/selections/0")?.clone(),
+        ),
+        // A selection that resolves only because it lost curves is replaced as a whole.
+        _ if names_deleted_curves(feature) => (
+            "/definition/value/value/profile/value".to_owned(),
+            json!(id),
+        ),
+        _ => return None,
+    };
+    let mut candidate = feature.clone();
+    *candidate.pointer_mut(&path)? = json!({"kind": "native", "value": native});
+    let trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
+    if trial.ctx.measured != Some(super::recovered_profile::KIND) {
+        return None;
+    }
+    *ctx = trial.ctx;
+    history.features = trial.preceding;
+    report.append(trial.notes);
+    report.push(
+        Severity::Degraded,
+        describe(feature),
+        "its profile selection names curves its sketch no longer has; the profile was read from the recorded result body and written as a separate sketch beside the real one",
+    );
+    Some(Ok(Mapped::Feature(trial.mapped)))
+}
+
 /// Discovery costs one proof step; host speed cannot discard a completed answer.
 fn discover<T>(
     work: &Budget,
@@ -744,16 +1019,8 @@ fn choices(count: usize, picks: usize) -> Result<Vec<Vec<usize>>, String> {
     Ok(choices)
 }
 
-/// Refuse discovery without a proven selection for every region. Do not deduplicate
-/// centroid points: equal points need not identify equal regions.
-fn solidcraft_regions(
-    sketch: &str,
-    ctx: &Context,
-    history: &History,
-    params: &[Value],
-    check: &mut Check<'_>,
-) -> Option<Result<Vec<Value>, String>> {
-    let id = ctx.sketches.get(sketch)?.feature;
+/// The history mapped so far, as it replays.
+fn so_far(ctx: &Context, history: &History, params: &[Value]) -> History {
     let mut prefix = history.clone();
     prefix.params = params.to_vec();
     prefix.next_id = ctx.next_id;
@@ -765,6 +1032,20 @@ fn solidcraft_regions(
         .iter()
         .map(super::sheet::SheetRule::value)
         .collect();
+    prefix
+}
+
+/// Refuse discovery without a proven selection for every region. Do not deduplicate
+/// centroid points: equal points need not identify equal regions.
+fn solidcraft_regions(
+    sketch: &str,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Result<Vec<Value>, String>> {
+    let id = ctx.sketches.get(sketch)?.feature;
+    let prefix = so_far(ctx, history, params);
     let remaining = MEASURE_BUDGET;
     let count = check.regions(&prefix, id, remaining)?;
     Some(Err(format!(
@@ -861,6 +1142,253 @@ fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
     super::modify::body_names(feature, &selection, ctx).ok()
 }
 
+/// The history slots of the bodies the source says a join merged into its target.
+pub(super) fn consumed_slots(feature: &Value) -> Vec<&str> {
+    feature
+        .pointer("/source_properties/consumed_bodies")
+        .and_then(Value::as_str)
+        .map(|slots| slots.split(',').map(str::trim).collect())
+        .unwrap_or_default()
+}
+
+/// The bodies a join takes part with where the source says it consumed some: the ones it
+/// outputs and those. Without them SolidCraft applies the join to every body it touches.
+/// `None` unless the source names consumed bodies and every participant is already named.
+pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
+    let consumed = consumed_slots(feature);
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+        || consumed.is_empty()
+    {
+        return None;
+    }
+    let mut ids: Vec<&str> = feature
+        .get("outputs")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let dependencies = feature.get("dependencies").and_then(Value::as_array);
+    for slot in consumed {
+        // Bodies are named by the identity of their topology, which ends in the slot.
+        let body = ctx.arena("history_bodies").iter().rev().find_map(|body| {
+            let id = body.pointer("/topology/body/id")?.as_str()?;
+            let made_before = dependencies?.contains(body.get("produced_by")?);
+            (made_before && id.rsplit('-').next() == Some(slot)).then_some(id)
+        })?;
+        ids.push(body);
+    }
+    let selection = json!({"kind": "bodies", "value": ids});
+    let mut names = super::modify::body_names(feature, &selection, ctx).ok()?;
+    let mut seen = std::collections::BTreeSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    Some(names)
+}
+
+/// As [`stated_targets`], with the names the bodies have in SolidCraft's replay of the history
+/// before the join. A cut that splits a body leaves pieces SolidCraft names itself, so no name
+/// given here says which piece is in which of the source's slots; the place and the measures
+/// the source recorded of each do. The body the join leaves comes first, and its slot is given
+/// with the names; one the record shows unchanged takes no part. `None` unless every
+/// participant fits exactly one replayed body, each another, and where the stated names are
+/// the same ones.
+pub(super) fn replayed_targets(
+    feature: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<(i64, Vec<String>)> {
+    let consumed = consumed_slots(feature);
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("join")
+        || consumed.is_empty()
+    {
+        return None;
+    }
+    let (state, mut slots) = changed_slots(feature, ctx)?;
+    let gone: Vec<i64> = consumed.iter().map(|slot| slot.parse().ok()).collect::<Option<_>>()?;
+    slots.retain(|slot| !gone.contains(slot));
+    // One body stays; which of several would is not recorded.
+    let [kept] = *slots.as_slice() else { return None };
+    slots.extend(gone);
+    let names = names_in_replay(state, &slots, ctx, history, params, check)?;
+    // The same bodies under names already known: which of them comes first is then only the
+    // name of the result, and the known order keeps it.
+    let known = stated_targets(feature, ctx)
+        .is_some_and(|stated| stated.len() == names.len() && stated.iter().all(|name| names.contains(name)));
+    (!known).then_some((kept, names))
+}
+
+/// The recorded state before `feature` and the slots of the bodies in it that the feature
+/// changed: those it took in, without the ones the record shows as they were. `None` unless
+/// they are all of one state.
+fn changed_slots<'a>(feature: &Value, ctx: &Context<'a>) -> Option<(&'a Value, Vec<i64>)> {
+    let id = feature.get("id")?.as_str()?;
+    let before = super::recovered_pool::bodies(ctx, id, true);
+    let state = before.first()?.pointer("/state/identifier")?;
+    if before.iter().any(|body| body.pointer("/state/identifier") != Some(state)) {
+        return None;
+    }
+    let after = super::recovered_pool::bodies(ctx, id, false);
+    let unchanged = |body: &Value| {
+        after.iter().any(|left| {
+            super::recovered_pool::slot(left) == super::recovered_pool::slot(body)
+                && super::recovered_profile::same_faces(body, left)
+        })
+    };
+    let slots = before
+        .iter()
+        .filter(|body| !unchanged(body))
+        .map(|body| super::recovered_pool::slot(body))
+        .collect::<Option<_>>()?;
+    Some((state, slots))
+}
+
+/// The names the bodies a cut or join changed have in SolidCraft's replay of the history before
+/// it. `None` for another feature, for a join that merged bodies
+/// ([`replayed_targets`]), and unless the replay holds each of them exactly once.
+fn changed_bodies(
+    feature: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Vec<String>> {
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+        || super::operation_kind(feature) != Some("extrude")
+        || !matches!(
+            super::operation(feature).get("op").and_then(Value::as_str),
+            Some("cut" | "join")
+        )
+        || !consumed_slots(feature).is_empty()
+    {
+        return None;
+    }
+    let (state, slots) = changed_slots(feature, ctx)?;
+    let names = names_in_replay(state, &slots, ctx, history, params, check)?;
+    (!names.is_empty()).then_some(names)
+}
+
+/// The names the recorded bodies in `slots` of `state` have in the replay of the history so
+/// far. `None` unless each fits exactly one replayed body by place and measures, each another.
+fn names_in_replay(
+    state: &Value,
+    slots: &[i64],
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Vec<String>> {
+    let stored: Vec<crate::verify::StoredBody> = slots
+        .iter()
+        .map(|slot| super::recovered_pool::stored(ctx, state, *slot))
+        .collect::<Option<_>>()?;
+    let replayed = check.bodies(&so_far(ctx, history, params))?;
+    let mut names: Vec<String> = Vec::new();
+    for body in &stored {
+        let mut fits = replayed.iter().filter(|(_, placed)| {
+            placed.center.is_some()
+                && placed.size.is_some()
+                && crate::verify::profile_bodies_differ(
+                    Some(std::slice::from_ref(body)),
+                    Some(std::slice::from_ref(placed)),
+                )
+                .is_none()
+        });
+        let ((name, _), None) = (fits.next()?, fits.next()) else {
+            return None;
+        };
+        if names.contains(name) || replayed.iter().filter(|(other, _)| other == name).count() != 1 {
+            return None;
+        }
+        names.push(name.clone());
+    }
+    Some(names)
+}
+
+/// `history` with `features` in place of its own, as the check replays it in the state of `ctx`.
+fn replay_prefix(features: Vec<Value>, ctx: &Context, history: &History, params: &[Value]) -> History {
+    let mut prefix = history.clone();
+    prefix.features = features;
+    prefix.params = params.to_vec();
+    prefix.next_id = ctx.next_id;
+    prefix.looks = ctx.looks.clone();
+    prefix.default_bodies = ctx.default_bodies.clone();
+    super::params::unsigned_dimensions(&mut prefix, ctx);
+    prefix.sheet_rules = ctx
+        .sheet_rules
+        .iter()
+        .map(super::sheet::SheetRule::value)
+        .collect();
+    prefix
+}
+
+/// The ids of the features a later, active pattern or mirror repeats.
+pub(super) fn repeated_features<'a>(
+    features: impl IntoIterator<Item = &'a Value>,
+) -> std::collections::BTreeSet<String> {
+    features
+        .into_iter()
+        .filter(|feature| feature.get("suppressed").and_then(Value::as_bool) != Some(true))
+        .filter(|feature| super::operation_kind(feature) == Some("pattern"))
+        .filter_map(|feature| super::operation(feature).get("seeds")?.as_array())
+        .flatten()
+        .filter(|seed| seed.get("kind").and_then(Value::as_str) == Some("feature"))
+        .filter_map(|seed| seed.get("value").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A mirror or pattern repeats a join or cut with its target bodies, so the copy of a join
+/// that names them cannot join the copy of a body. For the steps from `from` on, which a later
+/// feature repeats, the targets are dropped when the replay without them still gives what the
+/// source recorded after `feature`; otherwise they stay.
+pub(super) fn untarget_repeated(
+    feature: &Value,
+    ctx: &Context,
+    history: &mut History,
+    from: usize,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) {
+    let mut features = history.features.clone();
+    let mut dropped = false;
+    for step in features.iter_mut().skip(from) {
+        if matches!(
+            step.get("type").and_then(Value::as_str),
+            Some("extrude" | "revolve" | "sweep" | "loft")
+        ) && matches!(step.get("operation").and_then(Value::as_str), Some("join" | "cut"))
+        {
+            if let Some(fields) = step.as_object_mut() {
+                dropped |= fields.remove("targets").is_some();
+            }
+        }
+    }
+    if !dropped {
+        return;
+    }
+    let mut stored = stored_body_centers(feature);
+    if !final_state {
+        if let Some(centers) = stored.as_mut() {
+            super::stored_body_faces(feature, ctx, centers);
+            super::attach_recorded_result(feature, ctx, centers);
+        }
+    }
+    let prefix = replay_prefix(features, ctx, history, params);
+    if matches!(
+        check.fit(&prefix, stored.as_deref(), final_state, false),
+        Fit::Matches(_)
+    ) {
+        history.features = prefix.features;
+    }
+}
+
 /// The one body a join extrude's output names, when the source stores as many bodies right
 /// after it as right before it, so the join consumed none. `None` when either state is not
 /// stored, or the join has several outputs.
@@ -885,10 +1413,43 @@ fn unchanged_join_targets(
     (after.len() == before.len()).then_some(targets)
 }
 
+/// A feature whose profile is read from the recorded bodies, once for each profile they
+/// leave open, for the replay to measure; unchanged when they leave one or none.
+pub(super) fn readings_of(feature: Value, ctx: &Context) -> Vec<Value> {
+    let count = super::recovered_profile::choices(&feature, super::operation(&feature), ctx);
+    if count <= 1 {
+        return vec![feature];
+    }
+    (0..count)
+        .filter_map(|choice| {
+            let mut reading = feature.clone();
+            reading.as_object_mut()?.insert("recovered_choice".to_owned(), json!(choice));
+            Some(reading)
+        })
+        .collect()
+}
+
 /// Try the selected neutral curve identities first, then the whole carrier sketch. Native
 /// strings are opaque: only exact matches to mapped entity ids can supply curve identities.
 /// There are at most two trials, including when a loft has several unresolved sections.
 fn candidates(feature: &Value, ctx: &Context) -> Vec<Value> {
+    // A deleted sketch's profile that the recorded bodies leave several ways to read: each
+    // reading is a candidate, simplest first, for the replay to measure against the source.
+    if super::operation_kind(feature) == Some("extrude") {
+        let definition = super::operation(feature);
+        let native = definition
+            .get("profile")
+            .map(super::profile::planar)
+            .and_then(|profile| profile.get("kind").and_then(Value::as_str).map(str::to_owned))
+            .as_deref()
+            == Some("native");
+        if native && super::recovered_profile::has_body(feature, ctx) {
+            let readings = readings_of(feature.clone(), ctx);
+            if readings.len() > 1 {
+                return readings;
+            }
+        }
+    }
     let Some(refs) = unresolved(feature, ctx) else {
         return Vec::new();
     };
@@ -1225,6 +1786,368 @@ mod tests {
                 assert_eq!(result, Some(Err(work.reason())));
             }
         }
+    }
+
+    use serde_json::json;
+
+    /// Replays to these bodies: a name, the box center and the volume.
+    struct Replayed(Vec<(&'static str, [f64; 3], f64)>);
+    impl super::Host for Replayed {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            Fit::Unknown
+        }
+        fn bodies(&mut self, _: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
+            let placed = |(name, center, volume): &(&str, [f64; 3], f64)| {
+                let placed = crate::verify::Placed {
+                    center: Some(*center),
+                    size: Some(5.0),
+                    volume: Some(*volume),
+                    faces: Some(6),
+                    kernel_faces: Some(6),
+                };
+                ((*name).to_owned(), placed)
+            };
+            Some(self.0.iter().map(placed).collect())
+        }
+    }
+
+    /// Matches a replay whose last step names no targets only when `without` says so.
+    struct Untargeted {
+        without: bool,
+    }
+    impl super::Host for Untargeted {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            assert!(prefix.features.iter().all(|step| step.get("targets").is_none()));
+            if self.without {
+                Fit::Matches(super::Measure {
+                    against: super::InferredAgainst::OriginalShape,
+                    deviation: None,
+                })
+            } else {
+                Fit::Differs("another body".to_owned())
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeated_join_keeps_targets_only_when_the_record_needs_them() {
+        let model = json!({"features": [
+            {"id": "join", "definition": {"kind": "operation", "value": {"kind": "extrude",
+                "value": {"op": "join"}}}},
+            {"id": "mirror", "definition": {"kind": "operation", "value": {"kind": "pattern",
+                "value": {"seeds": [{"kind": "feature", "value": "join"}]}}}},
+        ]});
+        let ctx = super::Context::testing(&model);
+        let features = [model["features"][0].clone(), model["features"][1].clone()];
+        let repeated = super::repeated_features(features.iter());
+        assert!(repeated.contains("join") && repeated.len() == 1);
+        for without in [true, false] {
+            let mut history = super::History::default();
+            history.features =
+                vec![json!({"type": "extrude", "operation": "join", "targets": ["Body"]})];
+            let mut check = Untargeted { without };
+            super::untarget_repeated(&features[0], &ctx, &mut history, 0, &[], false, &mut check);
+            assert_eq!(history.features[0].get("targets").is_none(), without);
+        }
+    }
+
+    #[test]
+    fn a_join_names_the_pieces_of_a_split_as_the_replay_does() {
+        // A cut left two pieces of one body; the join after it merges both and leaves a third
+        // body that it touches alone.
+        // The join names that third body among those it affects, though it left it as it was.
+        let recorded = |slot: i64, size: f64| {
+            let mut body = crate::history::recovered_profile::tests::block("cut", size, size, size);
+            body["id"] = json!(format!("nest-{slot}"));
+            body["state"] = json!({"identifier": 7});
+            body["topology"]["body"]["id"] = json!(format!("h#s-{slot}"));
+            body
+        };
+        let mut before = recorded(2, 2.0);
+        before["consumed_by"] = json!("join");
+        let (mut apart, mut left_alone) = (recorded(4, 3.0), recorded(4, 3.0));
+        apart["consumed_by"] = json!("join");
+        left_alone["produced_by"] = json!("join");
+        let model = json!({"history_bodies": [before, recorded(3, 2.0), apart, left_alone],
+            "features": [
+                {"id": "cut", "source_properties": {"body_centers": "2:0,0,0;3:30,0,0;4:15,0,0",
+                    "body_centers_exact": "2,3,4"}},
+                {"id": "join", "source_properties": {"consumed_bodies": "3"},
+                    "definition": {"kind": "operation", "value": {"kind": "extrude",
+                        "value": {"op": "join"}}}},
+            ]});
+        let ctx = super::Context::testing(&model);
+        let names = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
+            let history = super::History::default();
+            super::replayed_targets(&model["features"][1], &ctx, &history, &[], &mut Replayed(bodies))
+                .map(|(kept, names)| {
+                    assert_eq!(kept, 2);
+                    names
+                })
+        };
+        let (left, right, middle) = ([0.0; 3], [30.0, 0.0, 0.0], [15.0, 0.0, 0.0]);
+        // The slot that stays is the piece SolidCraft numbered, and comes first.
+        assert_eq!(
+            names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Other", middle, 27.0)]),
+            Some(vec!["Part (1)".to_owned(), "Part".to_owned()])
+        );
+        // Another volume there, two bodies at one place, or two of one name prove nothing.
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 9.0)]), None);
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part (1)", left, 8.0), ("Copy", left, 8.0)]), None);
+        assert_eq!(names(vec![("Part", right, 8.0), ("Part", left, 8.0)]), None);
+    }
+
+    /// Replays to the bodies of `Replayed`; a cut fits only when it names `target` alone.
+    struct Scoped(Replayed, &'static str, usize);
+    impl super::Host for Scoped {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.2 += 1;
+            if prefix.features.last().unwrap()["targets"] == json!([self.1]) {
+                Fit::Matches(Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                })
+            } else {
+                Fit::Differs("a retained body sits elsewhere".to_owned())
+            }
+        }
+        fn bodies(&mut self, prefix: &super::History) -> Option<Vec<(String, crate::verify::Placed)>> {
+            // The bodies here are no blocks: only their places and volumes are given.
+            let mut bodies = self.0.bodies(prefix)?;
+            for (_, placed) in &mut bodies {
+                (placed.faces, placed.kernel_faces) = (None, None);
+            }
+            Some(bodies)
+        }
+    }
+
+    #[test]
+    fn a_cut_that_fits_nowhere_is_tried_on_the_bodies_it_changed() {
+        use crate::history::recovered_profile::{tests::chamfered, volume};
+        // The cut takes the boss off a plate; it also passes a body it left as it was.
+        let body = |boss: bool, slot: i64, state: i64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-{slot}"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-{slot}"));
+            body
+        };
+        let size = volume(&body(true, 2, 1)).unwrap().volume;
+        let (mut before, mut after) = (body(true, 2, 1), body(false, 2, 2));
+        before["produced_by"] = json!("base");
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after], "features": [
+            {"id": "base", "source_properties": {"affected_bodies": "2",
+                "body_centers": "1:50,0,0;2:0,0,0", "body_centers_exact": "1,2"}},
+            {"id": "cut", "name": "Cut", "source_properties": {"affected_bodies": "2",
+                "body_centers": "1:50,0,0;2:0,0,-1", "body_centers_exact": "1,2"},
+             "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
+                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 2.0}}},
+                "start": {"kind": "profile_plane"},
+                "profile": {"kind": "planar", "value": {"kind": "native", "value": "gone"}}}}}},
+        ]});
+        let run = |bodies: Vec<(&'static str, [f64; 3], f64)>| {
+            let mut ctx = super::Context::testing(&model);
+            ctx.builds = true;
+            let mut history = super::History::default();
+            let mut host = Scoped(Replayed(bodies), "Plate", 0);
+            let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
+                &mut history, &[], false, &mut host);
+            (mapped, host.2)
+        };
+        let (mapped, tried) = run(vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size)]);
+        let Some(Ok(super::Mapped::Feature(mapped))) = mapped else { panic!("not mapped") };
+        assert_eq!(mapped["targets"], json!(["Plate"]));
+        // Every reading was tried without a scope first.
+        assert!(tried > 1);
+        // No body of the replay is the one the record names: nothing is scoped.
+        let (mapped, _) = run(vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size + 1.0)]);
+        assert!(!matches!(mapped, Some(Ok(_))));
+    }
+
+    #[test]
+    fn the_bodies_a_join_changed_are_named_as_those_of_a_cut_are() {
+        use crate::history::recovered_profile::{tests::chamfered, volume};
+        let body = |boss: bool, state: i64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-2"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
+            body
+        };
+        let run = |op: &str, boss: bool, merged: bool| {
+            let size = volume(&body(boss, 1)).unwrap().volume;
+            let (mut before, mut after) = (body(boss, 1), body(!boss, 2));
+            before["produced_by"] = json!("base");
+            before["consumed_by"] = json!("step");
+            after["produced_by"] = json!("step");
+            let mut feature = json!({"id": "step", "source_properties": {"affected_bodies": "2"},
+                "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"op": op}}}});
+            if merged {
+                feature["source_properties"]["consumed_bodies"] = json!("3");
+            }
+            let base = json!({"id": "base", "source_properties": {"affected_bodies": "2",
+                "body_centers": "1:50,0,0;2:0,0,0", "body_centers_exact": "1,2"}});
+            let model = json!({"history_bodies": [before, after], "features": [base, feature]});
+            let ctx = super::Context::testing(&model);
+            let bodies = vec![("Beside", [50.0, 0.0, 0.0], 8.0), ("Plate", [0.0; 3], size)];
+            let mut host = Scoped(Replayed(bodies), "Plate", 0);
+            super::changed_bodies(&model["features"][1], &ctx, &super::History::default(), &[], &mut host)
+        };
+        for (op, boss) in [("cut", true), ("join", false)] {
+            assert_eq!(run(op, boss, false), Some(vec!["Plate".to_owned()]), "{op}");
+        }
+        // A join that merged bodies has them named by `replayed_targets`.
+        assert_eq!(run("join", false, true), None);
+    }
+
+    /// SolidCraft refuses every reading for ending on a seam; `0` keeps the sketches it is told.
+    struct OnSeam(std::collections::BTreeSet<String>);
+    impl super::Host for OnSeam {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            Fit::Differs(format!("feature \"Cut\" failed: Test #36 {}: Face Surface Seam", super::SEAM_REFUSED))
+        }
+        fn on_seams(&mut self, sketches: std::collections::BTreeSet<String>) {
+            self.0.extend(sketches);
+        }
+    }
+
+    #[test]
+    fn a_refusal_at_a_seam_names_the_sketch_whose_circle_starts_there() {
+        use crate::history::recovered_profile::tests::chamfered;
+        let body = |boss: bool, state: i64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-2"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
+            body
+        };
+        let (mut before, mut after) = (body(true, 1), body(false, 2));
+        before["produced_by"] = json!("base");
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let circle = |sketch: &str, u: f64, v: f64| json!({"id": format!("{sketch}-c"), "sketch": sketch,
+            "construction": false, "geometry": {"kind": "circle", "center": {"u": u, "v": v}, "radius": 1.0}});
+        let sketch = |id: &str| json!({"id": id, "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}});
+        // The profile has corners at x = 4 and 8, y = 2 and 5. The first circle starts at a corner,
+        // the second in the middle of a side, the third only passes through a corner.
+        let model = json!({"history_bodies": [before, after],
+            "sketches": [sketch("corner"), sketch("side"), sketch("through")],
+            "sketch_entities": [circle("corner", 7.0, 2.0), circle("side", 7.0, 3.5), circle("through", 9.0, 5.0)],
+            "features": [
+            {"id": "base", "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
+            {"id": "cut", "name": "Cut", "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,-1", "body_centers_exact": "2"},
+             "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
+                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 2.0}}},
+                "start": {"kind": "profile_plane"},
+                "profile": {"kind": "planar", "value": {"kind": "native", "value": "gone"}}}}}},
+        ]});
+        let mut ctx = super::Context::testing(&model);
+        ctx.builds = true;
+        let mut history = super::History::default();
+        for id in ["corner", "side", "through"] {
+            let binding = json!({"sketch": {"kind": "planar", "sketch": id}});
+            let row = crate::history::sketch::map(&json!({"id": id, "name": id}), &binding, &mut ctx,
+                &mut super::Report::default()).unwrap();
+            history.features.push(row);
+        }
+        let mut host = OnSeam(Default::default());
+        let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
+            &mut history, &[], false, &mut host);
+        assert!(!matches!(mapped, Some(Ok(_))));
+        assert_eq!(host.0.into_iter().collect::<Vec<_>>(), ["corner"]);
+    }
+
+    /// Holds every reading to be right; the flag says whether an earlier replay contradicted the profile.
+    struct Contradicted(bool);
+    impl super::Host for Contradicted {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            })
+        }
+        fn contradicted(&self, id: &str) -> bool {
+            self.0 && id == "cut"
+        }
+    }
+
+    #[test]
+    fn a_profile_the_record_contradicts_is_read_from_the_recorded_body() {
+        use crate::history::recovered_profile::tests::chamfered;
+        let body = |boss: bool, state: i64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-2"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
+            body
+        };
+        let (mut before, mut after) = (body(true, 1), body(false, 2));
+        before["produced_by"] = json!("base");
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let model = json!({"history_bodies": [before, after], "features": [
+            {"id": "base", "ordinal": 0, "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
+            {"id": "cut", "name": "Cut", "ordinal": 1, "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,-1", "body_centers_exact": "2"},
+             "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
+                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 2.0}}},
+                "start": {"kind": "profile_plane"},
+                "profile": {"kind": "planar", "value": {"kind": "historical_faces",
+                    "value": {"faces": ["elsewhere"], "state": "s"}}}}}}},
+        ]});
+        let run = |known: bool| {
+            let mut ctx = super::Context::testing(&model);
+            ctx.builds = true;
+            let mut history = super::History::default();
+            let mapped = super::map(&model["features"][1], &mut ctx, &mut super::Report::default(),
+                &mut history, &[], false, &mut Contradicted(known));
+            (mapped, ctx.extra)
+        };
+        // The profile the source gives is mapped as it stands until a replay contradicts it.
+        assert!(run(false).0.is_none());
+        let (mapped, extra) = run(true);
+        assert!(matches!(mapped, Some(Ok(super::Mapped::Feature(_)))));
+        assert!(extra[0]["name"].as_str().unwrap().starts_with("Recovered Sketch"));
     }
 
     #[test]

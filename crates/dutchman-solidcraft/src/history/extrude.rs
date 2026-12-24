@@ -38,9 +38,32 @@ pub(crate) fn map(
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
     }
+    // A gone body has to be shown gone by the replay, against the bodies listed after it.
+    match super::new_piece::gone(feature, ctx) {
+        None => {
+            return Err(
+                "the source records a result without faces for it and still lists that body"
+                    .to_owned(),
+            )
+        }
+        Some(true) if super::stored_body_centers(feature).is_none() => {
+            return Err(
+                "the source records a body it removed, and no body list after it to show that \
+                 against"
+                    .to_owned(),
+            )
+        }
+        _ => {}
+    }
     // Starting on the very face used as the profile is exactly the profile plane.
     // Keep the boundary/outward-normal replay proof; no independent object pick is needed.
     let mut normalized = definition.clone();
+    // A piece that touches nothing is a body of its own in the source, not part of the target.
+    if super::new_piece::separate(feature, ctx)?.is_some() {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert("op".to_owned(), json!("new_body"));
+        }
+    }
     if ctx.target_version >= crate::SolidCraftVersion::V0_52_0 && coincident_face_start(definition)
     {
         if let Some(fields) = normalized.as_object_mut() {
@@ -78,8 +101,17 @@ pub(crate) fn map(
         && ctx.target_version >= crate::SolidCraftVersion::V0_44_0;
     let (sketch_id, mut profiles) = if let Some(thin) = &thin {
         (thin.sketch.clone(), json!({"type":"all"}))
+    } else if feature.get(super::new_piece::RECOVER).is_some() {
+        super::recovered_profile::map(feature, definition, ctx)?
     } else if spatial_profile {
         super::spatial::profile::map(reference.ok_or("it has no profile")?, ctx)?
+    } else if let Some(group) = reference
+        .filter(|r| r.get("kind").and_then(Value::as_str) == Some("native"))
+        .map(|_| super::profile_group::map(feature, ctx))
+        .transpose()?
+        .flatten()
+    {
+        group
     } else if face_profile {
         // The sketch of the face's boundary runs along the face's outward normal; mapping
         // assumes that side and the replay corrects it, so nothing here may depend on the
@@ -94,14 +126,53 @@ pub(crate) fn map(
                 "an extrude of a face in a direction of its own is not mapped yet".to_owned(),
             );
         }
-        super::face_profile::map(
-            feature,
-            reference
-                .and_then(|profile| profile.get("value"))
-                .unwrap_or(&Value::Null),
-            ctx,
-            None,
-        )?
+        let faces = reference
+            .and_then(|profile| profile.get("value"))
+            .unwrap_or(&Value::Null);
+        match super::face_profile::map(feature, faces, ctx, None) {
+            Ok(mapped) => mapped,
+            // The wall of a cylinder has no plane: its profile is the flat region the wall
+            // closes round its axis.
+            Err(why) if why.starts_with("its face boundary is not planar") => {
+                let length = number(definition.pointer("/extent/side/termination/length"));
+                let blind = definition
+                    .pointer("/extent/side/termination/kind")
+                    .and_then(Value::as_str)
+                    == Some("blind")
+                    && definition.pointer("/extent/kind").and_then(Value::as_str)
+                        == Some("one_sided");
+                match length.filter(|_| blind) {
+                    Some(length) => {
+                        let mapped = super::face_profile::map_wall(
+                            feature,
+                            faces,
+                            ctx,
+                            definition
+                                .pointer("/direction/kind")
+                                .and_then(Value::as_str)
+                                == Some("reversed_profile_normal"),
+                            length,
+                        )
+                        .map_err(|wall| format!("{why}; {wall}"))?;
+                        // Nothing in the body is this region: the body the source recorded
+                        // after the extrude is the only proof, and without it the extrude is
+                        // refused.
+                        ctx.measured = Some(super::WALL_KIND);
+                        mapped
+                    }
+                    None => return Err(why),
+                }
+            }
+            Err(why) => return Err(why),
+        }
+    } else if reference
+        .and_then(|profile| profile.get("kind"))
+        .and_then(Value::as_str)
+        == Some("native")
+        && !surface
+        && super::recovered_profile::has_body(feature, ctx)
+    {
+        super::recovered_profile::map(feature, definition, ctx)?
     } else {
         profile(reference, ctx).map_err(|why| {
             if surface {
@@ -1456,6 +1527,48 @@ mod tests {
                        "distance": "Depth"})
             );
         }
+    /// A quarter of a cylinder wall of radius 4 about (10, 20), between z = 1 and z = 4, as the
+    /// input topology of an extrude of that face.
+    fn wall_model() -> Value {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = |name: &str, z: f64| {
+            json!({"edge": name, "faces": ["wall"],
+                "start": {"x": 14.0, "y": 20.0, "z": z}, "end": {"x": 10.0, "y": 24.0, "z": z},
+                "interior": {"x": 10.0 + 4.0 * h, "y": 20.0 + 4.0 * h, "z": z},
+                "tangent": {"x": -h, "y": h, "z": 0.0}})
+        };
+        let seam = |name: &str, x: f64, y: f64| {
+            json!({"edge": name, "faces": ["wall"],
+                "start": {"x": x, "y": y, "z": 1.0}, "end": {"x": x, "y": y, "z": 4.0},
+                "interior": {"x": x, "y": y, "z": 2.5},
+                "tangent": {"x": 0.0, "y": 0.0, "z": 1.0}})
+        };
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
+            "faces": ["wall"], "edge_geometry": [
+                arc("low", 1.0), arc("high", 4.0), seam("a", 14.0, 20.0), seam("b", 10.0, 24.0)]}]})
+    }
+
+    fn wall_extrude(length: f64) -> Value {
+        json!({"profile": {"kind": "planar", "value": {"kind": "historical_faces",
+                "value": {"state": "state", "faces": ["wall"], "native": ["group"]}}},
+            "direction": {"kind": "reversed_profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind",
+                "length": length}}},
+            "op": "cut", "solid": true})
+    }
+
+    #[test]
+    fn an_extrude_of_a_cylinder_wall_is_marked_for_the_body_recorded_after_it() {
+        let model = wall_model();
+        let feature = json!({"id": "extrude"});
+        let mut ctx = Context::testing(&model);
+        map(&feature, &wall_extrude(3.0), &mut ctx, &[]).unwrap();
+        // Its region is no face of the body: only the recorded body after it can confirm it.
+        assert_eq!(ctx.measured, Some(crate::history::WALL_KIND));
+        let mut ctx = Context::testing(&model);
+        let reason = map(&feature, &wall_extrude(2.0), &mut ctx, &[]).unwrap_err();
+        assert!(reason.contains("which end of the wall"), "{reason}");
+        assert_eq!(ctx.measured, None);
     }
 
     #[test]

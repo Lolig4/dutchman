@@ -660,6 +660,19 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
     result
 }
 
+/// Whether `part` has features but no faces: no geometry to write, yet a history to keep.
+fn faceless_history(part: &Model) -> bool {
+    part.ir.geometry.faces.is_empty()
+        && part.ir.model.features.iter().any(|feature| {
+            !matches!(
+                feature.evaluation.definition(),
+                cadmpeg_ir::features::FeatureDefinition::Operation(
+                    cadmpeg_ir::features::FeatureOperation::TreeNode { .. }
+                )
+            )
+        })
+}
+
 fn plan_parts(
     writer: &SolidCraftWriter,
     parts: &[&Model],
@@ -675,7 +688,10 @@ fn plan_parts(
             return;
         }
         // Leaves whose geometry cannot be written contribute no written history.
-        if writer.import_only || step::restatable(part).is_err() {
+        // A faceless part with features still keeps its history, as conversion writes it.
+        let keeps = faceless_history(part)
+            && crate::VersionGate::RemoveBody.supported(writer.resolved_version());
+        if writer.import_only || (step::restatable(part).is_err() && !keeps) {
             continue;
         }
         let file = part.source_file.as_deref().unwrap_or(&part.name);
@@ -919,6 +935,8 @@ struct PreparedHistory {
     report: Report,
     checked: Option<verify::Outcome>,
     partial_check: Option<Check>,
+    /// What SolidCraft answered while the history was mapped and checked.
+    evaluator: Option<std::sync::Arc<dyn crate::SolidCraftEvaluator>>,
 }
 
 /// The decode losses the source reported for `part`'s own design. cadmpeg prefixes a loss from
@@ -932,9 +950,71 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
         .collect()
 }
 
+/// Maps and checks a part's history. Where the recorded bodies contradict a feature whose
+/// profile the source gives, the part is mapped again with that profile read from them; where
+/// SolidCraft refuses a feature that ends on the seam of an earlier circle's wall, with that
+/// circle's sketch turned round. Both for as long as that rebuilds more of the part.
 fn prepare_history(
     writer: &SolidCraftWriter,
     design: &DesignStates<'_>,
+    part: &Model,
+    step: &str,
+    source_losses: &[dutchman_core::Loss],
+    progress: Option<&dutchman_core::Progress<'_>>,
+) -> Result<PreparedHistory, Error> {
+    let mut writer = writer.clone();
+    if let Ok(evaluator) = writer.selected_evaluator(&writer.verification) {
+        writer.evaluator = Some(std::sync::Arc::new(crate::evaluator::Remembering::new(evaluator)));
+    }
+    // Each part's own: another part's features say nothing about this one's sketches.
+    writer.seams = Default::default();
+    let mut best = map_and_check(&writer, part, step, source_losses, progress)?;
+    loop {
+        let seams = std::mem::take(&mut *writer.seams.lock().unwrap_or_else(|held| held.into_inner()));
+        let mut turned = writer.clone();
+        turned.turned.extend(seams);
+        let mut read = writer.clone();
+        let reads = contradicted(&best.mapping).is_some_and(|id| read.contradicted.insert(id));
+        // The contradicted feature comes first in the timeline: nothing after it counts yet.
+        let tries = [
+            reads.then_some(read),
+            (turned.turned.len() > writer.turned.len()).then_some(turned),
+        ];
+        let mut better = None;
+        for next in tries.into_iter().flatten() {
+            writer.seams.lock().unwrap_or_else(|held| held.into_inner()).clear();
+            let found = map_and_check(&next, part, step, source_losses, progress)?;
+            if rebuilt(&found.mapping) > rebuilt(&best.mapping) {
+                better = Some((next, found));
+                break;
+            }
+        }
+        let Some(better) = better else { break };
+        (writer, best) = better;
+    }
+    Ok(best)
+}
+
+/// The source feature the history stops at because the recorded bodies contradict it.
+fn contradicted(mapping: &history::Mapping) -> Option<String> {
+    mapping.result.as_ref().ok()?.stop.as_ref()?;
+    let first = mapping
+        .features
+        .iter()
+        .find(|feature| feature.status == FeatureStatus::Blocked)?;
+    first
+        .reason
+        .as_ref()
+        .filter(|why| why.starts_with(history::CONTRADICTED))?;
+    first.source_id.clone()
+}
+
+fn rebuilt(mapping: &history::Mapping) -> usize {
+    mapping.result.as_ref().map_or(0, |history| history.mapped)
+}
+
+fn map_and_check(
+    writer: &SolidCraftWriter,
     part: &Model,
     step: &str,
     source_losses: &[dutchman_core::Loss],
@@ -1021,7 +1101,18 @@ fn prepare_history(
         report: part_report,
         checked,
         partial_check,
+        evaluator: writer.evaluator.clone(),
     })
+}
+
+/// The names of the parameters of `history` that belong to a component other than the one
+/// `part` builds: a sketch carried in from another component brings its dimensions along,
+/// but that component writes them.
+fn foreign_parameters(part: &Model, written: &BTreeMap<String, String>) -> BTreeSet<String> {
+    dutchman_core::contents::foreign_parameters(part)
+        .iter()
+        .filter_map(|id| written.get(id).cloned())
+        .collect()
 }
 
 fn prepare_part(
@@ -1421,7 +1512,7 @@ impl Builder<'_> {
                 fields.insert("suppressed".to_owned(), json!(true));
             }
             if joint.suppressed && !joint.conflicting {
-                off.insert(out.len());
+                off.insert(written.len());
             }
             written.push(Some((id, value)));
             out.push(row);
@@ -1643,6 +1734,12 @@ impl Builder<'_> {
                 None if part.ir.geometry.bodies.is_empty() => None,
                 None => match step::restate_for_imports(part, self.report) {
                     Ok(step) => Some(step),
+                    Err(_) if self.keeps_own_history(part) => {
+                        // A faceless wire is no geometry to write, but the history that made
+                        // it still can be.
+                        crate::missing::left_out(part, self.report);
+                        None
+                    }
                     Err(err) => {
                         let file = part.source_file.as_deref().unwrap_or(&part.name);
                         self.report
@@ -1672,6 +1769,9 @@ impl Builder<'_> {
                     p.end_assembly();
                 }
                 self.inner.insert(component, occurrences);
+                if self.keeps_own_history(part) {
+                    self.own_history(part, component, &name)?;
+                }
             }
             (None, Some(step)) => {
                 let replayed = self.history(
@@ -1703,7 +1803,7 @@ impl Builder<'_> {
                 if matches!(replayed, Replay::None | Replay::Rest(_)) {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;
-                    looks.rename_bodies(&name, &mut self.bodies);
+                    looks.rename_bodies(&name, &mut self.bodies, false);
                     if let (Some(names), Some(fields)) =
                         (looks.import_body_names(), imported.as_object_mut())
                     {
@@ -1749,7 +1849,11 @@ impl Builder<'_> {
                     }
                 }
             }
-            (None, None) => unwritten_appearances(part, self.report),
+            (None, None) => {
+                if !(self.keeps_own_history(part) && self.own_history(part, component, &name)?) {
+                    unwritten_appearances(part, self.report);
+                }
+            }
         }
         Ok(Some((component, name)))
     }
@@ -1796,10 +1900,11 @@ impl Builder<'_> {
             return Ok(Replay::None);
         }
         let PreparedHistory {
-            mapping,
+            mut mapping,
             report: mut part_report,
-            checked,
-            partial_check,
+            mut checked,
+            mut partial_check,
+            evaluator,
         } = match prepared {
             Some(prepared) => prepared,
             None => prepare_history(
@@ -1811,6 +1916,22 @@ impl Builder<'_> {
                 self.progress,
             )?,
         };
+        let mut writer = self.writer.clone();
+        writer.evaluator = evaluator;
+        let as_written = self.names_as_written(
+            &writer,
+            part,
+            step,
+            name,
+            &mut mapping,
+            &mut part_report,
+            &mut |mapping, report| {
+                checked = None;
+                partial_check =
+                    Some(writer.partial(part, mapping, step, None, report, self.progress)?);
+                Ok(())
+            },
+        )?;
         let outcome_start = self.outcomes.len();
         self.outcomes
             .extend(mapping.features.iter().cloned().map(|mut feature| {
@@ -1956,7 +2077,8 @@ impl Builder<'_> {
             self.histories.push((part.name.clone(), check));
             return Ok(Replay::None);
         }
-        if history.rename_bodies(name, &mut self.bodies) && partial {
+        let remeasure = history.rename_bodies(name, &mut self.bodies, partial);
+        if !as_written.apply(&mut history) && remeasure && partial {
             let names = match self.writer.selected_evaluator(&self.writer.verification) {
                 Ok(cli) => {
                     let design =
@@ -2069,6 +2191,291 @@ impl Builder<'_> {
             (false, true) => Replay::IsOriginal,
             (false, false) => Replay::BesideOriginal,
         })
+    }
+
+    /// Whether `part` has feature history to write although it has no geometry to restate:
+    /// its bodies were moved to another component or consumed, or are wires without faces.
+    fn keeps_own_history(&self, part: &Model) -> bool {
+        !self.writer.import_only && faceless_history(part)
+    }
+
+    /// The names of a history's bodies once it stands in the assembly. A history that would
+    /// not repeat there stops before the first feature that differs, and `check` runs again on
+    /// what is left of it.
+    #[allow(clippy::too_many_arguments)]
+    fn names_as_written(
+        &self,
+        writer: &SolidCraftWriter,
+        part: &Model,
+        step: &str,
+        name: &str,
+        mapping: &mut history::Mapping,
+        report: &mut Report,
+        check: &mut dyn FnMut(&mut history::Mapping, &mut Report) -> Result<(), Error>,
+    ) -> Result<history::as_written::AsWritten, Error> {
+        let offset = self.next_id - 1;
+        while let Ok(history) = &mapping.result {
+            let renamed = |written: &mut history::History| {
+                written.rename_bodies(name, &mut self.bodies.clone(), false);
+                written.relocate(offset, 0, &prefix(name), &mut self.taken.clone());
+                for feature in &mut written.features {
+                    if let Some(fields) = feature.as_object_mut() {
+                        fields.remove("component");
+                    }
+                }
+            };
+            let mut measure = |history: &history::History| writer.steps(part, history, step);
+            let (code, source, why) = match history.lost_body(name, &self.bodies) {
+                Some((source, why)) => ("history/body-name-lost", source, why),
+                None => match history.as_written(renamed, &mut measure) {
+                    Ok(names) => return Ok(names),
+                    Err((source, why)) => ("history/assembly-differs", source, why),
+                },
+            };
+            let kept = history.features.len();
+            report.push_coded(Severity::Degraded, HISTORY, code, &why);
+            history::shorten(mapping, source, why.clone());
+            if mapping.result.is_ok() {
+                check(mapping, report)?;
+            }
+            // Every round has to drop a feature.
+            if mapping.result.as_ref().is_ok_and(|history| history.features.len() >= kept) {
+                mapping.result = Err(why);
+            }
+        }
+        Ok(history::as_written::AsWritten::default())
+    }
+
+    /// Writes the history of `part`, which has no geometry of its own to compare it with, as
+    /// far as the bodies the source stored after each feature confirm the rebuilt ones. The
+    /// bodies the features make are removed again, so the part adds no geometry. Its
+    /// parameters are written whenever its history maps, also for the features the history
+    /// stops before, as for any other part; a parameter another component owns is left to
+    /// that component. Says whether it wrote anything.
+    fn own_history(&mut self, part: &Model, component: u64, name: &str) -> Result<bool, Error> {
+        use crate::VersionGate;
+        let version = self.writer.resolved_version();
+        if !VersionGate::RemoveBody.supported(version) {
+            return Ok(false);
+        }
+        let file = part.source_file.as_deref().unwrap_or(&part.name).to_owned();
+        let mut part_report = Report::default();
+        let mut mapping = history::map_with_source_profile_check(
+            part,
+            &mut part_report,
+            version,
+            self.writer.sketches,
+            &mut crate::MeasuringStored(crate::Measuring {
+                writer: self.writer,
+                model: part,
+                // Replayed without the source's solid: this part has none.
+                step: "",
+                progress: self.progress,
+            }),
+            self.progress,
+            &own_losses(&part.name, &self.source_losses),
+        );
+        if let Ok(history) = &mut mapping.result {
+            if let Err(why) = history::base::restate(history, part) {
+                mapping.result = Err(why);
+            }
+        }
+        // With sketches alone there is no body to compare, only parameters to keep.
+        let makes_bodies = mapping.result.as_ref().is_ok_and(|history| {
+            history
+                .features
+                .iter()
+                .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+        });
+        let mut as_written = history::as_written::AsWritten::default();
+        let check = if makes_bodies {
+            let mut check = self
+                .writer
+                .check_own_history(part, &mut mapping, &mut part_report);
+            as_written = self.names_as_written(
+                self.writer,
+                part,
+                "",
+                name,
+                &mut mapping,
+                &mut part_report,
+                &mut |mapping, report| {
+                    check = self.writer.check_own_history(part, mapping, report);
+                    Ok(())
+                },
+            )?;
+            check
+        } else {
+            Check::NotApplicable("the part keeps only sketches: no bodies to compare".to_owned())
+        };
+        let features = mapping.features.clone();
+        let mut history = match mapping.result {
+            Ok(history) => history,
+            Err(reason) => {
+                return self.keep_unmapped_parameters(part, &file, &features, reason, part_report)
+            }
+        };
+        let builds = history
+            .features
+            .iter()
+            .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"));
+        // Parameters of sketches another component owns stay with it.
+        let foreign = foreign_parameters(part, &history.param_ids);
+        history.params.retain(|param| {
+            !param
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| foreign.contains(name))
+        });
+        if !builds {
+            // Nothing of it survives the check but sketches the owners write: its parameters
+            // are all it adds.
+            self.report.append_prefixed(part_report, &file);
+            self.report.push(
+                Severity::Info,
+                HISTORY,
+                format!("{file}: no rebuilt feature of it is confirmed; its parameters are kept"),
+            );
+            let mut params = std::mem::take(&mut history.params);
+            self.keep_parameters(&mut params, &mut history.sheet_rules);
+            self.report
+                .push_part(part_history(part, &features, check.clone()));
+            self.histories.push((part.name.clone(), check));
+            return Ok(false);
+        }
+        // Renaming follows the cleanup names too, so it runs while the history holds them.
+        let remeasure = history.rename_bodies(name, &mut self.bodies, true);
+        let measured = as_written.apply(&mut history);
+        let mut names = history.replayed_bodies.take();
+        if remeasure && !measured {
+            let design = self
+                .writer
+                .history_design(part, &history, "", Live::History, false)?;
+            names = match self.writer.selected_evaluator(&self.writer.verification) {
+                Ok(cli) => {
+                    let (outcome, _, names) =
+                        verify::replay_named(cli.as_ref(), self.writer.timeout, &design);
+                    matches!(outcome, verify::Outcome::Matches)
+                        .then_some(names)
+                        .flatten()
+                }
+                Err(_) => None,
+            };
+        }
+        let Some(names) = names else {
+            self.report.push(
+                Severity::Degraded,
+                HISTORY,
+                format!("{file}: the bodies of its history could not be named after assembly renaming; not written"),
+            );
+            return Ok(false);
+        };
+        for sketch in &part.ir.model.sketches {
+            self.slice_sketches
+                .entry(sketch.id.to_string())
+                .or_insert(component);
+        }
+        let outcome_start = self.outcomes.len();
+        self.outcomes
+            .extend(features.iter().cloned().map(|mut feature| {
+                feature.name = Some(format!("{file}: {}", feature.name.unwrap_or_default()));
+                feature
+            }));
+        if let Some(rows) = self.outcomes.get_mut(outcome_start..) {
+            for (row, source) in rows.iter_mut().zip(&features) {
+                row.output = source.output.clone();
+            }
+            crate::output_links::history(rows, &history, self.next_id - 1);
+        }
+        self.remember_sketch_outputs(&history);
+        history.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
+        // The bodies it makes are removed again below.
+        history.looks.clear();
+        history.face_looks.clear();
+        history.hidden_bodies.clear();
+        self.mark_written(part);
+        self.unused_sketches.extend(history.hidden_sketches());
+        self.next_id = history.next_id;
+        self.features.append(&mut history.features);
+        if !names.is_empty() {
+            let id = self.id();
+            self.features.push(json!({
+                "id": id,
+                "name": crate::document::REMOVE,
+                "type": "remove",
+                "suppressed": false,
+                "component": component,
+                "bodies": names,
+            }));
+        }
+        self.params.append(&mut history.params);
+        for rule in history.sheet_rules.drain(..) {
+            if !self
+                .sheet_rules
+                .iter()
+                .any(|known| known.get("name") == rule.get("name"))
+            {
+                self.sheet_rules.push(rule);
+            }
+        }
+        self.report.append_prefixed(part_report, &file);
+        if let Check::Partial(why) = &check {
+            self.report
+                .push(Severity::Info, HISTORY, format!("{file}: {why}"));
+        }
+        self.report
+            .push_part(part_history(part, &features, check.clone()));
+        self.histories.push((part.name.clone(), check));
+        Ok(true)
+    }
+
+    /// Adds `params`, renamed where their name is taken, to the design's parameters.
+    /// A part none of whose features can be rebuilt still states its parameters, as the
+    /// features the history stops before do for any other part. They are written without
+    /// features; the reason the history is not written stays in the report.
+    fn keep_unmapped_parameters(
+        &mut self,
+        part: &Model,
+        file: &str,
+        features: &[FeatureOutcome],
+        reason: String,
+        part_report: Report,
+    ) -> Result<bool, Error> {
+        let mut notes = Report::default();
+        let (mut params, written) = history::params::map(part, &mut notes);
+        let foreign = foreign_parameters(part, &written);
+        params.retain(|param| {
+            !param
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| foreign.contains(name))
+        });
+        if params.is_empty() {
+            return Ok(false);
+        }
+        self.report.append_prefixed(part_report, file);
+        self.report.push(
+            Severity::Info,
+            HISTORY,
+            format!("{file}: no feature of it is rebuilt ({reason}); its parameters are kept"),
+        );
+        self.keep_parameters(&mut params, &mut Vec::new());
+        let check = Check::Flattened(reason);
+        self.report
+            .push_part(part_history(part, features, check.clone()));
+        self.histories.push((part.name.clone(), check));
+        Ok(false)
+    }
+
+    fn keep_parameters(&mut self, params: &mut Vec<Value>, sheet_rules: &mut Vec<Value>) {
+        let mut kept = history::History {
+            params: std::mem::take(params),
+            sheet_rules: std::mem::take(sheet_rules),
+            next_id: self.next_id,
+            ..history::History::default()
+        };
+        kept.relocate(self.next_id - 1, 0, "", &mut self.taken);
+        self.params.append(&mut kept.params);
     }
 
     fn remember_sketch_outputs(&mut self, history: &history::History) {

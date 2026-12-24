@@ -401,6 +401,92 @@ mod budget_tests {
     }
 }
 
+/// The successful answers for the archives one part's history was measured with: mapping it
+/// again, and checking it step by step, replays many of the same bytes. Bound to one evaluator
+/// instance, and so to its binary, version and options; the archive states the target version.
+#[derive(Debug)]
+pub(crate) struct Remembering {
+    evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
+    answers: std::sync::Mutex<std::collections::BTreeMap<[u8; 32], Vec<Value>>>,
+}
+
+impl Remembering {
+    /// The most answers kept; further ones are given without being kept.
+    const LIMIT: usize = 512;
+
+    pub(crate) fn new(evaluator: std::sync::Arc<dyn SolidCraftEvaluator>) -> Self {
+        Self {
+            evaluator,
+            answers: Default::default(),
+        }
+    }
+
+    fn answer(
+        &self,
+        kind: &str,
+        design: &[u8],
+        commands: &[Value],
+        ask: impl FnOnce() -> Result<Vec<Value>, String>,
+    ) -> Result<Vec<Value>, String> {
+        use sha2::{Digest, Sha256};
+        let commands = Value::from(commands).to_string();
+        let key: [u8; 32] = Sha256::new()
+            .chain_update(Sha256::digest(kind))
+            .chain_update(Sha256::digest(commands))
+            .chain_update(design)
+            .finalize()
+            .into();
+        if let Some(known) = self.answers.lock().ok().and_then(|known| known.get(&key).cloned()) {
+            return Ok(known);
+        }
+        let found = ask()?;
+        // A failure may be a matter of time or memory, and is asked for again.
+        let failed = |value: &Value| {
+            value.get("ok") == Some(&Value::Bool(false))
+                || ["error", "evaluation_failed"]
+                    .iter()
+                    .any(|key| value.get(key).is_some_and(|why| !why.is_null()))
+        };
+        if let Ok(mut known) = self.answers.lock() {
+            if known.len() < Self::LIMIT && !found.iter().any(failed) {
+                known.insert(key, found.clone());
+            }
+        }
+        Ok(found)
+    }
+}
+
+impl SolidCraftEvaluator for Remembering {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        let ask = || Ok(vec![self.evaluator.evaluate(design, timeout, label)?]);
+        let mut found = self.answer("evaluate", design, &[], ask)?;
+        found.pop().ok_or_else(|| "no evaluation was returned".to_owned())
+    }
+
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        let ask = || Ok(vec![self.evaluator.measure(design, timeout, label)?]);
+        let mut found = self.answer("measure", design, &[], ask)?;
+        found.pop().ok_or_else(|| "no evaluation was returned".to_owned())
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        // Each call starts from the archive, so the same commands give the same answers.
+        self.answer("run", design, commands, || {
+            self.evaluator.run(design, commands, timeout, label)
+        })
+    }
+}
+
 /// One successful plain evaluation, scoped to the final checks of one conversion.
 /// Binding the entry to this evaluator instance fixes the binary/version/options;
 /// labels and timeout budgets affect diagnostics and waiting, not evaluated geometry.
@@ -520,6 +606,31 @@ mod reuse_tests {
             calls: Mutex::default(),
             answer: Mutex::new(answer),
         })
+    }
+
+    #[test]
+    fn a_part_asks_for_the_same_archive_and_commands_once() {
+        let host = host(Ok(json!({"bodies":[]})));
+        let memory = Remembering::new(host.clone());
+        let limit = Duration::from_secs(1);
+        let commands = [json!({"command":"document.inspect"})];
+        for _ in 0..2 {
+            memory.evaluate(b"one", limit, "a").unwrap();
+            memory.run(b"one", &commands, limit, "b").unwrap();
+        }
+        assert_eq!(host.calls.lock().unwrap().len(), 2);
+        // Another archive or other commands are asked for; a refusal is not kept.
+        memory.evaluate(b"two", limit, "a").unwrap();
+        memory.run(b"one", &[], limit, "b").unwrap();
+        assert_eq!(host.calls.lock().unwrap().len(), 4);
+        *host.answer.lock().unwrap() = Err("busy".to_owned());
+        assert!(memory.evaluate(b"three", limit, "a").is_err());
+        // Nor is an answer that says the evaluation failed.
+        *host.answer.lock().unwrap() = Ok(json!({"evaluation_failed": "timed out"}));
+        assert!(memory.evaluate(b"three", limit, "a").is_ok());
+        *host.answer.lock().unwrap() = Ok(json!({"bodies": []}));
+        let found = memory.evaluate(b"three", limit, "a").unwrap();
+        assert_eq!(found, json!({"bodies": []}));
     }
 
     #[test]
