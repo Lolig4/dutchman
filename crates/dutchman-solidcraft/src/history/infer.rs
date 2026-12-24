@@ -82,6 +82,11 @@ pub(crate) trait Host {
         false
     }
 
+    /// The steps to import the recorded result of, by source feature id.
+    fn bridges(&self) -> std::collections::BTreeMap<String, super::bridge::Bridge> {
+        Default::default()
+    }
+
     /// Whether the edge groups of one size of a fillet are read as one ([`crate::fillet_merge`]).
     fn merges_fillets(&self) -> bool {
         false
@@ -1024,7 +1029,7 @@ fn choices(count: usize, picks: usize) -> Result<Vec<Vec<usize>>, String> {
 }
 
 /// The history mapped so far, as it replays.
-fn so_far(ctx: &Context, history: &History, params: &[Value]) -> History {
+pub(super) fn so_far(ctx: &Context, history: &History, params: &[Value]) -> History {
     let mut prefix = history.clone();
     prefix.params = params.to_vec();
     prefix.next_id = ctx.next_id;

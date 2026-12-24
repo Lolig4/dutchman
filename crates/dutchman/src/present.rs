@@ -1163,6 +1163,14 @@ fn identity_note(report: &Value) -> Option<String> {
 /// report's feature rows.
 fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
     use dutchman_core::FeatureStatus;
+    // "Features 1-7 are editable" would count the imported ones: the counts say it instead.
+    if report
+        .pointer("/history/imported")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count > 0)
+    {
+        return None;
+    }
     let rows = report.pointer("/history/features")?.as_array()?;
     dutchman_core::RestImported::find(rows.iter().filter_map(|row| {
         let status = match row.get("status")?.as_str()? {
@@ -1200,8 +1208,15 @@ fn outcome_without_memory_note(report: &Value) -> String {
         .map_or(String::new(), |count| {
             format!(", {count} kept and re-applied to the final body")
         });
-    let history =
-        |rebuilt: u64, needing: u64| format!("{rebuilt} of {needing} features rebuilt{reapplied}");
+    // Nor are those whose recorded result was imported.
+    let imported = report
+        .pointer("/history/imported")
+        .and_then(Value::as_u64)
+        .filter(|count| *count > 0)
+        .map_or(String::new(), |count| format!(", {count} imported"));
+    let history = |rebuilt: u64, needing: u64| {
+        format!("{rebuilt} of {needing} features rebuilt{imported}{reapplied}")
+    };
     // A report saved by an older version has only the counts with features that need none.
     let count = |new: &str, old: &str| {
         report

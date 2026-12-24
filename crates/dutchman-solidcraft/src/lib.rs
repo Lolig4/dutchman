@@ -11,6 +11,7 @@
 //! so it carries none of SolidCraft's kernel or renderer.
 
 mod assembly;
+mod bridged;
 mod canvas;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
 #[cfg(not(target_family = "wasm"))]
@@ -152,6 +153,8 @@ pub struct SolidCraftWriter {
     contradicted: std::collections::BTreeSet<String>,
     /// Read the edge groups of one size of a fillet as one ([`fillet_merge`]).
     merge_fillets: bool,
+    /// The source features whose recorded result is imported in their place.
+    bridges: std::sync::Arc<std::collections::BTreeMap<String, history::bridge::Bridge>>,
 }
 
 impl Default for SolidCraftWriter {
@@ -186,6 +189,7 @@ impl Default for SolidCraftWriter {
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             contradicted: Default::default(),
             merge_fillets: false,
+            bridges: Default::default(),
         }
     }
 }
@@ -748,11 +752,7 @@ impl SolidCraftWriter {
     }
 
     fn history_summary(&self, history: &history::History) -> String {
-        let summary = format!(
-            "{} of {} features rebuilt",
-            history.rebuilt(),
-            history.needing()
-        );
+        let summary = history.counted();
         let uses_target = history.features.iter().any(|feature| {
             (feature.get("type").and_then(Value::as_str) == Some("coil")
                 && feature.get("sketch").is_some())
@@ -1288,7 +1288,11 @@ impl SolidCraftWriter {
             }
         };
         report.push_coded(Severity::Degraded, model.name.as_str(), code, &why);
-        history::shorten(mapping, source, why);
+        if code == "history/body-mismatch" {
+            history::shorten_for(mapping, source, why, history::bridge::Cause::Differs);
+        } else {
+            history::shorten(mapping, source, why);
+        }
         true
     }
 
@@ -1957,7 +1961,8 @@ impl SolidCraftWriter {
                         "history/body-mismatch",
                         &reason,
                     );
-                    history::shorten(mapping, source, reason);
+                    let cause = walk_cause(&reason);
+                    history::shorten_for(mapping, source, reason, cause);
                 } else if Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
                     // The steps up to there were each compared with the source's own state.
                 } else {
@@ -1990,7 +1995,8 @@ impl SolidCraftWriter {
                         )));
                     }
                     if let Some(Some((source, reason))) = stop {
-                        history::shorten(mapping, source, reason);
+                        let cause = walk_cause(&reason);
+                        history::shorten_for(mapping, source, reason, cause);
                         checkpoint_verified = true;
                     } else if Self::stop_before_last(mapping, walked.as_ref(), &why) {
                         stepped_back = true;
@@ -2076,7 +2082,8 @@ impl SolidCraftWriter {
                                 "history/body-mismatch",
                                 &reason,
                             );
-                            history::shorten(mapping, source, reason);
+                            let cause = walk_cause(&reason);
+                            history::shorten_for(mapping, source, reason, cause);
                             continue;
                         }
                     }
@@ -2104,7 +2111,12 @@ impl SolidCraftWriter {
                                 "history/body-mismatch",
                                 format!("{}: {reason}", name.unwrap_or("unnamed feature")),
                             );
-                            history::shorten(mapping, source, reason);
+                            history::shorten_for(
+                                mapping,
+                                source,
+                                reason,
+                                history::bridge::Cause::Differs,
+                            );
                             continue;
                         }
                     }
@@ -2175,7 +2187,8 @@ impl SolidCraftWriter {
                                 code,
                                 &reason,
                             );
-                            history::shorten(mapping, source, reason);
+                            let cause = walk_cause(&reason);
+                            history::shorten_for(mapping, source, reason, cause);
                             continue;
                         }
                     }
@@ -2640,7 +2653,8 @@ impl SolidCraftWriter {
                         "history/body-mismatch"
                     };
                     report.push_coded(Severity::Degraded, model.name.as_str(), code, &reason);
-                    history::shorten(mapping, source, reason);
+                    let cause = walk_cause(&reason);
+                    history::shorten_for(mapping, source, reason, cause);
                     continue;
                 }
                 Some(None) => {}
@@ -2652,11 +2666,7 @@ impl SolidCraftWriter {
             };
             if let Ok(history) = &mut mapping.result {
                 history.replayed_bodies = Some(names);
-                let rebuilt = format!(
-                    "{} of {} features rebuilt",
-                    history.rebuilt(),
-                    history.needing()
-                );
+                let rebuilt = history.counted();
                 let uncompared = match history.uncompared() {
                     0 => String::new(),
                     n => format!("; {n} kept features were not compared by volume or face count"),
@@ -2770,54 +2780,44 @@ impl SolidCraftWriter {
                 }
                 return Some(Some(unverified_because("there is no memory to replay it")));
             }
-            let (outcome, bodies) = if let Some(bodies) =
-                batch.as_ref().and_then(|batch| batch.get(&id))
-            {
-                (verify::Outcome::Matches, Some(bodies.clone()))
-            } else {
-                let prefix = through_last(history, &[id]);
-                let design = self.history_design(
-                    model,
-                    prefix.as_ref().unwrap_or(history),
-                    step,
-                    Live::History,
-                    false,
-                );
-                let design = match design {
-                    Ok(design) => design,
-                    Err(_) if walk == Walk::Measures => continue,
-                    Err(_) => return None,
-                };
-                // Stored source imports remain source evidence at later checkpoints.
-                // Batch answers with body errors fall back here as well.
-                let names: Vec<Value> = history
-                    .features
-                    .iter()
-                    .take_while(|earlier| earlier.get("id").and_then(Value::as_u64) != Some(id))
-                    .chain(std::iter::once(feature))
-                    .filter(|earlier| earlier.get("type").and_then(Value::as_str) == Some("import"))
-                    .filter_map(|earlier| earlier.get("body_names").and_then(Value::as_array))
-                    .flatten()
-                    .cloned()
-                    .collect();
-                let (outcome, bodies, notes) =
-                    verify::source_checkpoint(cli, remaining, &design, &names, stored);
-                let unchecked = !notes.is_empty();
-                for note in notes {
-                    report.push_coded(
-                        Severity::Degraded,
-                        model.name.as_str(),
-                        "history/checkpoint-body-unchecked",
-                        &note,
+            let (outcome, bodies) =
+                if let Some(bodies) = batch.as_ref().and_then(|batch| batch.get(&id)) {
+                    (verify::Outcome::Matches, Some(bodies.clone()))
+                } else {
+                    let prefix = through_last(history, &[id]);
+                    let design = self.history_design(
+                        model,
+                        prefix.as_ref().unwrap_or(history),
+                        step,
+                        Live::History,
+                        false,
                     );
-                }
-                // The source checkpoint helper compared all measured bodies and
-                // accounted for the remaining centers with named source errors.
-                if unchecked && matches!(outcome, verify::Outcome::Matches) {
-                    continue;
-                }
-                (outcome, bodies)
-            };
+                    let design = match design {
+                        Ok(design) => design,
+                        Err(_) if walk == Walk::Measures => continue,
+                        Err(_) => return None,
+                    };
+                    // Stored source imports remain source evidence at later checkpoints.
+                    // Batch answers with body errors fall back here as well.
+                    let names = source_names(history, id, feature);
+                    let (outcome, bodies, notes) =
+                        verify::source_checkpoint(cli, remaining, &design, &names, stored);
+                    let unchecked = !notes.is_empty();
+                    for note in notes {
+                        report.push_coded(
+                            Severity::Degraded,
+                            model.name.as_str(),
+                            "history/checkpoint-body-unchecked",
+                            &note,
+                        );
+                    }
+                    // The source checkpoint helper compared all measured bodies and
+                    // accounted for the remaining centers with named source errors.
+                    if unchecked && matches!(outcome, verify::Outcome::Matches) {
+                        continue;
+                    }
+                    (outcome, bodies)
+                };
             if let Some(why) = work.refusal() {
                 if walk == Walk::Measures {
                     break;
@@ -3175,7 +3175,12 @@ impl SolidCraftWriter {
                 }
             }
             if let Some(source) = source {
-                history::shorten(mapping, source, why.to_owned());
+                if repaired {
+                    history::shorten(mapping, source, why.to_owned());
+                } else {
+                    let cause = history::bridge::Cause::Refused;
+                    history::shorten_for(mapping, source, why.to_owned(), cause);
+                }
             } else {
                 let detail = if repaired {
                     format!(
@@ -3391,6 +3396,33 @@ impl SolidCraftWriter {
     }
 }
 
+/// The body names whose measurement errors a checkpoint at the feature `id` accepts: those
+/// of the source's own imports up to it. A body a bridge imported is checked like any other.
+fn source_names(history: &history::History, id: u64, feature: &Value) -> Vec<Value> {
+    let mut names: Vec<Value> = Vec::new();
+    let earlier = history
+        .features
+        .iter()
+        .take_while(|earlier| earlier.get("id").and_then(Value::as_u64) != Some(id))
+        .chain(std::iter::once(feature));
+    for import in earlier {
+        if import.get("type").and_then(Value::as_str) != Some("import") {
+            continue;
+        }
+        let own = import.get("body_names").and_then(Value::as_array);
+        let own = own.into_iter().flatten().cloned();
+        let id = import.get("id").and_then(Value::as_u64);
+        if id.is_some_and(|id| history.bridged.contains(&id)) {
+            for body in own {
+                names.retain(|name| *name != body);
+            }
+        } else {
+            names.extend(own);
+        }
+    }
+    names
+}
+
 /// The writer's SolidCraft measurements, as measured inference asks for them.
 pub(crate) struct Measuring<'a, 'p> {
     pub(crate) writer: &'a SolidCraftWriter,
@@ -3419,6 +3451,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
 
     fn contradicted(&self, id: &str) -> bool {
         self.0.contradicted(id)
+    }
+
+    fn bridges(&self) -> std::collections::BTreeMap<String, history::bridge::Bridge> {
+        self.0.bridges()
     }
 
     fn bodies(
@@ -3479,6 +3515,10 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn contradicted(&self, id: &str) -> bool {
         self.writer.contradicted.contains(id)
+    }
+
+    fn bridges(&self) -> std::collections::BTreeMap<String, history::bridge::Bridge> {
+        self.writer.bridges.as_ref().clone()
     }
 
     fn merges_fillets(&self) -> bool {
@@ -3801,6 +3841,15 @@ fn step_name(history: &history::History, id: u64) -> &str {
 /// The reason a checkpoint walk stops at a feature whose checkpoint it could not check.
 const CHECKPOINT_UNVERIFIED: &str = "source checkpoint could not be verified after this feature";
 
+/// What a stored-state comparison that stops at a step says about it.
+fn walk_cause(reason: &str) -> history::bridge::Cause {
+    if reason.starts_with(CHECKPOINT_UNVERIFIED) {
+        history::bridge::Cause::Incomplete
+    } else {
+        history::bridge::Cause::Differs
+    }
+}
+
 /// Cuts the history before its first selection needing complete replay confirmation.
 /// False when it has none.
 ///
@@ -3869,10 +3918,9 @@ fn report_joined_faces(history: &history::History, report: &mut Report) {
 
 fn partial_summary(history: &history::History) -> String {
     format!(
-        "history stopped at {} ({} of {} features rebuilt); the rest is the imported final shape",
+        "history stopped at {} ({}); the rest is the imported final shape",
         history.stop.as_deref().unwrap_or("a replay difference"),
-        history.rebuilt(),
-        history.needing()
+        history.counted()
     )
 }
 
@@ -4371,6 +4419,96 @@ impl SolidCraftWriter {
 }
 
 impl SolidCraftWriter {
+    /// One run over the history of a part written alone, with every check and retry it gets.
+    fn single_attempt(
+        &self,
+        model: &Model,
+        step: &str,
+        losses: &[dutchman_core::Loss],
+        stored: &DesignStates<'_>,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<bridged::Tried, Error> {
+        let mut history_report = Report::default();
+        let mut notes = Report::default();
+        let mut mapping = history::map_with_source_profile_check(
+            model,
+            &mut history_report,
+            self.resolved_version(),
+            self.sketches,
+            &mut Measuring {
+                writer: self,
+                model,
+                step,
+                progress,
+                stored,
+                known: BTreeMap::new(),
+            },
+            progress,
+            losses,
+        );
+        if let Ok(history) = &mut mapping.result {
+            if let Err(why) = history::base::restate(history, model) {
+                mapping.result = Err(why);
+            }
+        }
+        let unmapped = history::bridge::stop(&mapping);
+        self.prove_blends(model, &mut mapping, step, progress)?;
+        self.confirm_recovered(model, &mut mapping, step, &mut history_report, progress);
+        let mut checked = None;
+        if let Ok(history) = &mapping.result {
+            if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
+                let written = self.history_design(model, history, step, Live::History, false)?;
+                checked = Some(self.check(model, history, step, &written, progress, &mut notes)?);
+            }
+        }
+        if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
+            if let Some((confirmed, notes)) =
+                self.confirm_historical_profile(model, step, progress, losses)
+            {
+                mapping = confirmed;
+                history_report = notes;
+                checked = Some(verify::Outcome::Matches);
+                if self.confirm_recovered(model, &mut mapping, step, &mut history_report, progress)
+                {
+                    checked = None;
+                }
+            }
+        }
+        if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
+            if let Some((merged, notes)) =
+                self.confirm_merged_fillets(model, step, progress, losses, stored)
+            {
+                mapping = merged;
+                history_report = notes;
+                checked = Some(verify::Outcome::Matches);
+            }
+        }
+        self.measure_states(&mut mapping, checked.as_ref(), stored, model);
+        let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
+            Some(self.partial(
+                model,
+                &mut mapping,
+                step,
+                Some(format!("replay differs ({why})")),
+                &mut notes,
+                progress,
+            )?)
+        } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_some()) {
+            Some(self.partial(model, &mut mapping, step, None, &mut notes, progress)?)
+        } else {
+            None
+        };
+
+        Ok(bridged::Tried {
+            mapping,
+            history_report,
+            checked,
+            partial_check,
+            notes,
+            unmapped,
+        })
+    }
+
     fn write_design(
         &self,
         model: &Model,
@@ -4570,81 +4708,34 @@ impl SolidCraftWriter {
                 outcome,
             )
         } else {
-            let mut history_report = Report::default();
-            let stored = DesignStates::new(model, report.losses(), true);
-            let mut mapping = history::map_with_source_profile_check(
-                model,
-                &mut history_report,
-                self.resolved_version(),
-                self.sketches,
-                &mut Measuring {
-                    writer: self,
-                    model,
-                    step: &step,
-                    progress,
-                    stored: &stored,
-                    known: BTreeMap::new(),
+            let losses = report.losses().to_vec();
+            let stored = DesignStates::new(model, &losses, true);
+            let (writer, replays) = self.remembering();
+            let first = writer.single_attempt(model, &step, &losses, &stored, progress)?;
+            let bridged::Tried {
+                mut mapping,
+                history_report,
+                checked,
+                partial_check,
+                notes,
+                ..
+            } = history::bridge::run(
+                &history::bridge::recorded(model, &stored),
+                &replays,
+                first,
+                |retries| {
+                    writer
+                        .retrying(retries)
+                        .single_attempt(model, &step, &losses, &stored, progress)
                 },
-                progress,
-                report.losses(),
-            );
-            if let Ok(history) = &mut mapping.result {
-                if let Err(why) = history::base::restate(history, model) {
-                    mapping.result = Err(why);
-                }
-            }
-            self.prove_blends(model, &mut mapping, &step, progress)?;
-            self.confirm_recovered(model, &mut mapping, &step, &mut history_report, progress);
-            let mut checked = None;
-            if let Ok(history) = &mapping.result {
-                if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
-                    let written =
-                        self.history_design(model, history, &step, Live::History, false)?;
-                    checked = Some(self.check(model, history, &step, &written, progress, report)?);
-                }
-            }
-            if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-                if let Some((confirmed, notes)) =
-                    self.confirm_historical_profile(model, &step, progress, report.losses())
-                {
-                    mapping = confirmed;
-                    history_report = notes;
-                    checked = Some(verify::Outcome::Matches);
-                    if self.confirm_recovered(
-                        model,
-                        &mut mapping,
-                        &step,
-                        &mut history_report,
-                        progress,
-                    ) {
-                        checked = None;
-                    }
-                }
-            }
-            if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-                if let Some((merged, notes)) =
-                    self.confirm_merged_fillets(model, &step, progress, report.losses(), &stored)
-                {
-                    mapping = merged;
-                    history_report = notes;
-                    checked = Some(verify::Outcome::Matches);
-                }
-            }
-            self.measure_states(&mut mapping, checked.as_ref(), &stored, model);
-            let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
-                Some(self.partial(
-                    model,
-                    &mut mapping,
-                    &step,
-                    Some(format!("replay differs ({why})")),
-                    report,
-                    progress,
-                )?)
-            } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_some()) {
-                Some(self.partial(model, &mut mapping, &step, None, report, progress)?)
-            } else {
-                None
-            };
+                |retries| {
+                    writer
+                        .retrying(retries)
+                        .bridge_probe(model, &step, &losses, &stored, progress)
+                },
+            )?;
+            report.append(notes);
+            history::bridge::note(&mapping, report);
 
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);

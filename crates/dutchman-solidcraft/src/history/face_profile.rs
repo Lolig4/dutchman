@@ -3532,6 +3532,7 @@ mod tests {
             profile_unverified: false,
             body_unchecked: false,
             reapplied: false,
+            imported: false,
             final_body: false,
             inferred: None,
         };

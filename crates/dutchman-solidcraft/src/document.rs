@@ -829,6 +829,8 @@ mod history_tests {
             mapped: 2,
             not_needed: 0,
             reapplied: 0,
+            imported: 0,
+            bridged: Default::default(),
             total: 2,
             blends: Vec::new(),
             hidden: Vec::new(),

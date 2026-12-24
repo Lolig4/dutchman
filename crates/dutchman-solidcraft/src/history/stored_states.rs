@@ -379,11 +379,13 @@ mod tests {
                 profile_unverified: false,
                 body_unchecked: false,
                 reapplied: false,
+                imported: false,
                 final_body: false,
                 inferred: None,
             });
         }
         let mut mapping = Mapping {
+            causes: Default::default(),
             notes: Report::default(),
             result: Ok(history),
             features,

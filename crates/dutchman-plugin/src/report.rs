@@ -331,11 +331,11 @@ pub(crate) fn readable(report: &Report) -> Value {
         "result": status(report),
         "help": crate::notice::help(),
         "shape_check": report.outcome().map(|o| verification(&o.check)),
-        "editable_part": report.outcome().filter(|o| o.mode == Mode::PartialHistory).and_then(|o| dutchman_core::RestImported::of(&o.features)).map(|rest| crate::notice::plain(&rest.sentence())),
+        "editable_part": report.outcome().filter(|o| o.mode == Mode::PartialHistory && !o.features.iter().any(|f| f.imported)).and_then(|o| dutchman_core::RestImported::of(&o.features)).map(|rest| crate::notice::plain(&rest.sentence())),
         "features": report.outcome().map(|o| o.features.iter().map(|f| json!({
             "name": f.name.as_deref().map(crate::notice::plain),
             "feature": crate::notice::plain(&f.kind.replace('_', " ")),
-            "result": match f.status { FeatureStatus::Mapped => "Converted", FeatureStatus::NotNeeded => "Not needed", FeatureStatus::LeftOut => "Left out", FeatureStatus::Blocked => "Not supported yet" },
+            "result": match f.status { FeatureStatus::Mapped if f.imported => "Imported", FeatureStatus::Mapped => "Converted", FeatureStatus::NotNeeded => "Not needed", FeatureStatus::LeftOut => "Left out", FeatureStatus::Blocked => "Not supported yet" },
             "reason": f.reason.as_deref().map(crate::notice::plain)
         })).collect::<Vec<_>>()),
         "assembly": report.completeness().map(|c| json!({"placed_parts": c.placed, "empty_parts": c.placed_empty, "unplaced_parts": c.unplaced.iter().map(|(name, count)| json!({"part": crate::notice::plain(name), "placements": count})).collect::<Vec<_>>(), "placement_summary": c.unplaced_message(), "summary": dutchman_core::Completeness::summary_headline(c.placed, c.placements(), c.placed_empty), "missing_parts": c.left_out.iter().map(|p| json!({"part": p.file.as_deref().or(p.part_without_file.as_deref()).map(crate::notice::plain), "reason": crate::notice::plain(&p.reason), "placements": p.count})).collect::<Vec<_>>()})),

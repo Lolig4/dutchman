@@ -719,6 +719,8 @@ pub struct PartHistory {
     pub needing: usize,
     /// Kept features that re-apply to a base body as the design ends, not counted as rebuilt.
     pub reapplied: usize,
+    /// Features whose recorded result was imported, not counted as rebuilt.
+    pub imported: usize,
     /// Of the rebuilt features, those whose body was not confirmed against the source's.
     pub unchecked: usize,
 }
@@ -777,6 +779,9 @@ pub struct FeatureOutcome {
     /// It mapped, but re-applies to a base body that already holds its result (the body as
     /// the design ends), so editing it may not change the shape: kept, not rebuilt.
     pub reapplied: bool,
+    /// It could not be rebuilt, and the body the source recorded after it was imported in its
+    /// place: kept, not rebuilt.
+    pub imported: bool,
     /// A base feature written with its body as the design ends, which later features re-apply
     /// to.
     pub final_body: bool,

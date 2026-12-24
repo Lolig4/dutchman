@@ -208,6 +208,7 @@ enum Reason {
     Replay,
     Inferred,
     Reapplied,
+    Imported,
     Unknown,
 }
 #[derive(Serialize)]
@@ -328,6 +329,9 @@ fn feature(feature: &Value) -> (Kind, Outcome, Reason) {
         Some("mapped") if feature.get("inferred").is_some() => (Outcome::Changed, Reason::Inferred),
         Some("mapped") if feature.get("reapplied").and_then(Value::as_bool) == Some(true) => {
             (Outcome::Changed, Reason::Reapplied)
+        }
+        Some("mapped") if feature.get("imported").and_then(Value::as_bool) == Some(true) => {
+            (Outcome::Changed, Reason::Imported)
         }
         Some("mapped") => (Outcome::Mapped, Reason::None),
         Some("not_needed") => (Outcome::Mapped, Reason::NotNeeded),
@@ -665,6 +669,7 @@ mod tests {
             Reason::Replay,
             Reason::Inferred,
             Reason::Reapplied,
+            Reason::Imported,
             Reason::Unknown,
         ] {
             let word = match reason {
@@ -675,6 +680,7 @@ mod tests {
                 Reason::Replay => "replay",
                 Reason::Inferred => "inferred",
                 Reason::Reapplied => "reapplied",
+                Reason::Imported => "imported",
                 Reason::Unknown => "unknown",
             };
             assert_eq!(serde_json::to_value(reason).unwrap(), json!(word));

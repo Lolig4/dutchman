@@ -764,10 +764,15 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
         mapped: counted
             .clone()
             .filter(|f| matches!(f.status, FeatureStatus::Mapped | FeatureStatus::NotNeeded))
+            .filter(|f| !f.imported)
             .count(),
         rebuilt: counted
             .clone()
-            .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied)
+            .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied && !f.imported)
+            .count(),
+        imported: counted
+            .clone()
+            .filter(|f| f.status == FeatureStatus::Mapped && f.imported)
             .count(),
         reapplied: counted
             .clone()
@@ -924,6 +929,7 @@ struct PreparedPart {
 }
 
 struct PreparedHistory {
+    unmapped: Option<usize>,
     mapping: history::Mapping,
     report: Report,
     checked: Option<verify::Outcome>,
@@ -943,9 +949,10 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
         .collect()
 }
 
-/// Maps and checks a part's history. Where the recorded bodies contradict a feature whose
-/// profile the source gives, or SolidCraft refuses to build it, the part is mapped again with
-/// that profile read from them, for as long as that rebuilds more of it.
+/// A part's history with the result of each step that can't be rebuilt imported, as the last
+/// resort ([`history::bridge`]).
+// The result is named because the predicate borrowing `own` has to be dropped before it.
+#[allow(clippy::let_and_return)]
 fn prepare_history(
     writer: &SolidCraftWriter,
     design: &DesignStates<'_>,
@@ -954,12 +961,56 @@ fn prepare_history(
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
-    let mut writer = writer.clone();
-    if let Ok(evaluator) = writer.selected_evaluator(&writer.verification) {
-        writer.evaluator = Some(std::sync::Arc::new(crate::evaluator::Remembering::new(
-            evaluator,
-        )));
+    let (writer, replays) = writer.remembering();
+    let first = prepare_rebuilt(&writer, design, part, step, source_losses, progress)?;
+    let losses = own_losses(&part.name, source_losses);
+    let own;
+    let stored = if part.ir.fragment {
+        design
+    } else {
+        own = DesignStates::new(part, source_losses, false);
+        &own
+    };
+    let recorded = history::bridge::recorded(part, stored);
+    let kept = history::bridge::run(
+        &recorded,
+        &replays,
+        first,
+        |retries| {
+            let writer = writer.retrying(retries);
+            prepare_rebuilt(&writer, design, part, step, source_losses, progress)
+        },
+        |retries| {
+            writer
+                .retrying(retries)
+                .bridge_probe(part, step, &losses, stored, progress)
+        },
+    );
+    kept
+}
+
+impl history::bridge::Attempt for PreparedHistory {
+    fn mapping(&self) -> &history::Mapping {
+        &self.mapping
     }
+
+    fn unmapped(&self) -> Option<usize> {
+        self.unmapped
+    }
+}
+
+/// Maps and checks a part's history. Where the recorded bodies contradict a feature whose
+/// profile the source gives, or SolidCraft refuses to build it, the part is mapped again with
+/// that profile read from them, for as long as that rebuilds more of it.
+fn prepare_rebuilt(
+    writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
+    part: &Model,
+    step: &str,
+    source_losses: &[dutchman_core::Loss],
+    progress: Option<&dutchman_core::Progress<'_>>,
+) -> Result<PreparedHistory, Error> {
+    let mut writer = writer.clone();
     let mut best = map_and_check(&writer, design, part, step, source_losses, progress)?;
     while let Some(id) = contradicted(&best.mapping) {
         if !writer.contradicted.insert(id) {
@@ -1048,6 +1099,7 @@ fn map_and_check(
             mapping.result = Err(why);
         }
     }
+    let unmapped = history::bridge::stop(&mapping);
     writer.prove_blends(part, &mut mapping, step, progress)?;
     let mut checked = if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
@@ -1095,6 +1147,7 @@ fn map_and_check(
         }
     }
     Ok(PreparedHistory {
+        unmapped,
         mapping,
         report: part_report,
         checked,
@@ -1895,6 +1948,7 @@ impl Builder<'_> {
             mut checked,
             mut partial_check,
             evaluator,
+            unmapped: _,
         } = match prepared {
             Some(prepared) => prepared,
             None => prepare_history(
@@ -1922,6 +1976,7 @@ impl Builder<'_> {
                 Ok(())
             },
         )?;
+        history::bridge::note(&mapping, &mut part_report);
         let outcome_start = self.outcomes.len();
         self.outcomes
             .extend(mapping.features.iter().cloned().map(|mut feature| {
@@ -2269,7 +2324,6 @@ impl Builder<'_> {
             return Ok(false);
         }
         let file = part.source_file.as_deref().unwrap_or(&part.name).to_owned();
-        let mut part_report = Report::default();
         let own;
         let stored = if part.ir.fragment {
             self.design
@@ -2277,40 +2331,31 @@ impl Builder<'_> {
             own = DesignStates::new(part, &self.source_losses, false);
             &own
         };
-        let mut mapping = history::map_with_source_profile_check(
-            part,
-            &mut part_report,
-            version,
-            self.writer.sketches,
-            &mut crate::MeasuringStored(crate::Measuring {
-                writer: self.writer,
-                model: part,
-                // Replayed without the source's solid: this part has none.
-                step: "",
-                progress: self.progress,
-                stored,
-                known: BTreeMap::new(),
-            }),
-            self.progress,
-            &own_losses(&part.name, &self.source_losses),
-        );
-        if let Ok(history) = &mut mapping.result {
-            if let Err(why) = history::base::restate(history, part) {
-                mapping.result = Err(why);
-            }
-        }
-        // With sketches alone there is no body to compare, only parameters to keep.
-        let makes_bodies = mapping.result.as_ref().is_ok_and(|history| {
-            history
-                .features
-                .iter()
-                .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
-        });
+        let (writer, replays) = self.writer.remembering();
+        let losses = own_losses(&part.name, &self.source_losses);
+        let first = writer.own_attempt(part, &losses, stored, self.progress)?;
+        let crate::bridged::Own {
+            mut mapping,
+            report: mut part_report,
+            check,
+            ..
+        } = history::bridge::run(
+            &history::bridge::recorded(part, stored),
+            &replays,
+            first,
+            |retries| {
+                writer
+                    .retrying(retries)
+                    .own_attempt(part, &losses, stored, self.progress)
+            },
+            |retries| {
+                writer
+                    .retrying(retries)
+                    .bridge_probe(part, "", &losses, stored, self.progress)
+            },
+        )?;
         let mut as_written = history::as_written::AsWritten::default();
-        let check = if makes_bodies {
-            let mut check =
-                self.writer
-                    .check_own_history(part, &mut mapping, stored, &mut part_report);
+        let check = if let Some(mut check) = check {
             as_written = self.names_as_written(
                 self.writer,
                 part,
@@ -2327,6 +2372,7 @@ impl Builder<'_> {
         } else {
             Check::NotApplicable("the part keeps only sketches: no bodies to compare".to_owned())
         };
+        history::bridge::note(&mapping, &mut part_report);
         let features = mapping.features.clone();
         let mut history = match mapping.result {
             Ok(history) => history,
@@ -2739,6 +2785,7 @@ fn independent_sketch_outcomes(
                 profile_unverified: false,
                 body_unchecked: false,
                 reapplied: false,
+                imported: false,
                 final_body: false,
                 inferred: None,
             })

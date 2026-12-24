@@ -114,6 +114,8 @@ texts! {
     ResultUnsupported => "result.unsupported" [feature],
     ResultHistoryPartial => "result.history_partial" [rebuilt, total],
     ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
+    ResultHistoryPartialImported => "result.history_partial_imported" [rebuilt, total, imported],
+    ResultHistoryPartialImportedReapplied => "result.history_partial_imported_reapplied" [rebuilt, total, imported, count],
     ResultHistoryPartialBare => "result.history_partial_bare",
     ResultConvertedIntro => "result.converted_intro",
     ResultWrittenIncomplete => "result.written_incomplete",
@@ -1909,33 +1911,39 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
     let counts = source
         .strip_prefix("Partial editable history, ")?
         .strip_suffix("; the rest is one imported body.")?;
-    let (counts, reapplied) = match counts.split_once(", ") {
-        Some((counts, tail)) => (
-            counts,
-            Some(tail.strip_suffix(" kept and re-applied to the final body")?),
-        ),
-        None => (counts, None),
-    };
-    let (rebuilt, total) = counts
+    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    // The counts, then the imported ones and the re-applied ones, each where there are any.
+    let mut parts = counts.split(", ").peekable();
+    let (rebuilt, total) = parts
+        .next()?
         .strip_suffix(" features rebuilt")?
         .split_once(" of ")?;
-    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
-    if !numeric(rebuilt) || !numeric(total) {
+    let imported = parts.peek().and_then(|part| part.strip_suffix(" imported"));
+    if imported.is_some() {
+        parts.next();
+    }
+    let reapplied = match parts.next() {
+        Some(part) => Some(part.strip_suffix(" kept and re-applied to the final body")?),
+        None => None,
+    };
+    if parts.next().is_some()
+        || ![Some(rebuilt), Some(total), imported, reapplied]
+            .into_iter()
+            .flatten()
+            .all(numeric)
+    {
         return None;
     }
-    Some(match reapplied {
-        Some(count) if numeric(count) => format(
-            locale,
-            Text::ResultHistoryPartialReapplied,
-            &[("rebuilt", rebuilt), ("total", total), ("count", count)],
-        ),
-        Some(_) => return None,
-        None => format(
-            locale,
-            Text::ResultHistoryPartial,
-            &[("rebuilt", rebuilt), ("total", total)],
-        ),
-    })
+    let mut values = vec![("rebuilt", rebuilt), ("total", total)];
+    values.extend(imported.map(|imported| ("imported", imported)));
+    values.extend(reapplied.map(|count| ("count", count)));
+    let line = match (imported, reapplied) {
+        (None, None) => Text::ResultHistoryPartial,
+        (None, Some(_)) => Text::ResultHistoryPartialReapplied,
+        (Some(_), None) => Text::ResultHistoryPartialImported,
+        (Some(_), Some(_)) => Text::ResultHistoryPartialImportedReapplied,
+    };
+    Some(format(locale, line, &values))
 }
 
 pub(crate) fn board_text(source: &str) -> String {
@@ -2091,6 +2099,8 @@ mod tests {
             "history: Chamfer is not supported yet.",
             "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body.",
             "Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body.",
+            "Partial editable history, 2 of 4 features rebuilt, 1 imported; the rest is one imported body.",
+            "Partial editable history, 2 of 5 features rebuilt, 1 imported, 1 kept and re-applied to the final body; the rest is one imported body.",
             "Partial editable history; the rest is one imported body.",
             dutchman::present::SEND_CONVERTED_INTRO,
         ] {

@@ -88,12 +88,15 @@ fn features(report: &Value) -> Vec<(u64, String, String)> {
                 .get("status")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
-            let status =
-                if status == "mapped" && feature.get("reapplied") == Some(&Value::Bool(true)) {
-                    "reapplied"
-                } else {
-                    status
-                };
+            let status = if status == "mapped"
+                && feature.get("reapplied") == Some(&Value::Bool(true))
+            {
+                "reapplied"
+            } else if status == "mapped" && feature.get("imported") == Some(&Value::Bool(true)) {
+                "imported"
+            } else {
+                status
+            };
             Some((ordinal, kind, word(status)))
         })
         .collect()

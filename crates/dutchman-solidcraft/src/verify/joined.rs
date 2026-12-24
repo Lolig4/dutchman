@@ -215,7 +215,8 @@ fn uncounted(body: &Placed) -> Placed {
 }
 
 /// As [`recount`], for each body that one of `stored` is but for its number of faces, whatever
-/// the other bodies are.
+/// the other bodies are. Also where SolidCraft's own count is the one the source stores without
+/// joining any: then the joined ones are the counts to compare.
 pub(crate) fn recount_each(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
@@ -228,7 +229,8 @@ pub(crate) fn recount_each(
             let (stored, body) = (std::slice::from_ref(stored), std::slice::from_ref(body));
             super::profile_bodies_differ(Some(stored), Some(body)).is_some()
         };
-        stored.volume.is_some() && differs(body) && !differs(&uncounted(body))
+        let other = stored.faces.is_some() && body.faces != stored.merged.or(stored.faces);
+        stored.volume.is_some() && (differs(body) || other) && !differs(&uncounted(body))
     };
     let miscounted = |body: &Placed| stored.iter().any(|stored| differs_from(stored, body));
     if !bodies.iter().any(miscounted) {

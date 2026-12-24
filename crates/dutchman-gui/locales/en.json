@@ -798,6 +798,8 @@
   "result.unsupported": "{feature} is not supported yet.",
   "result.history_partial": "Partial editable history, {rebuilt} of {total} features rebuilt; the rest is one imported body.",
   "result.history_partial_reapplied": "Partial editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body; the rest is one imported body.",
+  "result.history_partial_imported": "Partial editable history, {rebuilt} of {total} features rebuilt, {imported} imported; the rest is one imported body.",
+  "result.history_partial_imported_reapplied": "Partial editable history, {rebuilt} of {total} features rebuilt, {imported} imported, {count} kept and re-applied to the final body; the rest is one imported body.",
   "result.history_partial_bare": "Partial editable history; the rest is one imported body.",
   "result.converted_intro": "If the converted result has lost features, wrong placement, or missing colors, help us fix it:",
   "result.status_failed": "Failed",

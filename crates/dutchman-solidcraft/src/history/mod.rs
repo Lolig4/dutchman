@@ -11,6 +11,7 @@ pub(crate) mod as_written;
 pub(crate) mod base;
 mod blend;
 mod blocks;
+pub(crate) mod bridge;
 mod cap;
 mod chain;
 mod constraints;
@@ -164,6 +165,11 @@ pub(crate) struct History {
     pub(crate) not_needed: usize,
     /// Of those, the ones kept that re-apply to a base body already holding their result.
     pub(crate) reapplied: usize,
+    /// Source features whose recorded result was imported, not rebuilt.
+    pub(crate) imported: usize,
+    /// The imports that bridge a step: unlike other imports, later checkpoints do not take
+    /// their bodies as source evidence.
+    pub(crate) bridged: BTreeSet<u64>,
     /// Active source features.
     pub(crate) total: usize,
     /// Features whose input edges or faces wait for SolidCraft's replay before them
@@ -1039,6 +1045,20 @@ impl History {
         self.mapped
             .saturating_sub(self.not_needed)
             .saturating_sub(self.reapplied)
+            .saturating_sub(self.imported)
+    }
+
+    /// The counts a summary states: rebuilt features, and imported ones apart from them.
+    pub(crate) fn counted(&self) -> String {
+        let imported = match self.imported {
+            0 => String::new(),
+            n => format!(", {n} imported"),
+        };
+        format!(
+            "{} of {} features rebuilt{imported}",
+            self.rebuilt(),
+            self.needing()
+        )
     }
 
     /// Source features that need one: all active ones but those that need no feature.
@@ -2231,6 +2251,9 @@ pub(crate) struct Mapping {
     /// Each source feature's status, in timeline order. Every feature is looked at, also after
     /// one that does not map, so a caller can show everything that stands in the way.
     pub(crate) features: Vec<FeatureOutcome>,
+    /// Why the check of a mapped step stopped there, by its row in `features`, where that is
+    /// known. Only such a step may be bridged.
+    pub(crate) causes: BTreeMap<usize, bridge::Cause>,
     /// Mapped, resolved sketches retained even when the history cannot replay.
     pub(crate) references: History,
     keep_sketches: bool,
@@ -2442,6 +2465,7 @@ fn map_checked_until(
     }
     report.append(notes);
     let mut mapping = Mapping {
+        causes: Default::default(),
         notes: Report::default(),
         result,
         features: features_out,
@@ -2537,6 +2561,11 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         .features
         .iter()
         .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
+        .count();
+    history.imported = mapping
+        .features
+        .iter()
+        .filter(|row| row.status == FeatureStatus::Mapped && row.imported)
         .count();
     history.total = mapping
         .features
@@ -2763,6 +2792,7 @@ fn map_into(
 
     let mut history = History::default();
     let repeated = infer::repeated_features(features.iter().copied());
+    let bridges = check.bridges();
     let mut blocked: Option<String> = None;
     // A history cut short on request (`--stop-at-feature`) still carries the finished design's
     // stored shape. No feature it keeps is the source's last, so none is checked against it:
@@ -2868,6 +2898,7 @@ fn map_into(
             profile_unverified: false,
             body_unchecked: false,
             reapplied: false,
+            imported: false,
             final_body: false,
             inferred: None,
         };
@@ -3064,7 +3095,17 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
-        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
+        let bridge = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| bridges.get(id));
+        let mapped = if let Some(bridge) = bridge {
+            bridge::map(feature, &mut ctx, &history, &params, check)
+                .map(Mapped::Feature)
+                .map_err(|why| {
+                    format!("{}; and its result can't be imported: {why}", bridge.reason)
+                })
+        } else if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| lost_bodies::unproven(feature).filter(|_| shapes_bodies(feature)))
         {
@@ -3103,7 +3144,7 @@ fn map_into(
             // replace a refused recipe with its retained result.
             let absent = base::missing_input(feature, &ctx, source_losses);
             let curved = std::mem::take(&mut ctx.curved_end);
-            if !absent && !curved {
+            if bridge.is_some() || !absent && !curved {
                 return Err(reason);
             }
             ctx.builds = builds;
@@ -3208,11 +3249,16 @@ fn map_into(
                         note_visibility(&mut history, source, id);
                     }
                 }
-                let name = ctx.unique_name(&mapped, history.features.iter());
+                let name = match mapped.get("name").and_then(Value::as_str) {
+                    // An import keeps the label that says what it is.
+                    Some(label) if bridge.is_some() => label.to_owned(),
+                    _ => ctx.unique_name(&mapped, history.features.iter()),
+                };
                 if let Some(fields) = mapped.as_object_mut() {
                     fields.insert("name".to_owned(), Value::String(name.clone()));
                 }
-                if let Some(id) = feature.get("id").and_then(Value::as_str) {
+                // A pattern or mirror can't repeat an import.
+                if let (None, Some(id)) = (bridge, feature.get("id").and_then(Value::as_str)) {
                     if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
                         ctx.feature_ids.insert(id.to_owned(), output);
                     }
@@ -3249,7 +3295,7 @@ fn map_into(
                 if feature
                     .get("id")
                     .and_then(Value::as_str)
-                    .is_some_and(|id| repeated.contains(id))
+                    .is_some_and(|id| bridge.is_none() && repeated.contains(id))
                 {
                     infer::untarget_repeated(
                         feature,
@@ -3310,6 +3356,16 @@ fn map_into(
                     .get("id")
                     .and_then(Value::as_str)
                     .is_some_and(|id| ctx.reapplied.contains(id));
+                if let Some(bridge) = bridge {
+                    kept.imported = true;
+                    let written = history.features.iter().skip(before);
+                    history.bridged.extend(
+                        written
+                            .filter(|row| row.get("type").and_then(Value::as_str) == Some("import"))
+                            .filter_map(|row| row.get("id").and_then(Value::as_u64)),
+                    );
+                    kept.reason = Some(bridge.said());
+                }
                 out.push(kept);
                 let main = history.features.len().saturating_sub(1);
                 for proof in ctx.terminal_faces.drain(terminal_faces..) {
@@ -3467,7 +3523,12 @@ fn map_into(
                         .or_else(|| stale.then(|| stored_body_centers(feature)).flatten())
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
-                        let pieces = delete_face::left_apart(&history.features);
+                        // An import after a step kept without effect brings the source's own faces:
+                        // the pieces before it are gone with the body it replaced.
+                        let pieces = delete_face::left_apart(bridge::since_import(
+                            &history.features,
+                            &history.bridged,
+                        ));
                         if stale
                             || pieces
                             || matches!(
@@ -3523,6 +3584,10 @@ fn map_into(
     history.reapplied = out
         .iter()
         .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
+        .count();
+    history.imported = out
+        .iter()
+        .filter(|row| row.status == FeatureStatus::Mapped && row.imported)
         .count();
     // Some decoders supply sketches without timeline rows. Their resolved frames are
     // independent of replayed topology; unresolved attachments are refused by sketch::map.
@@ -4560,6 +4625,7 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
     for (index, feature) in mapping.features.iter_mut().enumerate() {
         feature.body_unchecked = feature.status == FeatureStatus::Mapped
             && !feature.reapplied
+            && !feature.imported
             && rows.contains(&index)
             && !confirmed.contains(&index);
         if feature.body_unchecked {
@@ -4573,6 +4639,22 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
 pub(crate) const CONTRADICTED: &str = "body differs from the source after this feature: ";
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
+pub(crate) fn shorten_for(
+    mapping: &mut Mapping,
+    source: usize,
+    reason: String,
+    cause: bridge::Cause,
+) {
+    let row = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.grouped.get(&source).copied())
+        .unwrap_or(source);
+    mapping.causes.insert(row, cause);
+    shorten(mapping, source, reason);
+}
+
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     // Steps written as one stay or go together.
     let source = mapping
@@ -4637,6 +4719,11 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
         .features
         .iter()
         .filter(|feature| feature.status == FeatureStatus::Mapped && feature.reapplied)
+        .count();
+    history.imported = mapping
+        .features
+        .iter()
+        .filter(|row| row.status == FeatureStatus::Mapped && row.imported)
         .count();
     if first_blocker.is_none_or(|first| source <= first) {
         history.stop = Some(reason.clone());
@@ -6130,6 +6217,7 @@ mod tests {
             variant: None,
             profile_unverified: false,
             reapplied: false,
+            imported: false,
             final_body: false,
             inferred: None,
         };
@@ -6145,6 +6233,7 @@ mod tests {
         // Source rows: the sketch and the extrude are rows 0 and 1, the fillet row 2.
         history.sources = [(1, 0), (2, 1), (3, 2), (4, 3)].into_iter().collect();
         let mut mapping = Mapping {
+            causes: Default::default(),
             notes: Default::default(),
             result: Ok(history),
             features: vec![
@@ -6311,6 +6400,7 @@ mod tests {
                 profile_unverified: false,
                 body_unchecked: false,
                 reapplied: false,
+                imported: false,
                 final_body: false,
                 inferred: None,
             })
@@ -6355,11 +6445,13 @@ mod tests {
             profile_unverified: false,
             body_unchecked: false,
             reapplied: false,
+            imported: false,
             final_body: false,
             inferred: None,
         };
         let kinds = ["sketch", "extrude", "fillet", "extrude"];
         let mut mapping = Mapping {
+            causes: Default::default(),
             notes: Report::default(),
             result: Ok(History {
                 features: (1..)
@@ -7938,10 +8030,12 @@ mod tests {
             variant: None,
             profile_unverified: false,
             reapplied: false,
+            imported: false,
             final_body: false,
             inferred: None,
         };
         let mut mapping = Mapping {
+            causes: Default::default(),
             notes: Default::default(),
             result: Ok(history),
             features: vec![outcome("extrude"), outcome("fillet")],
@@ -8152,6 +8246,7 @@ mod tests {
             profile_unverified: false,
             body_unchecked: false,
             reapplied: false,
+            imported: false,
             final_body,
             inferred: None,
         };

@@ -483,6 +483,14 @@
     "source": "Partial editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body; the rest is one imported body.",
     "text": "Teilweise bearbeitbarer Verlauf: {rebuilt} von {total} Features neu aufgebaut, {count} beibehalten und erneut auf den endgültigen Körper angewendet; der Rest ist ein importierter Körper."
   },
+  "result.history_partial_imported": {
+    "source": "Partial editable history, {rebuilt} of {total} features rebuilt, {imported} imported; the rest is one imported body.",
+    "text": "Teilweise bearbeitbarer Verlauf: {rebuilt} von {total} Features neu aufgebaut, {imported} importiert; der Rest ist ein importierter Körper."
+  },
+  "result.history_partial_imported_reapplied": {
+    "source": "Partial editable history, {rebuilt} of {total} features rebuilt, {imported} imported, {count} kept and re-applied to the final body; the rest is one imported body.",
+    "text": "Teilweise bearbeitbarer Verlauf: {rebuilt} von {total} Features neu aufgebaut, {imported} importiert, {count} beibehalten und erneut auf den endgültigen Körper angewendet; der Rest ist ein importierter Körper."
+  },
   "result.history_partial_bare": {
     "source": "Partial editable history; the rest is one imported body.",
     "text": "Teilweise bearbeitbarer Verlauf; der Rest ist ein importierter Körper."
