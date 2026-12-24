@@ -42,6 +42,20 @@ fn alone(records: &Topology, held: &Holders<'_>, body: &str) -> Topology {
     })
 }
 
+/// The bodies of `records` that hold geometry. A body a feature emptied keeps its record, and
+/// counts as absent until a later one fills it.
+fn filled<'t>(records: &Topology, held: &Holders<'t>) -> BTreeSet<String> {
+    let faces = records.faces.iter().map(|face| face.id.as_str());
+    let edges = records.edges.iter().map(|edge| edge.id.as_str());
+    let vertices = records.vertices.iter().map(|vertex| vertex.id.as_str());
+    faces
+        .chain(edges)
+        .chain(vertices)
+        .filter_map(|id| held.get(id).copied().flatten())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Whether `body` lies in the same place in both sets of records, by its transform, points,
 /// curves and surfaces.
 pub(super) fn same_place(one: &Topology, other: &Topology, body: &str) -> bool {
@@ -196,22 +210,20 @@ impl StateIndex<'_> {
         // lead from one to the other, every body is compared.
         let bodies = before
             .and_then(|before| self.changed(before, after, &place.after, &[&held_old, &held_new]));
-        let ids = |records: &Topology| -> BTreeSet<String> {
-            let ids = records.bodies.iter().map(|body| body.id.as_str());
-            ids.filter(|id| bodies.as_ref().is_none_or(|bodies| bodies.contains(id)))
-                .map(str::to_owned)
-                .collect()
+        let (every_old, every_new) = (filled(old, &held_old), filled(new, &held_new));
+        let ids = |every: &BTreeSet<String>| -> BTreeSet<String> {
+            let ids = every.iter();
+            ids.filter(|id| {
+                bodies
+                    .as_ref()
+                    .is_none_or(|bodies| bodies.contains(id.as_str()))
+            })
+            .cloned()
+            .collect()
         };
-        let (had, has) = (ids(old), ids(new));
-        let every = |records: &Topology| -> BTreeSet<String> {
-            let ids = records
-                .bodies
-                .iter()
-                .map(|body| body.id.as_str().to_owned());
-            ids.collect()
-        };
+        let (had, has) = (ids(&every_old), ids(&every_new));
         let mut found = Recorded {
-            kept: every(old).intersection(&every(new)).cloned().collect(),
+            kept: every_old.intersection(&every_new).cloned().collect(),
             ..Recorded::default()
         };
         for id in had.union(&has) {

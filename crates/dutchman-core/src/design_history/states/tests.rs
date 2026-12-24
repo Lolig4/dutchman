@@ -1086,3 +1086,20 @@ fn results_read_ahead_match_direct_reads_and_resolve_no_state_again() {
     );
     assert_eq!(ahead.resolve_calls.get(), resolved);
 }
+
+#[test]
+fn an_emptied_body_is_gone_at_the_step_that_empties_it() {
+    let ir = history(|earlier, _| {
+        let mut left = earlier.clone();
+        for (name, arena) in left.as_object_mut().unwrap() {
+            if name != "bodies" {
+                *arena = json!([]);
+            }
+        }
+        vec![state(1, 1, earlier), state(2, 2, &left)]
+    });
+    let index = super::StateIndex::new(&ir);
+    let recorded = index.recorded(&feature_id(2)).unwrap();
+    assert_eq!((recorded.before.len(), recorded.after.len()), (1, 0));
+    assert!(recorded.kept.is_empty());
+}
