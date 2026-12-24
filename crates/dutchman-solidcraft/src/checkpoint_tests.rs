@@ -108,7 +108,9 @@ impl SolidCraftEvaluator for Host {
             }
             results.push(measured);
         }
-        assert_eq!(ids, [2, 3, 4]); // The import helper at 1 is not a source checkpoint.
+        // The import helper at 1 is not a source checkpoint, and 3 is left out where it
+        // records a volume.
+        assert!(ids == [2, 3, 4] || ids == [2, 4]);
         if matches!(self.fault, Fault::MissingResult) {
             results.pop();
         }
@@ -145,7 +147,10 @@ fn fixture() -> (Model, String, history::History) {
                     center: [5.0; 3],
                     exact: true,
                     volume: None,
+                    volume_bound: 0.0,
                     faces: None,
+                    merged: None,
+                    complete: false,
                 }],
             );
         }
@@ -196,10 +201,37 @@ fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
             Fault::None => assert_eq!(outcomes[0], Some(None)),
             Fault::Difference => assert_eq!(outcomes[0].as_ref().unwrap().as_ref().unwrap().0, 2),
             Fault::MissingBox => {
-                assert_eq!(outcomes[0], Some(Some((1, CHECKPOINT_UNVERIFIED.into()))))
+                assert_unverified(&outcomes[0], 1)
             }
             _ => {}
         }
+    }
+}
+
+#[test]
+fn a_recorded_volume_is_not_passed_by_a_batch_that_measures_only_boxes() {
+    let (model, step, mut history) = fixture();
+    for body in history.stored_bodies.get_mut(&3).unwrap() {
+        body.volume = Some(900.0);
+    }
+    for batch in [false, true] {
+        let host = Host {
+            batch,
+            fault: Fault::None,
+            calls: Mutex::new((0, 0)),
+        };
+        let stop = SolidCraftWriter::default()
+            .target_version(Some(SolidCraftVersion::default()))
+            .checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+                &mut Report::default(),
+            );
+        // The batch may still take the checkpoints that record only centers.
+        assert_eq!(stop.unwrap().unwrap().0, 1, "batch {batch}");
     }
 }
 
@@ -212,8 +244,8 @@ fn checkpoint_batches_do_not_jump_over_missing_source_measurements() {
         fault: Fault::None,
         calls: Mutex::new((0, 0)),
     };
-    assert_eq!(
-        SolidCraftWriter::default()
+    assert_unverified(
+        &SolidCraftWriter::default()
             .target_version(Some(SolidCraftVersion::default()))
             .checkpoint_stop(
                 &model,
@@ -221,9 +253,9 @@ fn checkpoint_batches_do_not_jump_over_missing_source_measurements() {
                 &step,
                 &host,
                 Duration::from_secs(120),
-                &mut Report::default()
+                &mut Report::default(),
             ),
-        Some(Some((1, CHECKPOINT_UNVERIFIED.into())))
+        1,
     );
     assert_eq!(*host.calls.lock().unwrap(), (1, 0));
 }
@@ -394,7 +426,10 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
             center: [25.0; 3],
             exact: true,
             volume: None,
+            volume_bound: 0.0,
             faces: None,
+            merged: None,
+            complete: false,
         });
     let host = Host {
         batch: false,
@@ -404,17 +439,14 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
     let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
     let mut report = Report::default();
     // A body created by a replayed feature still stops the checkpoint.
-    assert_eq!(
-        writer.checkpoint_stop(
+    assert_unverified(&writer.checkpoint_stop(
             &model,
             &history,
             &step,
             &host,
             Duration::from_secs(120),
             &mut report
-        ),
-        Some(Some((0, CHECKPOINT_UNVERIFIED.into())))
-    );
+        ), 0);
     assert!(report.losses().is_empty());
     history.features[1] = json!({"id":2,"type":"import","name":"Stored base",
         "body_names":["Stored shell"]});
@@ -460,7 +492,10 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
                 center: [25.0; 3],
                 exact: true,
                 volume: None,
+                volume_bound: 0.0,
                 faces: None,
+                merged: None,
+                complete: false,
             });
         }
         let host = Host {
@@ -484,17 +519,14 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
         assert!(format!("{:?}", report.losses()).contains("Stored shell"));
         // Naming a different imported body cannot excuse a replay-side error.
         history.features[1]["body_names"] = json!(["Other stored body"]);
-        assert_eq!(
-            writer.checkpoint_stop(
+        assert_unverified(&writer.checkpoint_stop(
                 &model,
                 &history,
                 &step,
                 &host,
                 Duration::from_secs(120),
                 &mut Report::default()
-            ),
-            Some(Some((0, CHECKPOINT_UNVERIFIED.into())))
-        );
+            ), 0);
         history.features[1]["body_names"] = json!(["Stored shell"]);
         history.stored_bodies.get_mut(&2).unwrap()[0].center = [50.0; 3];
         assert!(writer
@@ -833,6 +865,82 @@ fn a_whole_replay_that_differs_gives_up_its_confirmed_last_step_only() {
     }
 }
 
+/// A replay whose one body has the box of the stored cube and these measures.
+#[derive(Debug)]
+struct Rebuilt(Option<(f64, u64)>);
+
+impl SolidCraftEvaluator for Rebuilt {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let (volume, faces) = self.0.ok_or("Synthetic missing SolidCraft")?;
+        Ok(json!({"bodies":[{"name":"Synthetic cube","volume_mm3":volume,"faces":faces,
+            "bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("Synthetic commands were not requested".into())
+    }
+}
+
+#[test]
+fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    // Nothing was recovered, so there is nothing to confirm.
+    assert_eq!(check(&history, None), None);
+    history
+        .measured
+        .insert(3, history::recovered_profile::KIND);
+    // The source recorded no volume to compare with: not taken on trust.
+    let (source, why) = check(&history, Some((1000.0, 6))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("could not be checked"), "{why}");
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // The same box around another shape is refused, by volume or by face count.
+    for (replay, part) in [((990.0, 6), "volume"), ((1000.0, 7), "face count")] {
+        let (source, why) = check(&history, Some(replay)).unwrap();
+        assert_eq!(source, 1);
+        assert!(why.contains("does not rebuild it") && why.contains(part), "{why}");
+    }
+    // Without an answer from SolidCraft it is refused too.
+    assert!(check(&history, None).is_some());
+}
+
+#[test]
+fn an_extrude_whose_selection_lost_curves_stays_only_when_every_body_it_made_is_rebuilt() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    history.stale.insert(3, 1);
+    // No volume recorded: the body's place alone is no proof.
+    let (_, why) = check(&history, Some((1000.0, 6))).unwrap();
+    assert!(why.contains("could not be checked"), "{why}");
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // One body at the right place with another volume is refused.
+    let (source, why) = check(&history, Some((990.0, 6))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("no longer has") && why.contains("volume"), "{why}");
+    // Of two bodies it made, one measured is not enough; none recorded is never enough.
+    for made in [2, 0] {
+        history.stale.insert(3, made);
+        let (_, why) = check(&history, Some((1000.0, 6))).unwrap();
+        assert!(why.contains("could not be checked"), "{why}");
+    }
+}
+
 #[test]
 fn material_lost_in_the_middle_of_a_history_stops_it_there() {
     let (model, step, mut history) = stated_fixture();
@@ -948,6 +1056,62 @@ fn a_cut_on_the_wrong_body_stops_the_history_at_the_cut() {
         // Nothing after the cut differs enough to be noticed either.
         let found = wrong_body_walk("cut", [1000.0, 999.95, 999.95], batch);
         assert_eq!(found.stop.unwrap().0, 1);
+    }
+}
+
+#[test]
+fn an_ordinary_extrude_is_held_to_the_volume_and_faces_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unmatched_measures(&model, history, &step).differs
+    };
+    // Nothing recorded but the place: kept.
+    assert_eq!(check(&history, Some((990.0, 7))), None);
+    // The right place with another volume is refused; so is another face count alone.
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    assert_eq!(check(&history, Some((1000.0, 7))), None);
+    let (source, why) = check(&history, Some((990.0, 6))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("volume"), "{why}");
+    // A record with a face count and no readable volume is compared on the faces.
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = None;
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((990.0, 6))), None);
+    assert!(check(&history, Some((990.0, 7))).unwrap().1.contains("face count"));
+    // Without an answer from SolidCraft nothing is shown to differ.
+    assert_eq!(check(&history, None), None);
+}
+
+#[test]
+fn a_replay_that_cannot_be_measured_keeps_the_history_and_counts_nothing_as_compared() {
+    let (model, step, mut history) = fixture();
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    let walk = |replay, budget: Option<Duration>| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        if let Some(budget) = budget {
+            writer.timeout = budget;
+        }
+        writer.unmatched_measures(&model, &history, &step)
+    };
+    let measured = walk(Some((1000.0, 6)), None);
+    assert_eq!(measured.differs, None);
+    assert!(measured.compared.contains_key(&3));
+    // No answer, and no budget to ask: neither ends the history, neither counts.
+    for measured in [walk(None, None), walk(Some((990.0, 7)), Some(Duration::ZERO))] {
+        assert_eq!(measured.differs, None);
+        assert!(!measured.compared.contains_key(&3));
+        let mut kept = history.clone();
+        kept.compared = measured.compared;
+        assert!(kept.uncompared() > 0);
     }
 }
 
@@ -1184,4 +1348,103 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
             }
         }
     }
+}
+
+#[test]
+fn an_edit_stays_only_when_it_rebuilds_the_body_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    history.measured.insert(3, history::EDIT_KIND);
+    // An edit the source recorded no body around has nothing to be checked against.
+    assert_eq!(check(&history, Some((990.0, 7))), None);
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // An edit that rebuilds another body is refused, whatever else it does right.
+    for (replay, part) in [((990.0, 6), "volume"), ((1000.0, 7), "face count")] {
+        let (source, why) = check(&history, Some(replay)).unwrap();
+        assert_eq!(source, 1);
+        assert!(
+            why.contains("not the body the source recorded after it") && why.contains(part),
+            "{why}"
+        );
+    }
+    // A replay that SolidCraft cannot give is no match either.
+    let (_, why) = check(&history, None).unwrap();
+    assert!(why.contains("could not be checked"), "{why}");
+}
+
+/// Asserts a checkpoint stop at source feature `at` that is unverified, whatever its cause.
+fn assert_unverified(outcome: &Option<Option<(usize, String)>>, at: usize) {
+    match outcome {
+        Some(Some((source, reason))) => {
+            assert_eq!(*source, at);
+            assert!(reason.starts_with(CHECKPOINT_UNVERIFIED), "{reason}");
+        }
+        other => panic!("not an unverified stop: {other:?}"),
+    }
+}
+
+#[test]
+fn a_fillet_with_the_wrong_edge_set_is_refused_against_the_body_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    // The third feature is a fillet whose replay, on a wrong edge set, rounds fewer edges than
+    // the source's recorded body shows.
+    history.features[2]["type"] = json!("fillet");
+    history.measured.insert(3, history::EDIT_KIND);
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(14);
+    let check = |replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, &history, &step, None)
+    };
+    assert_eq!(check(Some((1000.0, 14))), None);
+    let (source, why) = check(Some((1000.0, 10))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("not the body the source recorded after it"), "{why}");
+    assert!(why.contains("face count"), "{why}");
+    // A fillet SolidCraft refuses is refused too, never accepted unchecked.
+    assert!(check(None).unwrap().1.contains("could not be checked"));
+}
+
+#[test]
+fn a_cylinder_wall_extrude_stays_only_when_it_rebuilds_the_body_recorded_after_it() {
+    let (model, step, mut history) = fixture();
+    let check = |history: &history::History, replay| {
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, history, &step, None)
+    };
+    history.measured.insert(3, history::WALL_KIND);
+    // The region is no face of the body: with no recorded body after it, nothing confirms it,
+    // and unlike an edit it is refused rather than left unchecked.
+    let (source, why) = check(&history, Some((990.0, 7))).unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("cylinder wall") && why.contains("could not be checked"), "{why}");
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(6);
+    assert_eq!(check(&history, Some((1000.0, 6))), None);
+    // A wall extrude that rebuilds another body is refused, whatever else it does right.
+    for (replay, part) in [((990.0, 6), "volume"), ((1000.0, 7), "face count")] {
+        let (_, why) = check(&history, Some(replay)).unwrap();
+        assert!(
+            why.contains("cylinder wall")
+                && why.contains("not the body the source recorded after it")
+                && why.contains(part),
+            "{why}"
+        );
+    }
+    // A replay SolidCraft cannot give is no match either.
+    assert!(check(&history, None).unwrap().1.contains("could not be checked"));
 }

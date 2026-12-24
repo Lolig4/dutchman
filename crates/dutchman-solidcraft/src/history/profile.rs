@@ -663,7 +663,7 @@ const MAX_WHOLE_PROFILES: usize = 128;
 /// design: each boundary's curve ids in ascending order, and its holes in ascending order. The
 /// identity SolidCraft matches is the set of curves in each loop, so sorting changes no match;
 /// a hole list out of order (`c10` sorts before `c2`) is refused as damaged by 0.18.2 to 0.22.1.
-fn sorted_whole(mut selection: Value) -> Result<Value, String> {
+pub(super) fn sorted_whole(mut selection: Value) -> Result<Value, String> {
     let sort = |boundary: &mut Value| {
         if let Some(ids) = boundary.as_array_mut() {
             ids.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
@@ -728,7 +728,7 @@ fn sorted_whole(mut selection: Value) -> Result<Value, String> {
 /// point, or at the curve leaving it when that point is a vertex. Of vertices equally far left,
 /// the one with the lowest sketch point index starts the loop.
 /// A loop of curves other than lines and arcs, or one that does not close, is left as it is.
-fn canonical_loop(ring: Vec<String>, mapped: &Mapped) -> Vec<String> {
+pub(super) fn canonical_loop(ring: Vec<String>, mapped: &Mapped) -> Vec<String> {
     let Some(curves) = ring
         .iter()
         .map(|id| {

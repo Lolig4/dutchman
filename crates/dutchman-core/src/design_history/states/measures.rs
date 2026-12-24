@@ -828,9 +828,9 @@ fn is_current<'a>(
 }
 
 /// The body that holds each record, by the record's id. `None` for a record several share.
-type Holders<'t> = HashMap<&'t str, Option<&'t str>>;
+pub(super) type Holders<'t> = HashMap<&'t str, Option<&'t str>>;
 
-fn holders(records: &Topology) -> Holders<'_> {
+pub(super) fn holders(records: &Topology) -> Holders<'_> {
     let mut held: Holders<'_> = HashMap::new();
     /// `id` is held by whatever holds `by`.
     fn hold<'t>(held: &mut Holders<'t>, id: &'t str, by: &str) {
@@ -898,7 +898,7 @@ fn holders(records: &Topology) -> Holders<'_> {
 
 /// The bodies `delta` changes, going by who holds its records before and after. `None` when a
 /// record is shared or held by no body directly: then any body may have changed.
-fn touched<'t>(delta: &StateDelta, holders: &[&Holders<'t>]) -> Option<BTreeSet<&'t str>> {
+pub(super) fn touched<'t>(delta: &StateDelta, holders: &[&Holders<'t>]) -> Option<BTreeSet<&'t str>> {
     let mut bodies = BTreeSet::new();
     let removed = delta.removed.iter().map(record_id);
     for id in crate::ir_retain::identities(&delta.records)

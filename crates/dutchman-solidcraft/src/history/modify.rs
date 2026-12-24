@@ -5,7 +5,10 @@
 //! names a body by the feature that made it; a selection in the feature's own input state
 //! names the one body that state holds. A generated result can also resolve through its
 //! producer's single named output, or captured result identities with unique earlier mapped
-//! names. Native selections and ambiguous or unproven identities are refused.
+//! names. A native selection resolves only for a move whose recorded body centers show it, and
+//! ambiguous or unproven identities are refused.
+
+use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
@@ -147,6 +150,7 @@ fn generated_names(
         .filter(|refs| !refs.is_empty())
         .ok_or("its generated body selection is malformed")?;
     let mut names: Vec<(Option<String>, String)> = Vec::new();
+    let mut resolved_patterns = std::collections::BTreeSet::new();
     for body in refs {
         let (Some(feature), Some(local)) = (
             body.get("feature").and_then(Value::as_str),
@@ -154,6 +158,25 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        // The bodies a mapped pattern made are chosen together, since only the set of them
+        // (or their placements) says which is which.
+        if ctx.pattern_copies.contains_key(feature) {
+            if !resolved_patterns.insert(feature) {
+                continue;
+            }
+            let locals: Vec<&str> = refs
+                .iter()
+                .filter(|other| other.get("feature").and_then(Value::as_str) == Some(feature))
+                .filter_map(|other| other.get("local_id").and_then(Value::as_str))
+                .collect();
+            for name in super::pattern::copy_selection(feature, &locals, ctx)? {
+                if names.iter().any(|(_, known)| known == &name) {
+                    return Err("it selects one body twice".to_owned());
+                }
+                names.push((None, name));
+            }
+            continue;
+        }
         let resolved = if let Some((_, name)) = ctx
             .generated_bodies
             .iter()
@@ -172,6 +195,10 @@ fn generated_names(
                 .into_iter()
                 .next()
                 .ok_or("it selects no generated bodies")?
+        } else if let Some(name) = imported_generated(source, feature, local, ctx) {
+            (None, name)
+        } else if let Some(name) = changed_body(feature, local, ctx) {
+            (None, name)
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
             let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
             generated_output_bodies(source, &selected, ctx)?
@@ -189,6 +216,346 @@ fn generated_names(
         names.push(resolved);
     }
     Ok(names)
+}
+
+/// The slots of the bodies `feature` changed or made, as the source numbers them.
+fn affected_slots(feature: &Value) -> Option<Vec<u64>> {
+    feature
+        .pointer("/source_properties/affected_bodies")?
+        .as_str()?
+        .split(',')
+        .map(|slot| slot.trim().parse().ok())
+        .collect()
+}
+
+/// The name of the body in slot `local` after `feature` changed it. A body keeps its slot from
+/// the feature that makes it on, so it is the named body whose creator affected that slot
+/// alone. The creator must be one the feature depends on: another history numbers its own
+/// bodies. `None` unless exactly one named body fits.
+fn changed_body(feature: &str, local: &str, ctx: &Context) -> Option<String> {
+    let slot: u64 = local.parse().ok()?;
+    let changer = ctx
+        .feature_names
+        .contains_key(feature)
+        .then(|| ctx.row("features", feature))??;
+    changed_by(changer, slot, ctx)
+}
+
+/// The body a native selection names: the one slot `source` records as affected, as the named
+/// body that slot is, with the slot. A native selection carries no identity of its own, so
+/// this holds only when the source affects exactly one slot and one earlier named body is it.
+pub(super) fn native_body(source: &Value, ctx: &Context) -> Result<(u64, String), String> {
+    let refused = |detail: &str| {
+        format!(
+            "{}, and {detail}",
+            super::unsupported_selection("body", Some("native"))
+        )
+    };
+    let slots = affected_slots(source)
+        .ok_or_else(|| refused("the source records no affected body slot to take it from"))?;
+    let [slot] = slots.as_slice() else {
+        return Err(refused(
+            "the source records several affected bodies, so no one body is meant",
+        ));
+    };
+    changed_by(source, *slot, ctx)
+        .or_else(|| {
+            let mut imported = ctx.imported_slots.iter().filter(|(held, _)| held == slot);
+            match (imported.next(), imported.next()) {
+                (Some((_, name)), None) => Some(name.clone()),
+                _ => None,
+            }
+        })
+        .map(|name| (*slot, name))
+        .ok_or_else(|| refused("its affected body slot is not one body an earlier feature named"))
+}
+
+/// The copy of a body that a join onto a copy needs ([`super::new_piece::copied`]), with its
+/// name. None for any other feature; an error when the copied body has no one name.
+pub(super) fn copy_for_join(
+    source: &Value,
+    ctx: &mut Context,
+) -> Result<Option<(Value, String)>, String> {
+    let Some(copied) = super::new_piece::copied(source, ctx) else {
+        return Ok(None);
+    };
+    let from = copied.from.to_string();
+    // The bodies earlier features made that the record gives the copied slot.
+    let mut names = std::collections::BTreeSet::new();
+    for (id, name) in &ctx.named_bodies {
+        let slot = id.rsplit_once('-').map(|(_, slot)| slot);
+        if slot == Some(from.as_str()) && !ctx.body_name_shared(id, name) {
+            names.insert(name.clone());
+        }
+    }
+    let mut names = names.into_iter();
+    let (Some(body), None) = (names.next(), names.next()) else {
+        return Err(
+            "its result is a copy of a body with material added, and that body is not one body an \
+             earlier feature named"
+                .to_owned(),
+        );
+    };
+    let (output, name) = super::move_body::copy_name(source, std::slice::from_ref(&body), ctx)?;
+    let copy = feature(
+        source,
+        ctx,
+        "move",
+        json!({"bodies": [body], "translate": ["0 mm", "0 mm", "0 mm"], "copy": true,
+            "body_names": [name.clone()]}),
+    );
+    ctx.named_bodies.push((output, name.clone()));
+    Ok(Some((copy, name)))
+}
+
+/// The one body a native selection names when it is a body of another component's history that
+/// no feature here made: imported from the source's recorded body, as `import_recorded_slot`
+/// does. None when the selection is anything else.
+pub(super) fn import_native_body(
+    source: &Value,
+    ctx: &mut Context,
+) -> Result<Option<(u64, String)>, String> {
+    let slots = affected_slots(source).unwrap_or_default();
+    let [slot] = slots.as_slice() else {
+        return Ok(None);
+    };
+    if slot_claimed(source, *slot, ctx) {
+        return Ok(None);
+    }
+    Ok(super::base::import_recorded_slot(source, *slot, ctx)?.map(|name| (*slot, name)))
+}
+
+/// Whether `producer` is a feature of another component's history than `source`'s: one whose
+/// bodies this history does not make.
+fn is_other_history(source: &Value, producer: &str, ctx: &Context) -> bool {
+    let own = source.get("product_definition").and_then(Value::as_str);
+    own.is_some()
+        && ctx
+            .row("features", producer)
+            .is_none_or(|row| row.get("product_definition").and_then(Value::as_str) != own)
+        && !ctx.feature_names.contains_key(producer)
+}
+
+/// The import standing for the generated body `local` of `producer`, a feature of another
+/// component's history, once it was brought in.
+fn imported_generated(source: &Value, producer: &str, local: &str, ctx: &Context) -> Option<String> {
+    let slot: u64 = local.trim().parse().ok()?;
+    if !is_other_history(source, producer, ctx) {
+        return None;
+    }
+    let mut found = ctx.imported_slots.iter().filter(|(held, _)| *held == slot);
+    match (found.next(), found.next()) {
+        (Some((_, name)), None) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// Brings in the bodies of another component's history that a historical selection of the
+/// feature's input state picks, when no feature here made them: each is imported once from the
+/// body the source records as consumed by this feature, before the feature.
+pub(super) fn bring_in_other_history_bodies(
+    source: &Value,
+    selection: &Value,
+    ctx: &mut Context,
+) -> Result<(), String> {
+    if selection.get("kind").and_then(Value::as_str) == Some("generated") {
+        for body in selection
+            .pointer("/value/bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(producer), Some(slot)) = (
+                body.get("feature").and_then(Value::as_str),
+                body.get("local_id")
+                    .and_then(Value::as_str)
+                    .and_then(|local| local.trim().parse::<u64>().ok()),
+            ) else {
+                continue;
+            };
+            if is_other_history(source, producer, ctx) && !slot_claimed(source, slot, ctx) {
+                super::base::import_recorded_slot(source, slot, ctx)?;
+            }
+        }
+        return Ok(());
+    }
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") {
+        return Ok(());
+    }
+    let Some(held) = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+        .and_then(|state| state.get("bodies"))
+        .and_then(Value::as_array)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    for body in selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let one = json!({"value": {"bodies": [body]}});
+        let Some(slot) = body.as_str().and_then(|id| id.rsplit(':').next()?.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if held.contains(body)
+            && slot_bodies(source, &held, &one, ctx).is_none()
+            && !slot_claimed(source, slot, ctx)
+        {
+            super::base::import_recorded_slot(source, slot, ctx)?;
+        }
+    }
+    Ok(())
+}
+
+/// The recorded body centers of a feature, by slot: the centers the source stores after it,
+/// with the slots it gives exactly.
+fn recorded_centers(row: &Value) -> Option<BTreeMap<u64, [f64; 3]>> {
+    let properties = row.get("source_properties")?;
+    let exact: std::collections::BTreeSet<u64> = properties
+        .get("body_centers_exact")?
+        .as_str()?
+        .split(',')
+        .filter_map(|slot| slot.trim().parse().ok())
+        .collect();
+    let mut centers = BTreeMap::new();
+    for entry in properties.get("body_centers")?.as_str()?.split(';') {
+        let (slot, point) = entry.split_once(':')?;
+        let slot: u64 = slot.trim().parse().ok()?;
+        let mut axes = point.split(',').map(|v| v.trim().parse::<f64>().ok());
+        let center = [axes.next()??, axes.next()??, axes.next()??];
+        if axes.next().is_some() || !center.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if exact.contains(&slot) {
+            centers.insert(slot, center);
+        }
+    }
+    Some(centers)
+}
+
+/// Whether the source's recorded body centers show `slot` translated by `translation` across
+/// `source` and every other recorded body left where it was. The centers before come from the
+/// latest feature `source` depends on that affected the slot.
+pub(super) fn proves_translation(
+    source: &Value,
+    slot: u64,
+    translation: [f64; 3],
+    ctx: &Context,
+) -> Result<(), String> {
+    const TOLERANCE: f64 = 1e-6;
+    const NOT_SHOWN: &str =
+        "the source's recorded body centers do not show its body moving by its translation";
+    let after = recorded_centers(source).ok_or(NOT_SHOWN)?;
+    // The state right before this move: the recorded centers of the closest earlier feature of
+    // the same product definition that records any (the result of an earlier move of the same
+    // body included), else of the latest feature this one depends on that affected the slot.
+    let own = source.get("ordinal").and_then(Value::as_u64);
+    let scope = source.get("product_definition");
+    let previous = own.and_then(|own| {
+        ctx.arena("features")
+            .iter()
+            .filter(|row| row.get("product_definition") == scope)
+            .filter(|row| {
+                row.get("ordinal")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|ordinal| ordinal < own)
+            })
+            .filter(|row| recorded_centers(row).is_some())
+            .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
+            .and_then(recorded_centers)
+    });
+    let before = previous.or_else(|| source
+        .get("dependencies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| ctx.row("features", id))
+        .filter(|row| affected_slots(row).is_some_and(|slots| slots.contains(&slot)))
+        .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
+        .and_then(recorded_centers)).ok_or(NOT_SHOWN)?;
+    let (Some(from), Some(to)) = (before.get(&slot), after.get(&slot)) else {
+        return Err(NOT_SHOWN.to_owned());
+    };
+    let moved = (0..3).all(|axis| {
+        (to.get(axis).copied().unwrap_or(f64::NAN) - from.get(axis).copied().unwrap_or(f64::NAN)
+            - translation.get(axis).copied().unwrap_or(f64::NAN))
+        .abs()
+            <= TOLERANCE
+    });
+    let others_stay = after.iter().all(|(other, center)| {
+        *other == slot
+            || before.get(other).is_none_or(|was| {
+                (0..3).all(|axis| {
+                    (center.get(axis).copied().unwrap_or(f64::NAN)
+                        - was.get(axis).copied().unwrap_or(f64::NAN))
+                    .abs()
+                        <= TOLERANCE
+                })
+            })
+    });
+    if moved && others_stay {
+        Ok(())
+    } else {
+        Err(NOT_SHOWN.to_owned())
+    }
+}
+
+/// The name of the body in `slot` after `changer` changed it, as [`changed_body`] finds it.
+fn changed_by(changer: &Value, slot: u64, ctx: &Context) -> Option<String> {
+    if !affected_slots(changer)?.contains(&slot) {
+        return None;
+    }
+    let mut earlier = std::collections::BTreeSet::new();
+    let mut open = vec![changer];
+    while let Some(row) = open.pop() {
+        for id in row.get("dependencies").and_then(Value::as_array)? {
+            let id = id.as_str()?;
+            if earlier.insert(id) {
+                open.push(ctx.row("features", id)?);
+            }
+        }
+    }
+    let makes = |row: &Value| affected_slots(row) == Some(vec![slot]);
+    let mut found = std::collections::BTreeSet::new();
+    for (id, name) in &ctx.named_bodies {
+        let creator = ctx
+            .arena("features")
+            .iter()
+            .filter(|row| {
+                row.get("outputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+            })
+            .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
+        if creator.is_some_and(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| earlier.contains(id))
+                && makes(row)
+        }) {
+            if ctx.body_name_shared(id, name) {
+                return None;
+            }
+            found.insert(name);
+        }
+    }
+    for ((creator, _), name) in &ctx.generated_bodies {
+        if earlier.contains(creator.as_str()) && ctx.row("features", creator).is_some_and(makes) {
+            found.insert(name);
+        }
+    }
+    let mut found = found.into_iter();
+    match (found.next(), found.next()) {
+        (Some(name), None) => Some(name.clone()),
+        _ => None,
+    }
 }
 
 /// The body of a selection in the feature's own input state, when that state holds exactly
@@ -261,7 +628,8 @@ fn input_state_body(
 /// The earlier-named bodies that the selected bodies of a several-body input state are.
 /// A state body's id ends in its history slot, and the feature that first output a body
 /// stores the slots it affected: a slot names the one body whose creating feature affected
-/// exactly that slot. Any slot that is not held, repeated, or matched by other than one named
+/// exactly that slot, or, when a feature made several bodies at once, the one whose final-model
+/// id numbers that slot. Any slot that is not held, repeated, or matched by other than one named
 /// body leaves the whole selection unresolved.
 pub(super) fn slot_bodies(
     source: &Value,
@@ -270,15 +638,8 @@ pub(super) fn slot_bodies(
     ctx: &Context,
 ) -> Option<Vec<(Option<String>, String)>> {
     let own_ordinal = source.get("ordinal").and_then(Value::as_u64)?;
+    let numbered = final_numbering_proven(ctx);
     let slot_of = |id: &str| id.rsplit(':').next()?.parse::<u64>().ok();
-    let affected = |feature: &Value| -> Option<Vec<u64>> {
-        feature
-            .pointer("/source_properties/affected_bodies")?
-            .as_str()?
-            .split(',')
-            .map(|slot| slot.trim().parse().ok())
-            .collect()
-    };
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     let mut found: Vec<(Option<String>, String)> = Vec::new();
     for body in selected {
@@ -303,10 +664,21 @@ pub(super) fn slot_bodies(
                             })
                 })
                 .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
-            if creator.and_then(affected) == Some(vec![slot]) {
+            let affected = creator.and_then(affected_slots);
+            if affected == Some(vec![slot])
+                || (numbered
+                    && final_body_slot(id) == Some(slot)
+                    && affected.is_some_and(|slots| slots.contains(&slot)))
+            {
                 matches.push((Some(id.clone()), name.clone()));
             }
         }
+        matches.extend(
+            ctx.imported_slots
+                .iter()
+                .filter(|(held, _)| *held == slot)
+                .map(|(_, name)| (None, name.clone())),
+        );
         matches.dedup_by(|a, b| a.1 == b.1);
         let [one] = matches.as_slice() else {
             return None;
@@ -317,6 +689,71 @@ pub(super) fn slot_bodies(
         found.push(one.clone());
     }
     (!found.is_empty()).then_some(found)
+}
+
+/// Whether any body this history names, or generates, was made by a feature before `source` that
+/// affects `slot`: then the slot is this history's own, and a recorded body is not imported for it.
+pub(super) fn slot_claimed(source: &Value, slot: u64, ctx: &Context) -> bool {
+    let Some(own_ordinal) = source.get("ordinal").and_then(Value::as_u64) else {
+        return true;
+    };
+    let affects = |row: &Value| {
+        row.get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|ordinal| ordinal < own_ordinal)
+            && affected_slots(row).is_none_or(|slots| slots.contains(&slot))
+    };
+    ctx.imported_slots.iter().any(|(held, _)| *held == slot)
+        || ctx.named_bodies.iter().any(|(id, _)| {
+            ctx.arena("features").iter().any(|row| {
+                affects(row)
+                    && row
+                        .get("outputs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+            })
+        })
+        || ctx
+            .generated_bodies
+            .iter()
+            .any(|((creator, _), _)| ctx.row("features", creator).is_some_and(affects))
+}
+
+/// The history slot a final-model body id carries: its entity number in the body's own file.
+/// An id of another form says nothing about a slot.
+fn final_body_slot(id: &str) -> Option<u64> {
+    let (head, number) = id.rsplit_once("brep:entity#")?;
+    (head.starts_with("f3d:brep/") && head.ends_with('/'))
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
+/// Whether this file numbers its final-model bodies by history slot: at least one feature
+/// affects exactly one slot and has exactly one final-model body as output, and every such
+/// feature's output is numbered with that slot. One disagreeing feature disproves it.
+fn final_numbering_proven(ctx: &Context) -> bool {
+    let mut seen = false;
+    for row in ctx.arena("features") {
+        let slot = match affected_slots(row).as_deref() {
+            Some([slot]) => *slot,
+            _ => continue,
+        };
+        let finals: Vec<u64> = row
+            .get("outputs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(final_body_slot)
+            .collect();
+        if let [number] = finals.as_slice() {
+            if *number != slot {
+                return false;
+            }
+            seen = true;
+        }
+    }
+    seen
 }
 
 /// A removal of selected bodies from the model.
@@ -435,6 +872,29 @@ fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Valu
     Value::Object(out)
 }
 
+/// Writes the removal of the body a cut or intersect left nothing of.
+pub(super) fn remove_emptied(source: &Value, ctx: &mut Context) -> Result<Value, String> {
+    if !crate::VersionGate::RemoveBody.supported(ctx.target_version) {
+        return Err(format!(
+            "removing a body is written for SolidCraft 0.40 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let (_, gone) = super::new_piece::emptied(source, ctx)
+        .ok_or("the source does not show this cut removing a body")?;
+    let (_, name) = match native_body(source, ctx) {
+        Ok(found) => found,
+        Err(why) => import_native_body(source, ctx)?.ok_or(why)?,
+    };
+    let out = feature(source, ctx, "remove", json!({"bodies": [name.clone()]}));
+    ctx.named_bodies.retain(|(_, held)| *held != name);
+    ctx.generated_bodies.retain(|(_, held)| *held != name);
+    ctx.imported_slots.retain(|(_, held)| *held != name);
+    ctx.measured = Some(super::REMOVAL_KIND);
+    ctx.emptied = Some(gone);
+    Ok(out)
+}
+
 /// Builds the stored custom plane, whose in-plane axes do not affect a reflection.
 fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
     let normal = unit(normal).ok_or("its plane normal is not resolved")?;
@@ -463,6 +923,9 @@ pub(super) fn combine(
     let operands = definition
         .get("operands")
         .ok_or("its boolean operands are missing")?;
+    for operand in ["target", "tools"] {
+        bring_in_other_history_bodies(source, operands.get(operand).unwrap_or(&Value::Null), ctx)?;
+    }
     let target = body_names(source, operands.get("target").unwrap_or(&Value::Null), ctx)?;
     let target = match target.as_slice() {
         [target] => target.clone(),
@@ -1247,6 +1710,144 @@ mod tests {
     }
 
     #[test]
+    fn final_body_ids_carry_their_history_slot() {
+        assert_eq!(final_body_slot("f3d:brep/g.smbh/brep:entity#12"), Some(12));
+        for other in [
+            "f3d:history-body:entity#h0001-3",
+            "f3d:brep/g.smbh/brep:face#3",
+            "brep:entity#3",
+            "f3d:brep/g.smbh/brep:entity#x",
+        ] {
+            assert_eq!(final_body_slot(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn bodies_made_together_are_told_apart_by_their_final_model_slot() {
+        let id = |slot: u64| format!("f3d:brep/g.smbh/brep:entity#{slot}");
+        // One feature makes the bodies of slots 2 and 3 at once, so neither slot is the only
+        // one it affected; a later feature changes the body of slot 2 alone.
+        let model = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [id(2), id(3)],
+             "source_properties": {"affected_bodies": "2,3"}},
+            {"id": "f:use", "ordinal": 5, "outputs": [id(2)],
+             "source_properties": {"affected_bodies": "2"}}],
+            "feature_input_topologies": []});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies
+            .extend([(id(2), "Body 2".into()), (id(3), "Body 3".into())]);
+        let held = [json!("s:2"), json!("s:3")];
+        let pick = |slot: &str| json!({"value": {"bodies": [slot]}});
+        let source = json!({"id": "f:later", "ordinal": 6});
+        let got = slot_bodies(&source, &held, &pick("s:3"), &ctx).unwrap();
+        assert_eq!(got, vec![(Some(id(3)), "Body 3".to_owned())]);
+        let got = slot_bodies(&source, &held, &pick("s:2"), &ctx).unwrap();
+        assert_eq!(got[0].1, "Body 2");
+        // One feature that affects a single slot but outputs another number disproves the
+        // numbering for the whole file, and so does having no such feature at all.
+        let disagreeing = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [id(2), id(3)],
+             "source_properties": {"affected_bodies": "2,3"}},
+            {"id": "f:use", "ordinal": 5, "outputs": [id(2)],
+             "source_properties": {"affected_bodies": "2"}},
+            {"id": "f:odd", "ordinal": 6, "outputs": [id(7)],
+             "source_properties": {"affected_bodies": "3"}}]});
+        let mut ctx = Context::testing(&disagreeing);
+        ctx.named_bodies
+            .extend([(id(2), "Body 2".into()), (id(3), "Body 3".into())]);
+        assert!(!final_numbering_proven(&ctx));
+        assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+        let unproven = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [id(2), id(3)],
+             "source_properties": {"affected_bodies": "2,3"}}]});
+        assert!(!final_numbering_proven(&Context::testing(&unproven)));
+        // A body whose id is not a final-model one is not told apart this way.
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.extend([
+            ("f3d:history-body:entity#h1-2".into(), "Body 2".into()),
+            ("f3d:history-body:entity#h1-3".into(), "Body 3".into()),
+        ]);
+        assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+    }
+
+    #[test]
+    fn a_native_body_is_the_one_body_the_source_records_as_moved() {
+        let centers = |x: f64| format!("1:0,0,0;2:{x},5,0;3:9,9,9");
+        let model = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "outputs": [], "dependencies": [],
+             "source_properties": {"affected_bodies": "2", "body_centers": centers(10.0),
+                "body_centers_exact": "1,2,3"}},
+            {"id": "f:move", "ordinal": 2, "outputs": [], "dependencies": ["f:make"],
+             "source_properties": {"affected_bodies": "2", "body_centers": centers(12.0),
+                "body_centers_exact": "1,2,3"}}],
+            "feature_input_topologies": []});
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("f:make".into(), "Make".into());
+        ctx.generated_bodies
+            .push((("f:make".into(), "2".into()), "Body 2".into()));
+        let source = ctx.row("features", "f:move").unwrap();
+        assert_eq!(native_body(source, &ctx), Ok((2, "Body 2".to_owned())));
+        assert_eq!(proves_translation(source, 2, [2.0, 0.0, 0.0], &ctx), Ok(()));
+        // The centers show a move of 2, not of 3, and not of another body.
+        assert!(proves_translation(source, 2, [3.0, 0.0, 0.0], &ctx).is_err());
+        assert!(proves_translation(source, 3, [2.0, 0.0, 0.0], &ctx).is_err());
+        // No named body for the slot, or several affected slots, refuse the selection.
+        ctx.generated_bodies.clear();
+        assert!(native_body(source, &ctx).is_err());
+        let several = json!({"id": "f:move", "ordinal": 2, "dependencies": ["f:make"],
+            "source_properties": {"affected_bodies": "2,3"}});
+        assert!(native_body(&several, &ctx)
+            .unwrap_err()
+            .contains("several affected bodies"));
+    }
+
+    #[test]
+    fn a_second_move_is_proven_against_the_state_right_before_it() {
+        // The second move does not list the first among its dependencies: its recorded
+        // centers are compared with the first move's result, not with the slot's first state.
+        let model = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "dependencies": [],
+             "source_properties": {"affected_bodies": "2", "body_centers": "1:0,0,0;2:10,5,0",
+                "body_centers_exact": "1,2"}},
+            {"id": "f:first", "ordinal": 2, "dependencies": ["f:make"],
+             "source_properties": {"affected_bodies": "2", "body_centers": "1:0,0,0;2:12,5,0",
+                "body_centers_exact": "1,2"}},
+            {"id": "f:second", "ordinal": 3, "dependencies": ["f:make"],
+             "source_properties": {"affected_bodies": "2", "body_centers": "1:0,0,0;2:15,5,0",
+                "body_centers_exact": "1,2"}}]});
+        let ctx = Context::testing(&model);
+        let source = ctx.row("features", "f:second").unwrap();
+        assert_eq!(proves_translation(source, 2, [3.0, 0.0, 0.0], &ctx), Ok(()));
+        assert!(proves_translation(source, 2, [5.0, 0.0, 0.0], &ctx).is_err());
+    }
+
+    #[test]
+    fn a_moved_body_that_left_another_one_off_its_place_is_not_proven() {
+        let model = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "dependencies": [],
+             "source_properties": {"affected_bodies": "2", "body_centers": "2:0,0,0;3:1,1,1",
+                "body_centers_exact": "2,3"}},
+            {"id": "f:move", "ordinal": 2, "dependencies": ["f:make"],
+             "source_properties": {"affected_bodies": "2", "body_centers": "2:2,0,0;3:1,1,2",
+                "body_centers_exact": "2,3"}}],
+            "feature_input_topologies": []});
+        let ctx = Context::testing(&model);
+        let source = ctx.row("features", "f:move").unwrap();
+        assert!(proves_translation(source, 2, [2.0, 0.0, 0.0], &ctx).is_err());
+        // Centers the source does not give exactly prove nothing.
+        let inexact = json!({"features": [
+            {"id": "f:make", "ordinal": 1, "dependencies": [],
+             "source_properties": {"affected_bodies": "2", "body_centers": "2:0,0,0",
+                "body_centers_exact": ""}},
+            {"id": "f:move", "ordinal": 2, "dependencies": ["f:make"],
+             "source_properties": {"affected_bodies": "2", "body_centers": "2:2,0,0",
+                "body_centers_exact": ""}}]});
+        let ctx = Context::testing(&inexact);
+        let source = ctx.row("features", "f:move").unwrap();
+        assert!(proves_translation(source, 2, [2.0, 0.0, 0.0], &ctx).is_err());
+    }
+
+    #[test]
     fn a_single_historical_input_accepts_aliases_of_one_imported_body() {
         let model = json!({"feature_input_topologies": [{
             "id": "input", "input_of": "move", "bodies": ["input-body"]
@@ -1299,6 +1900,48 @@ mod tests {
         let mut ctx = Context::testing(&model);
         assert!(super::super::extrude::body_names(&unnamed, &mut ctx, "join").is_none());
         assert!(!ctx.unnamed_bodies);
+    }
+
+    #[test]
+    fn a_body_an_earlier_feature_changed_keeps_the_name_of_its_creator() {
+        let row = |id: &str, ordinal: u64, slots: &str, outputs: &[&str], after: &[&str]| {
+            json!({"id": id, "ordinal": ordinal, "outputs": outputs, "dependencies": after,
+                "source_properties": {"affected_bodies": slots}})
+        };
+        let select = |feature: &str, local: &str| {
+            json!({"kind": "generated", "value": {"native": "n",
+                "bodies": [{"feature": feature, "local_id": local}]}})
+        };
+        let model = json!({"features": [
+            row("make", 0, "1", &["a"], &[]),
+            row("cut", 1, "1", &[], &["make"]),
+            row("move", 2, "1", &[], &["cut"]),
+            // Another history, whose first body has the same number.
+            row("foreign", 3, "1", &["b"], &[]),
+            row("foreign cut", 4, "1", &[], &["foreign"]),
+            row("several", 5, "2,3", &["c"], &["move"]),
+            row("later cut", 6, "2", &[], &["several"])]});
+        let mut ctx = Context::testing(&model);
+        for id in ["make", "cut", "move", "foreign", "foreign cut", "several", "later cut"] {
+            ctx.feature_names.insert(id.into(), id.into());
+        }
+        ctx.named_bodies = vec![
+            ("a".into(), "Body 1".into()),
+            ("b".into(), "Body 2".into()),
+            ("c".into(), "Body 3".into()),
+        ];
+        let named = |feature: &str, local: &str, ctx: &Context| {
+            body_names(&json!({}), &select(feature, local), ctx)
+        };
+        assert_eq!(named("cut", "1", &ctx).unwrap(), ["Body 1"]);
+        assert_eq!(named("move", "1", &ctx).unwrap(), ["Body 1"]);
+        assert_eq!(named("foreign cut", "1", &ctx).unwrap(), ["Body 2"]);
+        // A slot the feature did not change, and one of several bodies made together.
+        assert!(named("cut", "2", &ctx).is_err());
+        assert!(named("later cut", "2", &ctx).is_err());
+        // A feature that has not been mapped changed nothing in the replay.
+        ctx.feature_names.remove("cut");
+        assert!(named("cut", "1", &ctx).is_err());
     }
 
     #[test]

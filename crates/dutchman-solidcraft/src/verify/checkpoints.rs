@@ -14,63 +14,26 @@ pub(crate) fn replay(
     {
         return None;
     }
-    let mut commands = Vec::new();
-    for id in ids {
-        commands.push(serde_json::json!({"command":"timeline.roll_to", "params":{"feature":id}}));
-        commands.push(serde_json::json!({"command":"document.inspect", "params":{"measure":true}}));
-    }
-    let results = cli.run(design, &commands, timeout, "checkpoints").ok()?;
-    if results.len() != commands.len() {
+    let steps = named(cli, timeout, design, ids);
+    if steps.len() != ids.len() {
         return None;
     }
     let mut checkpoints = std::collections::BTreeMap::new();
-    for (id, pair) in ids.iter().zip(results.as_chunks::<2>().0) {
-        let rolled = pair.first()?;
-        if !rolled.is_object()
-            || rolled.get("error").is_some_and(|error| !error.is_null())
-            || rolled.get("ok") == Some(&Value::Bool(false))
-        {
-            return None;
-        }
-        let measured = pair.get(1)?;
-        if measured.get("evaluation_failed").is_some()
-            || measured.get("error").is_some_and(|error| !error.is_null())
-        {
-            return None;
-        }
-        if measured
-            .get("bodies")
-            .and_then(Value::as_array)
+    for (id, bodies) in steps {
+        let bodies = bodies
             .into_iter()
-            .flatten()
-            .any(|body| {
-                body.get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(|why| !why.is_empty())
-            })
-        {
-            return None;
-        }
-        let eval = parse(measured).ok()?;
-        if timeline_outcome(&eval).is_some() {
-            return None;
-        }
-        let bodies = eval
-            .bodies
-            .iter()
-            .map(|body| {
+            .map(|(_, body)| {
                 Some(Placed {
                     lengths: box_lengths(body.bounds),
                     center: Some(body.center?),
                     size: Some(body.size?),
                     volume: None,
                     faces: None,
+                    kernel_faces: None,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        if checkpoints.insert(*id, bodies).is_some() {
-            return None;
-        }
+        checkpoints.insert(id, bodies);
     }
     Some(checkpoints)
 }
@@ -119,4 +82,72 @@ pub(crate) fn states(
         }
     }
     Some(found)
+}
+
+/// The bodies after each of the features `ids`, with their names, up to the first feature at
+/// which the design did not rebuild or could not be measured.
+pub(crate) fn named(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    ids: &[u64],
+) -> crate::history::as_written::Steps {
+    let mut steps = crate::history::as_written::Steps::new();
+    for ids in ids.chunks(LIMIT) {
+        let commands: Vec<Value> = ids
+            .iter()
+            .flat_map(|id| {
+                [
+                    serde_json::json!({"command":"timeline.roll_to", "params":{"feature":id}}),
+                    serde_json::json!({"command":"document.inspect", "params":{"measure":true}}),
+                ]
+            })
+            .collect();
+        let Some(results) = cli
+            .run(design, &commands, timeout, "checkpoints")
+            .ok()
+            .filter(|results| results.len() == commands.len())
+        else {
+            return steps;
+        };
+        for (id, pair) in ids.iter().zip(results.as_chunks::<2>().0) {
+            let Some(bodies) = checkpoint(pair) else {
+                return steps;
+            };
+            steps.insert(*id, bodies);
+        }
+    }
+    steps
+}
+
+/// The bodies of one rollback and its measurement; `None` when either failed.
+fn checkpoint([rolled, measured]: &[Value; 2]) -> Option<Vec<(String, Placed)>> {
+    if !rolled.is_object()
+        || rolled.get("error").is_some_and(|error| !error.is_null())
+        || rolled.get("ok") == Some(&Value::Bool(false))
+        || measured.get("evaluation_failed").is_some()
+        || measured.get("error").is_some_and(|error| !error.is_null())
+    {
+        return None;
+    }
+    if measured
+        .get("bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|body| {
+            body.get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|why| !why.is_empty())
+        })
+    {
+        return None;
+    }
+    let eval = parse(measured).ok()?;
+    if timeline_outcome(&eval).is_some() {
+        return None;
+    }
+    let (placed, names) = placed_bodies(&eval);
+    let names = names.unwrap_or_else(|| vec![String::new(); placed.len()]);
+    Some(names.into_iter().zip(placed).collect())
 }

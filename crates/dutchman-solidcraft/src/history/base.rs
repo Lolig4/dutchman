@@ -30,7 +30,7 @@ pub(crate) const STORED_SOLID: &str =
 /// Where a mapped base feature keeps the source bodies it imports, until they are restated.
 const BODIES: &str = "_bodies";
 /// Where it keeps their STEP text, until the text is stored in the container.
-const STEP: &str = "_step";
+pub(crate) const STEP: &str = "_step";
 
 /// Whether a base feature's operation `definition` resolves to no bodies at all: the source
 /// proves it holds none, so it builds nothing.
@@ -494,6 +494,17 @@ fn require_history_version(ctx: &Context) -> Result<(), String> {
 fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
+    recorded_step(label, name, model, nest, ctx)
+}
+
+/// The recorded body `nest` alone, restated as STEP.
+pub(crate) fn recorded_step(
+    label: &str,
+    name: &str,
+    model: &Model,
+    nest: &StateBody,
+    ctx: &Context,
+) -> Result<String, String> {
     let part = nested_model(model, nest, name, ctx)?;
     let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
@@ -565,6 +576,151 @@ pub(super) fn import_consumed(
         ctx.named_bodies.push((target.to_owned(), body.clone()));
     }
     Ok(Some(body))
+}
+
+/// Imports the body of history slot `slot` that `feature` works on, when no feature of this
+/// history made it: the source records it as the body `feature` consumed, in the state before
+/// it, and another component's history made it. It is imported once, where it first enters,
+/// and every later feature of the slot edits that import. None when the source keeps no
+/// single complete body of that slot for `feature`.
+pub(super) fn import_recorded_slot(
+    feature: &Value,
+    slot: u64,
+    ctx: &mut Context,
+) -> Result<Option<String>, String> {
+    let id = feature.get("id").and_then(Value::as_str);
+    let mut nests = ctx
+        .source
+        .into_iter()
+        .flat_map(|model| &model.ir.model.history_bodies)
+        .filter(|nest| id.is_some() && nest.consumed_by.as_ref().map(|by| by.as_str()) == id)
+        .filter(|nest| {
+            nest.topology
+                .body
+                .id
+                .as_str()
+                .rsplit_once('#')
+                .and_then(|(_, tail)| tail.rsplit_once('-'))
+                .and_then(|(_, tail)| tail.parse::<u64>().ok())
+                == Some(slot)
+        });
+    let (Some(nest), None) = (nests.next(), nests.next()) else {
+        return Ok(None);
+    };
+    let placed = serde_json::to_value(&nest.topology.body)
+        .ok()
+        .and_then(|body| body.get("transform").cloned())
+        .filter(|transform| !transform.is_null());
+    if let Some(transform) = placed {
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let same = transform.as_array().is_some_and(|rows| {
+            rows.len() == 3
+                && rows.iter().zip(identity).all(|(row, want)| {
+                    row.as_array().is_some_and(|row| {
+                        row.len() == 4
+                            && row
+                                .iter()
+                                .zip(want)
+                                .all(|(v, w)| v.as_f64().is_some_and(|v| (v - w).abs() <= 1e-9))
+                    })
+                })
+        });
+        if !same {
+            return Err(format!(
+                "its recorded body of slot {slot} is placed by a transform of its own, so it cannot be imported where this history holds it"
+            ));
+        }
+    }
+    let feature_id = ctx.id();
+    let label = format!(
+        "{} import of body {slot}{}",
+        name(feature).unwrap_or("Edit"),
+        other_history_origin(feature, slot, ctx)
+    );
+    let text = nest_step("recorded body", &label, nest, ctx)?;
+    let base = nest
+        .topology
+        .body
+        .name
+        .as_deref()
+        .filter(|body| !body.trim().is_empty())
+        .unwrap_or("Body")
+        .to_owned();
+    let mut body = base.clone();
+    let mut n = 2;
+    while ctx.named_bodies.iter().any(|(_, known)| *known == body)
+        || ctx.imported_slots.iter().any(|(_, known)| *known == body)
+    {
+        body = format!("{base} ({n})");
+        n += 1;
+    }
+    ctx.builds = true;
+    ctx.extra.push(json!({
+        "id": feature_id,
+        "name": label,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{label}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [body],
+    }));
+    ctx.imported_slots.push((slot, body.clone()));
+    Ok(Some(body))
+}
+
+/// Where the body of `slot` came from, for the name of its import: the first feature of
+/// another component's history that makes it, and that component. The import starts as the shape
+/// the source recorded for the body before `feature`; its earlier history stays in that
+/// component. Empty when no such feature is found.
+fn other_history_origin(feature: &Value, slot: u64, ctx: &Context) -> String {
+    let own = feature.get("product_definition").and_then(Value::as_str);
+    let tail = format!("-{slot}");
+    // The mapped part's rows hold only its own features: the producing feature of another
+    // component is read from the source model.
+    let rows: Vec<Value> = ctx
+        .source
+        .into_iter()
+        .flat_map(|model| &model.ir.model.features)
+        .filter_map(|row| serde_json::to_value(row).ok())
+        .collect();
+    let maker = rows
+        .iter()
+        .filter(|row| row.get("product_definition").and_then(Value::as_str) != own)
+        .filter(|row| {
+            row.get("outputs")
+                .and_then(Value::as_array)
+                .is_some_and(|outputs| {
+                    outputs
+                        .iter()
+                        .any(|out| out.as_str().is_some_and(|out| out.ends_with(&tail)))
+                })
+        })
+        .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
+    let Some(maker) = maker else {
+        return " (recorded shape)".to_owned();
+    };
+    let component = maker
+        .get("product_definition")
+        .and_then(Value::as_str)
+        .and_then(|id| {
+            ctx.source?
+                .ir
+                .model
+                .product_definitions
+                .iter()
+                .filter_map(|row| serde_json::to_value(row).ok())
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_owned))
+        .filter(|name| !name.trim().is_empty());
+    match (name(maker), component) {
+        (Some(by), Some(component)) => {
+            format!(" (recorded shape, made by {by} in the history of {component})")
+        }
+        (Some(by), None) => format!(" (recorded shape, made by {by} in another component)"),
+        _ => " (recorded shape)".to_owned(),
+    }
 }
 
 /// Whether a later feature re-applies to a body that already holds its result without
