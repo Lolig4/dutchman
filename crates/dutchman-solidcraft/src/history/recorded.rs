@@ -38,6 +38,26 @@ fn row(body: &RecordedBody, key: &str, feature: &str, ends: bool) -> Option<Valu
     Some(row)
 }
 
+/// The row of a body the cut `feature` left nothing of: a result without faces, in the state
+/// `after` the step. The states themselves do not hold such a body any more.
+fn emptied(body: &RecordedBody, after: Option<usize>, feature: &str) -> Option<Value> {
+    let own = body.records.bodies.first()?.clone();
+    let nothing = RecordedBody {
+        id: body.id.clone(),
+        evaluation: None,
+        state: after.or(body.state.checked_add(1))?,
+        records: cadmpeg_ir::document::Topology {
+            bodies: vec![own],
+            ..Default::default()
+        },
+    };
+    let mut row = row(&nothing, "produced_by", feature, false)?;
+    row.get_mut("topology")?
+        .as_object_mut()?
+        .insert("faces".to_owned(), json!([]));
+    Some(row)
+}
+
 /// Where each body of `step` stands: the entries `slot:x,y,z` and the slots with an exact box.
 fn centers(step: &StoredStep) -> Option<(String, String)> {
     let mut entries = Vec::new();
@@ -144,6 +164,18 @@ pub(super) fn attach(
             if join && !gone.is_empty() {
                 properties.insert("consumed_bodies".to_owned(), json!(gone.join(",")));
             }
+            let removes = matches!(
+                super::operation(feature).get("op").and_then(Value::as_str),
+                Some("cut" | "intersect")
+            );
+            if removes {
+                let state = recorded.after.first().map(|body| body.state);
+                let gone = recorded
+                    .before
+                    .iter()
+                    .filter(|body| recorded.after.iter().all(|left| left.id != body.id));
+                bodies.extend(gone.filter_map(|body| emptied(body, state, &id)));
+            }
             for (key, side) in [
                 ("consumed_by", &recorded.before),
                 ("produced_by", &recorded.after),
@@ -179,6 +211,27 @@ pub(super) fn attach(
 mod tests {
     use super::{lost_curves, slot};
     use serde_json::json;
+
+    #[test]
+    fn a_body_a_cut_leaves_nothing_of_stays_on_record_without_faces() {
+        let own = json!({"id": "test:brep:body#4", "kind": "solid", "regions": []});
+        let body = super::RecordedBody {
+            id: "test:brep:body#4".to_owned(),
+            evaluation: None,
+            state: 6,
+            records: cadmpeg_ir::document::Topology {
+                bodies: vec![serde_json::from_value(own).unwrap()],
+                ..Default::default()
+            },
+        };
+        let row = super::emptied(&body, None, "cut").unwrap();
+        assert_eq!(row["produced_by"], "cut");
+        assert_eq!(row["state"]["identifier"], 7);
+        assert_eq!(row["topology"]["body"]["id"], "test:brep:body#4");
+        assert_eq!(row["topology"]["faces"], json!([]));
+        let row = super::emptied(&body, Some(9), "cut").unwrap();
+        assert_eq!(row["state"]["identifier"], 9);
+    }
 
     #[test]
     fn only_a_profile_loss_that_names_the_extrude_says_it_lost_curves() {
