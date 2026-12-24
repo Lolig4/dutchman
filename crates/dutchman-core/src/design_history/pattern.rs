@@ -1133,6 +1133,13 @@ mod tests {
             value["pattern"]["angles"],
             json!([0.0, quarter, 2.0 * quarter, 3.0 * quarter])
         );
+        let back = lit(-std::f64::consts::TAU);
+        let span = json!({"kind": "span", "value": {"count": whole(4.0), "span": back}});
+        let value = project(circular(span)).unwrap();
+        assert_eq!(
+            value["pattern"]["angles"],
+            json!([0.0, -quarter, -2.0 * quarter, -3.0 * quarter])
+        );
         let fit = json!({"kind": "fit", "value": {"count": whole(6.0)}});
         let value = project(circular(fit)).unwrap();
         assert_eq!(value["pattern"]["kind"], "circular");
