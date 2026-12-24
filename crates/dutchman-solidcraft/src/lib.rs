@@ -148,10 +148,6 @@ pub struct SolidCraftWriter {
     /// The source features whose given profile a replay contradicted, to be read from the
     /// recorded bodies instead.
     contradicted: std::collections::BTreeSet<String>,
-    /// The source sketches written with their axes turned round.
-    turned: std::collections::BTreeSet<String>,
-    /// The source sketches a refused feature ends on the seam of a circle of.
-    seams: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl Default for SolidCraftWriter {
@@ -185,8 +181,6 @@ impl Default for SolidCraftWriter {
             memory_budget: None,
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             contradicted: Default::default(),
-            turned: Default::default(),
-            seams: Default::default(),
         }
     }
 }
@@ -1608,16 +1602,15 @@ impl SolidCraftWriter {
         }
     }
 
-    /// Count the regions the written sketch has. `sketch.inspect` supplies centroids,
-    /// which do not prove interior selections, so these regions cannot yet be inferred.
-    fn sketch_regions(
+    /// SolidCraft's `sketch.inspect` of a written sketch.
+    fn inspect_sketch(
         &self,
         model: &Model,
         prefix: &history::History,
         step: &str,
         sketch: u64,
         budget: Duration,
-    ) -> Option<usize> {
+    ) -> Option<Value> {
         if self.memory_refusal().is_some() {
             return None;
         }
@@ -1627,10 +1620,10 @@ impl SolidCraftWriter {
             .history_design(model, prefix, step, Live::History, false)
             .ok()?;
         let script = [json!({"command": "sketch.inspect", "params": {"sketch": sketch}})];
-        let results = cli
-            .run(&design, &script, self.timeout, "sketch regions")
-            .ok()?;
-        Some(results.first()?.get("profiles")?.as_array()?.len())
+        cli.run(&design, &script, self.timeout, "sketch regions")
+            .ok()?
+            .into_iter()
+            .next()
     }
 
     /// Takes the source's stored states for a history [`Self::partial`] is about to check.
@@ -3123,16 +3116,12 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.contradicted(id)
     }
 
-    fn turned(&self) -> std::collections::BTreeSet<String> {
-        self.0.turned()
-    }
-
-    fn on_seams(&mut self, sketches: std::collections::BTreeSet<String>) {
-        self.0.on_seams(sketches);
-    }
-
     fn bodies(&mut self, prefix: &history::History) -> Option<Vec<(String, verify::Placed)>> {
         self.0.bodies(prefix)
+    }
+
+    fn solved(&mut self, prefix: &history::History, sketch: u64) -> Option<Value> {
+        self.0.solved(prefix, sketch)
     }
 
     fn fit(
@@ -3173,16 +3162,6 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn contradicted(&self, id: &str) -> bool {
         self.writer.contradicted.contains(id)
-    }
-
-    fn turned(&self) -> std::collections::BTreeSet<String> {
-        self.writer.turned.clone()
-    }
-
-    fn on_seams(&mut self, sketches: std::collections::BTreeSet<String>) {
-        if let Ok(mut seams) = self.writer.seams.lock() {
-            seams.extend(sketches);
-        }
     }
 
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
@@ -3283,8 +3262,15 @@ impl history::infer::Host for Measuring<'_, '_> {
         sketch: u64,
         budget: Duration,
     ) -> Option<usize> {
+        // The centroids it supplies do not prove interior selections, so these regions cannot yet
+        // be inferred.
+        let found = self.writer.inspect_sketch(self.model, prefix, self.step, sketch, budget)?;
+        Some(found.get("profiles")?.as_array()?.len())
+    }
+
+    fn solved(&mut self, prefix: &history::History, sketch: u64) -> Option<Value> {
         self.writer
-            .sketch_regions(self.model, prefix, self.step, sketch, budget)
+            .inspect_sketch(self.model, prefix, self.step, sketch, self.writer.timeout)
     }
 }
 

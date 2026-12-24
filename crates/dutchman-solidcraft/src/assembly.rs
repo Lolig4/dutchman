@@ -951,9 +951,8 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
 }
 
 /// Maps and checks a part's history. Where the recorded bodies contradict a feature whose
-/// profile the source gives, the part is mapped again with that profile read from them; where
-/// SolidCraft refuses a feature that ends on the seam of an earlier circle's wall, with that
-/// circle's sketch turned round. Both for as long as that rebuilds more of the part.
+/// profile the source gives, the part is mapped again with that profile read from them, for
+/// as long as that rebuilds more of it.
 fn prepare_history(
     writer: &SolidCraftWriter,
     design: &DesignStates<'_>,
@@ -966,31 +965,16 @@ fn prepare_history(
     if let Ok(evaluator) = writer.selected_evaluator(&writer.verification) {
         writer.evaluator = Some(std::sync::Arc::new(crate::evaluator::Remembering::new(evaluator)));
     }
-    // Each part's own: another part's features say nothing about this one's sketches.
-    writer.seams = Default::default();
     let mut best = map_and_check(&writer, part, step, source_losses, progress)?;
-    loop {
-        let seams = std::mem::take(&mut *writer.seams.lock().unwrap_or_else(|held| held.into_inner()));
-        let mut turned = writer.clone();
-        turned.turned.extend(seams);
-        let mut read = writer.clone();
-        let reads = contradicted(&best.mapping).is_some_and(|id| read.contradicted.insert(id));
-        // The contradicted feature comes first in the timeline: nothing after it counts yet.
-        let tries = [
-            reads.then_some(read),
-            (turned.turned.len() > writer.turned.len()).then_some(turned),
-        ];
-        let mut better = None;
-        for next in tries.into_iter().flatten() {
-            writer.seams.lock().unwrap_or_else(|held| held.into_inner()).clear();
-            let found = map_and_check(&next, part, step, source_losses, progress)?;
-            if rebuilt(&found.mapping) > rebuilt(&best.mapping) {
-                better = Some((next, found));
-                break;
-            }
+    while let Some(id) = contradicted(&best.mapping) {
+        if !writer.contradicted.insert(id) {
+            break;
         }
-        let Some(better) = better else { break };
-        (writer, best) = better;
+        let next = map_and_check(&writer, part, step, source_losses, progress)?;
+        if rebuilt(&next.mapping) <= rebuilt(&best.mapping) {
+            break;
+        }
+        best = next;
     }
     Ok(best)
 }
