@@ -924,6 +924,33 @@ pub(super) fn extrude_op(
     Ok("new_body")
 }
 
+/// The operation of an extrude whose Boolean takes part with some of the input bodies only, or
+/// with bodies the design does not name. Named ones are kept in `row` for the mapper to limit
+/// the step to; the stored bodies after the step show whether it took the right ones.
+fn partial_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+    row: &mut Map<String, Value>,
+) -> Option<&'static str> {
+    let boolean = output.get("boolean").filter(|v| kind(v) == Some("apply"))?;
+    let mut selection = boolean.get("targets")?.clone();
+    let mut unscoped = output.clone();
+    unscoped
+        .get_mut("boolean")?
+        .as_object_mut()?
+        .remove("targets");
+    let op = operation_of(&unscoped).ok()??;
+    selection.as_object_mut()?.remove("kind");
+    if let Ok(bodies) = super::body::input_bodies(&selection, feature, plan) {
+        row.insert(
+            "targets".to_owned(),
+            json!({"kind": "bodies", "value": bodies}),
+        );
+    }
+    Some(op)
+}
+
 /// Whether the output is a solid. A form the design leaves unstated is left unstated.
 fn solid(output: &Value) -> Result<Option<bool>, String> {
     match output.get("body").and_then(kind) {
@@ -1290,7 +1317,14 @@ fn extrude(
         {
             (json!({"kind": "unresolved"}), Vec::new())
         }
-        profile => swept_profile(profile, feature, plan, sketches, true)?,
+        // The stored bodies on both sides of the step can still give the profile: the mapper
+        // reads it from them, or refuses the native one by its reason.
+        profile => match swept_profile(profile, feature, plan, sketches, true) {
+            Err(reason) if plan.recorded_extrudes.contains(feature) => {
+                (json!({"kind": "native", "value": reason}), Vec::new())
+            }
+            selected => selected?,
+        },
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
@@ -1430,7 +1464,14 @@ fn extrude(
             row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
         }
     }
-    row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
+    let op = match extrude_op(output, feature, plan) {
+        Err(reason) if plan.recorded_extrudes.contains(feature) => {
+            let op = partial_op(output, feature, plan, &mut row);
+            op.ok_or(reason)?
+        }
+        op => op?,
+    };
+    row.insert("op".to_owned(), json!(op));
     if let Some(solid) = solid(output)? {
         row.insert("solid".to_owned(), json!(solid));
     }

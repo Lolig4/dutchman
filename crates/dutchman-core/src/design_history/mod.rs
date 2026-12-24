@@ -381,6 +381,24 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
         .collect();
+    plan.recorded_extrudes = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .and_then(kind)
+                == Some("extrude")
+        })
+        .filter(|id| {
+            outputs_index
+                .recorded(id)
+                .is_some_and(|recorded| !recorded.after.is_empty() || !recorded.before.is_empty())
+        })
+        .cloned()
+        .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
     // The faces and edges a pick can only name in the state just before its feature.
@@ -731,6 +749,8 @@ struct Plan {
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
+    /// The extrudes whose stored states show what they changed.
+    recorded_extrudes: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
@@ -892,6 +912,7 @@ impl Plan {
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
+            recorded_extrudes: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             final_body_count: None,

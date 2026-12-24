@@ -96,6 +96,9 @@ pub(super) fn attach(
                 let list: Vec<String> = slots.iter().map(u64::to_string).collect();
                 properties.insert("affected_bodies".to_owned(), json!(list.join(",")));
             }
+            if slots.is_empty() && after.complete && !after.may_be_short {
+                properties.insert("transition_geometry".to_owned(), json!("unchanged"));
+            }
             // What a join takes in is gone after it.
             let join = super::operation(feature).get("op").and_then(Value::as_str) == Some("join");
             let gone: Vec<String> = recorded

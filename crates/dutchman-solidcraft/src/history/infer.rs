@@ -1130,6 +1130,20 @@ pub(super) fn stated_targets(feature: &Value, ctx: &Context) -> Option<Vec<Strin
     Some(names)
 }
 
+/// The bodies the design names as the ones an extrude works on, when those are only some of its
+/// input. `None` unless every one of them is already named.
+pub(super) fn selected_targets(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        return None;
+    }
+    let selection = super::operation(feature)
+        .get("targets")
+        .filter(|targets| targets.get("kind").and_then(Value::as_str) == Some("bodies"))?;
+    super::modify::body_names(feature, selection, ctx)
+        .ok()
+        .filter(|names| !names.is_empty())
+}
+
 /// As [`stated_targets`], with the names the bodies have in SolidCraft's replay of the history
 /// before the join. A cut that splits a body leaves pieces SolidCraft names itself, so no name
 /// given here says which piece is in which of the source's slots; the place and the measures
