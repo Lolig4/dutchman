@@ -1173,9 +1173,41 @@ pub(super) fn selected_targets(feature: &Value, ctx: &Context) -> Option<Vec<Str
     let selection = super::operation(feature)
         .get("targets")
         .filter(|targets| targets.get("kind").and_then(Value::as_str) == Some("bodies"))?;
-    super::modify::body_names(feature, selection, ctx)
-        .ok()
-        .filter(|names| !names.is_empty())
+    let recorded = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states()?.recorded(id));
+    let selection = changed_pieces(selection, |id| {
+        recorded.as_ref().is_some_and(|recorded| {
+            recorded.kept.contains(id) && recorded.after.iter().all(|body| body.id != id)
+        })
+    });
+    let names = super::modify::body_names(feature, &selection, ctx);
+    if let Err(why) = &names {
+        eprintln!(
+            "HDBG untargeted {:?} {why} {}",
+            feature.get("name"),
+            selection["value"]
+        );
+    }
+    names.ok().filter(|names| !names.is_empty())
+}
+
+/// `selection` without the pieces of a split body the step leaves as they are: the source names
+/// the body that was split, and a later edit must not make the step take a piece it never
+/// changed. A selection of unchanged pieces only stays whole.
+fn changed_pieces(selection: &Value, unchanged: impl Fn(&str) -> bool) -> Value {
+    let mut out = selection.clone();
+    let pieces = selection.get("pieces").and_then(Value::as_array);
+    let (Some(pieces), Some(bodies)) = (pieces, out.get_mut("value").and_then(Value::as_array_mut))
+    else {
+        return out;
+    };
+    let left_alone = |body: &Value| pieces.contains(body) && body.as_str().is_some_and(&unchanged);
+    if !bodies.iter().all(left_alone) {
+        bodies.retain(|body| !left_alone(body));
+    }
+    out
 }
 
 /// As [`stated_targets`], with the names the bodies have in SolidCraft's replay of the history
@@ -2309,6 +2341,21 @@ mod tests {
         fn contradicted(&self, id: &str) -> bool {
             self.0 && id == "cut"
         }
+    }
+
+    #[test]
+    fn a_piece_the_step_leaves_alone_is_no_target() {
+        let run = |pieces: Value, unchanged: &[&str]| {
+            let selection = json!({"kind": "bodies", "value": ["a", "b", "c"], "pieces": pieces});
+            super::changed_pieces(&selection, |id| unchanged.contains(&id))["value"].clone()
+        };
+        assert_eq!(run(json!(["a", "b"]), &["b"]), json!(["a", "c"]));
+        // A body picked for itself stays, changed or not.
+        assert_eq!(run(json!(["a", "b"]), &["c"]), json!(["a", "b", "c"]));
+        assert_eq!(
+            run(json!(["a", "b", "c"]), &["a", "b", "c"]),
+            json!(["a", "b", "c"])
+        );
     }
 
     #[test]

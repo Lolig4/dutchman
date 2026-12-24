@@ -966,22 +966,54 @@ fn partial_op(
         .remove("targets");
     let op = operation_of(&unscoped).ok()??;
     selection.as_object_mut()?.remove("kind");
+    // A pick of a body that was split since resolves to every piece, and all of them take part.
     // Taking part twice is taking part: a body picked again adds nothing.
     let mut picked: Vec<Value> = Vec::new();
-    if let Some(picks) = selection.pointer_mut("/picks/value") {
-        picks.as_array_mut()?.retain(|pick| {
-            let body = pick.get("resolved").filter(|body| stated(body)).cloned();
-            let again = body.as_ref().is_some_and(|body| picked.contains(body));
-            picked.extend(body);
-            !again
-        });
+    let mut split = std::collections::BTreeSet::new();
+    if let Some(picks) = selection
+        .pointer_mut("/picks/value")
+        .and_then(Value::as_array_mut)
+    {
+        let mut single = Vec::new();
+        for pick in picks.drain(..) {
+            let Some(pieces) = pick
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|pieces| !pieces.is_empty())
+                .filter(|pieces| pieces.iter().all(|piece| kind(piece) == Some("body")))
+            else {
+                single.push(pick);
+                continue;
+            };
+            if pieces.len() > 1 {
+                split.extend(
+                    pieces
+                        .iter()
+                        .filter_map(|piece| payload(piece).as_str())
+                        .map(str::to_owned),
+                );
+            }
+            for piece in pieces {
+                if picked.contains(piece) {
+                    continue;
+                }
+                picked.push(piece.clone());
+                let mut one = pick.clone();
+                if let Some(fields) = one.as_object_mut() {
+                    fields.insert("resolved".to_owned(), json!([piece]));
+                }
+                single.push(one);
+            }
+        }
+        *picks = single;
     }
     match super::body::input_bodies(&selection, feature, plan) {
         Ok(bodies) => {
-            row.insert(
-                "targets".to_owned(),
-                json!({"kind": "bodies", "value": bodies}),
-            );
+            let mut targets = json!({"kind": "bodies", "value": bodies});
+            if !split.is_empty() {
+                targets["pieces"] = json!(split);
+            }
+            row.insert("targets".to_owned(), targets);
         }
         // Picks that name something unknown must not turn into every body the step touches.
         Err(_) if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named") => {
@@ -4062,6 +4094,20 @@ mod boolean_target_tests {
         assert_eq!(
             row["targets"],
             json!({"kind":"bodies","value":[bodies[1], bodies[2]]})
+        );
+        // A body split since it was picked: every piece takes part.
+        let mut split = output.clone();
+        split["boolean"]["targets"]["picks"]["value"] = json!([
+            {"target":{"kind":"native","value":{}},"resolved":[
+                {"kind":"body","value":bodies[2]},{"kind":"body","value":bodies[0]}]}]);
+        let mut row = Map::new();
+        assert_eq!(
+            partial_op(&split, "consumer", &plan, &mut row),
+            Some("join")
+        );
+        assert_eq!(
+            row["targets"],
+            json!({"kind":"bodies","value":[bodies[0], bodies[2]],"pieces":[bodies[0], bodies[2]]})
         );
         // One pick that resolves to nothing refuses the step, repeated picks or not.
         let mut unknown = output.clone();
