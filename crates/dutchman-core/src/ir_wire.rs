@@ -13,8 +13,19 @@ use serde_json::Value;
 
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    to_value_reporting(ir, &mut crate::Report::default()).map(|(document, _)| document)
+}
+
+/// [`to_value`] with what the projection of the history has to say in `report`, and whether the
+/// design gave a history to project.
+pub fn to_value_reporting(
+    ir: &CadIr,
+    report: &mut crate::Report,
+) -> Result<(Value, bool), serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
-    if let Some((rows, _)) = crate::design_history::project(ir, &mut crate::Report::default()) {
+    let projected = crate::design_history::project(ir, report);
+    let stated = projected.is_some();
+    if let Some((rows, _)) = projected {
         if let (Some(model), Value::Object(rows)) = (
             document.get_mut("model").and_then(Value::as_object_mut),
             rows,
@@ -31,7 +42,7 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     ) {
         model.insert("assembly_joints".to_owned(), Value::Array(joints));
     }
-    Ok(document)
+    Ok((document, stated))
 }
 
 /// Parameter rows use the same complete scope read as the parameter list and binder.

@@ -2756,15 +2756,13 @@ fn map_into(
     }
     #[cfg(not(target_family = "wasm"))]
     crate::answers::tell("before this mapping");
-    if crate::design_only_history(model) {
-        let _ = dutchman_core::design_history::project(&model.ir, report);
+    // The report keeps the source-option diagnostics as well as the projected operands. The
+    // projection takes seconds in a large design, so it is made once.
+    let (mut document, projected) = dutchman_core::ir_wire::to_value_reporting(&model.ir, report)
+        .map_err(|err| format!("cannot read the model: {err}"))?;
+    if !projected && crate::states_design_history(model) {
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::to_value(&model.ir)
-        .map_err(|err| format!("cannot read the model: {err}"))?;
-    // The JSON history view projects with a temporary report. Keep source-option
-    // diagnostics in the conversion report as well as the projected operands.
-    let _ = dutchman_core::design_history::project(&model.ir, report);
     check_version(&document)?;
     restore_sketch_feature_profiles(&mut document, &model.ir);
     let source_ir = &model.ir;

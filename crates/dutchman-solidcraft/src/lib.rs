@@ -4102,9 +4102,14 @@ fn unrebuilt(model: &Model, reason: String) -> Check {
 /// Whether `model` states a feature history in its design layer that the projection into
 /// the mappers' rows declines as a whole: the same test `history::map_into` refuses on.
 pub(crate) fn design_only_history(model: &Model) -> bool {
+    states_design_history(model)
+        && dutchman_core::design_history::project(&model.ir, &mut Report::default()).is_none()
+}
+
+/// Whether the design layer of `model` states a feature history of its own.
+pub(crate) fn states_design_history(model: &Model) -> bool {
     !model.ir.design.features.is_empty()
         && !dutchman_core::design_history::without_design_history(&model.ir)
-        && dutchman_core::design_history::project(&model.ir, &mut Report::default()).is_none()
 }
 
 /// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A
