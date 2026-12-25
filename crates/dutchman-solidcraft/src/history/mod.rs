@@ -4273,6 +4273,35 @@ fn replay_for(
     replayed
 }
 
+/// Replays the one state `replayed` holds at `step`, after the feature `marker`, again where the
+/// proof of `pending` reads the names SolidCraft gives faces and edges there.
+fn read_anew(
+    replayed: &mut Replayed,
+    step: usize,
+    marker: u64,
+    pending: &blend::Pending,
+    history: &History,
+    replay: &mut impl FnMut(&History, &[u64], bool) -> Replayed,
+) {
+    if pending.face.is_none() && !pending.needs_faces() && !pending.may_use_faces() {
+        return;
+    }
+    let Some(state) = replayed
+        .as_mut()
+        .ok()
+        .and_then(|states| states.get_mut(step))
+    else {
+        return;
+    };
+    let anew = replay_for(replay, history, &[marker], std::slice::from_ref(pending));
+    *state = anew.and_then(|states| {
+        states
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Err("SolidCraft's replay of it is missing".to_owned()))
+    });
+}
+
 /// Proves the input edges of every blend of a history that maps, on the bodies `replay`
 /// gives for the history before each blend (`replay(history, after)` with the ids of the
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
@@ -4309,6 +4338,7 @@ pub(crate) fn prove_blends(
     };
     let blends = std::mem::take(&mut history.blends);
     let mut step = 0usize;
+    let mut renamed = false;
     let mut first = None;
     let mut inserted = 0usize;
     let mut base_face_results: Vec<(usize, String, Option<u64>)> = Vec::new();
@@ -4317,6 +4347,9 @@ pub(crate) fn prove_blends(
             .features
             .get(pending.feature.saturating_add(inserted))
             .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
+        if let (true, false, Some(marker)) = (renamed, outside, marker) {
+            read_anew(&mut replayed, step, *marker, pending, history, &mut replay);
+        }
         // The proven face as SolidCraft's own projection, to be tried in place of its outline.
         let mut projected = None;
         let proven = if outside {
@@ -4541,20 +4574,9 @@ pub(crate) fn prove_blends(
                 }
                 let at = pending.feature.saturating_add(inserted);
                 if let (Some(projected), Some(id)) = (projected.take(), id) {
-                    if project_face(history, at, id, &projected, &mut replay)
-                        && index.saturating_add(1) < blends.len()
-                    {
-                        // SolidCraft names faces by the curves that swept them.
-                        let remaining: Vec<u64> = after
-                            .iter()
-                            .skip(index.saturating_add(1))
-                            .flatten()
-                            .copied()
-                            .collect();
-                        let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
-                        replayed = replay_for(&mut replay, history, &remaining, later);
-                        step = 0;
-                    }
+                    // SolidCraft names faces by the curves that swept them. The bodies are the
+                    // same, so only a proof that reads names needs the state before it anew.
+                    renamed |= project_face(history, at, id, &projected, &mut replay);
                 }
             }
             Ok(Proven::InferredHole(body)) => {
@@ -8332,6 +8354,71 @@ mod tests {
                 adopted
             );
             assert_eq!(history.features == drawn, !adopted);
+        }
+    }
+
+    #[test]
+    fn renamed_faces_are_read_anew_only_where_a_proof_uses_their_names() {
+        let plain = blend::Pending {
+            carriers: Vec::new(),
+            chain: false,
+            named_edges: Vec::new(),
+            feature: 1,
+            outcome: 1,
+            subject: String::new(),
+            edges: Vec::new(),
+            angle_chamfer: false,
+            curvature: false,
+            square_faces: false,
+            unequal: None,
+            face: None,
+            extra: None,
+            trimmed: false,
+            path: false,
+        };
+        let naming = blend::Pending {
+            curvature: true,
+            ..plain.clone()
+        };
+        let state = |name: &str| {
+            Ok(crate::verify::Replay {
+                bodies: vec![(name.to_owned(), Vec::new())],
+                faces: Vec::new(),
+            })
+        };
+        let names = |replayed: &Replayed| -> Vec<String> {
+            let states = replayed.as_ref().unwrap().iter();
+            states
+                .map(|state| {
+                    state
+                        .as_ref()
+                        .map_or_else(Clone::clone, |s| s.bodies[0].0.clone())
+                })
+                .collect()
+        };
+        for (pending, answer, asked, want) in [
+            (&plain, state("new"), 0, ["old", "old", "old"]),
+            (&naming, state("new"), 1, ["old", "new", "old"]),
+            // A state that can't be read anew must not leave the old names standing.
+            (&naming, Err("none".to_owned()), 1, ["old", "none", "old"]),
+        ] {
+            let mut replayed: Replayed = Ok(vec![state("old"), state("old"), state("old")]);
+            let mut calls = 0;
+            let mut replay = |_: &History, steps: &[u64], _: bool| -> Replayed {
+                calls += 1;
+                assert_eq!(steps, [7]);
+                Ok(vec![answer.clone()])
+            };
+            read_anew(
+                &mut replayed,
+                1,
+                7,
+                pending,
+                &History::default(),
+                &mut replay,
+            );
+            assert_eq!(calls, asked);
+            assert_eq!(names(&replayed), want);
         }
     }
 

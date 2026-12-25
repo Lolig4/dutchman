@@ -975,16 +975,24 @@ impl SolidCraftWriter {
         let remaining = self.timeout;
         let work = work::Budget::calls(self.timeout, "blend proofs");
         let mut failure = None;
-        let mut circles = false;
+        // The steps before a blend whose proof may need the circles its edges lie on. A chamfer of
+        // two setbacks looks past them.
+        let mut circles = std::collections::BTreeSet::new();
+        let mut everywhere = false;
         // All containment replays share a fixed evaluator-call allowance.
         let containment = work::Budget::calls(self.timeout, "outside-cut containment");
         history::prove_blends(
             mapping,
             |history, after, faces| {
-                circles |= history
+                if history
                     .blends
                     .iter()
-                    .any(|pending| pending.needs_circle_carriers());
+                    .any(|pending| pending.needs_circle_carriers())
+                {
+                    circles.extend(after.iter().copied());
+                    everywhere |= history.blends.iter().any(|pending| pending.is_unequal());
+                }
+                let circles = everywhere || after.iter().any(|id| circles.contains(id));
                 if let Some(why) = self.memory_refusal() {
                     return Err(why);
                 }

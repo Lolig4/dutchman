@@ -169,6 +169,11 @@ impl Pending {
                 .any(|carrier| matches!(carrier, Carrier::Circle(_)))
     }
 
+    /// Whether its two setbacks or offsets differ, so that which face takes which is proven too.
+    pub(crate) fn is_unequal(&self) -> bool {
+        self.unequal.is_some()
+    }
+
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
     /// depends on which faces meet at a full circle, or a 45-degree chamfer on a curved edge.
     pub(super) fn needs_faces(&self) -> bool {
