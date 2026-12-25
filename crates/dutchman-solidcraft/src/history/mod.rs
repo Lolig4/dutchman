@@ -1371,8 +1371,10 @@ impl History {
         }
         for feature in &mut self.features {
             for link in projections(feature) {
-                if let Some(Value::String(name)) = link.get_mut("face_name") {
-                    *name = projection::shift_name(name, offset);
+                for key in ["face_name", "edge_name"] {
+                    if let Some(Value::String(name)) = link.get_mut(key) {
+                        *name = projection::shift_name(name, offset);
+                    }
                 }
                 let edges = link.get_mut("curve_edges").and_then(Value::as_array_mut);
                 for edge in edges.into_iter().flatten() {
@@ -6650,6 +6652,25 @@ mod tests {
         let mut suppressed = with_op("extrude", "join");
         suppressed["suppressed"] = json!(true);
         assert_eq!(growth_of(&suppressed), Growth::Inert);
+    }
+
+    #[test]
+    fn a_moved_history_keeps_every_name_its_projections_give() {
+        let link = |id: u64| {
+            json!({"kind": "project", "face_name": format!("F{id}:top"),
+                "edge_name": format!("F{id}:side:l1|F{id}:top#[F{id}:side:l1]"),
+                "curve_edges": [format!("F{id}:top|F{id}:side:l2")]})
+        };
+        let mut history = History {
+            features: vec![
+                json!({"id": 1, "name": "Block", "type": "extrude"}),
+                json!({"id": 2, "name": "Outline", "type": "sketch", "sketch": {"links": [link(1)]}}),
+            ],
+            next_id: 3,
+            ..History::default()
+        };
+        history.relocate(10, 2, "Part", &mut Default::default());
+        assert_eq!(history.features[1]["sketch"]["links"], json!([link(11)]));
     }
 
     #[test]
