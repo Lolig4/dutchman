@@ -98,8 +98,22 @@ struct Face<'a> {
     plane: Option<(V3, V3)>,
     /// Axis, when a cylinder.
     cylinder: Option<V3>,
-    /// A point of the cylinder's axis, and its radius.
+    /// A point of the cylinder's axis, and its radius. For a sphere or a torus, the center
+    /// and radius of a ball around the whole surface.
     round: Option<(V3, f64)>,
+    /// A cone: no line meets it outside the box of its boundary.
+    conical: bool,
+}
+
+/// A ball around a whole sphere or torus: its center and radius.
+fn ball(surface: &Value) -> Option<(V3, f64)> {
+    let number = |key: &str| surface.get(key).and_then(Value::as_f64);
+    let radius = match surface.get("kind")?.as_str()? {
+        "sphere" => number("radius")?.abs(),
+        "torus" => number("major_radius")?.abs() + number("minor_radius")?.abs(),
+        _ => return None,
+    };
+    Some((v3(surface.get("center"))?, radius))
 }
 
 impl Face<'_> {
@@ -3114,6 +3128,7 @@ impl<'a> Tables<'a> {
                             plane: Some((scale(normal, sign), origin)),
                             cylinder: None,
                             round: None,
+                            conical: false,
                         })
                     }
                     Some("cylinder") => Ok(Face {
@@ -3126,12 +3141,14 @@ impl<'a> Tables<'a> {
                         ),
                         round: v3(surface.get("origin"))
                             .zip(surface.get("radius").and_then(Value::as_f64)),
+                        conical: false,
                     }),
-                    _ => Ok(Face {
+                    kind => Ok(Face {
                         row,
                         plane: None,
                         cylinder: None,
-                        round: None,
+                        round: ball(surface),
+                        conical: kind == Some("cone"),
                     }),
                 }
             })
@@ -5589,6 +5606,7 @@ pub(in crate::history) mod tests {
             plane: Some(([0.0, -1.0, 0.0], [0.0; 3])),
             cylinder: None,
             round: None,
+            conical: false,
         };
         let rectangle = |low: (f64, f64)| {
             vec![
@@ -6143,6 +6161,7 @@ pub(in crate::history) mod tests {
             plane: Some((axis, [0.0; 3])),
             cylinder: None,
             round: None,
+            conical: false,
         };
         let changed = [
             (&face, one.as_slice(), Change::Added),
@@ -6159,6 +6178,7 @@ pub(in crate::history) mod tests {
             plane: Some((axis, [0.0; 3])),
             cylinder: None,
             round: None,
+            conical: false,
         }];
         assert!(caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), false).is_empty());
         assert_eq!(

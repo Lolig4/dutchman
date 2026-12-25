@@ -86,8 +86,8 @@ impl Graph {
     }
 }
 
-/// [`classify`] for each of `points`: whether the extrude changed what lies over it. A point
-/// that cannot be told, or whose segment changed along part only, refuses them all.
+/// [`classify`] for each of `points`: whether the extrude changed what lies over it. A segment
+/// that changed along part only refuses them all.
 pub(super) fn changed(
     points: &[V3],
     axis: V3,
@@ -98,9 +98,10 @@ pub(super) fn changed(
 ) -> Result<Vec<bool>, String> {
     points
         .iter()
-        .map(|&point| match classify(point, axis, slab, op, before, after)? {
-            Some(class) => Ok(class == Class::In),
-            None => Err("a region cannot be told from the bodies".to_owned()),
+        .map(|&point| {
+            // A point over which nothing can be told picks nothing: the replay's comparison
+            // with the recorded body refuses a selection that lacks a region.
+            Ok(classify(point, axis, slab, op, before, after)? == Some(Class::In))
         })
         .collect()
 }
@@ -799,6 +800,11 @@ fn material(solid: Solid<'_, '_>, p0: V3, axis: V3, slab: (f64, f64)) -> Option<
 fn crossings(solid: Solid<'_, '_>, p0: V3, axis: V3) -> Option<Vec<f64>> {
     let mut hits = Vec::new();
     for (face, edges) in solid.faces.iter().zip(solid.edges) {
+        // A face on a plane, a cylinder or a cone lies within the box of its boundary.
+        let ruled = face.plane.is_some() || face.cylinder.is_some() || face.conical;
+        if ruled && beside(p0, axis, edges) || passes(p0, axis, face.round) && !ruled {
+            continue;
+        }
         if let Some((normal, origin)) = face.plane {
             let slope = dot(axis, normal);
             if slope.abs() <= ANGLE {
@@ -844,10 +850,53 @@ fn crossings(solid: Solid<'_, '_>, p0: V3, axis: V3) -> Option<Vec<f64>> {
                 }
             }
         } else {
+            // A surface of another kind that the line may meet: what it meets there is unread.
             return None;
         }
     }
     Some(hits)
+}
+
+/// Whether the line along the unit `axis` through `p0` stays outside `ball`.
+fn passes(p0: V3, axis: V3, ball: Option<(V3, f64)>) -> bool {
+    ball.is_some_and(|(center, radius)| {
+        let way = sub(p0, center);
+        norm(sub(way, scale(axis, dot(way, axis)))) > radius + NEAR
+    })
+}
+
+/// Whether the line along `axis` through `p0` passes by the box around `edges`, seen along it.
+fn beside(p0: V3, axis: V3, edges: &[Edge]) -> bool {
+    let Some((u, v)) = frame(axis) else {
+        return false;
+    };
+    let [mut low, mut high] = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    for edge in edges {
+        let spread = match edge {
+            Edge::Line { .. } => 0.0,
+            Edge::Arc { radius, .. } | Edge::Circle { radius, .. } => *radius,
+            Edge::Ellipse { major, .. } => norm(*major),
+        };
+        let at = match edge {
+            Edge::Line { start, end } => [*start, *end],
+            Edge::Arc { center, .. }
+            | Edge::Circle { center, .. }
+            | Edge::Ellipse { center, .. } => [*center, *center],
+        };
+        for p in at {
+            for (k, way) in [u, v].into_iter().enumerate() {
+                let (Some(low), Some(high)) = (low.get_mut(k), high.get_mut(k)) else {
+                    return false;
+                };
+                *low = low.min(dot(p, way) - spread);
+                *high = high.max(dot(p, way) + spread);
+            }
+        }
+    }
+    [u, v].into_iter().zip(low).zip(high).any(|((way, low), high)| {
+        let at = dot(p0, way);
+        at < low - NEAR || at > high + NEAR
+    })
 }
 
 fn frame(normal: V3) -> Option<(V3, V3)> {
@@ -1073,5 +1122,24 @@ mod tests {
             let top = if upper { cy + radius } else { cy - radius };
             assert!((graph.at(cx) - top).abs() < 1e-12, "{upper}");
         }
+    }
+
+    #[test]
+    fn a_line_past_the_box_of_a_boundary_or_the_ball_of_a_surface_meets_no_face() {
+        let corners = [[0.0, 0.0, 5.0], [2.0, 0.0, 5.0], [2.0, 2.0, 7.0]];
+        let edges: Vec<super::Edge> = corners
+            .windows(2)
+            .map(|pair| super::Edge::Line {
+                start: pair[0],
+                end: pair[1],
+            })
+            .collect();
+        let up = [0.0, 0.0, 1.0];
+        assert!(!super::beside([1.0, 1.0, 0.0], up, &edges));
+        assert!(super::beside([3.0, 1.0, 0.0], up, &edges));
+        let ball = Some(([0.0, 0.0, 9.0], 2.0));
+        assert!(!super::passes([1.0, 1.0, 0.0], up, ball));
+        assert!(super::passes([3.0, 0.0, 0.0], up, ball));
+        assert!(!super::passes([3.0, 0.0, 0.0], up, None));
     }
 }

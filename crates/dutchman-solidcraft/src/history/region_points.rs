@@ -19,6 +19,8 @@ const CLEAR: f64 = 1e-3;
 const CURVES: usize = 1_000;
 /// Selections of more points than this are left alone.
 const POINTS: usize = 200;
+/// Sketches that give more places to look from than this are left alone.
+const SAMPLES: usize = 6_000;
 
 fn far(a: P2, b: P2) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
@@ -147,6 +149,35 @@ fn inside(p: P2, outline: &[Piece]) -> Option<bool> {
     })
 }
 
+/// One of `samples` for each region among them. Two that see each other lie in one region, and
+/// so do two that a chain of such pairs joins, as in a region that bends round a corner; a
+/// selection must not name a region twice.
+fn one_each(samples: &[P2], curves: &[Piece]) -> Vec<P2> {
+    let mut region: Vec<usize> = (0..samples.len()).collect();
+    for (i, p) in samples.iter().enumerate() {
+        for (j, q) in samples.iter().enumerate().take(i) {
+            let (Some(&a), Some(&b)) = (region.get(i), region.get(j)) else {
+                continue;
+            };
+            let seen = || {
+                curves
+                    .iter()
+                    .all(|curve| meetings(Piece::Line(*p, *q), *curve, REACH).is_empty())
+            };
+            if a != b && seen() {
+                region.iter_mut().filter(|r| **r == a).for_each(|r| *r = b);
+            }
+        }
+    }
+    let mut named = std::collections::BTreeSet::new();
+    samples
+        .iter()
+        .zip(region)
+        .filter(|(_, region)| named.insert(*region))
+        .map(|(p, _)| *p)
+        .collect()
+}
+
 /// A point in each region that `curves` close, and some in the plane around them.
 pub(super) fn every(curves: &[Piece]) -> Option<Vec<P2>> {
     let corners = curves.iter().flat_map(|curve| match *curve {
@@ -169,13 +200,12 @@ pub(super) fn every(curves: &[Piece]) -> Option<Vec<P2>> {
     inside_of(&around, curves)
 }
 
-/// A point in each region that `curves` divide the inside of `outline` into. A region can get
-/// more than one, which selects the same.
+/// A point in each region that `curves` divide the inside of `outline` into.
 pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
     if outline.len() > CURVES || curves.len() > CURVES {
         return None;
     }
-    let mut points: Vec<P2> = Vec::new();
+    let mut samples: Vec<P2> = Vec::new();
     for (index, curve) in curves.iter().enumerate() {
         let others = || {
             curves
@@ -185,7 +215,7 @@ pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> 
                 .map(|(_, other)| *other)
         };
         for (from, to) in stretches(*curve, others()) {
-            let (middle, [u, v]) = at(*curve, f64::midpoint(from, to));
+            let (middle, _) = at(*curve, f64::midpoint(from, to));
             // A curve that runs along this one bounds the same regions.
             let room = others()
                 .map(|other| distance(other, middle))
@@ -199,26 +229,30 @@ pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> 
             if step < CLEAR {
                 continue;
             }
-            for side in [step, -step] {
-                let p = [middle[0] - v * side, middle[1] + u * side];
-                if !inside(p, outline)? {
-                    continue;
-                }
-                let seen = points.iter().any(|other| {
-                    curves
-                        .iter()
-                        .all(|curve| meetings(Piece::Line(p, *other), *curve, REACH).is_empty())
-                });
-                if !seen {
-                    points.push(p);
-                }
-                if points.len() > POINTS {
-                    return None;
+            // Beside the middle, and beside both ends: a region that bends is seen along
+            // from corner to corner.
+            for (along, aside) in [
+                (f64::midpoint(from, to), step),
+                (from + step, step / 4.0),
+                (to - step, step / 4.0),
+            ] {
+                let (beside, [u, v]) = at(*curve, along);
+                for side in [aside, -aside] {
+                    let p = [beside[0] - v * side, beside[1] + u * side];
+                    let on_a_curve = curves.iter().any(|curve| distance(*curve, p) <= SHORTEST);
+                    if on_a_curve || !inside(p, outline)? {
+                        continue;
+                    }
+                    samples.push(p);
+                    if samples.len() > SAMPLES {
+                        return None;
+                    }
                 }
             }
         }
     }
-    (!points.is_empty()).then_some(points)
+    let points = one_each(&samples, curves);
+    (!points.is_empty() && points.len() <= POINTS).then_some(points)
 }
 
 #[cfg(test)]
@@ -297,6 +331,16 @@ mod tests {
             Piece::Line([10.0, -5.0], [10.0, 15.0]),
         ];
         assert_eq!(under(&outline[..4], &short), None);
+    }
+
+    #[test]
+    fn a_region_that_bends_round_a_corner_is_named_once() {
+        // A square with a smaller one in a corner leaves an L, whose arms do not see each other.
+        let outline = ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let mut curves = outline.clone();
+        curves.extend(ring(&[[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]]));
+        let points = inside_of(&outline, &curves).unwrap();
+        assert_eq!(points.len(), 2, "{points:?}");
     }
 
     #[test]
