@@ -1400,16 +1400,6 @@ impl History {
                 }
             }
             fields.insert("component".to_owned(), Value::from(component));
-            for link in projections(feature) {
-                if let Some(name) = link.get_mut("face_name") {
-                    if let Some(old) = name.as_str() {
-                        *name = Value::String(shift_face_name(old, offset));
-                    }
-                }
-            }
-            let Some(fields) = feature.as_object_mut() else {
-                continue;
-            };
             // Feature distances and angles that name a parameter follow its renaming.
             for (parent, key) in [
                 ("extent", "distance"),
@@ -1772,16 +1762,6 @@ fn projections(feature: &mut Value) -> impl Iterator<Item = &mut Value> {
         .into_iter()
         .flatten()
         .filter(|link| link.get("kind").and_then(Value::as_str) == Some("project"))
-}
-
-/// A face's name with the feature it starts with, `F12:…`, numbered `offset` higher.
-fn shift_face_name(name: &str, offset: u64) -> String {
-    let shifted = name.strip_prefix('F').and_then(|rest| {
-        let (id, rest) = rest.split_once(':')?;
-        let id = id.parse::<u64>().ok()?;
-        Some(format!("F{}:{rest}", id.saturating_add(offset)))
-    });
-    shifted.unwrap_or_else(|| name.to_owned())
 }
 
 /// Explicit CADIR names keep their existing component disambiguation; newly
@@ -4114,7 +4094,13 @@ fn project_face(
     let Some(extrude_id) = extrude.get("id").and_then(Value::as_u64) else {
         return false;
     };
-    if history.features.iter().filter(|feature| uses(feature)).count() != 1 {
+    if history
+        .features
+        .iter()
+        .filter(|feature| uses(feature))
+        .count()
+        != 1
+    {
         return false;
     }
     let links: Vec<Value> = projected
@@ -8179,16 +8165,21 @@ mod tests {
     }
 
     #[test]
-    fn a_projected_face_follows_its_history_into_the_assembly() {
-        assert_eq!(shift_face_name("F3:face:12", 40), "F43:face:12");
-        assert_eq!(shift_face_name("Fillet:1", 40), "Fillet:1");
+    fn a_projected_face_names_its_body_as_the_assembly_does() {
         let mut history = History::default();
-        history.features = vec![json!({"id": 5, "type": "sketch", "sketch": {"links": [
-            {"kind": "project", "face_name": "F3:face:1", "source": {"body": "Body1"}},
-        ]}})];
-        history.relocate(10, 0, "part", &mut BTreeSet::new());
-        let link = &history.features[0]["sketch"]["links"][0];
-        assert_eq!(link["face_name"], "F13:face:1");
+        history.features = vec![
+            json!({"id": 1, "type": "extrude", "body_names": ["Part"]}),
+            json!({"id": 2, "type": "sketch", "sketch": {"links": [
+                {"kind": "project", "source": {"body": "Part"}},
+            ]}}),
+        ];
+        history.rename_bodies(
+            "Second",
+            &mut ["Part".to_owned()].into_iter().collect(),
+            false,
+        );
+        let body = &history.features[1]["sketch"]["links"][0]["source"]["body"];
+        assert_eq!(body, "Part (Second)");
     }
 
     #[test]

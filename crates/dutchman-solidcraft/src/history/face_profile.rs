@@ -1914,7 +1914,8 @@ fn prove(proof: &Proof, replay: &Replay) -> Result<bool, String> {
 }
 
 /// The sketch of a proven face profile as SolidCraft's own projection of those faces, which
-/// follows them when the design changes, in place of the drawn outline. `mirrored` is the side
+/// follows them when the design changes, in place of the drawn outline. A link names its face by
+/// a point on it: the names a replay gives faces change once the history is renumbered. `mirrored` is the side
 /// the proof took. None where the profile is no whole face of one body.
 pub(crate) fn linked(proof: &Proof, replay: &Replay, mirrored: bool) -> Option<Value> {
     if proof.unproven
@@ -1928,12 +1929,11 @@ pub(crate) fn linked(proof: &Proof, replay: &Replay, mirrored: bool) -> Option<V
     let mut links = Vec::new();
     for (face, (body, on)) in proof.faces.iter().zip(&identities) {
         let (body_name, _) = replay.bodies.get(*body)?;
-        let rebuilt = replay.faces.get(*body)?.get(*on)?;
+        replay.faces.get(*body)?.get(*on)?;
         let at = point_in(face, true, false).ok()?;
         links.push(json!({
             "id": format!("j{}", links.len() + 1),
             "kind": "project",
-            "face_name": rebuilt.name,
             "source": {"at": at, "body": body_name, "type": "face"},
         }));
     }
@@ -3434,10 +3434,6 @@ mod tests {
             assert_eq!(sketch.pointer("/plane/type"), Some(&json!("face")));
             assert_eq!(sketch.pointer("/plane/plane/y_dir"), Some(&json!(y)));
             assert_eq!(sketch.pointer("/sketch/curves"), Some(&json!([])));
-            assert_eq!(
-                sketch.pointer("/sketch/links/0/face_name"),
-                Some(&json!("face"))
-            );
             assert_eq!(
                 sketch.pointer("/sketch/links/0/source/body"),
                 Some(&json!("body"))
