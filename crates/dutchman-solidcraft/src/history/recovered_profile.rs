@@ -46,7 +46,7 @@ use serde_json::{json, Value};
 
 use super::sketch::{cross, dot, synthesized, unit, v3, Mapped, V3};
 use super::Context;
-use crate::verify::joined::Surface;
+use crate::verify::joined::{Surface, Used};
 
 /// What the refusals say first.
 const WHY: &str = "its profile is native because the source sketch is gone, and the recorded result body does not prove it";
@@ -3231,8 +3231,10 @@ pub(super) fn merged_faces(body: &Value) -> Option<u64> {
         .iter()
         .map(|face| tables.boundary(face.row).ok())
         .collect();
-    let mut users: std::collections::HashMap<&str, Vec<usize>> = Default::default();
-    for (at, face) in faces.iter().enumerate() {
+    let mut users: std::collections::HashMap<&str, Used> = Default::default();
+    for (at, (face, boundary)) in faces.iter().zip(&boundaries).enumerate() {
+        // The boundary lists the edges in the order of the loops.
+        let mut lines = boundary.iter().flatten().map(line);
         let loops = face.row.pointer("/loops/loops").and_then(Value::as_array)?;
         for id in loops.iter().filter_map(Value::as_str) {
             let coedges = tables
@@ -3242,18 +3244,13 @@ pub(super) fn merged_faces(body: &Value) -> Option<u64> {
                 .and_then(Value::as_array)?;
             for coedge in coedges.iter().filter_map(Value::as_str) {
                 let edge = tables.coedges.get(coedge)?.get("edge")?.as_str()?;
-                users.entry(edge).or_default().push(at);
+                let (known, used) = users.entry(edge).or_default();
+                *known = lines.next().or(*known);
+                used.push(at);
             }
         }
     }
-    let mut shared: Vec<(usize, usize)> = users
-        .values()
-        .filter_map(|found| match found.as_slice() {
-            [a, b] if a != b => Some((*a.min(b), *a.max(b))),
-            _ => None,
-        })
-        .collect();
-    shared.sort_unstable();
+    let shared = crate::verify::joined::meeting(users.into_values().collect());
     let surfaces: Vec<Option<Surface>> = faces.iter().map(Face::surface).collect();
     let joined = crate::verify::joined::joined(&surfaces, &shared, |surface, at| {
         let edges = boundaries.get(at).and_then(Option::as_ref);
@@ -3263,6 +3260,16 @@ pub(super) fn merged_faces(body: &Value) -> Option<u64> {
     (joined > 0).then_some(count)
 }
 
+/// The ends of `edge` and its middle.
+fn line(edge: &Edge) -> [V3; 3] {
+    let (from, to) = edge.ends();
+    let middle = match edge {
+        Edge::Circle { center, start, .. } => sub(scale(*center, 2.0), *start),
+        _ => arc_middle(edge).unwrap_or_else(|| scale(add(from, to), 0.5)),
+    };
+    [from, middle, to]
+}
+
 /// How far `edge` gets from `surface`: anywhere from a plane, at its ends and halfway from a
 /// cylinder.
 fn reach(edge: &Edge, surface: &Surface) -> f64 {
@@ -3270,9 +3277,7 @@ fn reach(edge: &Edge, surface: &Surface) -> f64 {
         return off_plane(edge, *normal, *point);
     }
     let off = |edge: &Edge| {
-        let (from, to) = edge.ends();
-        let middle = arc_middle(edge).unwrap_or_else(|| scale(add(from, to), 0.5));
-        [from, middle, to]
+        line(edge)
             .into_iter()
             .map(|p| surface.off(p))
             .fold(0.0, f64::max)
@@ -5041,6 +5046,22 @@ pub(in crate::history) mod tests {
             ([0.0, 6.0], 18),
         ]);
         assert_eq!(merged_faces(&notched), None);
+    }
+
+    #[test]
+    fn a_wall_touching_the_edge_between_two_does_not_part_them() {
+        // The opposite wall uses the edge the two share as well, there and back.
+        let mut touched = split_side(0.0);
+        let topology = &mut touched["topology"];
+        for sense in ["forward", "reversed"] {
+            let seam = json!({"id": sense, "edge": "up-1", "sense": sense});
+            topology["coedges"].as_array_mut().unwrap().push(seam);
+            let mut loops = topology["loops"].as_array_mut().unwrap().iter_mut();
+            let wall = loops.find(|row| row["id"] == "l-14").unwrap();
+            let uses = wall["boundary"]["coedges"].as_array_mut().unwrap();
+            uses.push(json!(sense));
+        }
+        assert_eq!(merged_faces(&touched), Some(6));
     }
 
     #[test]

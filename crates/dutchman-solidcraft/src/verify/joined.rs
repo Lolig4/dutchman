@@ -87,6 +87,43 @@ impl Surface {
     }
 }
 
+/// An edge of a body: its ends and its middle, where they are known, and the faces that use it.
+pub(crate) type Used = (Option<[V3; 3]>, Vec<usize>);
+
+/// Whether two edges run along the same line, in either direction.
+fn along([a, middle, b]: [V3; 3], [c, other, d]: [V3; 3]) -> bool {
+    let near = |p: V3, q: V3| dot(minus(p, q), minus(p, q)) <= FACE_POSITION_MM.powi(2);
+    near(middle, other) && ((near(a, c) && near(b, d)) || (near(a, d) && near(b, c)))
+}
+
+/// The pairs of faces that meet along a line. More than two do where another wall of the body
+/// only touches it, as a round one does along its tangent; the faces beside it still continue in
+/// each other. One kernel holds a single edge with all of them there, another an edge for every
+/// two.
+pub(crate) fn meeting(mut edges: Vec<Used>) -> Vec<(usize, usize)> {
+    let height = |(line, _): &Used| line.map_or(f64::INFINITY, |[_, [x, ..], _]| x);
+    edges.sort_by(|a, b| height(a).total_cmp(&height(b)));
+    let mut pairs = Vec::new();
+    for (at, edge) in edges.iter().enumerate() {
+        let (line, users) = edge;
+        let mut users = users.clone();
+        let beside = edges.iter().skip(at.saturating_add(1));
+        for other in beside.take_while(|other| height(other) - height(edge) <= FACE_POSITION_MM) {
+            if line.zip(other.0).is_some_and(|(a, b)| along(a, b)) {
+                users.extend(&other.1);
+            }
+        }
+        users.sort_unstable();
+        users.dedup();
+        while let Some(last) = users.pop() {
+            pairs.extend(users.iter().map(|other| (*other, last)));
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
+
 /// How many faces fewer there are when those that share an edge and lie on one surface count
 /// as one. `shared` pairs the faces by their edges, and `holds` says whether a surface holds
 /// the whole boundary of a face. Faces are joined only while the surface of one of them holds
@@ -159,7 +196,7 @@ fn count(faces: &[ReplayedFace], edges: &[ReplayedEdge]) -> Option<u64> {
         })
         .collect();
     let mut around: Vec<Vec<V3>> = vec![Vec::new(); faces.len()];
-    let mut shared = Vec::new();
+    let mut used: Vec<Used> = Vec::new();
     for edge in edges {
         let mut sides = Vec::new();
         for name in edge.faces()? {
@@ -173,11 +210,9 @@ fn count(faces: &[ReplayedFace], edges: &[ReplayedEdge]) -> Option<u64> {
                 .get_mut(*at)?
                 .extend([edge.start, edge.mid, edge.end]);
         }
-        if let [a, b] = sides.as_slice() {
-            shared.push((*a.min(b), *a.max(b)));
-        }
+        used.push((Some([edge.start, edge.mid, edge.end]), sides));
     }
-    shared.sort_unstable();
+    let shared = meeting(used);
     let fewer = joined(&surfaces, &shared, |surface, at| {
         around.get(at).is_some_and(|points| {
             !points.is_empty() && points.iter().all(|p| surface.off(*p) <= FACE_POSITION_MM)
@@ -376,6 +411,27 @@ mod tests {
         let mut twice = wall(0.0);
         twice.0[2]["name"] = json!("a");
         assert_eq!(counted(&twice), None, "a name given twice");
+    }
+
+    #[test]
+    fn a_wall_that_only_touches_an_edge_does_not_part_its_faces() {
+        assert_eq!(
+            meeting(vec![(None, vec![4, 7, 4, 2])]),
+            [(2, 4), (2, 7), (4, 7)]
+        );
+        assert_eq!(meeting(vec![(None, vec![3, 3])]), []);
+        let mut touched = wall(0.0);
+        touched.1[0]["name"] = json!("a|b|other");
+        assert_eq!(counted(&touched), Some(2));
+        // The same with an edge for either wall, one of them running the other way.
+        let (from, to) = ([5.0, 0.0, 0.0], [5.0, 0.0, 2.0]);
+        touched.1[0] = edge("a|other~2", from, to);
+        touched.1.push(edge("b|other~2", to, from));
+        assert_eq!(counted(&touched), Some(2));
+        // An edge that only starts at the same point is another line.
+        touched.1.pop();
+        touched.1.push(edge("b|other~2", from, [5.0, 0.0, 1.0]));
+        assert_eq!(counted(&touched), Some(3));
     }
 
     /// The round wall of a pin of radius 2 and its two ends: one face, or two halves, the
