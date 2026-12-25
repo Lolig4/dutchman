@@ -524,7 +524,12 @@ mod tests {
 
     /// A square sketch of side 10 with `more` curves inside, and the regions of it picked for
     /// an extrude of 4 that turned the bodies `before` into `after`.
-    fn by_bodies(op: &str, more: &[Value], before: Vec<Value>, after: Vec<Value>) -> Option<Vec<P2>> {
+    fn by_bodies(
+        op: &str,
+        more: &[Value],
+        before: Vec<Value>,
+        after: Vec<Value>,
+    ) -> Option<Vec<P2>> {
         let mut entities = vec![
             line("a", [0.0, 0.0], [10.0, 0.0]),
             line("b", [10.0, 0.0], [10.0, 10.0]),
@@ -559,12 +564,21 @@ mod tests {
 
     /// The body of a box from `x0` to `x1` and `y0` to `y1`, `height` high.
     fn slab(name: &str, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2], height: f64) -> Value {
-        let mut body = super::super::recovered_profile::tests::block(name, x1 - x0, y1 - y0, height);
+        let mut body =
+            super::super::recovered_profile::tests::block(name, x1 - x0, y1 - y0, height);
         // Moved there point by point: a body placed by a transform is not read.
-        for (table, field) in [("points", "position"), ("curves", "geometry"), ("surfaces", "geometry")] {
+        for (table, field) in [
+            ("points", "position"),
+            ("curves", "geometry"),
+            ("surfaces", "geometry"),
+        ] {
             for row in body["topology"][table].as_array_mut().unwrap() {
                 let at = &mut row[field];
-                let at = if table == "points" { at } else { &mut at["value"]["origin"] };
+                let at = if table == "points" {
+                    at
+                } else {
+                    &mut at["value"]["origin"]
+                };
                 for (key, by) in [("x", x0), ("y", y0)] {
                     at[key] = json!(at[key].as_f64().unwrap() + by);
                 }
@@ -575,7 +589,8 @@ mod tests {
 
     /// Whether the points are one in each of the boxes, and none elsewhere.
     fn one_in_each(points: &[P2], boxes: &[[P2; 2]]) -> bool {
-        let within = |p: &P2, [low, high]: &[P2; 2]| (0..2).all(|k| low[k] < p[k] && p[k] < high[k]);
+        let within =
+            |p: &P2, [low, high]: &[P2; 2]| (0..2).all(|k| low[k] < p[k] && p[k] < high[k]);
         boxes.iter().all(|b| points.iter().any(|p| within(p, b)))
             && points.iter().all(|p| boxes.iter().any(|b| within(p, b)))
     }

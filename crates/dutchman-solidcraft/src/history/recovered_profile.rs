@@ -360,10 +360,7 @@ pub(super) fn changed_over(
         .ok_or("it has no identity")?;
     let result = one_body(bodies(feature, ctx, id, false))?.ok_or("it has no result body")?;
     let before_body = material_before(feature, ctx, id, op)?;
-    let (now, then) = (
-        Tables::new(&result, WHY)?,
-        Tables::new(&before_body, WHY)?,
-    );
+    let (now, then) = (Tables::new(&result, WHY)?, Tables::new(&before_body, WHY)?);
     let (faces, before_faces) = (now.faces(WHY)?, then.faces(WHY)?);
     let edges: Vec<Vec<Edge>> = faces
         .iter()

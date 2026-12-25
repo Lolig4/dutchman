@@ -178,9 +178,7 @@ impl<'a> DesignStates<'a> {
             Err(poisoned) => poisoned.into_inner(),
         };
         held.entry(part.name.clone())
-            .or_insert_with(|| {
-                super::StateIndex::new(&self.design.ir).operand_shapes(&part.ir)
-            })
+            .or_insert_with(|| super::StateIndex::new(&self.design.ir).operand_shapes(&part.ir))
             .clone()
     }
 

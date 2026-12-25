@@ -893,10 +893,14 @@ fn beside(p0: V3, axis: V3, edges: &[Edge]) -> bool {
             }
         }
     }
-    [u, v].into_iter().zip(low).zip(high).any(|((way, low), high)| {
-        let at = dot(p0, way);
-        at < low - NEAR || at > high + NEAR
-    })
+    [u, v]
+        .into_iter()
+        .zip(low)
+        .zip(high)
+        .any(|((way, low), high)| {
+            let at = dot(p0, way);
+            at < low - NEAR || at > high + NEAR
+        })
 }
 
 fn frame(normal: V3) -> Option<(V3, V3)> {
