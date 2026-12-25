@@ -445,10 +445,12 @@ pub(super) fn map(
     let (boundary_cap, plane_origin, travel, shift) = if op == "new_body" {
         // Outlines apart from each other give one body each, all with the same two end planes.
         let mut ends: Option<(Vec<Edge>, V3, V3)> = None;
+        let drawn = drawn_in(feature, definition, ctx);
         for body in pool(false) {
             let tables = Tables::new(body, WHY)?;
             let travel = ends.as_ref().map(|(.., travel)| *travel);
-            let (outline, origin, travel) = end_face(&tables, span, length, travel, &assumed)?;
+            let (outline, origin, travel) =
+                end_face(&tables, span, length, travel, drawn, &assumed)?;
             match &mut ends {
                 None => ends = Some((outline, origin, travel)),
                 Some((outlines, first, _)) => {
@@ -649,13 +651,61 @@ pub(super) fn map(
     Ok((key, selection))
 }
 
+/// The plane, by its normal and a point, of the sketch that the profile of `feature` still
+/// names although its region can't be read there. `None` when it names none, or several that
+/// don't lie in one plane.
+fn drawn_in(feature: &Value, definition: &Value, ctx: &Context) -> Option<(V3, V3)> {
+    let id = feature.get("id")?;
+    let picks = ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("id") == Some(id))
+        .filter_map(|row| {
+            row.pointer("/definition/operation/value/profile/picks/value")?
+                .as_array()
+        })
+        .flatten()
+        .filter_map(|pick| {
+            let value = pick.pointer("/target/value")?;
+            let within = value
+                .get("within")
+                .filter(|within| within.get("kind").and_then(Value::as_str) == Some("sketch"));
+            match within {
+                Some(within) => within.get("value"),
+                None => value.get("sketch"),
+            }
+        });
+    let mapped = definition
+        .get("profile")
+        .and_then(|profile| super::profile::planar(profile).pointer("/value/sketch"));
+    let mut planes = picks
+        .chain(mapped)
+        .filter_map(Value::as_str)
+        .filter_map(|sketch| ctx.sketches.get(sketch))
+        .map(|sketch| (sketch.normal, sketch.origin));
+    let (normal, origin) = planes.next()?;
+    planes
+        .all(|plane| lies_in(plane, normal, origin))
+        .then_some((normal, origin))
+}
+
+/// Whether the plane through `at` across `normal` is `plane`.
+fn lies_in(plane: (V3, V3), normal: V3, at: V3) -> bool {
+    norm(cross(plane.0, normal)) <= ANGLE && dot(sub(at, plane.1), plane.0).abs() <= NEAR
+}
+
 /// The end face the extrude of a recorded body starts from: its boundary, a point on it, and the
 /// direction the extrude travels, which is `travel` where another body of the extrude gave it.
+/// `drawn` is the plane its profile was drawn in, where the source still names it.
 fn end_face(
     tables: &Tables,
     span: Span,
     length: f64,
     travel: Option<V3>,
+    drawn: Option<(V3, V3)>,
     assumed: &std::cell::Cell<bool>,
 ) -> Result<(Vec<Edge>, V3, V3), String> {
     let faces = tables.faces(WHY)?;
@@ -690,10 +740,22 @@ fn end_face(
     // Either cap can be the one the extrude starts from, with the same solid; where the
     // plane lies between them then tells the two apart only for an uncentered extrude,
     // which starts from the cap its travel along the axis is canonical from.
-    assumed.set(!span.centered() && !span.on_plane());
-    let turned = match travel {
-        Some(travel) => dot(*na, travel) > 0.0,
-        None => !span.centered() && !span.on_plane() && !canonical(scale(*na, -1.0)),
+    // The plane of its sketch tells them apart when only one of the two profile planes is it.
+    let starts = |cap: &Face| {
+        let (out, at) = cap.plane?;
+        let plane = add(at, scale(out, -span.before));
+        Some(lies_in(drawn?, out, plane))
+    };
+    let known = match (starts(a), starts(b)) {
+        (Some(true), Some(false)) => Some(false),
+        (Some(false), Some(true)) => Some(true),
+        _ => None,
+    };
+    assumed.set(known.is_none() && !span.centered() && !span.on_plane());
+    let turned = match (travel, known) {
+        (Some(travel), _) => dot(*na, travel) > 0.0,
+        (None, Some(turned)) => turned,
+        (None, None) => !span.centered() && !span.on_plane() && !canonical(scale(*na, -1.0)),
     };
     let (a, b) = if turned { (b, a) } else { (a, b) };
     let na = a.plane.map(|(normal, _)| normal).ok_or(WHY)?;
@@ -5209,6 +5271,47 @@ pub(in crate::history) mod tests {
         let model = two([20.0, 0.0, 1.0]);
         let mut ctx = Context::testing(&model);
         assert!(map(&feature, &blind(4.0, "new_body"), &mut ctx).is_err());
+    }
+
+    #[test]
+    fn a_new_body_starts_at_the_plane_its_profile_was_drawn_in() {
+        let model = json!({"history_bodies": [block("extrude", 10.0, 6.0, 4.0)]});
+        let feature = json!({"id": "extrude"});
+        let start = |height: f64, tilt: V3, within: bool| {
+            let mut sketch = super::super::sketch::synthesized(
+                1,
+                "S",
+                ([0.0, 0.0, height], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                &[],
+            )
+            .unwrap()
+            .1;
+            sketch.normal = tilt;
+            let value = if within {
+                json!({"within": {"kind": "sketch", "value": "s"}})
+            } else {
+                json!({"sketch": "s"})
+            };
+            let design = json!({"features": [{"id": "extrude", "definition": {"operation":
+                {"value": {"profile": {"picks": {"value": [{"target": {"value": value}}]}}}}}}]});
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.sketches.insert("s".to_owned(), sketch);
+            map(&feature, &blind(4.0, "new_body"), &mut ctx).unwrap();
+            plane_of(&ctx.extra[0])
+        };
+        for within in [true, false] {
+            let (height, normal) = start(0.0, [0.0, 0.0, 1.0], within);
+            assert!(height.abs() < 1e-9 && normal > 0.0, "{height} {normal}");
+            let (height, normal) = start(4.0, [0.0, 0.0, 1.0], within);
+            assert!(
+                (height - 4.0).abs() < 1e-9 && normal < 0.0,
+                "{height} {normal}"
+            );
+        }
+        // A plane that is neither end says nothing.
+        let free = start(1.0, [0.0, 0.0, 1.0], true);
+        assert_eq!(free, start(0.0, [1.0, 0.0, 0.0], true));
     }
 
     #[test]
