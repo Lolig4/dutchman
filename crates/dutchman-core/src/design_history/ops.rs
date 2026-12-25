@@ -1463,8 +1463,10 @@ fn extrude(
             if !plan.recorded_extrudes.contains(feature) {
                 return Err(reason);
             }
-            swept_profile(profile, feature, plan, &sketches.over_rounding(), true)
-                .map_err(|_| reason)
+            let closed = swept_profile(profile, feature, plan, &sketches.over_rounding(), true)
+                .map_err(|_| reason)?;
+            plan.over_rounding.borrow_mut().insert(feature.to_owned());
+            Ok(closed)
         }) {
             Err(reason) if plan.recorded_extrudes.contains(feature) => {
                 let picked = profile.and_then(|it| native_in_sketch(it, feature, plan, sketches));
@@ -3706,6 +3708,45 @@ mod face_extent_tests {
         assert!(read(false)
             .unwrap_err()
             .contains("this feature takes one region"));
+    }
+
+    #[test]
+    fn a_boundary_closed_over_rounding_is_marked_for_its_bodies_to_confirm() {
+        let run = |gap: f64, recorded: bool| {
+            let (sketch, mut entities) = square_sketch(1, 1);
+            entities[1]["definition"]["value"]["value"]["start"]["v"] = json!(gap);
+            let outer: Vec<Value> = entities
+                .iter()
+                .map(|entity| json!({"entity": entity["id"], "fragment": {"index": 0, "count": 1}}))
+                .collect();
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),
+                    "region":{"outer":outer,"holes":[]}}}}]}});
+            let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+                "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                    {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{"profile":selection}}}}],
+                "sketches":[sketch],"sketch_entities":entities});
+            let mut plan = Plan::new(&d).unwrap();
+            if recorded {
+                plan.recorded_extrudes.insert(feature_id(2));
+            }
+            let sketches = Sketches::new(&d);
+            // What else the step lacks does not matter here: the profile is read first.
+            let _ = extrude(
+                &json!({"profile": selection}),
+                &feature_id(2),
+                &plan,
+                &sketches,
+                &Binder::new(&d),
+            );
+            let marked = plan.over_rounding.borrow().contains(&feature_id(2));
+            marked
+        };
+        assert!(run(5e-7, true));
+        assert!(!run(0.0, true));
+        assert!(!run(5e-7, false));
     }
 
     #[test]

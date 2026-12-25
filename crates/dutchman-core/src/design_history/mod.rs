@@ -796,6 +796,10 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     out.finish(report, &plan)
 }
 
+/// The property of an extrude whose picked boundary closed only over the rounding of its pieces:
+/// a reading for the stored bodies to confirm.
+pub const PROFILE_OVER_ROUNDING: &str = "profile_over_rounding";
+
 /// The history the design states, ahead of any row.
 struct Plan {
     design: Value,
@@ -808,6 +812,8 @@ struct Plan {
     datum_inputs: BTreeSet<String>,
     /// The extrudes whose stored states show what they changed.
     recorded_extrudes: BTreeSet<String>,
+    /// Those of them whose picked boundary closed only over the rounding of its pieces.
+    over_rounding: std::cell::RefCell<BTreeSet<String>>,
     /// The operations the source only names whose stored states before and after are equal.
     effectless: BTreeSet<String>,
     /// The bodies of the state stored before each combine whose result is stored too.
@@ -976,6 +982,7 @@ impl Plan {
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             recorded_extrudes: BTreeSet::new(),
+            over_rounding: Default::default(),
             effectless: BTreeSet::new(),
             combine_inputs: BTreeMap::new(),
             recorded_deletes: BTreeSet::new(),
@@ -1377,6 +1384,10 @@ impl Plan {
             .and_then(|row| row.get_mut("source_properties"))
             .and_then(Value::as_object_mut)
         {
+            // Its bodies have to show at once whether the region is the one the step used.
+            if self.over_rounding.borrow().contains(id) {
+                properties.insert(PROFILE_OVER_ROUNDING.to_owned(), json!("true"));
+            }
             for key in [
                 "historical_face_sketch",
                 "historical_face_profiles",

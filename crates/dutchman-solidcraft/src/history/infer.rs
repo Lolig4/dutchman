@@ -220,7 +220,9 @@ pub(super) fn map(
             .is_some_and(|id| check.contradicted(id))
         && has_measured_result(feature, ctx);
     let stale = contradicted
-        || !spatial && names_deleted_curves(feature) && has_measured_result(feature, ctx);
+        || !spatial
+            && (names_deleted_curves(feature) || closed_over_rounding(feature))
+            && has_measured_result(feature, ctx);
     let unconfirmed = if spatial {
         "its planar 3D sketch profile has not been confirmed against the source body"
     } else {
@@ -788,6 +790,14 @@ pub(super) fn names_deleted_curves(feature: &Value) -> bool {
     feature
         .pointer("/source_properties/profile_from_bodies")
         .is_some()
+}
+
+/// Whether the reader closed the picked boundary only over the rounding between its pieces, so
+/// that the recorded bodies have to confirm it before a later step builds on it.
+fn closed_over_rounding(feature: &Value) -> bool {
+    let key = dutchman_core::design_history::PROFILE_OVER_ROUNDING;
+    let marked = feature.get("source_properties").and_then(|it| it.get(key));
+    marked.is_some()
 }
 
 /// The bodies the source records after `feature`, when at least one has a volume and a face
@@ -2515,17 +2525,17 @@ mod tests {
             body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
             body
         };
-        let run = |after: bool| {
+        let run = |after: bool, mark: &str| {
             let (mut had, mut has) = (body(true, 1), body(false, 2));
             had["produced_by"] = json!("base");
             had["consumed_by"] = json!("cut");
             has["produced_by"] = json!("cut");
             let bodies = if after { vec![had, has] } else { vec![had] };
-            let model = json!({"history_bodies": bodies, "features": [
+            let mut model = json!({"history_bodies": bodies, "features": [
                 {"id": "base", "ordinal": 0, "source_properties": {"affected_bodies": "2",
                     "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
                 {"id": "cut", "name": "Cut", "ordinal": 1, "source_properties": {
-                    "affected_bodies": "2", "profile_from_bodies": "deleted_curves",
+                    "affected_bodies": "2",
                     "body_centers": "2:0,0,-1", "body_centers_exact": "2"},
                  "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
                     "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
@@ -2534,6 +2544,8 @@ mod tests {
                     "start": {"kind": "profile_plane"},
                     "profile": {"kind": "planar", "value": {"kind": "native", "value": "7"}}}}}},
             ]});
+            let marks = model["features"][1]["source_properties"].as_object_mut();
+            marks.unwrap().insert(mark.to_owned(), json!("true"));
             let mut ctx = super::Context::testing(&model);
             ctx.builds = true;
             let mapped = super::map(
@@ -2547,14 +2559,17 @@ mod tests {
             );
             (matches!(mapped, Some(Ok(_))), ctx.extra)
         };
-        let (mapped, extra) = run(true);
-        assert!(mapped);
-        assert!(extra[0]["name"]
-            .as_str()
-            .unwrap()
-            .starts_with("Recovered Sketch"));
+        let rounded = dutchman_core::design_history::PROFILE_OVER_ROUNDING;
+        for mark in ["profile_from_bodies", rounded] {
+            let (mapped, extra) = run(true, mark);
+            assert!(mapped, "{mark}");
+            assert!(extra[0]["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("Recovered Sketch"));
+        }
         // Without a body stored after the step there is nothing to read the profile from.
-        let (mapped, extra) = run(false);
+        let (mapped, extra) = run(false, "profile_from_bodies");
         assert!(!mapped && extra.is_empty());
     }
 
