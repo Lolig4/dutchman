@@ -12,6 +12,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
@@ -336,7 +337,12 @@ pub struct StateIndex<'a> {
     scope_evaluations: BTreeMap<&'a str, BTreeMap<usize, Option<&'a Evaluation>>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
     results: RefCell<BTreeMap<String, Results>>,
+    makers: Makers,
 }
+
+/// The feature after which each body of a stored state first exists. Finding it resolves every
+/// state, so the indexes made for one document, also in several threads, can share it.
+pub(crate) type Makers = Arc<OnceLock<BTreeMap<String, String>>>;
 
 /// What [`StateIndex::read_results`] keeps of one feature.
 struct Results {
@@ -420,7 +426,20 @@ impl<'a> StateIndex<'a> {
             scope_evaluations,
             pinned_evaluations,
             results: RefCell::new(BTreeMap::new()),
+            makers: Makers::default(),
         }
+    }
+
+    /// This index with the makers another index of the same document found or will find.
+    pub(crate) fn sharing(self, makers: &Makers) -> Self {
+        Self {
+            makers: Arc::clone(makers),
+            ..self
+        }
+    }
+
+    fn makers(&self) -> &BTreeMap<String, String> {
+        self.makers.get_or_init(|| measures::makers(self))
     }
 
     /// Reads what the states around `feature` say it made, and keeps the answers of

@@ -115,6 +115,7 @@ pub struct DesignStates<'a> {
     measured: OnceLock<Measured>,
     /// [`Self::operand_shapes`] by part name: a history is mapped many times over.
     operands: Mutex<BTreeMap<String, OperandShapes>>,
+    makers: super::Makers,
 }
 
 /// Everything measured, as plain values.
@@ -167,6 +168,7 @@ impl<'a> DesignStates<'a> {
             limits: LIMITS,
             measured: OnceLock::new(),
             operands: Mutex::new(BTreeMap::new()),
+            makers: super::Makers::default(),
         }
     }
 
@@ -182,7 +184,11 @@ impl<'a> DesignStates<'a> {
             Err(poisoned) => poisoned.into_inner(),
         };
         held.entry(part.name.clone())
-            .or_insert_with(|| super::StateIndex::new(&self.design.ir).operand_shapes(&part.ir))
+            .or_insert_with(|| {
+                super::StateIndex::new(&self.design.ir)
+                    .sharing(&self.makers)
+                    .operand_shapes(&part.ir)
+            })
             .clone()
     }
 

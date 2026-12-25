@@ -1165,6 +1165,10 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
     );
     let foreign = index.foreign_bodies(own);
     assert_eq!(foreign, ["synthetic:other:body#0".to_owned()].into());
+    // Another index of the design that shares the makers resolves no state to find them.
+    let second = super::StateIndex::new(&ir).sharing(&index.makers);
+    assert_eq!(second.foreign_bodies(own), foreign);
+    assert_eq!(second.resolve_calls.get(), 0);
     // A maker without a component may hand its body on to this one.
     let mut unnamed = ir.clone();
     unnamed.design.features[1].component = None;

@@ -144,6 +144,8 @@ pub(super) struct Index<'a> {
     pub nests: BTreeMap<String, Vec<String>>,
     /// The records of the stored history states, read when the first slice with a history asks.
     states: std::sync::OnceLock<Result<super::stored_states::Index, String>>,
+    /// Shared by the state indexes of all slices of this document.
+    pub makers: crate::design_history::states::Makers,
 }
 
 impl<'a> Index<'a> {
@@ -179,6 +181,7 @@ impl<'a> Index<'a> {
             bindings,
             nests: BTreeMap::new(),
             states: std::sync::OnceLock::new(),
+            makers: Default::default(),
         }
     }
 

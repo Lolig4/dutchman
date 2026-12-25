@@ -258,15 +258,15 @@ impl StateIndex<'_> {
             .filter(|row| row.id.as_str() == definition)
             .flat_map(|row| row.bodies.iter().map(|body| body.as_str()))
             .collect();
-        super::measures::makers(self)
-            .into_iter()
+        self.makers()
+            .iter()
             .filter(|(body, by)| {
                 !own.contains(body.as_str())
                     && components
                         .get(by.as_str())
                         .is_some_and(|component| *component != definition)
             })
-            .map(|(body, _)| body)
+            .map(|(body, _)| body.clone())
             .collect()
     }
 
@@ -357,7 +357,10 @@ impl StateIndex<'_> {
     /// left it. The slice's own states may still hold it as it was before that. Keyed by the
     /// taking feature and the body, with the id of that earlier feature; absent when its
     /// state isn't stored.
-    pub(super) fn operand_shapes(&self, part: &CadIr) -> BTreeMap<(String, String), (String, RecordedBody)> {
+    pub(super) fn operand_shapes(
+        &self,
+        part: &CadIr,
+    ) -> BTreeMap<(String, String), (String, RecordedBody)> {
         let foreign: BTreeSet<&str> = marked(part, FOREIGN).collect();
         let mut shapes = BTreeMap::new();
         if foreign.is_empty() {
@@ -367,7 +370,7 @@ impl StateIndex<'_> {
             let place = self.outputs.places.get(id)?;
             self.outputs.positions.get(&place.after).copied()
         };
-        let makers = super::measures::makers(self);
+        let makers = self.makers();
         let order: BTreeMap<usize, &Feature> = self
             .ir
             .design
@@ -608,9 +611,8 @@ impl StateIndex<'_> {
                 .filter(|row| row.id.as_str() == feature)
                 .flat_map(|row| named(row, false).0)
                 .collect::<BTreeSet<_>>();
-            let own = |id: &String| {
-                taken.contains(id) || !elsewhere.contains(pair(feature, id).as_str())
-            };
+            let own =
+                |id: &String| taken.contains(id) || !elsewhere.contains(pair(feature, id).as_str());
             had.retain(own);
             has.retain(own);
         }
