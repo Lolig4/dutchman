@@ -4094,7 +4094,7 @@ enum Proven {
     InferredHole(String),
 }
 
-/// Writes the extrude at `at`, which takes every region of the outline sketched in `sketch`, on
+/// Writes the extrude at `at`, which takes the face's regions of the outline sketched in `sketch`, on
 /// `projected`, SolidCraft's own projection of the face, where the replay rebuilds the same
 /// bodies from both, or only from the projection. Whether it did.
 fn project_face(
@@ -4108,7 +4108,11 @@ fn project_face(
     let Some(extrude) = history.features.get(at).filter(|feature| {
         uses(feature)
             && feature.get("type").and_then(Value::as_str) == Some("extrude")
-            && feature.pointer("/profiles/type").and_then(Value::as_str) == Some("all")
+            // A face with holes is stated by its regions, one without by all of the sketch.
+            && matches!(
+                feature.pointer("/profiles/type").and_then(Value::as_str),
+                Some("all" | "whole_boundaries")
+            )
     }) else {
         return false;
     };
@@ -8241,11 +8245,16 @@ mod tests {
             cylinder: None,
             point: [0.0; 3],
         };
-        for (linked_area, adopted) in [(Some(4.0), true), (Some(5.0), false), (None, false)] {
+        for (drawn_type, linked_area, adopted) in [
+            ("all", Some(4.0), true),
+            ("whole_boundaries", Some(4.0), true),
+            ("all", Some(5.0), false),
+            ("all", None, false),
+        ] {
             let mut history = History::default();
             history.features = vec![
                 json!({"id": 1, "type": "sketch", "plane": {"type": "custom"}}),
-                json!({"id": 2, "type": "extrude", "sketch": 1, "profiles": {"type": "all"}}),
+                json!({"id": 2, "type": "extrude", "sketch": 1, "profiles": {"type": drawn_type}}),
             ];
             let drawn = history.features.clone();
             let mut replay = |history: &History, _: &[u64], _: bool| -> Replayed {
