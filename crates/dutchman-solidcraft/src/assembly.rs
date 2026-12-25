@@ -1101,7 +1101,7 @@ fn map_and_check(
             mapping.result = Err(why);
         }
     }
-    let unmapped = history::bridge::stop(&mapping);
+    let unmapped = history::bridge::unmapped(&mapping);
     writer.prove_blends(part, &mut mapping, step, progress)?;
     let mut checked = if let Ok(history) = &mapping.result {
         if history.stop.is_some() {

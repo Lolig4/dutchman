@@ -349,6 +349,7 @@ pub(super) fn map(
     let mut scoped = inferred_profile && !final_state;
     // Chosen sketch regions whose boolean SolidCraft refused.
     let mut refused: Vec<(&Value, Option<Vec<String>>)> = Vec::new();
+    let mut answers = Answers::default();
     loop {
         let Some((candidate, targets)) = trials.pop_front() else {
             if std::mem::take(&mut scoped) && tried > 0 {
@@ -386,6 +387,7 @@ pub(super) fn map(
                 Fit::Unknown => "unknown".to_owned(),
             }
         );
+        answers.note(&trial.mapped, &fit_);
         let measure = match fit_ {
             Fit::Matches(measure) => measure,
             Fit::Differs(why) => {
@@ -475,7 +477,16 @@ pub(super) fn map(
         }
     }
     if inferred_profile {
-        if let Some(found) = recorded(feature, ctx, report, history, params, final_state, check) {
+        if let Some(found) = recorded(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            final_state,
+            check,
+            &mut answers,
+        ) {
             return Some(found);
         }
     }
@@ -492,6 +503,14 @@ pub(super) fn map(
         ) {
             return Some(Ok(mapped));
         }
+    }
+    // Each reading of the step was written with all its operands, and SolidCraft built none.
+    if let Some(why) = answers
+        .only_refusals()
+        .filter(|_| mapping_failure.is_none())
+    {
+        ctx.refused_as_read = true;
+        return Some(Err(why));
     }
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
@@ -510,6 +529,29 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// What SolidCraft made of the readings of one step.
+#[derive(Default)]
+struct Answers {
+    /// Its last refusal to build the step.
+    refusal: Option<String>,
+    /// Whether it built the step, or gave no answer, for any of them.
+    other: bool,
+}
+
+impl Answers {
+    fn note(&mut self, mapped: &Value, fit: &Fit) {
+        match fit {
+            Fit::Differs(why) if step_refused(mapped, why) => self.refusal = Some(why.clone()),
+            _ => self.other = true,
+        }
+    }
+
+    /// Its refusal, when it refused the step in every reading.
+    fn only_refusals(self) -> Option<String> {
+        self.refusal.filter(|_| !self.other)
+    }
 }
 
 /// Whether `why` is SolidCraft's refusal to build the written step itself.
@@ -947,6 +989,7 @@ fn has_measured_result(feature: &Value, ctx: &Context) -> bool {
 /// selection (its curves were deleted after the feature), the profile is read from the
 /// recorded body as for a deleted sketch: the real sketch is left as it is and a recovered
 /// profile sketch is written beside it. `None` when no body was recorded after the feature.
+#[allow(clippy::too_many_arguments)]
 fn recorded(
     feature: &Value,
     ctx: &mut Context,
@@ -955,6 +998,7 @@ fn recorded(
     params: &[Value],
     final_state: bool,
     check: &mut Check<'_>,
+    answers: &mut Answers,
 ) -> Option<Result<Mapped, String>> {
     if super::operation_kind(feature) != Some("extrude") {
         return None;
@@ -983,7 +1027,9 @@ fn recorded(
                 continue;
             };
             measured += 1;
-            match check.fit_bounded(&trial.prefix, Some(&stored), final_state, MEASURE_BUDGET) {
+            let fit = check.fit_bounded(&trial.prefix, Some(&stored), final_state, MEASURE_BUDGET);
+            answers.note(&trial.mapped, &fit);
+            match fit {
                 Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                     found.push((trial, measure));
                 }
@@ -2168,6 +2214,91 @@ mod tests {
                     "{reasons:?}"
                 );
             }
+        }
+    }
+
+    /// SolidCraft refuses the last step of every trial, or builds another body.
+    struct Refusing(bool);
+    impl super::Host for Refusing {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            let step = prefix
+                .features
+                .last()
+                .and_then(|step| step["name"].as_str());
+            Fit::Differs(if !self.0 {
+                "another body".to_owned()
+            } else {
+                format!(
+                    "feature \"{}\" failed: its volume is 0",
+                    step.unwrap_or_default()
+                )
+            })
+        }
+    }
+
+    #[test]
+    fn a_step_refused_in_every_reading_can_be_imported_and_one_built_wrong_cannot() {
+        use crate::history::bridge;
+        let mut model = crate::historical_profiles::tests::model();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind": "sketch_selection", "value": {
+            "sketch": "synthetic:model:sketch#rings", "selections": ["synthetic pick"]
+        }});
+        // A step behind it: nothing is imported at the end of a history.
+        let mut later = wire["model"]["features"][2].clone();
+        later["id"] = serde_json::json!("synthetic:model:feature#later");
+        later["name"] = serde_json::json!("Later");
+        later["ordinal"] = serde_json::json!(99);
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(later);
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+        for refused in [true, false] {
+            let mapping = crate::history::map_with_profile_check(
+                &model,
+                &mut dutchman_core::Report::default(),
+                crate::SolidCraftVersion::default(),
+                true,
+                &mut Refusing(refused),
+                None,
+            );
+            let at = bridge::stop(&mapping).unwrap();
+            let cause = mapping.causes.get(&at).copied();
+            assert_eq!(cause, refused.then_some(bridge::Cause::Refused));
+            assert_eq!(bridge::unmapped(&mapping), (!refused).then_some(at));
+            let why = mapping.features[at].reason.as_deref().unwrap();
+            assert_eq!(why.contains("failed: its volume is 0"), refused, "{why}");
+        }
+    }
+
+    #[test]
+    fn one_reading_that_is_built_or_unanswered_makes_it_no_refusal_of_the_step() {
+        let step = json!({"name": "Cut"});
+        let refused = || Fit::Differs("feature \"Cut\" failed: no solid".to_owned());
+        let said = |fits: &[Fit]| {
+            let mut answers = super::Answers::default();
+            for fit in fits {
+                answers.note(&step, fit);
+            }
+            answers.only_refusals().is_some()
+        };
+        assert!(said(&[refused(), refused()]));
+        assert!(!said(&[]));
+        for other in [
+            Fit::Differs("another body".to_owned()),
+            Fit::Differs("feature \"Other\" failed: no solid".to_owned()),
+            Fit::Unknown,
+            extent_match(),
+        ] {
+            assert!(!said(&[refused(), other.clone()]));
+            assert!(!said(&[other, refused()]));
         }
     }
 

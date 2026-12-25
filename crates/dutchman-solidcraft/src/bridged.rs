@@ -150,7 +150,7 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        let unmapped = bridge::stop(&mapping);
+        let unmapped = bridge::unmapped(&mapping);
         // With sketches alone there is no body to compare, only parameters to keep.
         let makes_bodies = mapping.result.as_ref().is_ok_and(|history| {
             history
@@ -215,7 +215,7 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        let unmapped = bridge::stop(&mapping);
+        let unmapped = bridge::unmapped(&mapping);
         self.prove_blends(model, &mut mapping, step, progress)?;
         self.confirm_recovered(model, &mut mapping, step, &mut report, progress);
         Ok((mapping, unmapped))

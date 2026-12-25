@@ -142,6 +142,12 @@ pub(crate) fn stop(mapping: &Mapping) -> Option<usize> {
         .position(|row| row.status == FeatureStatus::Blocked)
 }
 
+/// The step the mapping itself stopped at, for want of an operand or a way to write it. One
+/// that was written in every way it can be read, and refused by SolidCraft each time, is none.
+pub(crate) fn unmapped(mapping: &Mapping) -> Option<usize> {
+    stop(mapping).filter(|at| !mapping.causes.contains_key(at))
+}
+
 /// Whether `model` records the bodies before and after the source feature `id`, and the
 /// reader vouches for the state after it: else it can't be bridged, and is not probed for.
 pub(crate) fn recorded<'a, 's: 'a>(

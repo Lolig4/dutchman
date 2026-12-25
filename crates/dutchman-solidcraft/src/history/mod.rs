@@ -206,6 +206,9 @@ pub(crate) struct History {
     pub(crate) stale: BTreeMap<u64, usize>,
     /// Whether the recorded volumes and face counts have been walked over to the end.
     pub(crate) measures_walked: bool,
+    /// The source row the mapping stopped at because SolidCraft refused the step in every way
+    /// it can be read.
+    pub(crate) refused_row: Option<usize>,
     /// The kept features whose rebuilt bodies agreed with a recorded volume or face count,
     /// each with the face boundaries between coplanar faces its bodies do without.
     pub(crate) compared: BTreeMap<u64, u64>,
@@ -1886,6 +1889,8 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
+    /// Whether SolidCraft refused the step in every way it can be read.
+    refused_as_read: bool,
     /// Source ids of later features that re-apply to a base body already holding their result.
     reapplied: BTreeSet<String>,
     /// Set by a base feature being mapped with its body as the design ends.
@@ -1984,6 +1989,7 @@ impl<'a> Context<'a> {
             profile_unverified: false,
             profile_mismatch: false,
             curved_end: false,
+            refused_as_read: false,
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
@@ -2491,8 +2497,12 @@ fn map_checked_until(
         }
     }
     report.append(notes);
+    let refused = result.as_ref().ok().and_then(|history| history.refused_row);
     let mut mapping = Mapping {
-        causes: Default::default(),
+        causes: refused
+            .map(|row| (row, bridge::Cause::Refused))
+            .into_iter()
+            .collect(),
         notes: Report::default(),
         result,
         features: features_out,
@@ -3123,6 +3133,7 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        ctx.refused_as_read = false;
         let bridge = feature
             .get("id")
             .and_then(Value::as_str)
@@ -3467,6 +3478,9 @@ fn map_into(
                 out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
             }
             Err(reason) => {
+                if std::mem::take(&mut ctx.refused_as_read) && blocked.is_none() {
+                    history.refused_row = Some(out.len());
+                }
                 refusal::report(feature, &reason, report);
                 ctx.builds = builds;
                 ctx.profile_unverified = false;

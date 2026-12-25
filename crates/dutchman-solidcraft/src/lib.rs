@@ -4570,7 +4570,7 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        let unmapped = history::bridge::stop(&mapping);
+        let unmapped = history::bridge::unmapped(&mapping);
         self.prove_blends(model, &mut mapping, step, progress)?;
         self.confirm_recovered(model, &mut mapping, step, &mut history_report, progress);
         let mut checked = None;
