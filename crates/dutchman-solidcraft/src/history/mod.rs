@@ -4056,14 +4056,101 @@ enum Proven {
     InferredHole(String),
 }
 
-/// Whether the feature at `at` extrudes every region of `sketch`, and no other feature uses it.
-fn extrudes_all_of(history: &History, at: usize, sketch: u64) -> bool {
+/// Writes the extrude at `at`, which takes every region of the outline sketched in `sketch`, on
+/// `projected`, SolidCraft's own projection of the face, where the replay rebuilds the same
+/// bodies from both, or only from the projection. Whether it did.
+fn project_face(
+    history: &mut History,
+    at: usize,
+    sketch: u64,
+    projected: &Value,
+    replay: &mut impl FnMut(&History, &[u64], bool) -> Replayed,
+) -> bool {
     let uses = |feature: &Value| feature.get("sketch").and_then(Value::as_u64) == Some(sketch);
-    history.features.get(at).is_some_and(|feature| {
+    let Some(extrude) = history.features.get(at).filter(|feature| {
         uses(feature)
             && feature.get("type").and_then(Value::as_str) == Some("extrude")
             && feature.pointer("/profiles/type").and_then(Value::as_str) == Some("all")
-    }) && history.features.iter().filter(|feature| uses(feature)).count() == 1
+    }) else {
+        return false;
+    };
+    let Some(extrude_id) = extrude.get("id").and_then(Value::as_u64) else {
+        return false;
+    };
+    if history.features.iter().filter(|feature| uses(feature)).count() != 1 {
+        return false;
+    }
+    let links: Vec<Value> = projected
+        .pointer("/sketch/links")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|link| link.get("id"))
+        .cloned()
+        .collect();
+    let drawn = history.features.clone();
+    for feature in &mut history.features {
+        let is_sketch = feature.get("id").and_then(Value::as_u64) == Some(sketch);
+        let is_extrude = feature.get("id").and_then(Value::as_u64) == Some(extrude_id);
+        let Some(fields) = feature.as_object_mut() else {
+            continue;
+        };
+        if is_sketch {
+            for key in ["plane", "sketch"] {
+                if let Some(value) = projected.get(key) {
+                    fields.insert(key.to_owned(), value.clone());
+                }
+            }
+        } else if is_extrude {
+            fields.insert(
+                "profiles".to_owned(),
+                json!({"type": "linked_faces", "links": links}),
+            );
+        }
+    }
+    let linked = std::mem::replace(&mut history.features, drawn);
+    let after = replay(history, &[extrude_id], true);
+    let drawn = std::mem::replace(&mut history.features, linked);
+    let same = match (after, replay(history, &[extrude_id], true)) {
+        (Ok(a), Ok(b)) => match (a.first(), b.first()) {
+            (Some(Ok(a)), Some(Ok(b))) => same_shapes(a, b),
+            // The outline drawn does not replay: the projection is all there is to check.
+            (Some(Ok(_)), Some(Err(_))) => true,
+            _ => false,
+        },
+        _ => false,
+    };
+    if !same {
+        history.features = drawn;
+    }
+    same
+}
+
+/// Whether two replays hold bodies of the same faces, by their areas and the planes they lie in.
+fn same_shapes(a: &crate::verify::Replay, b: &crate::verify::Replay) -> bool {
+    let measured = |replay: &crate::verify::Replay| {
+        let mut faces: Vec<(f64, f64)> = replay
+            .faces
+            .iter()
+            .flatten()
+            .map(|face| {
+                let offset = face
+                    .normal
+                    .map_or(0.0, |normal| sketch::dot(normal, face.point));
+                (face.area, offset)
+            })
+            .collect();
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        faces
+    };
+    let (first, second) = (measured(a), measured(b));
+    a.bodies.len() == b.bodies.len()
+        && !first.is_empty()
+        && first.len() == second.len()
+        && first.iter().zip(&second).all(|(a, b)| {
+            (a.0 - b.0).abs() <= crate::tolerances::FACE_AREA_STRAIGHT * a.0.max(1.0)
+                && (a.1 - b.1).abs() <= crate::tolerances::FACE_PLANE_MM
+        })
 }
 
 /// `replay` of the history at `steps` for proving `blends`, with SolidCraft's faces when one of
@@ -4130,6 +4217,8 @@ pub(crate) fn prove_blends(
             .features
             .get(pending.feature.saturating_add(inserted))
             .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
+        // The proven face as SolidCraft's own projection, to be tried in place of its outline.
+        let mut projected = None;
         let proven = if outside {
             if marker.is_some() {
                 step = step.saturating_add(1);
@@ -4199,29 +4288,9 @@ pub(crate) fn prove_blends(
                             mapping.features.get_mut(pending.outcome),
                         )
                         .and_then(|mirrored| {
+                            projected = face_profile::linked(face, before, mirrored);
                             if let Some(direction) = face.entry_direction(mirrored)? {
                                 Ok(Proven::Hole(direction))
-                            } else if let Some(sketch) =
-                                face_profile::linked(face, before, mirrored).filter(|_| {
-                                    extrudes_all_of(history, pending.feature.saturating_add(inserted), face.sketch)
-                                })
-                            {
-                                let links = sketch
-                                    .pointer("/sketch/links")
-                                    .and_then(Value::as_array)
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|link| link.get("id"))
-                                    .cloned()
-                                    .collect::<Vec<_>>();
-                                if let Some(profiles) = history
-                                    .features
-                                    .get_mut(pending.feature.saturating_add(inserted))
-                                    .and_then(|extrude| extrude.get_mut("profiles"))
-                                {
-                                    *profiles = json!({"type": "linked_faces", "links": links});
-                                }
-                                Ok(Proven::Sketch(Some(sketch)))
                             } else if mirrored && face.transform_refusal.is_none() {
                                 face.sketch(true)
                                     .map(|(sketch, _)| Proven::Sketch(Some(sketch)))
@@ -4351,6 +4420,23 @@ pub(crate) fn prove_blends(
                     if index.saturating_add(1) < blends.len() {
                         // The extrude now runs the other way, so later proofs need a replay
                         // of the history as it will be written, not the one before the flip.
+                        let remaining: Vec<u64> = after
+                            .iter()
+                            .skip(index.saturating_add(1))
+                            .flatten()
+                            .copied()
+                            .collect();
+                        let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                        replayed = replay_for(&mut replay, history, &remaining, later);
+                        step = 0;
+                    }
+                }
+                let at = pending.feature.saturating_add(inserted);
+                if let (Some(projected), Some(id)) = (projected.take(), id) {
+                    if project_face(history, at, id, &projected, &mut replay)
+                        && index.saturating_add(1) < blends.len()
+                    {
+                        // SolidCraft names faces by the curves that swept them.
                         let remaining: Vec<u64> = after
                             .iter()
                             .skip(index.saturating_add(1))
@@ -8053,6 +8139,42 @@ mod tests {
         // The one with a volume is left to the check of each feature; the other is refused.
         assert_eq!(history.measured.get(&1), Some(&recovered_profile::KIND));
         assert_eq!(results, [(1, String::new(), Some(2))]);
+    }
+
+    #[test]
+    fn an_extrude_of_a_face_is_projected_only_where_that_rebuilds_the_same_bodies() {
+        let projected = json!({"plane": {"type": "face"},
+            "sketch": {"curves": [], "links": [{"id": "j1"}]}});
+        let face = |area| crate::verify::ReplayedFace {
+            name: "f".to_owned(),
+            area,
+            normal: Some([0.0, 0.0, 1.0]),
+            cylinder: None,
+            point: [0.0; 3],
+        };
+        for (linked_area, adopted) in [(Some(4.0), true), (Some(5.0), false), (None, false)] {
+            let mut history = History::default();
+            history.features = vec![
+                json!({"id": 1, "type": "sketch", "plane": {"type": "custom"}}),
+                json!({"id": 2, "type": "extrude", "sketch": 1, "profiles": {"type": "all"}}),
+            ];
+            let drawn = history.features.clone();
+            let mut replay = |history: &History, _: &[u64], _: bool| -> Replayed {
+                let linked = history.features[1]["profiles"]["type"] == "linked_faces";
+                let area = if linked { linked_area } else { Some(4.0) };
+                Ok(vec![area
+                    .map(|area| crate::verify::Replay {
+                        bodies: vec![("B".to_owned(), Vec::new())],
+                        faces: vec![vec![face(area)]],
+                    })
+                    .ok_or_else(|| "no profile".to_owned())])
+            };
+            assert_eq!(
+                project_face(&mut history, 1, 1, &projected, &mut replay),
+                adopted
+            );
+            assert_eq!(history.features == drawn, !adopted);
+        }
     }
 
     #[test]

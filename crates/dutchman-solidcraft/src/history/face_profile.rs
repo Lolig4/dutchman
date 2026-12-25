@@ -3425,6 +3425,30 @@ mod tests {
     }
 
     #[test]
+    fn a_proven_face_is_written_as_a_projection_of_that_face_on_the_side_proven() {
+        let proof = proof_of(square_boundary(false));
+        let mut edges = replay_lines(&square_boundary(false));
+        let replay = named_replay(&mut edges, vec![flat_face("face")]);
+        for (mirrored, y) in [(false, proof.y), (true, scale(proof.y, -1.0))] {
+            let sketch = linked(&proof, &replay, mirrored).unwrap();
+            assert_eq!(sketch.pointer("/plane/type"), Some(&json!("face")));
+            assert_eq!(sketch.pointer("/plane/plane/y_dir"), Some(&json!(y)));
+            assert_eq!(sketch.pointer("/sketch/curves"), Some(&json!([])));
+            assert_eq!(
+                sketch.pointer("/sketch/links/0/face_name"),
+                Some(&json!("face"))
+            );
+            assert_eq!(
+                sketch.pointer("/sketch/links/0/source/body"),
+                Some(&json!("body"))
+            );
+        }
+        // A face the replay does not have is not projected.
+        let none = named_replay(&mut edges, Vec::new());
+        assert!(linked(&proof, &none, false).is_none());
+    }
+
+    #[test]
     fn a_face_whose_side_a_later_feature_split_is_found_either_way_round() {
         for (source, target) in [(true, false), (false, true)] {
             let proof = proof_of(square_boundary(source));
