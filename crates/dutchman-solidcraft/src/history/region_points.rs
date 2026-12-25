@@ -233,6 +233,44 @@ pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> 
     FOUND.get(Some(key), || find_inside(outline, curves))
 }
 
+/// A point in each region that curves running on from `outline` divide its inside into. `None`
+/// where a curve inside it touches none of those: it can bound a hole the outline leaves out.
+pub(super) fn divided(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
+    if outline.len() > CURVES || curves.len() > CURVES {
+        return None;
+    }
+    let near: Vec<Piece> = curves
+        .iter()
+        .filter(|curve| {
+            outline
+                .iter()
+                .any(|edge| !apart(around(*edge), around(**curve)))
+                || inside(at(**curve, 0.0).0, outline) != Some(false)
+        })
+        .copied()
+        .collect();
+    let mut joined: Vec<Piece> = Vec::new();
+    let mut loose = near.clone();
+    let mut from = outline.to_vec();
+    while !from.is_empty() {
+        let (met, rest): (Vec<Piece>, Vec<Piece>) = loose.into_iter().partition(|curve| {
+            from.iter().any(|other| {
+                !apart(around(*other), around(*curve))
+                    && !meetings(*other, *curve, REACH).is_empty()
+            })
+        });
+        joined.extend(&met);
+        (loose, from) = (rest, met);
+    }
+    let points = inside_of(outline, &near)?;
+    (inside_of(outline, &joined)?.len() == points.len()).then_some(points)
+}
+
+/// Whether `p` lies inside the closed `outline`; false where that can't be told.
+pub(super) fn covers(outline: &[Piece], p: P2) -> bool {
+    inside(p, outline) == Some(true)
+}
+
 /// Every number of `pieces`, in order.
 fn written(pieces: &[Piece]) -> Vec<u8> {
     let mut out = Vec::new();

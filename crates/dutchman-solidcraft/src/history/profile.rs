@@ -1482,9 +1482,72 @@ fn picked_loops_touch(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
     false
 }
 
+/// Each region named by a point in every part of it that SolidCraft tells apart: a curve of the
+/// sketch that crosses the region divides it there, while the source takes it whole.
+fn region_points(
+    regions: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Option<Vec<P2>> {
+    let points = one_point_each(regions, ctx, sketch, mapped)?;
+    let entities = sketch_entities(ctx, sketch);
+    let curves: Option<Vec<super::crossing::Piece>> = entities
+        .iter()
+        .filter(|entity| profile_curve(entity))
+        .filter(|entity| entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("point"))
+        .map(|entity| super::crossing::Piece::of(entity))
+        .collect();
+    let frame = ctx
+        .row("sketches", sketch)
+        .and_then(|sketch| sketch_to_mapped(sketch, mapped));
+    let (Some(curves), Some(frame)) = (curves, frame) else {
+        return Some(points);
+    };
+    let outlines: Vec<Option<Vec<super::crossing::Piece>>> = regions
+        .iter()
+        .map(|region| {
+            if region.get("kind")?.as_str()? != "trimmed" {
+                return None;
+            }
+            let holes = region.get("hole_boundaries").and_then(Value::as_array);
+            let rings = std::iter::once(region.get("outer_boundary")?)
+                .chain(holes.into_iter().flatten())
+                .map(|ring| super::crossing::boundary_pieces(ring.as_array()?, &entities))
+                .collect::<Option<Vec<_>>>()?;
+            Some(rings.into_iter().flatten().collect())
+        })
+        .collect();
+    let parts: Vec<Vec<P2>> = outlines
+        .iter()
+        .map(|outline| {
+            outline
+                .as_ref()
+                .and_then(|outline| super::region_points::divided(outline, &curves))
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut all = Vec::with_capacity(points.len());
+    for (index, (point, parts)) in points.iter().zip(&parts).enumerate() {
+        // Where regions overlap, a part of both would be named twice.
+        let others = || {
+            let rest = outlines.iter().enumerate();
+            rest.filter(move |(other, _)| *other != index)
+                .filter_map(|(_, outline)| outline.as_ref())
+        };
+        let shared = |p: &P2| others().any(|other| super::region_points::covers(other, *p));
+        if parts.len() < 2 || parts.iter().any(shared) {
+            all.push(*point);
+        } else {
+            all.extend(parts.iter().map(|p| frame(*p)));
+        }
+    }
+    Some(all)
+}
+
 /// Each region named by a point strictly inside its trimmed boundary, clear of holes
 /// and of the possible chord error. A boundary that does not resolve is refused.
-fn region_points(
+fn one_point_each(
     regions: &[Value],
     ctx: &Context,
     sketch: &str,
@@ -2220,6 +2283,74 @@ mod tests {
             "the ring, not the disc: {selection}"
         );
         assert!(at(1).0.hypot(at(1).1) < PIN, "the disc: {selection}");
+    }
+
+    /// A square of 10 cut across by a circle around its corner, and `more` circles.
+    fn crossed_square(more: &[([f64; 2], f64)]) -> Value {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let (mut model, mut mapped) = crossing_circles();
+        let mut entities: Vec<Value> = (0..4)
+            .map(|k| {
+                let ([a, b], [c, d]) = (corners[k], corners[(k + 1) % 4]);
+                json!({"id": format!("side{k}"), "sketch": "s", "geometry": {"kind": "line",
+                    "start": {"u": a, "v": b}, "end": {"u": c, "v": d}}, "endpoint_refs": [], "construction": false})
+            })
+            .collect();
+        for (k, (center, radius)) in [([10.0, 10.0], 4.0)].iter().chain(more).enumerate() {
+            entities.push(json!({"id": format!("round{k}"), "sketch": "s", "geometry": {"kind": "circle",
+                "center": {"u": center[0], "v": center[1]}, "radius": radius}, "endpoint_refs": [], "construction": false}));
+        }
+        mapped.shapes = entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| {
+                let curve = Curve {
+                    pieces: Vec::new(),
+                    index,
+                    id: format!("n{index}"),
+                    kind: "line",
+                    start: None,
+                    end: None,
+                    center: None,
+                };
+                (
+                    entity["id"].as_str().unwrap().to_owned(),
+                    Shape::Curve(curve),
+                )
+            })
+            .collect();
+        model["sketch_entities"] = json!(entities);
+        let outer: Vec<Value> = (0..4)
+            .map(|k| json!({"entity": format!("side{k}"), "parameter_range": [0.0, 1.0], "reversed": false}))
+            .collect();
+        selected(
+            &model,
+            mapped,
+            json!([{"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": []}]),
+        )
+    }
+
+    #[test]
+    fn a_region_a_curve_of_the_sketch_crosses_is_named_in_each_part() {
+        let selection = crossed_square(&[]);
+        let points: Vec<[f64; 2]> = serde_json::from_value(selection["points"].clone()).unwrap();
+        assert_eq!(points.len(), 2, "{selection}");
+        assert!(points
+            .iter()
+            .all(|p| p.iter().all(|x| (0.0..10.0).contains(x))));
+        let round = |p: &[f64; 2]| (p[0] - 10.0).hypot(p[1] - 10.0) < 4.0;
+        assert_ne!(round(&points[0]), round(&points[1]), "{selection}");
+    }
+
+    #[test]
+    fn a_loose_loop_in_a_region_adds_no_part() {
+        // The circle inside may be a hole the source leaves out of the region.
+        let selection = crossed_square(&[([3.0, 3.0], 1.0)]);
+        assert_eq!(
+            selection["points"].as_array().unwrap().len(),
+            1,
+            "{selection}"
+        );
     }
 
     #[test]

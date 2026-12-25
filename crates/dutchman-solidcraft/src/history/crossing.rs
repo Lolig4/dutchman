@@ -1709,6 +1709,40 @@ fn use_piece(use_: &Value, entities: &[&Value], reading: fn(f64) -> f64) -> Opti
     }
 }
 
+/// The exact pieces of a closed boundary, under the one reading of its arcs that closes it.
+pub(super) fn boundary_pieces(uses: &[Value], entities: &[&Value]) -> Option<Vec<Piece>> {
+    let read = |reading: fn(f64) -> f64| -> Option<Vec<Piece>> {
+        let pieces = uses
+            .iter()
+            .map(|use_| use_piece(use_, entities, reading))
+            .collect::<Option<Vec<_>>>()?;
+        let meet = |a: &Piece, b: &Piece| {
+            a.ends().iter().any(|a| {
+                b.ends()
+                    .iter()
+                    .any(|b| super::sketch::distance(*a, *b) <= RING_CLOSES)
+            })
+        };
+        let next = pieces.iter().cycle().skip(1);
+        pieces
+            .iter()
+            .zip(next)
+            .all(|(a, b)| meet(a, b))
+            .then_some(pieces)
+    };
+    let stated = read(|t| t);
+    if stated
+        .as_ref()
+        .is_some_and(|pieces| pieces.iter().all(|p| matches!(p, Piece::Line(..))))
+    {
+        return stated;
+    }
+    match (stated, read(|t| -t)) {
+        (Some(pieces), None) | (None, Some(pieces)) => Some(pieces),
+        _ => None,
+    }
+}
+
 fn self_crossing(ring: &[P2]) -> bool {
     for (i, (a, b)) in edges(ring).enumerate() {
         for (j, (c, d)) in edges(ring).enumerate().skip(i + 1) {
@@ -1732,7 +1766,7 @@ pub(super) enum Piece {
 }
 
 impl Piece {
-    fn of(entity: &Value) -> Option<Piece> {
+    pub(super) fn of(entity: &Value) -> Option<Piece> {
         let geometry = entity.get("geometry")?;
         match geometry.get("kind")?.as_str()? {
             "line" => Some(Piece::Line(
