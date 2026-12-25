@@ -230,13 +230,64 @@ pub(crate) fn recount(
     stored: &[StoredBody],
     bodies: &mut [Placed],
 ) {
-    let differs = |bodies: &[Placed]| super::profile_bodies_differ(Some(stored), Some(bodies));
-    if differs(bodies).is_none() {
-        return;
-    }
-    let uncounted: Vec<Placed> = bodies.iter().map(uncounted).collect();
-    if differs(&uncounted).is_none() {
+    if only_miscounted(stored, bodies) {
         recount_each(cli, timeout, design, stored, bodies);
+    }
+}
+
+/// Whether `bodies` differ from `stored` in nothing but the number of faces.
+fn only_miscounted(stored: &[StoredBody], bodies: &[Placed]) -> bool {
+    let differs = |bodies: &[Placed]| super::profile_bodies_differ(Some(stored), Some(bodies));
+    let uncounted: Vec<Placed> = bodies.iter().map(uncounted).collect();
+    differs(bodies).is_some() && differs(&uncounted).is_none()
+}
+
+/// As [`recount`], for the bodies `design` holds after each of `steps`: the feature, the bodies
+/// recorded after it and those replayed there. All of them take two calls.
+pub(crate) fn recount_steps(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    steps: &mut [(u64, &[StoredBody], Vec<Placed>)],
+) {
+    let mut open: Vec<_> = steps
+        .iter_mut()
+        .filter(|(_, stored, bodies)| only_miscounted(stored, bodies))
+        .collect();
+    for chunk in open.chunks_mut(super::checkpoints::LIMIT) {
+        let ids: Vec<u64> = chunk.iter().map(|(id, ..)| *id).collect();
+        let counts = after_steps(cli, timeout, design, &ids);
+        for ((_, stored, bodies), counts) in chunk.iter_mut().zip(counts) {
+            let Some(counts) = counts.filter(|counts| counts.len() == bodies.len()) else {
+                continue;
+            };
+            for (body, counted) in bodies.iter_mut().zip(counts) {
+                if let Some(counted) = counted {
+                    take_count(stored, body, counted);
+                }
+            }
+        }
+    }
+}
+
+/// Whether `body` is `stored` but for its number of faces.
+fn miscounts(stored: &StoredBody, body: &Placed) -> bool {
+    let differs = |body: &Placed| {
+        let (stored, body) = (std::slice::from_ref(stored), std::slice::from_ref(body));
+        super::profile_bodies_differ(Some(stored), Some(body)).is_some()
+    };
+    let other = stored.faces.is_some() && body.faces != stored.merged.or(stored.faces);
+    stored.volume.is_some() && (differs(body) || other) && !differs(&uncounted(body))
+}
+
+/// Gives `body` the `counted` joined faces where one of `stored` has as many. Joined faces
+/// compare with joined faces only, not with the recorded count before.
+fn take_count(stored: &[StoredBody], body: &mut Placed, counted: u64) {
+    let fits = |stored: &StoredBody| {
+        stored.merged.or(stored.faces) == Some(counted) && miscounts(stored, body)
+    };
+    if stored.iter().any(fits) {
+        body.faces = Some(counted);
     }
 }
 
@@ -259,15 +310,7 @@ pub(crate) fn recount_each(
     stored: &[StoredBody],
     bodies: &mut [Placed],
 ) {
-    let differs_from = |stored: &StoredBody, body: &Placed| {
-        let differs = |body: &Placed| {
-            let (stored, body) = (std::slice::from_ref(stored), std::slice::from_ref(body));
-            super::profile_bodies_differ(Some(stored), Some(body)).is_some()
-        };
-        let other = stored.faces.is_some() && body.faces != stored.merged.or(stored.faces);
-        stored.volume.is_some() && (differs(body) || other) && !differs(&uncounted(body))
-    };
-    let miscounted = |body: &Placed| stored.iter().any(|stored| differs_from(stored, body));
+    let miscounted = |body: &Placed| stored.iter().any(|stored| miscounts(stored, body));
     if !bodies.iter().any(miscounted) {
         return;
     }
@@ -317,13 +360,7 @@ pub(crate) fn recount_each(
         let (Some(counted), Some(body)) = (count(&faces, &edges), bodies.get_mut(*at)) else {
             continue;
         };
-        // Joined faces compare with joined faces only, not with the recorded count before.
-        let fits = |stored: &StoredBody| {
-            stored.merged.or(stored.faces) == Some(counted) && differs_from(stored, body)
-        };
-        if stored.iter().any(fits) {
-            body.faces = Some(counted);
-        }
+        take_count(stored, body, counted);
     }
 }
 

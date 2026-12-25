@@ -2737,7 +2737,11 @@ impl SolidCraftWriter {
             work: &work,
         };
         let cli = &counted;
-        let batch = self.checkpoint_batch(model, history, step, cli, budget);
+        let batch = if walk == Walk::Measures {
+            Some(self.measured_steps(model, history, step, cli, budget, compared))
+        } else {
+            self.checkpoint_batch(model, history, step, cli, budget)
+        };
         for feature in &history.features {
             if feature.get("type").and_then(Value::as_str) == Some("sketch") {
                 continue;
@@ -2870,6 +2874,59 @@ impl SolidCraftWriter {
             compared.insert(id, verify::merged_joints(Some(stored), bodies.as_deref()));
         }
         Some(None)
+    }
+
+    /// The bodies after each step not in `compared` whose source records a volume or face count,
+    /// measured in one replay rolled from step to step. Only of steps that match the record in
+    /// every measure: any other keeps the replay of its own that decides whether it differs.
+    fn measured_steps(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        budget: Duration,
+        compared: &std::collections::BTreeMap<u64, u64>,
+    ) -> std::collections::BTreeMap<u64, Vec<verify::Placed>> {
+        let mut found = std::collections::BTreeMap::new();
+        let open: Vec<(u64, &[verify::StoredBody])> = history
+            .features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .filter(|id| !compared.contains_key(id) && history.records_measures_after(*id))
+            .filter_map(|id| Some((id, history.stored_bodies.get(&id)?.as_slice())))
+            .collect();
+        if open.len() < 2 || !cli.supports_measured_rollbacks() || self.memory_refusal().is_some() {
+            return found;
+        }
+        let Ok(design) = self.history_design(model, history, step, Live::History, false) else {
+            return found;
+        };
+        let ids: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
+        let mut steps = verify::checkpoints::named(cli, budget, &design, &ids);
+        let mut placed: Vec<(u64, &[verify::StoredBody], Vec<verify::Placed>)> = open
+            .into_iter()
+            .filter_map(|(id, stored)| {
+                let bodies = steps.remove(&id)?;
+                Some((
+                    id,
+                    stored,
+                    bodies.into_iter().map(|(_, body)| body).collect(),
+                ))
+            })
+            .collect();
+        verify::joined::recount_steps(cli, budget, &design, &mut placed);
+        found.extend(
+            placed
+                .into_iter()
+                .filter(|(_, stored, bodies)| {
+                    verify::profile_bodies_differ(Some(stored), Some(bodies)).is_none()
+                        && verify::bodies_match(Some(stored), Some(bodies))
+                })
+                .map(|(id, _, bodies)| (id, bodies)),
+        );
+        found
     }
 
     /// Batch only the measured leading checkpoints, leaving the original walk responsible

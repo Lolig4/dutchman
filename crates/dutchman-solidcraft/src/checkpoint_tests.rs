@@ -1101,6 +1101,77 @@ fn an_ordinary_extrude_is_held_to_the_volume_and_faces_recorded_after_it() {
     assert_eq!(check(&history, None), None);
 }
 
+/// Holds a cube of the volume `rolled` gives after each feature, and of `alone` in any replay
+/// of its own; counts both kinds of call.
+#[derive(Debug)]
+struct Rolling {
+    rolled: fn(u64) -> f64,
+    alone: f64,
+    calls: Mutex<(usize, usize)>,
+}
+impl Rolling {
+    fn bodies(volume: f64) -> Value {
+        json!({"bodies":[{"name":"Synthetic cube","volume_mm3":volume,"faces":6,
+            "bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]})
+    }
+}
+impl SolidCraftEvaluator for Rolling {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        self.calls.lock().unwrap().0 += 1;
+        Ok(Self::bodies(self.alone))
+    }
+    fn run(&self, _: &[u8], script: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        self.calls.lock().unwrap().1 += 1;
+        let mut at = 0;
+        let answer = |command: &Value| {
+            if let Some(id) = command.pointer("/params/feature").and_then(Value::as_u64) {
+                at = id;
+                return json!({});
+            }
+            Self::bodies((self.rolled)(at))
+        };
+        Ok(script.iter().map(answer).collect())
+    }
+}
+
+#[test]
+fn the_recorded_volumes_are_compared_in_one_replay_and_a_difference_in_one_of_its_own() {
+    let (model, step, mut history) = fixture();
+    for stored in history.stored_bodies.values_mut() {
+        stored[0].volume = Some(1000.0);
+        stored[0].faces = Some(6);
+    }
+    let walk = |rolled, alone| {
+        let host = std::sync::Arc::new(Rolling {
+            rolled,
+            alone,
+            calls: Mutex::default(),
+        });
+        let mut writer =
+            SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        writer.evaluator = Some(host.clone());
+        let measured = writer.unmatched_measures(&model, &history, &step);
+        let calls = *host.calls.lock().unwrap();
+        (measured, calls)
+    };
+    let every: Vec<u64> = history.stored_bodies.keys().copied().collect();
+    let (measured, calls) = walk(|_| 1000.0, 0.0);
+    assert_eq!((measured.differs, calls), (None, (0, 1)));
+    assert!(measured.compared.keys().eq(&every));
+    // A step that differs while rolled is judged by a replay of its own.
+    let third = |id| if id == 3 { 990.0 } else { 1000.0 };
+    let (measured, calls) = walk(third, 1000.0);
+    assert_eq!((measured.differs, calls), (None, (1, 1)));
+    assert!(measured.compared.keys().eq(&every));
+    let (measured, _) = walk(third, 990.0);
+    let (source, why) = measured.differs.unwrap();
+    assert_eq!(source, 1);
+    assert!(why.contains("volume"), "{why}");
+}
+
 #[test]
 fn a_replay_that_cannot_be_measured_keeps_the_history_and_counts_nothing_as_compared() {
     let (model, step, mut history) = fixture();
