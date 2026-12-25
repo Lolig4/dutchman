@@ -2013,10 +2013,30 @@ pub(crate) fn linked(proof: &Proof, replay: &Replay, mirrored: bool) -> Option<V
         return None;
     }
     let (_, identities) = prove_selected(proof, replay, &mut Vec::new()).ok()?;
-    let mut links = Vec::new();
-    for (face, (body, on)) in proof.faces.iter().zip(&identities) {
-        let (body_name, _) = replay.bodies.get(*body)?;
+    let mut bodies = Vec::new();
+    for (body, on) in &identities {
         replay.faces.get(*body)?.get(*on)?;
+        bodies.push(replay.bodies.get(*body)?.0.as_str());
+    }
+    links(proof, &bodies, mirrored)
+}
+
+/// The same for faces that all are on the body named `body`, before any replay shows it: only
+/// a measured replay of the step tells whether they are.
+pub(super) fn linked_on(proof: &Proof, body: &str) -> Option<Value> {
+    if proof.unproven
+        || proof.cylindrical_terminal
+        || proof.entry.is_some()
+        || !proof.input_faces.is_empty()
+    {
+        return None;
+    }
+    links(proof, &vec![body; proof.faces.len()], false)
+}
+
+fn links(proof: &Proof, bodies: &[&str], mirrored: bool) -> Option<Value> {
+    let mut links = Vec::new();
+    for (face, body_name) in proof.faces.iter().zip(bodies) {
         let at = point_in(face, true, false).ok()?;
         links.push(json!({
             "id": format!("j{}", links.len() + 1),

@@ -4167,34 +4167,21 @@ fn project_face(
     {
         return false;
     }
-    let links: Vec<Value> = projected
-        .pointer("/sketch/links")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|link| link.get("id"))
-        .cloned()
-        .collect();
     let drawn = history.features.clone();
+    let is = |feature: &Value, id: u64| feature.get("id").and_then(Value::as_u64) == Some(id);
+    let mut sketched = None;
+    let mut extruded = None;
     for feature in &mut history.features {
-        let is_sketch = feature.get("id").and_then(Value::as_u64) == Some(sketch);
-        let is_extrude = feature.get("id").and_then(Value::as_u64) == Some(extrude_id);
-        let Some(fields) = feature.as_object_mut() else {
-            continue;
-        };
-        if is_sketch {
-            for key in ["plane", "sketch"] {
-                if let Some(value) = projected.get(key) {
-                    fields.insert(key.to_owned(), value.clone());
-                }
-            }
-        } else if is_extrude {
-            fields.insert(
-                "profiles".to_owned(),
-                json!({"type": "linked_faces", "links": links}),
-            );
+        if is(feature, sketch) {
+            sketched = Some(feature);
+        } else if is(feature, extrude_id) {
+            extruded = Some(feature);
         }
     }
+    let (Some(sketched), Some(extruded)) = (sketched, extruded) else {
+        return false;
+    };
+    link_face(sketched, extruded, projected);
     let linked = std::mem::replace(&mut history.features, drawn);
     let after = replay(history, &[extrude_id], true);
     let drawn = std::mem::replace(&mut history.features, linked);
@@ -4211,6 +4198,32 @@ fn project_face(
         history.features = drawn;
     }
     same
+}
+
+/// Writes `projected`, SolidCraft's projection of a face, as `sketch`, and lets `extrude` run
+/// along it.
+fn link_face(sketch: &mut Value, extrude: &mut Value, projected: &Value) {
+    let links: Vec<Value> = projected
+        .pointer("/sketch/links")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|link| link.get("id"))
+        .cloned()
+        .collect();
+    if let Some(fields) = sketch.as_object_mut() {
+        for key in ["plane", "sketch"] {
+            if let Some(value) = projected.get(key) {
+                fields.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    if let Some(fields) = extrude.as_object_mut() {
+        fields.insert(
+            "profiles".to_owned(),
+            json!({"type": "linked_faces", "links": links}),
+        );
+    }
 }
 
 /// Whether two replays hold bodies of the same faces, by their areas and the planes they lie in.
@@ -4480,6 +4493,14 @@ pub(crate) fn prove_blends(
             // The face's sketch on the other side, which runs along the face's outward normal.
             Ok(Proven::Sketch(mirrored)) => {
                 let id = pending.face.as_ref().map(|face| face.sketch);
+                // A face linked already was measured on the side it is on.
+                let linked = history
+                    .features
+                    .get(pending.feature.saturating_add(inserted))
+                    .and_then(|feature| feature.pointer("/profiles/type"))
+                    .and_then(Value::as_str)
+                    == Some("linked_faces");
+                let mirrored = mirrored.filter(|_| !linked);
                 let target = history
                     .features
                     .iter_mut()

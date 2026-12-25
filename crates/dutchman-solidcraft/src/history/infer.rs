@@ -252,9 +252,8 @@ pub(super) fn map(
     // Faces the source states as the profile are tried like any reading, and the recorded
     // body stands behind them: a face that cannot be written, or whose step differs, would
     // otherwise only show in the steps after it.
-    let faced = !spatial
-        && stated_faces(feature)
-        && super::recovered_profile::has_body(feature, ctx);
+    let faced =
+        !spatial && stated_faces(feature) && super::recovered_profile::has_body(feature, ctx);
     let inferred_profile = !spatial && (!first.is_empty() || stale || faced);
     if first.is_empty() && scope.is_none() && !stale && !faced {
         return None;
@@ -345,6 +344,16 @@ pub(super) fn map(
                 continue;
             };
             if check.refuses(&trial.prefix) {
+                let linked = (candidate == feature)
+                    .then(|| trial.linked(&trial.target()?, history, params))
+                    .flatten()
+                    .filter(|linked| !check.refuses(&linked.prefix));
+                if let Some(linked) = linked {
+                    *ctx = linked.ctx;
+                    history.features = linked.preceding;
+                    report.append(linked.notes);
+                    return Some(Ok(Mapped::Feature(linked.mapped)));
+                }
                 continue;
             }
             if candidate == feature {
@@ -402,7 +411,7 @@ pub(super) fn map(
             }
             break;
         };
-        let Some(trial) = Trial::map(
+        let Some(mut trial) = Trial::map(
             candidate,
             targets.as_ref(),
             ctx,
@@ -413,7 +422,29 @@ pub(super) fn map(
             continue;
         };
         tried += 1;
-        let fit_ = check.fit(&trial.prefix, stored.as_deref(), final_state, false);
+        let mut fit_ = check.fit(&trial.prefix, stored.as_deref(), final_state, false);
+        // A face SolidCraft doesn't take as drawn is still there on the body.
+        let refusal = match &fit_ {
+            Fit::Differs(why) => faced && candidate == feature && step_refused(&trial.mapped, why),
+            _ => false,
+        };
+        let body = refusal.then(|| {
+            trial.target().or_else(|| {
+                match changed_bodies(feature, ctx, history, params, check)?.as_slice() {
+                    [body] => Some(body.clone()),
+                    _ => None,
+                }
+            })
+        });
+        let linked = body
+            .flatten()
+            .and_then(|body| trial.linked(&body, history, params));
+        if let Some(linked) = linked {
+            let fit = check.fit(&linked.prefix, stored.as_deref(), final_state, false);
+            if matches!(fit, Fit::Matches(_)) {
+                (trial, fit_) = (linked, fit);
+            }
+        }
         eprintln!(
             "HDBG try {:?} rec {:?} choice {:?} targets {targets:?} -> {}",
             feature.get("name"),
@@ -831,6 +862,44 @@ impl<'a> Trial<'a> {
             ctx: trial,
             notes,
             preceding,
+            mapped,
+            prefix,
+        })
+    }
+
+    /// The one body the step names to cut or join.
+    fn target(&self) -> Option<String> {
+        match self.mapped.get("targets")?.as_array()?.as_slice() {
+            [body] => body.as_str().map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    /// This trial with the face it extrudes linked to the body `body`, where it was drawn from
+    /// its edges.
+    fn linked(&self, body: &str, history: &History, params: &[Value]) -> Option<Self> {
+        let proof = self.ctx.blends.last()?.face.as_ref()?;
+        if self.mapped.get("type").and_then(Value::as_str) != Some("extrude")
+            || self.mapped.get("sketch").and_then(Value::as_u64) != Some(proof.sketch)
+        {
+            return None;
+        }
+        let projected = super::face_profile::linked_on(proof, body)?;
+        let mut trial = self.ctx.clone();
+        let drawn = trial
+            .extra
+            .iter_mut()
+            .find(|extra| extra.get("id").and_then(Value::as_u64) == Some(proof.sketch))?;
+        let mut mapped = self.mapped.clone();
+        super::link_face(drawn, &mut mapped, &projected);
+        let mut features = self.preceding.clone();
+        features.extend(trial.extra.iter().cloned());
+        features.push(mapped.clone());
+        let prefix = replay_prefix(features, &trial, history, params);
+        Some(Trial {
+            ctx: trial,
+            notes: self.notes.clone(),
+            preceding: self.preceding.clone(),
             mapped,
             prefix,
         })
@@ -2942,6 +3011,121 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("Recovered Sketch"));
+        }
+    }
+
+    /// SolidCraft refuses the face drawn from its edges; `0` says whether it builds the step on
+    /// the face itself.
+    struct Undrawable(bool);
+    impl super::Host for Undrawable {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            let step = prefix.features.last().unwrap();
+            let sketch = prefix.features.iter().find(|f| f["id"] == step["sketch"]);
+            let on_face = step["profiles"]["type"] == "linked_faces";
+            let drawn = sketch
+                .and_then(|sketch| sketch["name"].as_str())
+                .is_some_and(|name| name.starts_with("Face Sketch"));
+            if on_face && !self.0 || drawn && !on_face {
+                let name = step["name"].as_str().unwrap();
+                return Fit::Differs(format!("feature \"{name}\" failed: no such profile"));
+            }
+            Fit::Matches(super::Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            })
+        }
+        fn bodies(
+            &mut self,
+            _: &super::History,
+            stored: &[crate::verify::StoredBody],
+        ) -> Option<Vec<(String, crate::verify::Placed)>> {
+            let placed = stored.iter().map(|body| crate::verify::Placed {
+                lengths: None,
+                center: Some(body.center),
+                size: Some(1.0),
+                volume: body.volume,
+                faces: None,
+                kernel_faces: None,
+            });
+            Some(placed.map(|body| ("Part".to_owned(), body)).collect())
+        }
+    }
+
+    #[test]
+    fn a_face_that_cannot_be_drawn_is_linked_to_its_body() {
+        use crate::history::recovered_profile::tests::chamfered;
+        let body = |boss: bool, state: u64| {
+            let mut body = chamfered(boss.then_some([2.0, 2.0]), 3);
+            body["id"] = json!(format!("nest-{state}-2"));
+            body["state"] = json!({"identifier": state});
+            body["topology"]["body"]["id"] = json!(format!("h#s{state}-2"));
+            body
+        };
+        let (mut before, mut after) = (body(true, 1), body(false, 2));
+        before["produced_by"] = json!("base");
+        before["consumed_by"] = json!("cut");
+        after["produced_by"] = json!("cut");
+        let at = |x: f64, y: f64| json!({"x": x, "y": y, "z": 0.0});
+        let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let edges: Vec<serde_json::Value> = (0..4)
+            .map(|k| {
+                let ([ax, ay], [bx, by]) = (corners[k], corners[(k + 1) % 4]);
+                json!({"edge": format!("e{k}"), "faces": ["f"], "start": at(ax, ay),
+                    "end": at(bx, by), "interior": at((ax + bx) / 2.0, (ay + by) / 2.0),
+                    "tangent": at((bx - ax) / 4.0, (by - ay) / 4.0)})
+            })
+            .collect();
+        let model = json!({"history_bodies": [before, after],
+            "feature_input_topologies": [{"id": "s", "input_of": "cut", "faces": ["f"],
+                "edge_geometry": edges}],
+            "features": [
+            {"id": "base", "ordinal": 0, "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,0", "body_centers_exact": "2"}},
+            {"id": "cut", "name": "Cut", "ordinal": 1, "source_properties": {"affected_bodies": "2",
+                "body_centers": "2:0,0,-1", "body_centers_exact": "2"},
+             "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "op": "cut", "solid": true, "direction": {"kind": "profile_normal"},
+                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 2.0}}},
+                "start": {"kind": "profile_plane"},
+                "profile": {"kind": "planar", "value": {"kind": "historical_faces",
+                    "value": {"faces": ["f"], "state": "s"}}}}}}},
+        ]});
+        for builds in [true, false] {
+            let mut ctx = super::Context::testing(&model);
+            ctx.builds = true;
+            let mapped = super::map(
+                &model["features"][1],
+                &mut ctx,
+                &mut super::Report::default(),
+                &mut super::History::default(),
+                &[],
+                false,
+                &mut Undrawable(builds),
+            );
+            let Some(Ok(super::Mapped::Feature(mapped))) = mapped else {
+                panic!("not mapped");
+            };
+            let sketch = ctx.extra.iter().find(|f| f["id"] == mapped["sketch"]);
+            let sketch = sketch.unwrap();
+            if builds {
+                assert_eq!(
+                    mapped["profiles"],
+                    json!({"type": "linked_faces", "links": ["j1"]}),
+                    "{mapped}"
+                );
+                let link = &sketch["sketch"]["links"][0];
+                assert_eq!(link["source"]["body"], "Part");
+                assert_eq!(sketch["sketch"]["curves"], json!([]));
+            } else {
+                let name = sketch["name"].as_str().unwrap();
+                assert!(name.starts_with("Recovered Sketch"), "{name}");
+            }
         }
     }
 
