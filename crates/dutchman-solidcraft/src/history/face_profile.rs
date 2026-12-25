@@ -232,145 +232,57 @@ pub(super) fn map(
     Ok((key, profiles))
 }
 
-/// The edges, counted over all faces in turn, that lie on an edge of another selected face:
-/// faces that touch there, as those of two bodies do. They bound no region of the faces taken
-/// together, and drawn twice they would leave a sketch whose regions cannot be named.
-fn shared_edges(faces: &[Boundary]) -> std::collections::BTreeSet<usize> {
-    let edges: Vec<(usize, &Edge)> = faces
-        .iter()
-        .enumerate()
-        .flat_map(|(face, boundary)| boundary.edges.iter().map(move |edge| (face, edge)))
-        .collect();
-    let same = |a: &Edge, b: &Edge| {
-        let middle = |edge: &Edge| match edge {
-            Edge::Line { start, end } => scale(add(*start, *end), 0.5),
-            Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
-        };
-        match (a, b) {
-            (
-                Edge::Circle { center, radius, .. },
-                Edge::Circle {
-                    center: other,
-                    radius: with,
-                    ..
-                },
-            ) => close(*center, *other) && (radius - with).abs() <= NEAR,
-            _ => {
-                let ((start, end), (from, to)) = (a.ends(), b.ends());
-                close(middle(a), middle(b))
-                    && (close(start, from) && close(end, to)
-                        || close(start, to) && close(end, from))
-            }
-        }
-    };
-    let mut shared = std::collections::BTreeSet::new();
-    for (k, (face, edge)) in edges.iter().enumerate() {
-        for (l, (other, with)) in edges.iter().enumerate().skip(k.saturating_add(1)) {
-            if face != other && same(edge, with) {
-                shared.insert(k);
-                shared.insert(l);
-            }
-        }
-    }
-    shared
-}
-
 /// The regions of the sketch that are the selected faces. Where no face has a hole, that is
-/// every profile of the sketch. A hole bounds a profile of its own there, so the regions are
-/// then stated one by one, each as its outer loop with the loops one level inside it.
+/// every profile of the sketch. A hole bounds a profile of its own there, so faces with
+/// holes are stated one by one, each as its outer loop with its inner ones.
 fn face_regions(
     faces: &[Boundary],
     x: V3,
     y: V3,
     mapped: &super::sketch::Mapped,
 ) -> Result<Value, String> {
-    let shared = shared_edges(faces);
-    let (ids, edges): (Vec<usize>, Vec<Edge>) = faces
-        .iter()
-        .flat_map(|face| &face.edges)
-        .enumerate()
-        .filter(|(k, _)| !shared.contains(k))
-        .map(|(k, edge)| (k, edge.clone()))
-        .unzip();
-    let rings = loops(&edges)?;
-    let at = |p: V3| [dot(p, x), dot(p, y)];
-    let outlines: Vec<Vec<[f64; 2]>> = rings
-        .iter()
-        .map(|ring| {
-            let mut outline = Vec::new();
-            for (k, forward) in ring {
-                match edges.get(*k) {
-                    Some(Edge::Line { start, end }) => {
-                        outline.push(at(if *forward { *start } else { *end }));
-                    }
-                    Some(Edge::Arc {
+    let mut profiles = Vec::new();
+    let mut holed = false;
+    let mut first = 0usize;
+    for face in faces {
+        // The area of a loop's bounding box: a face's outer loop has the largest one.
+        let extent = |ring: &[(usize, bool)]| {
+            let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for edge in ring.iter().filter_map(|(k, _)| face.edges.get(*k)) {
+                let points = match edge {
+                    Edge::Line { start, end } => vec![(start, 0.0), (end, 0.0)],
+                    Edge::Arc {
                         start, mid, end, ..
-                    }) => {
-                        outline.push(at(if *forward { *start } else { *end }));
-                        outline.push(at(*mid));
-                    }
-                    Some(Edge::Circle { center, radius, .. }) => {
-                        let [u, v] = at(*center);
-                        outline.extend((0..16).map(|step| {
-                            let angle = TAU * f64::from(step) / 16.0;
-                            [u + radius * angle.cos(), v + radius * angle.sin()]
-                        }));
-                    }
-                    None => {}
+                    } => vec![(start, 0.0), (mid, 0.0), (end, 0.0)],
+                    Edge::Circle { center, radius, .. } => vec![(center, *radius)],
+                };
+                for (point, around) in points {
+                    let at = [dot(*point, x), dot(*point, y)];
+                    low = [low[0].min(at[0] - around), low[1].min(at[1] - around)];
+                    high = [high[0].max(at[0] + around), high[1].max(at[1] + around)];
                 }
             }
-            outline
-        })
-        .collect();
-    // A point of the loop away from its corners, where loops may touch.
-    let probe = |k: usize| {
-        let (first, _) = *rings.get(k)?.first()?;
-        match edges.get(first)? {
-            Edge::Line { start, end } => Some(at(scale(add(*start, *end), 0.5))),
-            Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => Some(at(*mid)),
-        }
-    };
-    let around: Vec<Vec<usize>> = (0..rings.len())
-        .map(|k| {
-            let Some(point) = probe(k) else {
-                return Vec::new();
-            };
-            (0..rings.len())
-                .filter(|&l| l != k && outlines.get(l).is_some_and(|o| inside(o, point)))
-                .collect()
-        })
-        .collect();
-    if around.iter().all(Vec::is_empty) {
+            (high[0] - low[0]) * (high[1] - low[1])
+        };
+        let mut rings = loops(&face.edges)?;
+        rings.sort_by(|a, b| extent(b).total_cmp(&extent(a)));
+        holed |= rings.len() > 1;
+        let named = rings
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .map(|(k, _)| format!("face-edge-{}", first.saturating_add(*k)))
+                    .collect()
+            })
+            .collect();
+        let mut rings = mapped.boundaries(named)?.into_iter();
+        let outer = rings.next().ok_or("its face has no boundary")?;
+        profiles.push(json!({"outer": outer, "holes": rings.collect::<Vec<_>>()}));
+        first = first.saturating_add(face.edges.len());
+    }
+    if !holed {
         return Ok(json!({"type": "all"}));
     }
-    let named = rings
-        .iter()
-        .map(|ring| {
-            ring.iter()
-                .filter_map(|(k, _)| ids.get(*k))
-                .map(|k| format!("face-edge-{k}"))
-                .collect()
-        })
-        .collect();
-    let curves = mapped.boundaries(named)?;
-    let depth = |k: usize| around.get(k).map_or(0, Vec::len);
-    let profiles: Vec<Value> = curves
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| depth(*k) % 2 == 0)
-        .map(|(k, outer)| {
-            let holes: Vec<&Vec<String>> = curves
-                .iter()
-                .enumerate()
-                .filter(|(l, _)| {
-                    depth(*l) == depth(k).saturating_add(1)
-                        && around.get(*l).is_some_and(|a| a.contains(&k))
-                })
-                .map(|(_, hole)| hole)
-                .collect();
-            json!({"outer": outer, "holes": holes})
-        })
-        .collect();
     super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": profiles}))
 }
 
@@ -528,11 +440,7 @@ impl Proof {
         };
         let normal = unit(cross(self.x, y)).ok_or("its face has no plane")?;
         let mut entities = Vec::new();
-        let shared = shared_edges(&self.faces);
         for (k, edge) in self.faces.iter().flat_map(|face| &face.edges).enumerate() {
-            if shared.contains(&k) {
-                continue;
-            }
             let at = |p: V3| {
                 let d = sub(p, self.origin);
                 json!({"u": dot(d, self.x), "v": dot(d, y)})
@@ -2774,36 +2682,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
-
-    #[test]
-    fn faces_that_touch_are_drawn_without_what_they_share() {
-        let square = |face: &str, low: f64| {
-            let corners = [[low, 0.0], [low + 2.0, 0.0], [low + 2.0, 2.0], [low, 2.0]];
-            corners
-                .iter()
-                .zip(corners.iter().cycle().skip(1))
-                .take(4)
-                .enumerate()
-                .map(|(k, (a, b))| {
-                    json!({"edge": format!("{face}{k}"), "faces": [face],
-                        "start": point(a[0], a[1]), "end": point(b[0], b[1]),
-                        "interior": point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0),
-                        "tangent": {"x": (b[0] - a[0]) / 2.0, "y": (b[1] - a[1]) / 2.0,
-                            "z": 0.0}})
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut edges = square("a", 0.0);
-        edges.extend(square("b", 2.0));
-        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
-            "faces": ["a", "b"], "edge_geometry": edges}]});
-        let mut ctx = Context::testing(&model);
-        let value = json!({"state": "state", "faces": ["a", "b"]});
-        let (_, profiles) = map(&json!({"id": "extrude"}), &value, &mut ctx, None).unwrap();
-        assert_eq!(profiles, json!({"type": "all"}));
-        let drawn = ctx.extra[0]["sketch"]["curves"].as_array().unwrap().len();
-        assert_eq!(drawn, 6);
-    }
 
     #[test]
     fn a_face_sketch_starts_on_the_side_its_surface_states() {
