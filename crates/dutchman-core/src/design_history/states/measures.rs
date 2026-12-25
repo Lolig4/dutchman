@@ -11,7 +11,7 @@
 
 use super::RecordedBody;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
@@ -109,6 +109,8 @@ pub struct DesignStates<'a> {
     qualifiers: Qualifiers,
     limits: Limits,
     measured: OnceLock<Measured>,
+    /// [`Self::operand_shapes`] by part name: a history is mapped many times over.
+    operands: Mutex<BTreeMap<String, BTreeMap<(String, String), RecordedBody>>>,
 }
 
 /// Everything measured, as plain values.
@@ -160,16 +162,26 @@ impl<'a> DesignStates<'a> {
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
             limits: LIMITS,
             measured: OnceLock::new(),
+            operands: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// The shapes, as the whole design last left them, of the bodies `part`'s features take
     /// from other components, by feature and body.
     pub fn operand_shapes(&self, part: &Model) -> BTreeMap<(String, String), RecordedBody> {
-        if !part.ir.fragment {
+        if !part.ir.fragment || !super::recorded::takes_foreign_bodies(&part.ir) {
             return BTreeMap::new();
         }
-        super::StateIndex::new(&self.design.ir).operand_shapes(&part.ir)
+        // The lock is held while computing, so one history computes them once.
+        let mut held = match self.operands.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        held.entry(part.name.clone())
+            .or_insert_with(|| {
+                super::StateIndex::new(&self.design.ir).operand_shapes(&part.ir)
+            })
+            .clone()
     }
 
     /// The bodies of `part` the source stores after `feature`. `part` is the design or a slice

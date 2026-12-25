@@ -148,6 +148,11 @@ fn shape(records: &Topology) -> Option<[Vec<String>; 3]> {
 }
 
 /// Marks `slice`, the history of one component, with the bodies the design moves out of it.
+/// Whether `slice` is marked as taking bodies another component's history made.
+pub(super) fn takes_foreign_bodies(slice: &CadIr) -> bool {
+    marked(slice, FOREIGN).next().is_some()
+}
+
 pub(crate) fn mark_moved(slice: &mut CadIr, moved: &BTreeSet<String>) {
     mark(slice, "dutchman:slice:attribute#moved-bodies", MOVED, moved);
 }
