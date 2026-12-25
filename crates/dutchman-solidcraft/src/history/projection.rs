@@ -7,6 +7,9 @@
 //! from SolidCraft after it projects that face on a replay. Nothing is linked unless every
 //! projected curve of the sketch is an edge of such a face with a name, the sketch solves as
 //! before and every step that uses the sketch still gives the same bodies.
+//!
+//! The source's solver never moves a projected curve. So where one can't be linked it is written
+//! fixed, on the same proof; a link must then leave the sketch exactly as free as fixing does.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,8 +31,12 @@ pub(crate) struct Pending {
     pub sketch: u64,
     /// Its projected curves, by their written ids, one group per projected face.
     pub faces: Vec<Vec<String>>,
-    /// Projected source entities that became no curve.
+    /// Projected source entities that became no single curve.
     pub missing: usize,
+    /// Every written curve that projected entities became.
+    pub curves: Vec<String>,
+    /// Every written point that projected entities became.
+    pub points: Vec<String>,
 }
 
 /// The sketch entities of each projection onto a sketch plane, by their ids (Fusion's
@@ -94,7 +101,7 @@ pub(crate) fn link(history: &mut History, run: &mut Runner<'_>) -> Vec<(String, 
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        if let Err(why) = link_sketch(history, at, &pending, run) {
+        if let Err(why) = keep_sketch(history, at, &pending, run) {
             kept.push((name, why));
         }
     }
@@ -122,20 +129,87 @@ fn consumers(history: &History, sketch: u64) -> Vec<u64> {
         .collect()
 }
 
+/// Why a sketch doesn't follow, and whether its projected geometry is fixed instead.
+fn keep_sketch(
+    history: &mut History,
+    at: usize,
+    pending: &Pending,
+    run: &mut Runner<'_>,
+) -> Result<(), String> {
+    let id = pending.sketch;
+    let steps: Vec<u64> = std::iter::once(id)
+        .chain(consumers(history, id))
+        .collect();
+    let before = observe(history, &steps, run)?;
+    let drawn = history.features[at].clone();
+    hold(&mut history.features[at], pending)?;
+    let held = observe(history, &steps, run).and_then(|held| {
+        unchanged(&before, &held)?;
+        Ok(held)
+    });
+    let held = match held {
+        Ok(held) => held,
+        Err(why) => {
+            history.features[at] = drawn;
+            return Err(format!("its reference curves stay free to move: {why}"));
+        }
+    };
+    let fixed = std::mem::replace(&mut history.features[at], drawn);
+    link_sketch(history, at, pending, &steps, &before, held.dof, run).map_err(|why| {
+        history.features[at] = fixed;
+        format!("its reference curves are written fixed: {why}")
+    })
+}
+
+/// Fixes the curves and points that projected entities became.
+fn hold(feature: &mut Value, pending: &Pending) -> Result<(), String> {
+    const BAD: &str = "the written sketch is malformed";
+    let sketch = feature.get_mut("sketch").ok_or(BAD)?;
+    let named = |row: &Value, names: &[String]| {
+        let id = row.get("id").and_then(Value::as_str);
+        id.is_some_and(|id| names.iter().any(|name| name == id))
+    };
+    let mut ends = BTreeSet::new();
+    for row in sketch
+        .get_mut("curves")
+        .and_then(Value::as_array_mut)
+        .ok_or(BAD)?
+    {
+        if named(row, &pending.curves) {
+            ends.extend(["a", "b", "c"].iter().filter_map(|k| row.get(*k)?.as_u64()));
+            let row = row.as_object_mut().ok_or(BAD)?;
+            row.insert("fixed".to_owned(), json!(true));
+        }
+    }
+    for (index, row) in sketch
+        .get_mut("points")
+        .and_then(Value::as_array_mut)
+        .ok_or(BAD)?
+        .iter_mut()
+        .enumerate()
+    {
+        if ends.contains(&(index as u64)) || named(row, &pending.points) {
+            let row = row.as_object_mut().ok_or(BAD)?;
+            row.insert("fixed".to_owned(), json!(true));
+        }
+    }
+    Ok(())
+}
+
+/// Writes the sketch's link, on the sketch as drawn.
 fn link_sketch(
     history: &mut History,
     at: usize,
     pending: &Pending,
+    steps: &[u64],
+    before: &Observed,
+    held_dof: Option<u64>,
     run: &mut Runner<'_>,
 ) -> Result<(), String> {
     if pending.missing > 0 || pending.faces.is_empty() {
         return Err("not all of its projected curves are written as curves".to_owned());
     }
     let id = pending.sketch;
-    let steps: Vec<u64> = std::iter::once(id)
-        .chain(consumers(history, id))
-        .collect();
-    let before = observe(history, &steps, run)?;
     let shown = run(
         history,
         &steps[..1],
@@ -196,8 +270,15 @@ fn link_sketch(
         history.features[at] = drawn;
         return Err(why);
     }
-    let after = observe(history, &steps, run);
-    match after.and_then(|after| unchanged(&before, &after)) {
+    let after = observe(history, steps, run).and_then(|after| {
+        unchanged(before, &after)?;
+        if after.dof == held_dof {
+            Ok(())
+        } else {
+            Err("the link holds other things than the reference curves".to_owned())
+        }
+    });
+    match after {
         Ok(()) => Ok(()),
         Err(why) => {
             history.features[at] = drawn;

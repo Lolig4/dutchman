@@ -2308,7 +2308,7 @@ pub(crate) fn link_projections(
         mapping.notes.push(
             Severity::Degraded,
             &format!("sketch \"{sketch}\""),
-            format!("it doesn't follow the face its curves were projected from: {why}"),
+            format!("it doesn't follow the face its curves were projected from, and {why}"),
         );
     }
 }

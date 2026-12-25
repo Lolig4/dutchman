@@ -278,16 +278,34 @@ pub(crate) fn map(
         sketch: id,
         faces: Vec::new(),
         missing: 0,
+        curves: Vec::new(),
+        points: Vec::new(),
     };
     for records in &ctx.projected {
         let mut curves = Vec::new();
         for entity in &entities {
             let source = entity.get("id").and_then(Value::as_str);
             let point = entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("point");
-            if point || !source.is_some_and(|id| records.contains(id)) {
+            if !source.is_some_and(|id| records.contains(id)) {
                 continue;
             }
             let shape = source.and_then(|id| builder.shapes.get(id));
+            match shape {
+                Some(Shape::Curve(curve)) if curve.pieces.is_empty() => {
+                    projected.curves.push(curve.id.clone());
+                }
+                Some(Shape::Curve(curve)) => {
+                    let pieces = curve.pieces.iter().map(|piece| piece.id.clone());
+                    projected.curves.extend(pieces);
+                }
+                Some(Shape::Point(index) | Shape::Collapsed(index)) => {
+                    projected.points.extend(builder.point_id(*index));
+                }
+                None => {}
+            }
+            if point {
+                continue;
+            }
             match shape {
                 Some(Shape::Curve(curve)) if curve.pieces.is_empty() => {
                     curves.push(curve.id.clone());
@@ -299,7 +317,7 @@ pub(crate) fn map(
             projected.faces.push(curves);
         }
     }
-    if !projected.faces.is_empty() || projected.missing > 0 {
+    if !projected.curves.is_empty() || !projected.points.is_empty() || projected.missing > 0 {
         ctx.projections.push(projected);
     }
 
@@ -992,6 +1010,11 @@ impl Builder {
             .as_object_mut()?
             .insert("fixed".to_owned(), json!(true));
         Some(())
+    }
+
+    /// The id of the point at `index`.
+    fn point_id(&self, index: usize) -> Option<String> {
+        Some(self.points.get(index)?.get("id")?.as_str()?.to_owned())
     }
 
     /// The index a newly appended helper curve will have.

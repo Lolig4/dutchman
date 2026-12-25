@@ -28,6 +28,8 @@ fn history() -> History {
         sketch: 3,
         faces: vec![["l1", "l2", "l3", "l4"].map(str::to_owned).to_vec()],
         missing: 0,
+        curves: ["l1", "l2", "l3", "l4"].map(str::to_owned).to_vec(),
+        points: Vec::new(),
     }];
     history
 }
@@ -45,6 +47,8 @@ enum Fault {
     Unnamed,
     OtherBody,
     TwoFaces,
+    /// The step gives another body once the curves can't move.
+    Held,
 }
 
 fn solidcraft(
@@ -52,6 +56,7 @@ fn solidcraft(
 ) -> impl FnMut(&History, &[u64], &[Value]) -> Result<Vec<Value>, String> {
     move |history, _, script| {
         let linked = history.features[0].pointer("/sketch/links").is_some();
+        let fixed = history.features[0]["sketch"]["curves"][0]["fixed"] == true;
         let points: Vec<Value> = CORNERS
             .iter()
             .enumerate()
@@ -82,11 +87,12 @@ fn solidcraft(
                         links.push(json!({"id": "j1", "face_name": "F1:top",
                             "curve_edges": names}));
                     }
-                    json!({"status": "solved", "dof": if linked { 0 } else { 2 }, "constraints": [],
+                    json!({"status": "solved", "dof": if linked || fixed { 0 } else { 2 }, "constraints": [],
                         "points": points, "curves": curves, "links": links})
                 }
                 "document.inspect" => {
-                    let volume = if linked && fault == Fault::OtherBody {
+                    let volume = if linked && fault == Fault::OtherBody || fixed && fault == Fault::Held
+                    {
                         9.0
                     } else {
                         8.0
@@ -142,12 +148,25 @@ fn projected_curves_link_to_the_one_face_that_has_them_as_edges() {
 fn a_sketch_stays_fixed_where_the_link_is_not_proven() {
     for fault in [Fault::Unnamed, Fault::OtherBody, Fault::TwoFaces] {
         let mut history = history();
-        let drawn = history.features.clone();
         let kept = link(&mut history, &mut solidcraft(fault));
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].0, "Outline");
-        assert_eq!(history.features, drawn);
+        let sketch = &history.features[0]["sketch"];
+        assert_eq!(sketch.get("links"), None);
+        assert_eq!(sketch["curves"][0]["fixed"], true);
+        assert_eq!(sketch["curves"][4].get("fixed"), None);
+        assert_eq!(sketch["points"][1]["fixed"], true);
+        assert_eq!(sketch["points"][5].get("fixed"), None);
     }
+}
+
+#[test]
+fn reference_curves_stay_free_where_fixing_them_changes_a_step() {
+    let mut history = history();
+    let drawn = history.features.clone();
+    let kept = link(&mut history, &mut solidcraft(Fault::Held));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(history.features, drawn);
 }
 
 #[test]
