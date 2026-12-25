@@ -1913,6 +1913,48 @@ fn prove(proof: &Proof, replay: &Replay) -> Result<bool, String> {
     prove_for_outcome(proof, replay, None)
 }
 
+/// The sketch of a proven face profile as SolidCraft's own projection of those faces, which
+/// follows them when the design changes, in place of the drawn outline. `mirrored` is the side
+/// the proof took. None where the profile is no whole face of one body.
+pub(crate) fn linked(proof: &Proof, replay: &Replay, mirrored: bool) -> Option<Value> {
+    if proof.unproven
+        || proof.cylindrical_terminal
+        || proof.entry.is_some()
+        || !proof.input_faces.is_empty()
+    {
+        return None;
+    }
+    let (_, identities) = prove_selected(proof, replay, &mut Vec::new()).ok()?;
+    let mut links = Vec::new();
+    for (face, (body, on)) in proof.faces.iter().zip(&identities) {
+        let (body_name, _) = replay.bodies.get(*body)?;
+        let rebuilt = replay.faces.get(*body)?.get(*on)?;
+        let at = point_in(face, true, false).ok()?;
+        links.push(json!({
+            "id": format!("j{}", links.len() + 1),
+            "kind": "project",
+            "face_name": rebuilt.name,
+            "source": {"at": at, "body": body_name, "type": "face"},
+        }));
+    }
+    let at = links.first()?.pointer("/source/at")?.clone();
+    let y = if mirrored {
+        scale(proof.y, -1.0)
+    } else {
+        proof.y
+    };
+    Some(json!({
+        "plane": {"type": "face", "at": at,
+            "plane": {"origin": proof.origin, "x_dir": proof.x, "y_dir": y}},
+        "sketch": {
+            "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true}],
+            "curves": [],
+            "constraints": [],
+            "links": links,
+        },
+    }))
+}
+
 /// Attach unresolved source picks to the report without changing the refusal text.
 pub(crate) fn prove_for_outcome(
     proof: &Proof,

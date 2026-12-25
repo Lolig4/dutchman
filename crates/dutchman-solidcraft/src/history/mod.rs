@@ -4056,6 +4056,16 @@ enum Proven {
     InferredHole(String),
 }
 
+/// Whether the feature at `at` extrudes every region of `sketch`, and no other feature uses it.
+fn extrudes_all_of(history: &History, at: usize, sketch: u64) -> bool {
+    let uses = |feature: &Value| feature.get("sketch").and_then(Value::as_u64) == Some(sketch);
+    history.features.get(at).is_some_and(|feature| {
+        uses(feature)
+            && feature.get("type").and_then(Value::as_str) == Some("extrude")
+            && feature.pointer("/profiles/type").and_then(Value::as_str) == Some("all")
+    }) && history.features.iter().filter(|feature| uses(feature)).count() == 1
+}
+
 /// `replay` of the history at `steps` for proving `blends`, with SolidCraft's faces when one of
 /// them needs or may use them. When faces only may help ([`blend::Pending::may_use_faces`]) and
 /// the replay with them fails, it is replayed without, so blends their edges prove still map.
@@ -4191,6 +4201,27 @@ pub(crate) fn prove_blends(
                         .and_then(|mirrored| {
                             if let Some(direction) = face.entry_direction(mirrored)? {
                                 Ok(Proven::Hole(direction))
+                            } else if let Some(sketch) =
+                                face_profile::linked(face, before, mirrored).filter(|_| {
+                                    extrudes_all_of(history, pending.feature.saturating_add(inserted), face.sketch)
+                                })
+                            {
+                                let links = sketch
+                                    .pointer("/sketch/links")
+                                    .and_then(Value::as_array)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|link| link.get("id"))
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                if let Some(profiles) = history
+                                    .features
+                                    .get_mut(pending.feature.saturating_add(inserted))
+                                    .and_then(|extrude| extrude.get_mut("profiles"))
+                                {
+                                    *profiles = json!({"type": "linked_faces", "links": links});
+                                }
+                                Ok(Proven::Sketch(Some(sketch)))
                             } else if mirrored && face.transform_refusal.is_none() {
                                 face.sketch(true)
                                     .map(|(sketch, _)| Proven::Sketch(Some(sketch)))
