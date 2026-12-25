@@ -250,6 +250,7 @@ pub(crate) fn write(
         written_sketches: BTreeSet::new(),
         unused_sketches: Vec::new(),
         hidden_bodies: Vec::new(),
+        unlinked: Vec::new(),
     };
     let top = builder.assembly(assembly, 0)?;
     builder.hold(&assembly.held, &top);
@@ -395,7 +396,10 @@ pub(crate) fn write(
     );
     crate::state_tolerances(builder.report, &result);
     builder.report.set_outcome(result);
-    builder.container.finish(&doc)
+    let design = builder.container.finish(&doc)?;
+    builder
+        .writer
+        .link_across(design, builder.unlinked, builder.report)
 }
 
 /// The body names an import feature lists.
@@ -1395,6 +1399,8 @@ struct Builder<'r> {
     unused_sketches: Vec<Value>,
     /// Bodies written histories rebuild that the source hides: (component, body name).
     hidden_bodies: Vec<(u64, String)>,
+    /// Projected sketches whose source another part's history builds ([`history::crosslink`]).
+    unlinked: Vec<history::crosslink::Unlinked>,
 }
 
 impl Builder<'_> {
@@ -2285,6 +2291,10 @@ impl Builder<'_> {
         if !hidden {
             self.remember_written(&history);
         }
+        for mut sketch in history.unlinked.drain(..) {
+            sketch.name = format!("{file}: {}", sketch.name);
+            self.unlinked.push(sketch);
+        }
         self.features.append(&mut history.features);
         if let Some(bodies) = history
             .replayed_bodies
@@ -2541,6 +2551,10 @@ impl Builder<'_> {
         self.unused_sketches.extend(history.hidden_sketches());
         self.next_id = history.next_id;
         self.remember_written(&history);
+        for mut sketch in history.unlinked.drain(..) {
+            sketch.name = format!("{file}: {}", sketch.name);
+            self.unlinked.push(sketch);
+        }
         self.features.append(&mut history.features);
         if !names.is_empty() {
             let id = self.id();

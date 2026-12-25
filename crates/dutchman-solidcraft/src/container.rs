@@ -7,7 +7,7 @@ use dutchman_core::Error;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// The container version SolidCraft writes and reads.
 const VERSION: &str = "solidcraft-container/1";
@@ -273,6 +273,32 @@ fn step_token<'a>(bytes: &'a [u8], cursor: &mut usize) -> Option<&'a [u8]> {
         }
     }
     bytes.get(start..*cursor)
+}
+
+/// The document of a finished container.
+pub(crate) fn document(container: &[u8]) -> Result<Value, Error> {
+    let mut archive = ZipArchive::new(Cursor::new(container)).map_err(encode)?;
+    let file = archive.by_name("document.json").map_err(encode)?;
+    serde_json::from_reader(file).map_err(encode)
+}
+
+/// A finished container with `document` in place of its own.
+pub(crate) fn with_document(container: &[u8], document: &Value) -> Result<Vec<u8>, Error> {
+    let mut archive = ZipArchive::new(Cursor::new(container)).map_err(encode)?;
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(1));
+    for index in 0..archive.len() {
+        let file = archive.by_index_raw(index).map_err(encode)?;
+        if file.name().is_ok_and(|name| name == "document.json") {
+            zip.start_file("document.json", options).map_err(encode)?;
+            serde_json::to_writer(&mut zip, document).map_err(encode)?;
+        } else {
+            zip.raw_copy_file(file).map_err(encode)?;
+        }
+    }
+    Ok(zip.finish().map_err(encode)?.into_inner())
 }
 
 #[cfg(test)]

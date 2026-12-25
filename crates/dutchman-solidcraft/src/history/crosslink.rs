@@ -1,0 +1,298 @@
+//! Projected sketches whose source is built by another part's steps.
+//!
+//! An assembly writes one part's history after another, so such a sketch can come before the
+//! body it was projected from, where its own history's pass found nothing to link to. Here
+//! the sketch and the steps that need it are moved behind the steps that build the source,
+//! and the link is made on the finished design. A move is kept only if the design replays to
+//! the same bodies and the link proves out; else the design stays as it was.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dutchman_core::{Report, Severity};
+use serde_json::{json, Value};
+
+use super::{projection, History};
+
+/// A sketch its own part could not link for want of a source.
+#[derive(Clone, Debug)]
+pub(crate) struct Unlinked {
+    pub pending: projection::Pending,
+    pub name: String,
+    pub why: String,
+}
+
+/// Says why a sketch stays unlinked.
+pub(crate) fn note(report: &mut Report, sketch: &Unlinked) {
+    report.push(
+        Severity::Degraded,
+        &format!("sketch \"{}\"", sketch.name),
+        format!(
+            "it doesn't follow the face its curves were projected from, and {}",
+            sketch.why
+        ),
+    );
+}
+
+/// Runs a script on a design (a document).
+pub(crate) type Run<'a> = dyn FnMut(&Value, &[Value]) -> Result<Vec<Value>, String> + 'a;
+
+/// Links what it can of `unlinked` in `doc`; gives the sketches that stay unlinked.
+pub(crate) fn link(doc: &mut Value, unlinked: Vec<Unlinked>, run: &mut Run<'_>) -> Vec<Unlinked> {
+    let mut left = Vec::new();
+    for sketch in unlinked {
+        let done = match moved(doc, sketch.pending.sketch) {
+            Some(later) => same_bodies(doc, &later, run) && link_one(doc, later, &sketch, run),
+            None => false,
+        };
+        // Its source may come before it already.
+        if !done && !link_one(doc, doc.clone(), &sketch, run) {
+            left.push(sketch);
+        }
+    }
+    left
+}
+
+/// Links `sketch` in `tried`, which then becomes `doc`.
+fn link_one(doc: &mut Value, mut tried: Value, sketch: &Unlinked, run: &mut Run<'_>) -> bool {
+    let Some(features) = tried.get("features").and_then(Value::as_array) else {
+        return false;
+    };
+    let mut history = History {
+        features: features.clone(),
+        projections: vec![sketch.pending.clone()],
+        ..History::default()
+    };
+    projection::release(&mut history);
+    let shell = tried.clone();
+    let kept = projection::link(&mut history, &mut |history, after, script| {
+        run(&prefix(&shell, &history.features, after), script)
+    });
+    if !kept.is_empty() || !history.unlinked.is_empty() {
+        return false;
+    }
+    let Some(fields) = tried.as_object_mut() else {
+        return false;
+    };
+    fields.insert("features".to_owned(), Value::Array(history.features));
+    *doc = tried;
+    true
+}
+
+/// `doc` with `features` up to the last of those in `after`.
+fn prefix(doc: &Value, features: &[Value], after: &[u64]) -> Value {
+    let end = features
+        .iter()
+        .rposition(|f| id(f).is_some_and(|id| after.contains(&id)))
+        .map_or(features.len(), |last| last + 1);
+    let mut doc = doc.clone();
+    if let Some(fields) = doc.as_object_mut() {
+        fields.insert(
+            "features".to_owned(),
+            json!(features.get(..end).unwrap_or(features)),
+        );
+    }
+    doc
+}
+
+fn id(feature: &Value) -> Option<u64> {
+    feature.get("id").and_then(Value::as_u64)
+}
+
+/// The body names a feature picks, makes or changes.
+fn bodies(feature: &Value) -> impl Iterator<Item = &str> {
+    ["bodies", "body_names", "body", "target", "targets", "tools"]
+        .into_iter()
+        .filter_map(|key| feature.get(key))
+        .flat_map(|value| match value {
+            Value::Array(rows) => rows.iter().filter_map(Value::as_str).collect(),
+            other => other.as_str().into_iter().collect::<Vec<_>>(),
+        })
+}
+
+/// Whether `value` names one of the features `ids`.
+fn names(value: &Value, ids: &BTreeSet<u64>) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            (matches!(key.as_str(), "sketch" | "path_sketch")
+                && value.as_u64().is_some_and(|id| ids.contains(&id)))
+                || names(value, ids)
+        }),
+        Value::Array(rows) => rows.iter().any(|row| names(row, ids)),
+        Value::String(text) => ids.iter().any(|id| {
+            let name = format!("F{id}:");
+            text.match_indices(&name).any(|(at, _)| {
+                !text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric)
+            })
+        }),
+        _ => false,
+    }
+}
+
+/// `doc` with the sketch and every step that needs it moved behind the steps that neither
+/// need it nor share a body with it, up to the first step that joins it with another body.
+fn moved(doc: &Value, sketch: u64) -> Option<Value> {
+    let features = doc.get("features")?.as_array()?;
+    let start = features.iter().position(|f| id(f) == Some(sketch))?;
+    let mut ids = BTreeSet::from([sketch]);
+    // The bodies the moved steps make, and those they need.
+    let mut own: BTreeSet<&str> = BTreeSet::new();
+    let mut block = vec![features.get(start)?.clone()];
+    let mut passed = Vec::new();
+    let mut passed_bodies: BTreeSet<&str> = BTreeSet::new();
+    let mut end = start + 1;
+    for feature in features.iter().skip(start + 1) {
+        let needs = names(feature, &ids) || bodies(feature).any(|b| own.contains(b));
+        if !needs {
+            passed_bodies.extend(bodies(feature));
+            passed.push(feature.clone());
+            end += 1;
+            continue;
+        }
+        // A step that also takes a body the passed steps built stays behind them.
+        if bodies(feature).any(|b| !own.contains(b) && passed_bodies.contains(b)) {
+            break;
+        }
+        ids.extend(id(feature));
+        own.extend(bodies(feature));
+        block.push(feature.clone());
+        end += 1;
+    }
+    // Steps passed last only to reach the end of the timeline don't count.
+    if passed.is_empty() {
+        return None;
+    }
+    let mut order = features.get(..start)?.to_vec();
+    let before_block = order.len() + passed.len();
+    order.append(&mut passed);
+    let count = block.len();
+    order.append(&mut block);
+    order.extend_from_slice(features.get(end..)?);
+    let mut out = doc.clone();
+    regroup(&mut out, &order, before_block, count);
+    out.as_object_mut()?
+        .insert("features".to_owned(), Value::Array(order));
+    Some(out)
+}
+
+/// Keeps each timeline folder in one piece after the `count` steps at `at` moved there.
+fn regroup(doc: &mut Value, order: &[Value], at: usize, count: usize) {
+    let ids: Vec<u64> = order.iter().skip(at).take(count).filter_map(id).collect();
+    let neighbor = |place: Option<usize>| place.and_then(|p| id(order.get(p)?));
+    let (before, after) = (neighbor(at.checked_sub(1)), neighbor(Some(at + count)));
+    let place: BTreeMap<u64, usize> = order
+        .iter()
+        .enumerate()
+        .filter_map(|(k, f)| Some((id(f)?, k)))
+        .collect();
+    let Some(groups) = doc.get_mut("timeline_groups").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for group in groups.iter_mut() {
+        let Some(rows) = group.get_mut("features").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let held =
+            |id: Option<u64>| id.is_some_and(|id| rows.iter().any(|r| r.as_u64() == Some(id)));
+        // Moved into the middle of this folder.
+        let around = held(before) && held(after);
+        rows.retain(|r| r.as_u64().is_some_and(|id| !ids.contains(&id)));
+        if around {
+            rows.extend(ids.iter().map(|&id| json!(id)));
+            rows.sort_by_key(|r| r.as_u64().and_then(|id| place.get(&id).copied()));
+        }
+    }
+    groups.retain(|g| {
+        g.get("features")
+            .and_then(Value::as_array)
+            .is_none_or(|rows| !rows.is_empty())
+    });
+}
+
+/// Whether both designs replay to the same bodies, with the same steps failing.
+fn same_bodies(a: &Value, b: &Value, run: &mut Run<'_>) -> bool {
+    let mut seen = |doc: &Value| {
+        let shown = run(
+            doc,
+            &[json!({"command": "document.inspect", "params": {"measure": true}})],
+        );
+        let shown = shown.ok()?.into_iter().next()?;
+        let mut rows: Vec<(String, Option<u64>, f64)> = shown
+            .get("bodies")?
+            .as_array()?
+            .iter()
+            .map(|b| {
+                (
+                    b.get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    b.get("faces").and_then(Value::as_u64),
+                    b.get("volume_mm3").and_then(Value::as_f64).unwrap_or(0.0),
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)));
+        let failing = shown
+            .get("failing")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        Some((rows, failing))
+    };
+    let (Some((a, failed_a)), Some((b, failed_b))) = (seen(a), seen(b)) else {
+        return false;
+    };
+    failed_a == failed_b
+        && a.len() == b.len()
+        && a.iter().zip(&b).all(|(a, b)| {
+            a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() <= 1e-6 * a.2.abs().max(1.0)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn design() -> Value {
+        // A sketch and its steps come before the body (`Base`) they will be linked to.
+        json!({"features": [
+            {"id": 1, "type": "sketch"},
+            {"id": 2, "type": "extrude", "sketch": 1, "body_names": ["Tool"]},
+            {"id": 3, "type": "extrude", "sketch": 9, "body_names": ["Base"]},
+            {"id": 4, "type": "move", "bodies": ["Tool"]},
+            {"id": 5, "type": "fillet", "body": "Base"},
+            {"id": 6, "type": "combine", "target": "Base", "tools": ["Tool"]},
+        ], "timeline_groups": [
+            {"id": 7, "features": [1, 2]},
+            {"id": 8, "features": [3, 4, 5, 6]},
+        ]})
+    }
+
+    fn order(doc: &Value) -> Vec<u64> {
+        doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(id)
+            .collect()
+    }
+
+    #[test]
+    fn a_sketch_and_its_steps_move_up_to_the_step_that_joins_them_with_the_source() {
+        let out = moved(&design(), 1).unwrap();
+        assert_eq!(order(&out), [3, 5, 1, 2, 4, 6]);
+        assert_eq!(
+            out["timeline_groups"],
+            json!([{"id": 8, "features": [3, 5, 1, 2, 4, 6]}])
+        );
+    }
+
+    #[test]
+    fn a_step_that_names_a_face_of_a_moved_one_moves_with_it() {
+        let ids = BTreeSet::from([2]);
+        assert!(names(&json!({"faces": ["F2:top"]}), &ids));
+        assert!(!names(&json!({"faces": ["F12:top"], "sketch": 3}), &ids));
+    }
+}

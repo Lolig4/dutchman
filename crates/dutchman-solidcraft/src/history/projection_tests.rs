@@ -30,6 +30,7 @@ fn history() -> History {
         missing: 0,
         curves: ["l1", "l2", "l3", "l4"].map(str::to_owned).to_vec(),
         points: Vec::new(),
+        held: Vec::new(),
     }];
     history
 }
@@ -51,16 +52,8 @@ enum Fault {
     Held,
     /// The first side is two edges.
     TwoPieces,
-    /// The face's projection has no name for the first side.
-    OneUnnamed,
-    /// The face's projection has no name for the first and second side, which share a corner.
-    Loose,
-}
-
-impl Fault {
-    fn single_edges(self) -> bool {
-        matches!(self, Fault::TwoPieces | Fault::OneUnnamed | Fault::Loose)
-    }
+    /// Like `Unnamed`, but the projection states the faces across that side.
+    Sided,
 }
 
 fn solidcraft(
@@ -83,10 +76,7 @@ fn solidcraft(
             .any(|c| c.pointer("/params/refs/0/face").is_some());
         let names: Vec<String> = (0..4)
             .map(|i| {
-                if i == 2 && fault == Fault::Unnamed
-                    || i == 0 && fault == Fault::OneUnnamed
-                    || i < 2 && fault == Fault::Loose
-                {
+                if i == 2 && matches!(fault, Fault::Unnamed | Fault::Sided) {
                     String::new()
                 } else {
                     format!("F1:top|F1:side:l{i}")
@@ -99,16 +89,28 @@ fn solidcraft(
                 "sketch.inspect" => {
                     let mut curves: Vec<Value> = (0..4).map(|i| line(i, None)).collect();
                     let mut links = Vec::new();
+                    let mut points = points.clone();
+                    // A projection has lines and points of its own, one link per source.
+                    let mut copy = |link: &str, side: usize, points: &mut Vec<Value>| {
+                        let id = format!("{link}-{side}");
+                        points.push(place(format!("{id}a"), CORNERS[side]));
+                        points.push(place(format!("{id}b"), CORNERS[(side + 1) % 4]));
+                        curves.push(json!({"id": id, "type": "line", "link": link,
+                            "start": format!("{id}a"), "end": format!("{id}b")}));
+                    };
                     if projecting {
-                        curves = (0..4).map(|i| line(i, Some("j1"))).collect();
-                        links.push(json!({"id": "j1", "face_name": "F1:top",
-                            "curve_edges": names}));
+                        (0..4).for_each(|side| copy("j1", side, &mut points));
+                        let mut link = json!({"id": "j1", "face_name": "F1:top",
+                            "curve_edges": names});
+                        if fault == Fault::Sided {
+                            link["curve_sides"] = json!([[], [], ["F1:side:l2"], []]);
+                        }
+                        links.push(link);
                     }
                     // Every edge projected on its own.
                     let asked = script
                         .iter()
                         .filter_map(|c| c.pointer("/params/refs/0/edge"));
-                    let mut points = points.clone();
                     for (k, mid) in (1..).zip(asked) {
                         let side = (0..4)
                             .find(|&i| {
@@ -116,12 +118,9 @@ fn solidcraft(
                                 *mid == json!([0, 1, 2].map(|j| (a[j] + b[j]) / 2.0))
                             })
                             .unwrap_or(0);
-                        points.push(place(format!("e{k}a"), CORNERS[side]));
-                        points.push(place(format!("e{k}b"), CORNERS[(side + 1) % 4]));
-                        curves.push(json!({"id": format!("e{k}c"), "type": "line",
-                            "link": format!("e{k}"),
-                            "start": format!("e{k}a"), "end": format!("e{k}b")}));
-                        links.push(json!({"id": format!("e{k}")}));
+                        let link = format!("e{k}");
+                        copy(&link, side, &mut points);
+                        links.push(json!({"id": link}));
                     }
                     json!({"status": "solved", "dof": if linked || fixed { 0 } else { 2 },
                         "constraints": history.features[0]["sketch"]["constraints"],
@@ -137,7 +136,7 @@ fn solidcraft(
                     };
                     json!({"bodies": [{"name": "Body1", "faces": 6, "volume_mm3": volume}]})
                 }
-                "model.edges" if fault.single_edges() => {
+                "model.edges" if fault == Fault::TwoPieces => {
                     let edge = |i: usize, a: [f64; 3], b: [f64; 3]| {
                         let mid = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
                         json!({"name": format!("F1:top|F1:side:l{i}"), "start": a, "end": b, "mid": mid})
@@ -145,11 +144,9 @@ fn solidcraft(
                     let mut edges: Vec<Value> = (0..4)
                         .map(|i| edge(i, CORNERS[i], CORNERS[(i + 1) % 4]))
                         .collect();
-                    if fault == Fault::TwoPieces {
-                        let mid = [0.5, 1.0, 0.0];
-                        edges[0] = edge(0, CORNERS[0], mid);
-                        edges.push(edge(4, mid, CORNERS[1]));
-                    }
+                    let mid = [0.5, 1.0, 0.0];
+                    edges[0] = edge(0, CORNERS[0], mid);
+                    edges.push(edge(4, mid, CORNERS[1]));
                     json!({"edges": edges})
                 }
                 "model.edges" => {
@@ -179,22 +176,57 @@ fn solidcraft(
 }
 
 #[test]
-fn projected_curves_link_to_the_one_face_that_has_them_as_edges() {
+fn the_drawn_lines_are_tied_to_a_link_of_the_one_face_that_has_them_as_edges() {
     let mut history = history();
     assert_eq!(link(&mut history, &mut solidcraft(Fault::None)), []);
     let sketch = &history.features[0]["sketch"];
     assert_eq!(
-        sketch["links"][0],
-        json!({"id": "j1", "kind": "project", "face_name": "F1:top",
+        sketch["links"],
+        json!([{"id": "j1", "kind": "project", "face_name": "F1:top",
             "source": {"at": [0.5, 1.5, 0.0], "body": "Body1", "type": "face"},
             "curve_edges": ["F1:top|F1:side:l0", "F1:top|F1:side:l1",
-                "F1:top|F1:side:l2", "F1:top|F1:side:l3"]})
+                "F1:top|F1:side:l2", "F1:top|F1:side:l3"]}])
     );
-    assert_eq!(sketch["curves"][0]["link"], "j1");
-    assert_eq!(sketch["curves"][4].get("link"), None);
-    assert_eq!(sketch["points"][4]["fixed"], true);
-    assert_eq!(sketch["points"][5].get("link"), None);
-    assert_eq!(sketch["counters"], json!({"j": 1, "l": 5, "p": 5}));
+    // The drawn lines stay as they were; the link's are construction lines with own points.
+    assert_eq!(sketch["curves"][0].get("link"), None);
+    assert_eq!(
+        sketch["curves"][5],
+        json!({"id": "l6", "type": "line", "a": 6, "b": 7, "construction": true, "link": "j1"})
+    );
+    assert_eq!(
+        sketch["points"][6],
+        json!({"id": "p6", "pos": [0.0, 1.0], "fixed": true, "link": "j1"})
+    );
+    let ties = sketch["constraints"].as_array().unwrap();
+    assert_eq!(ties.len(), 4);
+    assert_eq!(ties[0]["type"], "coincident");
+    assert_eq!(ties[0]["p"], 1);
+    assert_eq!(sketch["counters"], json!({"j": 1, "k": 4, "l": 9, "p": 13}));
+}
+
+#[test]
+fn a_side_without_a_name_is_linked_where_the_faces_across_it_are_known() {
+    let mut history = history();
+    assert_eq!(link(&mut history, &mut solidcraft(Fault::Sided)), []);
+    let link = &history.features[0]["sketch"]["links"][0];
+    assert_eq!(link["curve_edges"][2], "");
+    assert_eq!(link["curve_sides"], json!([[], [], ["F1:side:l2"], []]));
+}
+
+#[test]
+fn a_side_of_two_edges_follows_the_edges_beside_it() {
+    let mut history = history();
+    assert_eq!(link(&mut history, &mut solidcraft(Fault::TwoPieces)), []);
+    let sketch = &history.features[0]["sketch"];
+    let links = sketch["links"].as_array().unwrap();
+    assert_eq!(links.len(), 3);
+    assert_eq!(
+        links[0],
+        json!({"id": "j1", "kind": "project", "edge_name": "F1:top|F1:side:l1",
+            "source": {"at": [1.0, 1.5, 0.0], "body": "Body1", "type": "edge"},
+            "curve_edges": ["F1:top|F1:side:l1"]})
+    );
+    assert_eq!(sketch["constraints"].as_array().unwrap().len(), 4);
 }
 
 #[test]
@@ -211,49 +243,6 @@ fn a_sketch_stays_fixed_where_the_link_is_not_proven() {
         assert_eq!(sketch["points"][1]["fixed"], true);
         assert_eq!(sketch["points"][5].get("fixed"), None);
     }
-}
-
-#[test]
-fn a_side_without_an_edge_of_its_own_follows_the_edges_beside_it() {
-    for fault in [Fault::TwoPieces, Fault::OneUnnamed] {
-        let mut history = history();
-        assert_eq!(link(&mut history, &mut solidcraft(fault)), []);
-        let sketch = &history.features[0]["sketch"];
-        let links = sketch["links"].as_array().unwrap();
-        assert_eq!(links.len(), 3);
-        assert_eq!(
-            links[0],
-            json!({"id": "j1", "kind": "project", "edge_name": "F1:top|F1:side:l1",
-                "source": {"at": [1.0, 1.5, 0.0], "body": "Body1", "type": "edge"},
-                "curve_edges": ["F1:top|F1:side:l1"]})
-        );
-        // The drawn lines stay; each link has a construction line with points of its own.
-        assert_eq!(sketch["curves"][1].get("link"), None);
-        assert_eq!(
-            sketch["curves"][5],
-            json!({"id": "l6", "type": "line", "a": 6, "b": 7, "construction": true,
-                "link": "j1"})
-        );
-        assert_eq!(
-            sketch["points"][6],
-            json!({"id": "p6", "pos": [1.0, 1.0], "fixed": true, "link": "j1"})
-        );
-        // Every corner of the reference lines is tied to an end of one.
-        let ties: Vec<&Value> = sketch["constraints"].as_array().unwrap().iter().collect();
-        assert_eq!(ties.len(), 4);
-        assert_eq!(
-            ties[1],
-            &json!({"id": "k2", "type": "coincident", "p": 2, "q": 6})
-        );
-    }
-}
-
-#[test]
-fn a_corner_no_named_edge_ends_at_keeps_the_sketch_fixed() {
-    let mut history = history();
-    assert_eq!(link(&mut history, &mut solidcraft(Fault::Loose)).len(), 1);
-    assert_eq!(history.features[0]["sketch"].get("links"), None);
-    assert_eq!(history.features[0]["sketch"]["curves"][0]["fixed"], true);
 }
 
 #[test]
@@ -371,7 +360,7 @@ fn named_features(value: &Value, found: &mut Vec<u64>) {
 
 #[test]
 fn every_name_a_link_is_written_with_moves_into_the_assembly() {
-    for fault in [Fault::None, Fault::TwoPieces, Fault::OneUnnamed] {
+    for fault in [Fault::None, Fault::TwoPieces, Fault::Sided] {
         let mut history = history();
         link(&mut history, &mut solidcraft(fault));
         let features = |history: &History| {

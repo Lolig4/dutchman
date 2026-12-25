@@ -17,6 +17,7 @@ mod chain;
 mod constraints;
 mod corner_join;
 mod crossing;
+pub(crate) mod crosslink;
 mod curved_face;
 mod datum;
 pub(crate) mod delete_face;
@@ -182,6 +183,8 @@ pub(crate) struct History {
     pub(crate) blends: Vec<blend::Pending>,
     /// Sketches with curves the source projected, waiting to be linked ([`link_projections`]).
     pub(crate) projections: Vec<projection::Pending>,
+    /// Those of them with no source among their own part's bodies ([`crosslink`]).
+    pub(crate) unlinked: Vec<crosslink::Unlinked>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -1264,6 +1267,9 @@ impl History {
         prefix: &str,
         taken: &mut std::collections::BTreeSet<String>,
     ) {
+        for sketch in &mut self.unlinked {
+            sketch.pending.sketch += offset;
+        }
         self.relocate_with(offset, component, prefix, taken, &BTreeMap::new());
     }
 
@@ -6782,7 +6788,8 @@ mod tests {
         let link = |id: u64| {
             json!({"kind": "project", "face_name": format!("F{id}:top"),
                 "edge_name": format!("F{id}:side:l1|F{id}:top#[F{id}:side:l1]"),
-                "curve_edges": [format!("F{id}:top|F{id}:side:l2")]})
+                "curve_edges": [format!("F{id}:top|F{id}:side:l2")],
+                "curve_sides": [[format!("F{id}:side:l2")], []]})
         };
         let mut history = History {
             features: vec![

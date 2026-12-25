@@ -280,6 +280,7 @@ pub(crate) fn map(
         missing: 0,
         curves: Vec::new(),
         points: Vec::new(),
+        held: Vec::new(),
     };
     for records in &ctx.projected {
         let mut curves = Vec::new();

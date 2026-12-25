@@ -4790,6 +4790,40 @@ impl SolidCraftWriter {
 }
 
 impl SolidCraftWriter {
+    /// Links the sketches an assembly's finished `design` can give a source
+    /// ([`history::crosslink`]).
+    fn link_across(
+        &self,
+        design: Vec<u8>,
+        unlinked: Vec<history::crosslink::Unlinked>,
+        report: &mut Report,
+    ) -> Result<Vec<u8>, Error> {
+        if unlinked.is_empty() {
+            return Ok(design);
+        }
+        let cli = self.selected_evaluator(&self.replay).ok();
+        let Some(cli) = cli.filter(|_| self.memory_refusal().is_none()) else {
+            for sketch in &unlinked {
+                history::crosslink::note(report, sketch);
+            }
+            return Ok(design);
+        };
+        let mut document = container::document(&design)?;
+        let before = document.clone();
+        let left = history::crosslink::link(&mut document, unlinked, &mut |document, script| {
+            let tried = container::with_document(&design, document).map_err(|e| e.to_string())?;
+            cli.run(&tried, script, self.timeout, "projection")
+        });
+        for sketch in &left {
+            history::crosslink::note(report, sketch);
+        }
+        if document == before {
+            Ok(design)
+        } else {
+            container::with_document(&design, &document)
+        }
+    }
+
     /// One run over the history of a part written alone, with every check and retry it gets.
     fn single_attempt(
         &self,
@@ -5111,6 +5145,11 @@ impl SolidCraftWriter {
             history::bridge::note(&mapping, report);
 
             report.append(std::mem::take(&mut mapping.notes));
+            if let Ok(history) = &mapping.result {
+                for sketch in &history.unlinked {
+                    history::crosslink::note(report, sketch);
+                }
+            }
             report_sketches(&mapping.features, report);
             let flat = |reason: String| Outcome {
                 mode: Mode::Import,

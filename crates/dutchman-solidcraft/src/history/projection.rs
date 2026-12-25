@@ -2,23 +2,29 @@
 //! projection of that face, which follows it when the design changes.
 //!
 //! The source records one face projection per face, with the sketch entities it made. The curves
-//! stay the ones written from the source's own geometry. What is added is a link per record:
-//! the face they came from, by a point on it, and each curve's persistent edge name, both read
-//! from SolidCraft after it projects that face on a replay. Nothing is linked unless every
-//! projected curve of the sketch is an edge of such a face with a name, the sketch solves as
-//! before and every step that uses the sketch still gives the same bodies.
+//! stay the ones written from the source's own geometry, with their constraints. Added is one
+//! link per record, as construction lines of its own: SolidCraft's projection of the face, on a
+//! replay. The points of the drawn reference curves are tied to the points of those lines, so
+//! the drawn curves follow the face.
 //!
-//! Where no one face has them all, or SolidCraft names not every edge of it, single edges are
-//! linked instead: those SolidCraft also names in a projection of their face. A link owns its
-//! points, so each is a construction line of its own, and the points of the drawn reference lines
-//! are tied to them. A line with no edge of its own (one side made of several edges, or an edge
-//! without a name) follows through its ends, so every end has to be on a linked line.
+//! A corner is tied only where SolidCraft can find every linked curve ending there again after
+//! an edit: it names the edge exactly, or states the faces across it. Nothing is linked unless
+//! the sketch then solves, is as free as with the curves fixed, and every step that uses it gives
+//! the same bodies.
+//!
+//! Where no one face has exactly the projected curves as its edges (one side made of several
+//! faces), single edges are linked instead, those SolidCraft also names in a projection of their
+//! face. A curve with no edge of its own follows through its ends.
+//!
+//! The source's solver never moves a projected curve. So where one can't be linked it is written
+//! fixed, on the same proof; a link must then leave the sketch exactly as free as fixing does.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+use super::crosslink::Unlinked;
 use super::History;
 
 /// How close (mm) an edge must run to a projected curve.
@@ -43,7 +49,11 @@ pub(crate) struct Pending {
     pub curves: Vec<String>,
     /// Every written point that projected entities became.
     pub points: Vec<String>,
+    /// The curves and points written fixed for want of a link.
+    pub held: Vec<String>,
 }
+
+const NOWHERE: &str = "no single face of a body has exactly its projected curves as edges";
 
 /// The sketch entities of each projection onto a sketch plane, by their ids (Fusion's
 /// derivation records, one per projected face). A source that only includes or intersects
@@ -164,10 +174,25 @@ pub(crate) fn link(history: &mut History, run: &mut Runner<'_>) -> Vec<(String, 
     if !again_linked.is_empty() {
         confirm(history, &mut jobs, run);
     }
-    kept.extend(
-        jobs.into_iter()
-            .filter_map(|job| job.why.map(|why| (job.at, why))),
-    );
+    for job in jobs {
+        let Some(why) = job.why else {
+            continue;
+        };
+        // Another part's steps may build the source.
+        if why.ends_with(NOWHERE) {
+            let name = history
+                .features
+                .get(job.at)
+                .and_then(|f| f.get("name")?.as_str());
+            history.unlinked.push(Unlinked {
+                name: name.unwrap_or_default().to_owned(),
+                pending: job.pending,
+                why,
+            });
+        } else {
+            kept.push((job.at, why));
+        }
+    }
     kept.sort_by_key(|(at, _)| *at);
     kept.into_iter()
         .map(|(at, why)| {
@@ -200,7 +225,7 @@ fn hold_all(history: &mut History, jobs: &mut [Job], run: &mut Runner<'_>) -> Ve
     for job in jobs.iter_mut() {
         match history.features.get_mut(job.at) {
             Some(feature) => {
-                if let Err(why) = hold(feature, &job.pending) {
+                if let Err(why) = hold(feature, &mut job.pending) {
                     job.why = Some(why);
                     put(history, job.at, &job.drawn);
                 }
@@ -259,14 +284,7 @@ fn link_all(
         let Some(job) = jobs.get_mut(k) else {
             continue;
         };
-        let linked = survey(history, &job.pending, &job.steps, run).and_then(|survey| {
-            link_faces(history, job.at, &survey, run)
-                .map(|()| 0)
-                .or_else(|why| {
-                    put(history, job.at, &job.drawn);
-                    link_edges(history, job.at, &job.pending, &survey, run).map_err(|_| why)
-                })
-        });
+        let linked = make_link(history, job.at, &job.pending, &job.steps, run);
         match linked {
             Ok(ties) => {
                 job.ties = ties;
@@ -323,7 +341,7 @@ fn keep_sketch(history: &mut History, job: &mut Job, run: &mut Runner<'_>) {
         .features
         .get_mut(job.at)
         .ok_or_else(|| "the written sketch is malformed".to_owned())
-        .and_then(|feature| hold(feature, &job.pending))
+        .and_then(|feature| hold(feature, &mut job.pending))
         .and_then(|()| observe(history, &job.steps, run))
         .and_then(|held| unchanged(&job.before, &held).map(|()| held));
     match held {
@@ -390,7 +408,7 @@ fn consumers(history: &History, sketch: u64) -> Vec<u64> {
 }
 
 /// Fixes the curves and points that projected entities became.
-fn hold(feature: &mut Value, pending: &Pending) -> Result<(), String> {
+fn hold(feature: &mut Value, pending: &mut Pending) -> Result<(), String> {
     const BAD: &str = "the written sketch is malformed";
     let sketch = feature.get_mut("sketch").ok_or(BAD)?;
     let named = |row: &Value, names: &[String]| {
@@ -404,6 +422,7 @@ fn hold(feature: &mut Value, pending: &Pending) -> Result<(), String> {
         .ok_or(BAD)?
     {
         if named(row, &pending.curves) {
+            newly_fixed(row, &mut pending.held);
             ends.extend(["a", "b", "c"].iter().filter_map(|k| row.get(*k)?.as_u64()));
             let row = row.as_object_mut().ok_or(BAD)?;
             row.insert("fixed".to_owned(), json!(true));
@@ -417,6 +436,7 @@ fn hold(feature: &mut Value, pending: &Pending) -> Result<(), String> {
         .enumerate()
     {
         if ends.contains(&(index as u64)) || named(row, &pending.points) {
+            newly_fixed(row, &mut pending.held);
             let row = row.as_object_mut().ok_or(BAD)?;
             row.insert("fixed".to_owned(), json!(true));
         }
@@ -424,21 +444,66 @@ fn hold(feature: &mut Value, pending: &Pending) -> Result<(), String> {
     Ok(())
 }
 
-/// Links one sketch by faces, else by edges, and keeps the first link that proves out.
+fn newly_fixed(row: &Value, held: &mut Vec<String>) {
+    let id = row.get("id").and_then(Value::as_str);
+    if let (Some(id), None | Some(false)) = (id, row.get("fixed").and_then(Value::as_bool)) {
+        if !held.iter().any(|h| h == id) {
+            held.push(id.to_owned());
+        }
+    }
+}
+
+/// Frees what was written fixed in the pending sketches, to try their links again.
+pub(super) fn release(history: &mut History) {
+    for pending in &mut history.projections {
+        let held = std::mem::take(&mut pending.held);
+        let sketch = history
+            .features
+            .iter_mut()
+            .find(|f| f.get("id").and_then(Value::as_u64) == Some(pending.sketch))
+            .and_then(|f| f.get_mut("sketch"));
+        let Some(sketch) = sketch else {
+            continue;
+        };
+        for key in ["curves", "points"] {
+            let rows = sketch.get_mut(key).and_then(Value::as_array_mut);
+            for row in rows.into_iter().flatten() {
+                let id = row.get("id").and_then(Value::as_str);
+                if id.is_some_and(|id| held.iter().any(|h| h == id)) {
+                    if let Some(row) = row.as_object_mut() {
+                        row.insert("fixed".to_owned(), json!(false));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Links one sketch and keeps the link if it proves out.
 fn link_sketch(history: &mut History, job: &mut Job, run: &mut Runner<'_>) -> Result<(), String> {
-    let survey = survey(history, &job.pending, &job.steps, run)?;
-    job.ties = 0;
-    let by_face = link_faces(history, job.at, &survey, run)
-        .and_then(|()| observe(history, &job.steps, run).and_then(|after| proves(job, after)));
-    let Err(why) = by_face else {
-        return Ok(());
-    };
-    put(history, job.at, &job.drawn);
-    let by_edge = link_edges(history, job.at, &job.pending, &survey, run).and_then(|ties| {
-        job.ties = ties;
-        observe(history, &job.steps, run).and_then(|after| proves(job, after))
-    });
-    by_edge.map_err(|_| why)
+    job.ties = make_link(history, job.at, &job.pending, &job.steps, run)?;
+    observe(history, &job.steps, run).and_then(|after| proves(job, after))
+}
+
+/// Writes the link of the sketch at `at`: to the faces that have exactly its projected curves
+/// as edges, or else to single edges. Gives the number of ties.
+fn make_link(
+    history: &mut History,
+    at: usize,
+    pending: &Pending,
+    steps: &[u64],
+    run: &mut Runner<'_>,
+) -> Result<usize, String> {
+    let survey = survey(history, pending, steps, run)?;
+    let faces = survey
+        .groups
+        .iter()
+        .map(|curves| source_face(curves, &survey.bodies, &survey.topology))
+        .collect::<Result<Vec<_>, _>>();
+    match faces {
+        Ok(faces) => link_faces(history, at, pending, &survey, &faces, run),
+        Err(why) => link_edges(history, at, pending, &survey, run).map_err(|_| why),
+    }
 }
 
 /// A sketch as SolidCraft shows it, and the bodies it can project from.
@@ -519,40 +584,159 @@ fn project(
     Ok(projected.pop().filter(|_| complete))
 }
 
-/// Links each group of projected curves to the one face that has them as its edges.
+const UNNAMED: &str = "SolidCraft cannot find every edge at its corners again after an edit";
+const OTHER: &str = "SolidCraft's projection has other curves";
+
+/// Links each face as a whole and ties the drawn curves to it; gives the number of ties.
 fn link_faces(
     history: &mut History,
     at: usize,
+    pending: &Pending,
     shown: &Survey,
+    faces: &[(String, Value)],
     run: &mut Runner<'_>,
-) -> Result<(), String> {
-    let groups = &shown.groups;
-    let faces = groups
-        .iter()
-        .map(|curves| source_face(curves, &shown.bodies, &shown.topology))
-        .collect::<Result<Vec<_>, _>>()?;
+) -> Result<usize, String> {
     let refs: Vec<_> = faces
         .iter()
         .map(|(body, at)| (body.clone(), "face", at.clone()))
         .collect();
-    let projected = project(history, shown.id, &refs, run)?;
-    groups
+    let projected = project(history, shown.id, &refs, run)?.ok_or(OTHER)?;
+    let feature = history.features.get_mut(at).ok_or(OTHER)?;
+    let mut ends = Vec::new();
+    for (k, ((body, point), group)) in faces.iter().zip(&shown.groups).enumerate() {
+        let made = projected
+            .get("links")
+            .and_then(|links| links.get(k))
+            .ok_or("SolidCraft did not link the face")?;
+        let face = made
+            .get("face_name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .ok_or(UNNAMED)?;
+        let link = json!({
+            "kind": "project",
+            "source": {"at": point, "body": body, "type": "face"},
+            "face_name": face,
+        });
+        ends.extend(add_link(feature, link, made, &projected, group)?);
+    }
+    tie_ends(feature, pending, shown, &ends)
+}
+
+/// A point of a written link: its place among the sketch's points, where it is on the plane,
+/// and whether every linked curve on it can be found again.
+struct End {
+    point: usize,
+    at: [f64; 2],
+    held: bool,
+}
+
+/// Writes `link` with the curves and points SolidCraft's `made` link has in `projected`, as
+/// construction curves; those must be exactly `curves`. Gives its points.
+fn add_link(
+    feature: &mut Value,
+    mut link: Value,
+    made: &Value,
+    projected: &Value,
+    curves: &[Curve],
+) -> Result<Vec<End>, String> {
+    const BAD: &str = "the written sketch is malformed";
+    let id = made.get("id").ok_or(OTHER)?;
+    let world = positions(projected);
+    let flat = places(projected);
+    let rows: Vec<&Value> = projected
+        .get("curves")
+        .and_then(Value::as_array)
+        .ok_or(OTHER)?
         .iter()
-        .zip(&faces)
-        .enumerate()
-        .try_for_each(|(k, (curves, (body, point)))| {
-            let (face_name, names) = link_names(projected.as_ref(), groups.len() - k, curves)?;
-            let link = json!({
-                "kind": "project",
-                "source": {"at": point, "body": body, "type": "face"},
-                "face_name": face_name,
-            });
-            attach(&mut history.features[at], link, &names)
-        })
+        .filter(|row| row.get("link") == Some(id))
+        .collect();
+    let linked: Vec<Curve> = rows.iter().filter_map(|row| curve(row, &world)).collect();
+    let matches = |a: &Curve, b: &Curve| a.straight == b.straight && same_ends(a.ends, b.ends);
+    if rows.len() != curves.len()
+        || linked.len() != rows.len()
+        || !curves
+            .iter()
+            .all(|c| linked.iter().filter(|l| matches(l, c)).count() == 1)
+    {
+        return Err(OTHER.to_owned());
+    }
+    let listed = |key: &str, k: usize| made.get(key).and_then(|list| list.get(k));
+    let (mut names, mut sides) = (Vec::new(), Vec::new());
+    let mut points: BTreeMap<&str, End> = BTreeMap::new();
+    let mut written = Vec::new();
+    let sketch = feature.get_mut("sketch").ok_or(BAD)?;
+    for (k, row) in rows.iter().enumerate() {
+        let name = listed("curve_edges", k).and_then(Value::as_str);
+        let across = listed("curve_sides", k)
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let held =
+            name.is_some_and(|n| !n.is_empty()) || across.as_array().is_some_and(|a| !a.is_empty());
+        names.push(name.unwrap_or_default().to_owned());
+        sides.push(across);
+        let kind = row.get("type").and_then(Value::as_str).ok_or(OTHER)?;
+        let mut ends = Vec::new();
+        for (field, key) in [("a", "start"), ("b", "end"), ("c", "center")] {
+            let Some(old) = row.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            let at = *flat.get(old).ok_or(OTHER)?;
+            if !points.contains_key(old) {
+                let point = add_point(sketch, at)?;
+                points.insert(old, End { point, at, held });
+            }
+            let end = points.get_mut(old).ok_or(BAD)?;
+            end.held &= held;
+            ends.push((field, end.point));
+        }
+        written.push(add_curve(sketch, kind, &ends)?);
+    }
+    let fields = link.as_object_mut().ok_or(BAD)?;
+    fields.insert("curve_edges".to_owned(), json!(names));
+    if sides
+        .iter()
+        .any(|s| s.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        fields.insert("curve_sides".to_owned(), json!(sides));
+    }
+    attach(feature, link, &written)?;
+    Ok(points.into_values().collect())
+}
+
+/// Ties every point of the projected curves to a linked point at its place.
+fn tie_ends(
+    feature: &mut Value,
+    pending: &Pending,
+    shown: &Survey,
+    ends: &[End],
+) -> Result<usize, String> {
+    const LOOSE: &str = "not all of its ends are on linked curves";
+    let drawn = written_curves(&shown.sketch, &pending.curves)?;
+    let names: BTreeSet<&str> = drawn
+        .iter()
+        .flat_map(|curve| curve.points.iter().map(String::as_str))
+        .chain(pending.points.iter().map(String::as_str))
+        .collect();
+    let places = places(&shown.sketch);
+    for name in &names {
+        let here = *places.get(name).ok_or(LOOSE)?;
+        let mut there = ends
+            .iter()
+            .filter(|end| (end.at[0] - here[0]).hypot(end.at[1] - here[1]) <= NEAR)
+            .peekable();
+        let on = there.peek().ok_or(LOOSE)?.point;
+        if !there.all(|end| end.held) {
+            return Err(UNNAMED.to_owned());
+        }
+        tie(feature, name, on)?;
+    }
+    Ok(names.len())
 }
 
 /// The one model edge that runs along all of a written curve.
 struct Edge<'a> {
+    curve: &'a Curve,
     body: &'a str,
     name: &'a str,
     mid: &'a Value,
@@ -575,6 +759,7 @@ fn single_edges<'a>(curves: &'a [Curve], shown: &'a Survey) -> Result<Vec<Edge<'
                     .filter(|edge| runs_along(edge, curve))
                     .filter_map(|edge| {
                         Some(Edge {
+                            curve,
                             body,
                             name: edge.get("name")?.as_str().filter(|n| !n.is_empty())?,
                             mid: edge.get("mid")?,
@@ -627,35 +812,6 @@ fn faces_beside(edges: &[Edge<'_>], shown: &Survey) -> Vec<(String, &'static str
     out
 }
 
-/// The ends of the projection of each edge, on the sketch plane; `projected` holds the
-/// projection of each edge in turn.
-fn edge_lines(projected: &Value, edges: usize) -> Result<Vec<[[f64; 2]; 2]>, String> {
-    const OTHER: &str = "SolidCraft's projection has other curves";
-    let links = projected
-        .get("links")
-        .and_then(Value::as_array)
-        .ok_or(OTHER)?;
-    let curves = projected
-        .get("curves")
-        .and_then(Value::as_array)
-        .ok_or(OTHER)?;
-    let at = places(projected);
-    (0..edges)
-        .map(|k| {
-            let id = links.get(k).and_then(|l| l.get("id")).ok_or(OTHER)?;
-            let mut own = curves.iter().filter(|row| row.get("link") == Some(id));
-            let (Some(line), None) = (own.next(), own.next()) else {
-                return Err(OTHER.to_owned());
-            };
-            let end = |key: &str| {
-                let name = line.get(key).and_then(Value::as_str);
-                name.and_then(|name| at.get(name).copied()).ok_or(OTHER)
-            };
-            Ok([end("start")?, end("end")?])
-        })
-        .collect()
-}
-
 /// The position on its plane of every point of an inspected sketch, by id.
 fn places(sketch: &Value) -> BTreeMap<&str, [f64; 2]> {
     let pair = |p: &Value| {
@@ -681,9 +837,6 @@ fn link_edges(
 ) -> Result<usize, String> {
     const LOOSE: &str = "not all of its ends are on edges SolidCraft names";
     let curves = written_curves(&shown.sketch, &pending.curves)?;
-    if !curves.iter().all(|curve| curve.straight) {
-        return Err(LOOSE.to_owned());
-    }
     let mut edges = single_edges(&curves, shown)?;
     // SolidCraft projects nothing twice into a sketch, so faces and edges take a run each.
     let faces = faces_beside(&edges, shown);
@@ -707,50 +860,29 @@ fn link_edges(
         .map(|e| (e.body.to_owned(), "edge", e.mid.clone()))
         .collect();
     let projected = project(history, shown.id, &refs, run)?.ok_or(LOOSE)?;
-    let lines = edge_lines(&projected, edges.len())?;
-
-    // The drawn points to tie, by their ids.
-    let ends: BTreeSet<&str> = curves
-        .iter()
-        .flat_map(|curve| curve.points.iter().map(String::as_str))
-        .chain(pending.points.iter().map(String::as_str))
-        .collect();
-    let drawn = places(&shown.sketch);
-    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= NEAR;
-    // For each, the linked line and which of its ends is there.
-    let ties = ends
-        .iter()
-        .map(|name| {
-            let here = *drawn.get(name).ok_or(LOOSE)?;
-            lines
-                .iter()
-                .enumerate()
-                .find_map(|(k, line)| {
-                    let end = line.iter().position(|&end| near(end, here))?;
-                    Some(((*name).to_owned(), k, end))
-                })
-                .ok_or_else(|| LOOSE.to_owned())
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-
-    let feature = &mut history.features[at];
-    let mut made = Vec::new();
-    for (edge, line) in edges.iter().zip(&lines) {
-        let (id, points) = add_line(feature, *line)?;
+    let feature = history.features.get_mut(at).ok_or(LOOSE)?;
+    let mut ends = Vec::new();
+    for (k, edge) in edges.iter().enumerate() {
+        let made = projected
+            .get("links")
+            .and_then(|links| links.get(k))
+            .ok_or(OTHER)?;
         let link = json!({
             "kind": "project",
             "source": {"at": edge.mid, "body": edge.body, "type": "edge"},
             "edge_name": edge.name,
         });
-        let names = [(id, edge.name.to_owned())].into();
-        attach(feature, link, &names)?;
-        made.push(points);
+        let mut made = made.clone();
+        made["curve_edges"] = json!([edge.name]);
+        ends.extend(add_link(
+            feature,
+            link,
+            &made,
+            &projected,
+            std::slice::from_ref(edge.curve),
+        )?);
     }
-    for (name, k, end) in &ties {
-        let on = made.get(*k).and_then(|line| line.get(*end));
-        tie(feature, name, *on.ok_or(LOOSE)?)?;
-    }
-    Ok(ties.len())
+    tie_ends(feature, pending, shown, &ends)
 }
 
 /// The highest number of the ids of `rows` that start with `prefix`.
@@ -761,28 +893,32 @@ fn highest(rows: &[Value], prefix: char) -> u64 {
         .unwrap_or(0)
 }
 
-/// Adds a construction line with points of its own; gives its id and its points' places in
-/// the sketch's points.
-fn add_line(feature: &mut Value, ends: [[f64; 2]; 2]) -> Result<(String, [usize; 2]), String> {
+/// Adds a point to the sketch; gives its place among the points.
+fn add_point(sketch: &mut Value, at: [f64; 2]) -> Result<usize, String> {
     const BAD: &str = "the written sketch is malformed";
-    let sketch = feature.get_mut("sketch").ok_or(BAD)?;
     let points = sketch
         .get_mut("points")
         .and_then(Value::as_array_mut)
         .ok_or(BAD)?;
-    let (first, number) = (points.len(), highest(points, 'p'));
-    for (k, at) in (1..).zip(ends) {
-        points.push(json!({"id": format!("p{}", number + k), "pos": at, "fixed": false}));
-    }
+    let id = format!("p{}", highest(points, 'p') + 1);
+    points.push(json!({"id": id, "pos": at, "fixed": false}));
+    Ok(points.len() - 1)
+}
+
+/// Adds a construction curve of type `kind` on the points `ends` (field and place); gives its id.
+fn add_curve(sketch: &mut Value, kind: &str, ends: &[(&str, usize)]) -> Result<String, String> {
     let curves = sketch
         .get_mut("curves")
         .and_then(Value::as_array_mut)
-        .ok_or(BAD)?;
-    let id = format!("l{}", highest(curves, 'l') + 1);
-    curves.push(json!({
-        "id": id, "type": "line", "a": first, "b": first + 1, "construction": true,
-    }));
-    Ok((id, [first, first + 1]))
+        .ok_or("the written sketch is malformed")?;
+    let prefix = if kind == "arc" { 'a' } else { 'l' };
+    let id = format!("{prefix}{}", highest(curves, prefix) + 1);
+    let mut row = json!({"id": id, "type": kind, "construction": true});
+    for &(field, point) in ends {
+        row[field] = json!(point);
+    }
+    curves.push(row);
+    Ok(id)
 }
 
 /// Constrains the sketch point `name` to lie on the point at place `on`.
@@ -953,7 +1089,8 @@ type Point = [f64; 3];
 struct Curve {
     id: String,
     ends: [Point; 2],
-    points: [String; 2],
+    /// Its end points, and the centre of an arc.
+    points: Vec<String>,
     straight: bool,
     center: Option<Point>,
 }
@@ -989,7 +1126,10 @@ fn curve(row: &Value, at: &BTreeMap<&str, Point>) -> Option<Curve> {
     Some(Curve {
         id: row.get("id")?.as_str()?.to_owned(),
         ends: [*end("start")?, *end("end")?],
-        points: [name("start")?.to_owned(), name("end")?.to_owned()],
+        points: ["start", "end", "center"]
+            .into_iter()
+            .filter_map(|key| name(key).map(str::to_owned))
+            .collect(),
         straight,
         center: end("center").copied(),
     })
@@ -1109,68 +1249,13 @@ fn source_face(
     }
     match found.len() {
         1 => Ok(found.remove(0)),
-        0 => Err("no single face of a body has exactly its projected curves as edges".to_owned()),
+        0 => Err(NOWHERE.to_owned()),
         _ => Err("several faces have exactly its projected curves as edges".to_owned()),
     }
 }
 
-/// The name SolidCraft gives the face of the `from_end`th link from the last one, and the edge
-/// name of each of `curves`.
-fn link_names(
-    sketch: Option<&Value>,
-    from_end: usize,
-    curves: &[Curve],
-) -> Result<(String, BTreeMap<String, String>), String> {
-    const UNNAMED: &str = "SolidCraft names not every edge of the face, so an edit would lose one";
-    let sketch = sketch.ok_or("SolidCraft gave no projection")?;
-    let link = sketch
-        .get("links")
-        .and_then(Value::as_array)
-        .and_then(|links| links.get(links.len().checked_sub(from_end)?))
-        .ok_or("SolidCraft did not link the face")?;
-    let face = link
-        .get("face_name")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .ok_or(UNNAMED)?;
-    let id = link.get("id").and_then(Value::as_str).unwrap_or_default();
-    let names = link
-        .get("curve_edges")
-        .and_then(Value::as_array)
-        .ok_or(UNNAMED)?;
-    let at = positions(sketch);
-    let linked: Vec<Option<Curve>> = sketch
-        .get("curves")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| row.get("link").and_then(Value::as_str) == Some(id))
-        .map(|row| curve(row, &at))
-        .collect();
-    if linked.len() != curves.len() || names.len() != curves.len() {
-        return Err("SolidCraft's projection has other curves".to_owned());
-    }
-    let mut out = BTreeMap::new();
-    for curve in curves {
-        let mut same = linked.iter().zip(names).filter(|(l, _)| {
-            l.as_ref()
-                .is_some_and(|l| l.straight == curve.straight && same_ends(l.ends, curve.ends))
-        });
-        let (Some((_, name)), None) = (same.next(), same.next()) else {
-            return Err("SolidCraft's projection has other curves".to_owned());
-        };
-        let name = name.as_str().filter(|n| !n.is_empty()).ok_or(UNNAMED)?;
-        out.insert(curve.id.clone(), name.to_owned());
-    }
-    Ok((face.to_owned(), out))
-}
-
-/// Makes the curves named in `names` (and their points) those of `link`, in the sketch's order.
-fn attach(
-    feature: &mut Value,
-    mut link: Value,
-    names: &BTreeMap<String, String>,
-) -> Result<(), String> {
+/// Makes the curves `curves` (and their points) those of `link`.
+fn attach(feature: &mut Value, mut link: Value, curves: &[String]) -> Result<(), String> {
     const BAD: &str = "the written sketch is malformed";
     let sketch = feature.get_mut("sketch").ok_or(BAD)?;
     let links = sketch
@@ -1178,35 +1263,32 @@ fn attach(
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     let id = format!("j{}", links + 1);
-    let mut order = Vec::new();
     let mut ends = BTreeSet::new();
-    let mut highest: BTreeMap<String, u64> = BTreeMap::new();
-    let mut note = |name: &str| {
-        let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
-        if let Ok(n) = digits.parse::<u64>() {
-            let prefix = name[..name.len() - digits.len()].to_owned();
-            let held = highest.entry(prefix).or_default();
-            *held = (*held).max(n);
-        }
-    };
     for row in sketch
         .get_mut("curves")
         .and_then(Value::as_array_mut)
         .ok_or(BAD)?
     {
-        let curve = row.get("id").and_then(Value::as_str).unwrap_or_default();
-        note(curve);
-        if let Some(edge) = names.get(curve) {
-            order.push(edge.clone());
-            for key in ["a", "b", "c"] {
-                if let Some(point) = row.get(key).and_then(Value::as_u64) {
-                    ends.insert(point);
-                }
-            }
+        let own = row.get("id").and_then(Value::as_str);
+        if own.is_some_and(|own| curves.iter().any(|c| c == own)) {
+            ends.extend(["a", "b", "c"].iter().filter_map(|k| row.get(*k)?.as_u64()));
             row.as_object_mut()
                 .ok_or(BAD)?
                 .insert("link".to_owned(), json!(id));
         }
+    }
+    let mut highest_of: BTreeMap<String, u64> = BTreeMap::new();
+    let mut note = |row: &Value| {
+        let name = row.get("id").and_then(Value::as_str).unwrap_or_default();
+        let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+        if let Ok(n) = digits.parse::<u64>() {
+            let prefix = name[..name.len() - digits.len()].to_owned();
+            let held = highest_of.entry(prefix).or_default();
+            *held = (*held).max(n);
+        }
+    };
+    for row in sketch.get("curves").and_then(Value::as_array).ok_or(BAD)? {
+        note(row);
     }
     for (index, row) in sketch
         .get_mut("points")
@@ -1215,16 +1297,16 @@ fn attach(
         .iter_mut()
         .enumerate()
     {
-        note(row.get("id").and_then(Value::as_str).unwrap_or_default());
+        note(row);
         if ends.contains(&(index as u64)) {
             let row = row.as_object_mut().ok_or(BAD)?;
-            row.entry("link").or_insert_with(|| json!(id));
+            row.insert("link".to_owned(), json!(id));
             row.insert("fixed".to_owned(), json!(true));
         }
     }
-    let fields = link.as_object_mut().ok_or(BAD)?;
-    fields.insert("id".to_owned(), json!(id));
-    fields.insert("curve_edges".to_owned(), json!(order));
+    link.as_object_mut()
+        .ok_or(BAD)?
+        .insert("id".to_owned(), json!(id));
     let sketch = sketch.as_object_mut().ok_or(BAD)?;
     sketch
         .entry("links")
@@ -1237,8 +1319,8 @@ fn attach(
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or(BAD)?;
-    highest.insert("j".to_owned(), links as u64 + 1);
-    for (prefix, n) in highest {
+    highest_of.insert("j".to_owned(), links as u64 + 1);
+    for (prefix, n) in highest_of {
         let held = counters.get(&prefix).and_then(Value::as_u64).unwrap_or(0);
         counters.insert(prefix, json!(held.max(n)));
     }
