@@ -150,7 +150,8 @@ pub(super) fn measures(
     let key: u64 = key.trim().parse().ok()?;
     let mut found = bodies(ctx, feature, false)
         .into_iter()
-        .filter(|body| slot(body) == Some(key));
+        .filter(|body| slot(body) == Some(key))
+        .filter(|body| body.get(super::recorded::ANOTHER_SLOT).is_none());
     let (body, None) = (found.next()?, found.next()) else {
         return None;
     };

@@ -17,6 +17,20 @@ pub(super) fn slot(id: &str) -> Option<u64> {
     id.get(digits..)?.parse().ok()
 }
 
+/// The mark of a recorded body whose number is that of another body in the state after its step.
+pub(super) const ANOTHER_SLOT: &str = "slot_of_another";
+
+/// Whether the state `after` a step holds another body under the number of the body `id`, and not
+/// that body: an imported body has the numbers of its own file, which the design's bodies have too.
+fn slot_of_another(id: &str, after: &StoredStep) -> bool {
+    let number = slot(id);
+    after.bodies.iter().all(|body| body.id != id)
+        && after
+            .bodies
+            .iter()
+            .any(|body| number.is_some() && slot(&body.id) == number)
+}
+
 /// One recorded body as a row of `history_bodies`: `key` names the feature that `produced_by`
 /// or `consumed_by` it.
 fn row(body: &RecordedBody, key: &str, feature: &str, ends: bool) -> Option<Value> {
@@ -180,10 +194,14 @@ pub(super) fn attach(
                 ("consumed_by", &recorded.before),
                 ("produced_by", &recorded.after),
             ] {
-                bodies.extend(
-                    side.iter()
-                        .filter_map(|body| row(body, key, &id, ends(&body.id))),
-                );
+                bodies.extend(side.iter().filter_map(|body| {
+                    let mut row = row(body, key, &id, ends(&body.id))?;
+                    if key == "produced_by" && slot_of_another(&body.id, &after) {
+                        row.as_object_mut()?
+                            .insert(ANOTHER_SLOT.to_owned(), json!(true));
+                    }
+                    Some(row)
+                }));
             }
         }
         if let Some((all, exact)) = centers(&after) {
@@ -211,6 +229,29 @@ pub(super) fn attach(
 mod tests {
     use super::{lost_curves, slot};
     use serde_json::json;
+
+    #[test]
+    fn a_body_of_another_file_does_not_stand_for_the_one_with_its_number() {
+        let body = |id: &str| dutchman_core::design_history::states::measures::MeasuredBody {
+            id: id.to_owned(),
+            bounds: None,
+            faces: None,
+            shown: None,
+            volume: None,
+            centroid: None,
+            pieces: 1,
+            as_it_ends: false,
+        };
+        let after = super::StoredStep {
+            bodies: vec![body("design:body#1"), body("design:body#2")],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        assert!(super::slot_of_another("import:body#1", &after));
+        assert!(!super::slot_of_another("design:body#1", &after));
+        assert!(!super::slot_of_another("import:body#3", &after));
+    }
 
     #[test]
     fn a_body_a_cut_leaves_nothing_of_stays_on_record_without_faces() {

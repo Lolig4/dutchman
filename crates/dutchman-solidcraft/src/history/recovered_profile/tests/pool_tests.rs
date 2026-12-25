@@ -142,6 +142,12 @@ fn the_pieces_pair_with_stored_bodies_by_slot() {
     assert_eq!((faces, merged), (Some(10), None));
     // A slot the feature recorded no body for has nothing to pair with.
     assert_eq!(recovered_pool::measures(&ctx, "cut", "9"), None);
+    // Nor has a body whose number is that of another one in the state.
+    let mut imported = split_model([2, 7]);
+    imported["history_bodies"][2]["slot_of_another"] = json!(true);
+    let ctx = Context::testing(&imported);
+    assert_eq!(recovered_pool::measures(&ctx, "cut", "7"), None);
+    assert!(recovered_pool::measures(&ctx, "cut", "2").is_some());
     // Two bodies of one slot are no pairing.
     let twice = split_model([7, 7]);
     let ctx = Context::testing(&twice);
