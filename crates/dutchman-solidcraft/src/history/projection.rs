@@ -88,30 +88,284 @@ fn grouped(rows: &[Value], entities: &BTreeMap<&str, &str>) -> Vec<BTreeSet<Stri
 pub(crate) type Runner<'a> =
     dyn FnMut(&History, &[u64], &[Value]) -> Result<Vec<Value>, String> + 'a;
 
+/// A pending sketch on its way to being linked.
+struct Job {
+    /// The sketch's place among the history's features.
+    at: usize,
+    pending: Pending,
+    /// The sketch and the features that use it.
+    steps: Vec<u64>,
+    /// The sketch as drawn, and with its projected geometry fixed.
+    drawn: Value,
+    fixed: Value,
+    /// The sketch and its consumers as drawn, and how free the fixed sketch is.
+    before: Observed,
+    held_dof: Option<u64>,
+    /// The constraints its link added.
+    ties: usize,
+    /// Why it is not linked.
+    why: Option<String>,
+}
+
 /// Links the projected curves of every pending sketch that can be linked without changing any
 /// step, and says which sketches stay fixed. `run` runs a script on the history up to the last
 /// of the given features.
+///
+/// All sketches are tried together, in one replay each as drawn, fixed and linked. Those that
+/// fail are tried again one by one, on top of the ones kept.
 pub(crate) fn link(history: &mut History, run: &mut Runner<'_>) -> Vec<(String, String)> {
-    let pending = std::mem::take(&mut history.projections);
-    let mut kept = Vec::new();
-    for pending in pending {
-        let Some(at) = history
+    let mut found = Vec::new();
+    for pending in std::mem::take(&mut history.projections) {
+        let feature = history
             .features
             .iter()
-            .position(|f| f.get("id").and_then(Value::as_u64) == Some(pending.sketch))
-        else {
-            continue;
-        };
-        let name = history.features[at]
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if let Err(why) = keep_sketch(history, at, &pending, run) {
-            kept.push((name, why));
+            .enumerate()
+            .find(|(_, f)| f.get("id").and_then(Value::as_u64) == Some(pending.sketch));
+        if let Some((at, feature)) = feature {
+            let steps = std::iter::once(pending.sketch)
+                .chain(consumers(history, pending.sketch))
+                .collect::<Vec<u64>>();
+            found.push((at, feature.clone(), pending, steps));
         }
     }
-    kept
+    let mut kept = Vec::new();
+    let all: Vec<&[u64]> = found
+        .iter()
+        .map(|(_, _, _, steps)| steps.as_slice())
+        .collect();
+    let drawn = observe_all(history, &all, run);
+    let mut jobs = Vec::new();
+    for ((at, drawn_feature, pending, steps), before) in found.into_iter().zip(drawn) {
+        // One sketch's trouble must not take the others with it.
+        match before.or_else(|_| observe(history, &steps, run)) {
+            Ok(before) => jobs.push(Job {
+                at,
+                pending,
+                steps,
+                fixed: drawn_feature.clone(),
+                drawn: drawn_feature,
+                before,
+                held_dof: None,
+                ties: 0,
+                why: None,
+            }),
+            Err(why) => kept.push((at, why)),
+        }
+    }
+    let again = hold_all(history, &mut jobs, run);
+    let mut again_linked = link_all(history, &mut jobs, &again, run);
+    again_linked.extend(again);
+    again_linked.sort_unstable();
+    for &k in &again_linked {
+        if let Some(job) = jobs.get_mut(k) {
+            keep_sketch(history, job, run);
+        }
+    }
+    if !again_linked.is_empty() {
+        confirm(history, &mut jobs, run);
+    }
+    kept.extend(
+        jobs.into_iter()
+            .filter_map(|job| job.why.map(|why| (job.at, why))),
+    );
+    kept.sort_by_key(|(at, _)| *at);
+    kept.into_iter()
+        .map(|(at, why)| {
+            let name = history
+                .features
+                .get(at)
+                .and_then(|f| f.get("name")?.as_str());
+            (name.unwrap_or_default().to_owned(), why)
+        })
+        .collect()
+}
+
+fn put(history: &mut History, at: usize, feature: &Value) {
+    if let Some(place) = history.features.get_mut(at) {
+        *place = feature.clone();
+    }
+}
+
+fn stays_free(why: &str) -> String {
+    format!("its reference curves stay free to move: {why}")
+}
+
+fn stays_fixed(why: &str) -> String {
+    format!("its reference curves are written fixed: {why}")
+}
+
+/// Fixes every sketch's projected geometry and keeps that where it changes nothing; gives the
+/// sketches to try one by one.
+fn hold_all(history: &mut History, jobs: &mut [Job], run: &mut Runner<'_>) -> Vec<usize> {
+    for job in jobs.iter_mut() {
+        match history.features.get_mut(job.at) {
+            Some(feature) => {
+                if let Err(why) = hold(feature, &job.pending) {
+                    job.why = Some(why);
+                    put(history, job.at, &job.drawn);
+                }
+            }
+            None => job.why = Some("the written sketch is malformed".to_owned()),
+        }
+    }
+    let tried: Vec<usize> = (0..jobs.len())
+        .filter(|&k| jobs.get(k).is_some_and(|job| job.why.is_none()))
+        .collect();
+    let steps: Vec<&[u64]> = tried
+        .iter()
+        .filter_map(|&k| jobs.get(k).map(|job| job.steps.as_slice()))
+        .collect();
+    let seen = observe_all(history, &steps, run);
+    let mut again = Vec::new();
+    for (k, held) in tried.into_iter().zip(seen) {
+        let Some(job) = jobs.get_mut(k) else {
+            continue;
+        };
+        match held.and_then(|held| unchanged(&job.before, &held).map(|()| held)) {
+            Ok(held) => {
+                job.held_dof = held.dof;
+                if let Some(feature) = history.features.get(job.at) {
+                    job.fixed = feature.clone();
+                }
+            }
+            Err(_) => {
+                put(history, job.at, &job.drawn);
+                again.push(k);
+            }
+        }
+    }
+    again
+}
+
+/// Links every held sketch and keeps the links that prove out together; gives the sketches
+/// to try one by one. Those without a link stay fixed.
+fn link_all(
+    history: &mut History,
+    jobs: &mut [Job],
+    skip: &[usize],
+    run: &mut Runner<'_>,
+) -> Vec<usize> {
+    let tried: Vec<usize> = (0..jobs.len())
+        .filter(|&k| !skip.contains(&k) && jobs.get(k).is_some_and(|job| job.why.is_none()))
+        .collect();
+    // Every link is made on the sketches as drawn.
+    for &k in &tried {
+        if let Some(job) = jobs.get(k) {
+            put(history, job.at, &job.drawn);
+        }
+    }
+    let mut made = Vec::new();
+    for &k in &tried {
+        let Some(job) = jobs.get_mut(k) else {
+            continue;
+        };
+        let linked = survey(history, &job.pending, &job.steps, run).and_then(|survey| {
+            link_faces(history, job.at, &survey, run)
+                .map(|()| 0)
+                .or_else(|why| {
+                    put(history, job.at, &job.drawn);
+                    link_edges(history, job.at, &job.pending, &survey, run).map_err(|_| why)
+                })
+        });
+        match linked {
+            Ok(ties) => {
+                job.ties = ties;
+                made.push((k, history.features.get(job.at).cloned()));
+            }
+            Err(why) => job.why = Some(stays_fixed(&why)),
+        }
+        put(history, job.at, &job.drawn);
+    }
+    for &k in &tried {
+        if let Some(job) = jobs.get(k) {
+            put(history, job.at, &job.fixed);
+        }
+    }
+    for (k, linked) in &made {
+        if let (Some(job), Some(linked)) = (jobs.get(*k), linked) {
+            put(history, job.at, linked);
+        }
+    }
+    let steps: Vec<&[u64]> = made
+        .iter()
+        .filter_map(|(k, _)| jobs.get(*k).map(|job| job.steps.as_slice()))
+        .collect();
+    let seen = observe_all(history, &steps, run);
+    let mut again = Vec::new();
+    for (&(k, _), after) in made.iter().zip(seen) {
+        let Some(job) = jobs.get(k) else {
+            continue;
+        };
+        if after.and_then(|after| proves(job, after)).is_err() {
+            put(history, job.at, &job.fixed);
+            again.push(k);
+        }
+    }
+    again
+}
+
+/// Whether the linked sketch of `job`, seen as `after`, leaves every step as it was and is as
+/// free as the fixed one.
+fn proves(job: &Job, mut after: Observed) -> Result<(), String> {
+    after.constraints = after.constraints.saturating_sub(job.ties);
+    unchanged(&job.before, &after)?;
+    if after.dof == job.held_dof {
+        Ok(())
+    } else {
+        Err("the link holds other things than the reference curves".to_owned())
+    }
+}
+
+/// Holds and links one sketch, on top of what the history holds now.
+fn keep_sketch(history: &mut History, job: &mut Job, run: &mut Runner<'_>) {
+    put(history, job.at, &job.drawn);
+    let held = history
+        .features
+        .get_mut(job.at)
+        .ok_or_else(|| "the written sketch is malformed".to_owned())
+        .and_then(|feature| hold(feature, &job.pending))
+        .and_then(|()| observe(history, &job.steps, run))
+        .and_then(|held| unchanged(&job.before, &held).map(|()| held));
+    match held {
+        Ok(held) => {
+            job.held_dof = held.dof;
+            if let Some(feature) = history.features.get(job.at) {
+                job.fixed = feature.clone();
+            }
+        }
+        Err(why) => {
+            put(history, job.at, &job.drawn);
+            job.why = Some(stays_free(&why));
+            return;
+        }
+    }
+    put(history, job.at, &job.drawn);
+    if let Err(why) = link_sketch(history, job, run) {
+        put(history, job.at, &job.fixed);
+        job.why = Some(stays_fixed(&why));
+    }
+}
+
+/// After sketches were tried one by one, sees the links kept before them once more, and takes
+/// back any that no longer prove out.
+fn confirm(history: &mut History, jobs: &mut [Job], run: &mut Runner<'_>) {
+    let linked: Vec<usize> = (0..jobs.len())
+        .filter(|&k| jobs.get(k).is_some_and(|job| job.why.is_none()))
+        .collect();
+    let steps: Vec<&[u64]> = linked
+        .iter()
+        .filter_map(|&k| jobs.get(k).map(|job| job.steps.as_slice()))
+        .collect();
+    let seen = observe_all(history, &steps, run);
+    for (k, after) in linked.into_iter().zip(seen) {
+        let Some(job) = jobs.get_mut(k) else {
+            continue;
+        };
+        if let Err(why) = after.and_then(|after| proves(job, after)) {
+            put(history, job.at, &job.fixed);
+            job.why = Some(stays_fixed(&why));
+        }
+    }
 }
 
 /// The features that take their profile or path from the sketch.
@@ -133,36 +387,6 @@ fn consumers(history: &History, sketch: u64) -> Vec<u64> {
         .filter(|f| uses(f, sketch))
         .filter_map(|f| f.get("id").and_then(Value::as_u64))
         .collect()
-}
-
-/// Why a sketch doesn't follow, and whether its projected geometry is fixed instead.
-fn keep_sketch(
-    history: &mut History,
-    at: usize,
-    pending: &Pending,
-    run: &mut Runner<'_>,
-) -> Result<(), String> {
-    let id = pending.sketch;
-    let steps: Vec<u64> = std::iter::once(id).chain(consumers(history, id)).collect();
-    let before = observe(history, &steps, run)?;
-    let drawn = history.features[at].clone();
-    hold(&mut history.features[at], pending)?;
-    let held = observe(history, &steps, run).and_then(|held| {
-        unchanged(&before, &held)?;
-        Ok(held)
-    });
-    let held = match held {
-        Ok(held) => held,
-        Err(why) => {
-            history.features[at] = drawn;
-            return Err(format!("its reference curves stay free to move: {why}"));
-        }
-    };
-    let fixed = std::mem::replace(&mut history.features[at], drawn);
-    link_sketch(history, at, pending, &steps, &before, held.dof, run).map_err(|why| {
-        history.features[at] = fixed;
-        format!("its reference curves are written fixed: {why}")
-    })
 }
 
 /// Fixes the curves and points that projected entities became.
@@ -200,102 +424,75 @@ fn hold(feature: &mut Value, pending: &Pending) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the sketch's link, on the sketch as drawn.
-fn link_sketch(
-    history: &mut History,
-    at: usize,
+/// Links one sketch by faces, else by edges, and keeps the first link that proves out.
+fn link_sketch(history: &mut History, job: &mut Job, run: &mut Runner<'_>) -> Result<(), String> {
+    let survey = survey(history, &job.pending, &job.steps, run)?;
+    job.ties = 0;
+    let by_face = link_faces(history, job.at, &survey, run)
+        .and_then(|()| observe(history, &job.steps, run).and_then(|after| proves(job, after)));
+    let Err(why) = by_face else {
+        return Ok(());
+    };
+    put(history, job.at, &job.drawn);
+    let by_edge = link_edges(history, job.at, &job.pending, &survey, run).and_then(|ties| {
+        job.ties = ties;
+        observe(history, &job.steps, run).and_then(|after| proves(job, after))
+    });
+    by_edge.map_err(|_| why)
+}
+
+/// A sketch as SolidCraft shows it, and the bodies it can project from.
+struct Survey {
+    id: u64,
+    groups: Vec<Vec<Curve>>,
+    sketch: Value,
+    bodies: Vec<String>,
+    topology: Vec<Value>,
+}
+
+fn survey(
+    history: &History,
     pending: &Pending,
     steps: &[u64],
-    before: &Observed,
-    held_dof: Option<u64>,
     run: &mut Runner<'_>,
-) -> Result<(), String> {
+) -> Result<Survey, String> {
     if pending.missing > 0 || pending.faces.is_empty() {
         return Err("not all of its projected curves are written as curves".to_owned());
     }
     let id = pending.sketch;
+    let prefix = steps.get(..1).ok_or("it has no sketch")?;
     let shown = run(
         history,
-        &steps[..1],
+        prefix,
         &[roll(id), inspect_sketch(id), inspect(false)],
     )?;
-    let sketch = shown.get(1).ok_or("SolidCraft gave no sketch")?;
+    let sketch = shown.get(1).ok_or("SolidCraft gave no sketch")?.clone();
     let groups = pending
         .faces
         .iter()
-        .map(|ids| written_curves(sketch, ids))
+        .map(|ids| written_curves(&sketch, ids))
         .collect::<Result<Vec<_>, _>>()?;
-    let bodies: Vec<&str> = shown
+    let bodies: Vec<String> = shown
         .get(2)
         .and_then(|v| v.get("bodies"))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|b| b.get("name").and_then(Value::as_str))
+        .filter_map(|b| b.get("name")?.as_str().map(str::to_owned))
         .collect();
     let mut script = vec![roll(id)];
     for body in &bodies {
         script.push(json!({"command": "model.edges", "params": {"body": body}}));
         script.push(json!({"command": "model.faces", "params": {"body": body}}));
     }
-    let topology = run(history, &steps[..1], &script)?;
-    let drawn = history.features[at].clone();
-    let shown = Shown {
+    let topology = run(history, prefix, &script)?;
+    Ok(Survey {
         id,
+        groups,
         sketch,
-        bodies: &bodies,
-        topology: &topology,
-    };
-    let checked = Checked {
-        steps,
-        before,
-        held_dof,
-    };
-    let by_face = link_faces(history, at, &groups, &shown, run)
-        .and_then(|()| prove(history, &checked, 0, run));
-    let Err(why) = by_face else {
-        return Ok(());
-    };
-    history.features[at] = drawn.clone();
-    let by_edge = link_edges(history, at, pending, &shown, run)
-        .and_then(|ties| prove(history, &checked, ties, run));
-    by_edge.map_err(|_| {
-        history.features[at] = drawn;
-        why
+        bodies,
+        topology,
     })
-}
-
-/// A sketch as SolidCraft shows it, and the bodies it can project from.
-struct Shown<'a> {
-    id: u64,
-    sketch: &'a Value,
-    bodies: &'a [&'a str],
-    topology: &'a [Value],
-}
-
-/// What a linked sketch must leave as it was.
-struct Checked<'a> {
-    steps: &'a [u64],
-    before: &'a Observed,
-    held_dof: Option<u64>,
-}
-
-/// Whether the linked sketch, with `ties` constraints more, leaves every step as it was and
-/// is as free as the fixed one.
-fn prove(
-    history: &History,
-    checked: &Checked<'_>,
-    ties: usize,
-    run: &mut Runner<'_>,
-) -> Result<(), String> {
-    let mut after = observe(history, checked.steps, run)?;
-    after.constraints = after.constraints.saturating_sub(ties);
-    unchanged(checked.before, &after)?;
-    if after.dof == checked.held_dof {
-        Ok(())
-    } else {
-        Err("the link holds other things than the reference curves".to_owned())
-    }
 }
 
 /// SolidCraft's projection onto the sketch of the faces or edges given by `refs` (body, kind
@@ -326,13 +523,13 @@ fn project(
 fn link_faces(
     history: &mut History,
     at: usize,
-    groups: &[Vec<Curve>],
-    shown: &Shown<'_>,
+    shown: &Survey,
     run: &mut Runner<'_>,
 ) -> Result<(), String> {
+    let groups = &shown.groups;
     let faces = groups
         .iter()
-        .map(|curves| source_face(curves, shown.bodies, shown.topology))
+        .map(|curves| source_face(curves, &shown.bodies, &shown.topology))
         .collect::<Result<Vec<_>, _>>()?;
     let refs: Vec<_> = faces
         .iter()
@@ -362,7 +559,7 @@ struct Edge<'a> {
 }
 
 /// The edge of each curve that has exactly one, all on one body.
-fn single_edges<'a>(curves: &'a [Curve], shown: &Shown<'a>) -> Result<Vec<Edge<'a>>, String> {
+fn single_edges<'a>(curves: &'a [Curve], shown: &'a Survey) -> Result<Vec<Edge<'a>>, String> {
     let mut out = Vec::new();
     for curve in curves {
         let mut found = Vec::new();
@@ -397,7 +594,7 @@ fn single_edges<'a>(curves: &'a [Curve], shown: &Shown<'a>) -> Result<Vec<Edge<'
 }
 
 /// The faces parallel to the sketch plane that the edges bound.
-fn faces_beside(edges: &[Edge<'_>], shown: &Shown<'_>) -> Vec<(String, &'static str, Value)> {
+fn faces_beside(edges: &[Edge<'_>], shown: &Survey) -> Vec<(String, &'static str, Value)> {
     let plane = shown.sketch.get("world_plane");
     let axis = |key: &str| point(plane.and_then(|p| p.get(key)));
     let (Some(x), Some(y)) = (axis("x_dir"), axis("y_dir")) else {
@@ -479,11 +676,11 @@ fn link_edges(
     history: &mut History,
     at: usize,
     pending: &Pending,
-    shown: &Shown<'_>,
+    shown: &Survey,
     run: &mut Runner<'_>,
 ) -> Result<usize, String> {
     const LOOSE: &str = "not all of its ends are on edges SolidCraft names";
-    let curves = written_curves(shown.sketch, &pending.curves)?;
+    let curves = written_curves(&shown.sketch, &pending.curves)?;
     if !curves.iter().all(|curve| curve.straight) {
         return Err(LOOSE.to_owned());
     }
@@ -518,7 +715,7 @@ fn link_edges(
         .flat_map(|curve| curve.points.iter().map(String::as_str))
         .chain(pending.points.iter().map(String::as_str))
         .collect();
-    let drawn = places(shown.sketch);
+    let drawn = places(&shown.sketch);
     let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= NEAR;
     // For each, the linked line and which of its ends is there.
     let ties = ends
@@ -636,18 +833,52 @@ struct Observed {
     bodies: Vec<Vec<(String, Option<u64>, f64)>>,
 }
 
-fn observe(history: &History, steps: &[u64], run: &mut Runner<'_>) -> Result<Observed, String> {
+/// The commands that show a sketch and its consumers' bodies.
+fn look(steps: &[u64]) -> Vec<Value> {
     let Some((&sketch, consumers)) = steps.split_first() else {
-        return Err("it has no sketch".to_owned());
+        return Vec::new();
     };
     let mut script = vec![roll(sketch), inspect_sketch(sketch)];
     for &step in consumers {
         script.push(roll(step));
         script.push(inspect(true));
     }
-    let results = run(history, steps, &script)?;
+    script
+}
+
+/// Each sketch of `all` and its consumers, seen in one replay.
+fn observe_all(
+    history: &History,
+    all: &[&[u64]],
+    run: &mut Runner<'_>,
+) -> Vec<Result<Observed, String>> {
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let script: Vec<Value> = all.iter().flat_map(|steps| look(steps)).collect();
+    let results = run(history, &all.concat(), &script);
+    let mut rest = results.as_deref().unwrap_or_default();
+    all.iter()
+        .map(|steps| {
+            let (own, after) = rest.split_at(look(steps).len().min(rest.len()));
+            rest = after;
+            match &results {
+                Ok(_) => observed(steps, own),
+                Err(why) => Err(why.clone()),
+            }
+        })
+        .collect()
+}
+
+fn observe(history: &History, steps: &[u64], run: &mut Runner<'_>) -> Result<Observed, String> {
+    observed(steps, &run(history, steps, &look(steps))?)
+}
+
+/// What the results of [`look`] show.
+fn observed(steps: &[u64], results: &[Value]) -> Result<Observed, String> {
+    let consumers = steps.len().checked_sub(1).ok_or("it has no sketch")?;
     let shown = results.get(1).ok_or("SolidCraft gave no sketch")?;
-    let bodies = (0..consumers.len())
+    let bodies = (0..consumers)
         .map(|k| {
             let rolled = results.get(2 * k + 2);
             if let Some(failing) = rolled.and_then(|r| r.get("failing")?.as_array()) {
@@ -842,7 +1073,7 @@ fn faces_of(name: &str) -> Vec<&str> {
 /// The one face whose edges are exactly the projected curves: its body and a point on it.
 fn source_face(
     curves: &[Curve],
-    bodies: &[&str],
+    bodies: &[String],
     topology: &[Value],
 ) -> Result<(String, Value), String> {
     let mut found = Vec::new();

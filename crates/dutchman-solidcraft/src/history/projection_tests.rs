@@ -265,6 +265,64 @@ fn reference_curves_stay_free_where_fixing_them_changes_a_step() {
     assert_eq!(history.features, drawn);
 }
 
+/// Two sketches like the one of [`history`], each with its own consumer; `faults` says what
+/// is wrong with each. Counts the replays that measure the bodies.
+fn link_two(faults: [Fault; 2]) -> (History, Vec<(String, String)>, usize) {
+    let mut history = history();
+    let mut second = history.features.clone();
+    second[0]["id"] = json!(5);
+    second[0]["name"] = json!("Second");
+    second[1] = json!({"id": 6, "type": "extrude", "sketch": 5});
+    history.features.extend(second);
+    let mut pending = history.projections[0].clone();
+    pending.sketch = 5;
+    history.projections.push(pending);
+    let mut replays = 0;
+    let kept = link(&mut history, &mut |history, after, script| {
+        replays += usize::from(script.iter().any(|c| c["params"]["measure"] == true));
+        // Each part of the script from one rollback to the next is about one sketch.
+        let mut results = Vec::new();
+        let mut from = 0;
+        for to in 1..=script.len() {
+            let rolls = |c: &Value| c["command"] == "timeline.roll_to";
+            if script.get(to).is_some_and(|c| !rolls(c)) {
+                continue;
+            }
+            let rolled = script[from]["params"]["feature"].as_u64();
+            let which = usize::from(rolled > Some(4));
+            let mut own = History::default();
+            own.features = history.features[2 * which..2 * which + 2].to_vec();
+            results.extend(solidcraft(faults[which])(&own, after, &script[from..to])?);
+            from = to;
+        }
+        Ok(results)
+    });
+    (history, kept, replays)
+}
+
+#[test]
+fn sketches_are_tried_together_in_three_replays() {
+    let (history, kept, replays) = link_two([Fault::None, Fault::None]);
+    assert_eq!(kept, []);
+    assert_eq!(replays, 3);
+    for at in [0, 2] {
+        assert_eq!(history.features[at]["sketch"]["links"][0]["id"], "j1");
+    }
+}
+
+#[test]
+fn a_sketch_that_fails_leaves_the_others_linked() {
+    for fault in [Fault::OtherBody, Fault::Held] {
+        let (history, kept, _) = link_two([Fault::None, fault]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, "Second");
+        assert_eq!(history.features[0]["sketch"]["links"][0]["id"], "j1");
+        assert_eq!(history.features[2]["sketch"].get("links"), None);
+        let fixed = &history.features[2]["sketch"]["curves"][0]["fixed"];
+        assert_eq!(*fixed == true, fault == Fault::OtherBody);
+    }
+}
+
 #[test]
 fn only_projected_sketch_records_are_linked() {
     let row = |projected, kind, name| json!({"projected": projected, "kind": kind, "result_refs": [name, null]});
