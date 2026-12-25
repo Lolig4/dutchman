@@ -1576,7 +1576,26 @@ impl SolidCraftWriter {
         if workers < 2 {
             return recovered.iter().map(|_| None).collect();
         }
+        // One replay rolled from step to step settles those that match in every measure; the
+        // check of all steps asks for the same one.
+        let rolled = match self.selected_evaluator(&self.verification) {
+            Ok(cli) => self.measured_steps(
+                model,
+                history,
+                step,
+                cli.as_ref(),
+                self.timeout,
+                &Default::default(),
+            ),
+            Err(_) => Default::default(),
+        };
         dutchman_core::parallel::prepare_ordered(recovered, workers, |row| {
+            if row.stored.is_some() && rolled.contains_key(&row.id) {
+                return Ok(history::infer::Fit::Matches(history::infer::Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                }));
+            }
             let prefix = through_last(history, &[row.id]);
             let prefix = prefix.as_ref().unwrap_or(history);
             match self.recovered_fit(model, prefix, step, &row.stored, progress) {
