@@ -696,6 +696,7 @@ pub(crate) fn map(
             trimmed: false,
             path: false,
             chain: false,
+            radius: None,
         });
     }
     if reduced {

@@ -157,9 +157,25 @@ pub(crate) struct Pending {
     /// The open tangent chain of a variable fillet, in order from its start: SolidCraft is given
     /// its first edge and runs the radius law along its own tangent chain from it.
     pub(super) chain: bool,
+    /// The one radius (mm) of a fillet that has the same all along.
+    pub(super) radius: Option<f64>,
 }
 
 impl Pending {
+    /// Whether the roundings of two of its edges may reach each other across a face between
+    /// them: which of the two keeps its place then depends on their order ([`inner_first`]).
+    fn close(&self) -> bool {
+        let Some(radius) = self.radius else {
+            return false;
+        };
+        let straight = || self.edges.iter().filter(|input| input.straight);
+        straight().enumerate().any(|(index, a)| {
+            straight()
+                .take(index)
+                .any(|b| beside(a.ends, b.ends).is_some_and(|gap| gap < 4.0 * radius))
+        })
+    }
+
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
             || self.edges.iter().any(|edge| !edge.straight)
@@ -179,6 +195,7 @@ impl Pending {
     pub(super) fn needs_faces(&self) -> bool {
         !self.named_edges.is_empty()
             || self.curvature
+            || self.close()
             || (self.angle_chamfer
                 && self.square_faces
                 && self.edges.iter().any(|input| !input.straight))
@@ -1080,6 +1097,14 @@ fn group(
         trimmed: trimmed && !chain,
         path: false,
         chain,
+        radius: group
+            .pointer("/radius/radius")
+            .and_then(Value::as_f64)
+            .filter(|_| {
+                kind == "fillet"
+                    && !curvature
+                    && group.pointer("/radius/kind").and_then(Value::as_str) == Some("constant")
+            }),
     };
     if weighted && !curvature && !two_offsets {
         report.push(
@@ -2008,6 +2033,156 @@ fn sweep<'a>(
     .and_then(unit)
     .ok_or("its edge's extrusion direction is not resolved")?;
     Ok((sketch, mapped, direction, depth))
+}
+
+/// How far apart two parallel edges lie that run beside each other for some way.
+fn beside(a: Segment, b: Segment) -> Option<f64> {
+    let along = unit(sub(a.1, a.0))?;
+    let other = unit(sub(b.1, b.0))?;
+    if dot(along, other).abs() < 1.0 - 1e-9 {
+        return None;
+    }
+    let at = |p: V3| dot(sub(p, a.0), along);
+    let (from, to) = (at(b.0).min(at(b.1)), at(b.0).max(at(b.1)));
+    if to.min(at(a.1)) - from.max(0.0) <= crate::tolerances::FACE_POSITION_MM {
+        return None;
+    }
+    let off = sub(b.0, a.0);
+    let square = dot(off, off) - dot(off, along).powi(2);
+    Some(square.max(0.0).sqrt())
+}
+
+/// `selections` of a fillet with those apart whose roundings reach over an outer edge's from an
+/// inner corner, the inner corners first. Fusion rounds those first and lets the outer edges
+/// follow them, while SolidCraft, given both in one step, does it the other way round.
+pub(super) fn inner_first(
+    pending: &Pending,
+    selections: Vec<Selection>,
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+) -> Vec<Selection> {
+    if !pending.close() || pending.unequal.is_some() || pending.path || pending.chain {
+        return selections;
+    }
+    let split = |selection: &Selection| -> Option<[Selection; 2]> {
+        let mut named = bodies.iter().zip(faces);
+        let ((_, edges), faces) = named.find(|((name, _), _)| *name == selection.body)?;
+        let corners = selection
+            .points
+            .iter()
+            .map(|point| {
+                let edge = edges.iter().find(|edge| near(edge.mid, *point))?;
+                Some((*point, edge, Corner::of(edge, edges, faces)))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let radius = pending.radius?;
+        let meet = corners.iter().any(|(_, a, corner)| {
+            let Some(outer) = corner.as_ref().filter(|corner| !corner.inner) else {
+                return false;
+            };
+            corners.iter().any(|(_, b, corner)| {
+                corner.as_ref().is_some_and(|inner| {
+                    inner.inner
+                        && inner.faces.iter().any(|face| outer.faces.contains(face))
+                        && beside((a.start, a.end), (b.start, b.end))
+                            .is_some_and(|gap| radius * (outer.reach + inner.reach) > gap + 1e-6)
+                })
+            })
+        });
+        if !meet {
+            return None;
+        }
+        // An edge that is no corner between two planes keeps its place with the outer ones.
+        let (first, then): (Vec<_>, Vec<_>) = corners
+            .iter()
+            .partition(|(_, _, corner)| corner.as_ref().is_some_and(|corner| corner.inner));
+        Some([first, then].map(|part| Selection {
+            body: selection.body.clone(),
+            points: part.into_iter().map(|(point, ..)| *point).collect(),
+        }))
+    };
+    selections
+        .into_iter()
+        .flat_map(|selection| match split(&selection) {
+            Some(parts) => Vec::from(parts),
+            None => vec![selection],
+        })
+        .collect()
+}
+
+/// The direction in which the plane face `name` lies from its straight edge `edge`: a line across
+/// the edge crosses the rest of the face's outline an odd number of times there, and an even
+/// number of times on the other side. `None` where that does not tell.
+fn onto(edge: &ReplayedEdge, edges: &[ReplayedEdge], name: &str, normal: V3) -> Option<V3> {
+    let along = unit(sub(edge.end, edge.start))?;
+    let across = unit(cross(normal, along))?;
+    // Off the middle, where other corners are as likely to lie.
+    let from = edge.length * 0.1371;
+    let at = |p: V3| {
+        let off = sub(p, edge.mid);
+        (dot(off, along) - from, dot(off, across))
+    };
+    let [mut ahead, mut behind] = [0usize, 0];
+    for other in edges {
+        let shown = other.faces().is_some_and(|faces| faces.contains(&name));
+        if !shown || std::ptr::eq(other, edge) {
+            continue;
+        }
+        for (a, b) in [(other.start, other.mid), (other.mid, other.end)] {
+            let ((s, t), (u, v)) = (at(a), at(b));
+            if (s > 0.0) == (u > 0.0) {
+                continue;
+            }
+            let crossed = t + (v - t) * s / (s - u);
+            if crossed.abs() <= crate::tolerances::FACE_POSITION_MM {
+                return None;
+            }
+            let count = if crossed > 0.0 {
+                &mut ahead
+            } else {
+                &mut behind
+            };
+            *count = count.saturating_add(1);
+        }
+    }
+    match (ahead % 2, behind % 2) {
+        (1, 0) => Some(across),
+        (0, 1) => Some(across.map(|x| -x)),
+        _ => None,
+    }
+}
+
+/// The corner two planes make at a straight edge.
+struct Corner<'a> {
+    faces: [&'a str; 2],
+    /// Whether the body lies on the wide side of it, as at the foot of a wall.
+    inner: bool,
+    /// How far from the edge a rounding of radius 1 ends on each plane.
+    reach: f64,
+}
+
+impl<'a> Corner<'a> {
+    fn of(edge: &'a ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> Option<Self> {
+        if !straight(edge) {
+            return None;
+        }
+        let names = <[&str; 2]>::try_from(edge.faces()?).ok()?;
+        let normal = |name: &str| {
+            let mut found = faces.iter().filter(|face| face.name == name);
+            found.next().filter(|_| found.next().is_none())?.normal
+        };
+        let first = normal(names[0])?;
+        let cosine = dot(first, normal(names[1])?);
+        let side = dot(first, onto(edge, edges, names[1], normal(names[1])?)?);
+        if side.abs() <= 1e-6 || cosine <= -1.0 + 1e-9 {
+            return None;
+        }
+        Some(Self {
+            faces: names,
+            inner: side > 0.0,
+            reach: ((1.0 - cosine) / (1.0 + cosine)).max(0.0).sqrt(),
+        })
+    }
 }
 
 /// One independent body's selection, in order of first appearance in the input edges.
@@ -3721,6 +3896,95 @@ mod tests {
     use super::{generated, historical, recover_sample, Context};
     use crate::history::sketch::Mapped;
 
+    /// A wall 10 long, 2 thick and `height` high, standing on a larger plate.
+    fn wall(
+        height: f64,
+    ) -> (
+        crate::verify::ReplayedBodies,
+        Vec<Vec<crate::verify::ReplayedFace>>,
+    ) {
+        let line = |name: &str, start: super::V3, end: super::V3| crate::verify::ReplayedEdge {
+            start,
+            end,
+            mid: [0, 1, 2].map(|i| f64::midpoint(start[i], end[i])),
+            length: super::dot(super::sub(end, start), super::sub(end, start)).sqrt(),
+            name: name.to_owned(),
+            index: None,
+            circle: None,
+        };
+        let sides = [
+            ("front", [0.0, -1.0, 0.0], [0.0, 0.0], [10.0, 0.0]),
+            ("right", [1.0, 0.0, 0.0], [10.0, 0.0], [10.0, 2.0]),
+            ("back", [0.0, 1.0, 0.0], [10.0, 2.0], [0.0, 2.0]),
+            ("left", [-1.0, 0.0, 0.0], [0.0, 2.0], [0.0, 0.0]),
+        ];
+        let mut edges = Vec::new();
+        let mut faces = Vec::new();
+        let mut before = "left";
+        for (name, normal, [a, b], [c, d]) in sides {
+            edges.push(line(&format!("{name}|top"), [a, b, height], [c, d, height]));
+            edges.push(line(&format!("{name}|plate"), [a, b, 0.0], [c, d, 0.0]));
+            edges.push(line(
+                &format!("{before}|{name}"),
+                [a, b, 0.0],
+                [a, b, height],
+            ));
+            // The plate's own rim.
+            let out = |x: f64| if x > 0.0 { x + 20.0 } else { x - 20.0 };
+            let rim = [[out(a), out(b), 0.0], [out(c), out(d), 0.0]];
+            edges.push(line(&format!("{name}rim|plate"), rim[0], rim[1]));
+            faces.push((name, normal));
+            before = name;
+        }
+        faces.extend([("top", [0.0, 0.0, 1.0]), ("plate", [0.0, 0.0, 1.0])]);
+        let faces = faces
+            .into_iter()
+            .map(|(name, normal)| crate::verify::ReplayedFace {
+                name: name.to_owned(),
+                area: 1.0,
+                normal: Some(normal),
+                cylinder: None,
+                // The one point given of a face tells nothing about where it lies.
+                point: [500.0; 3],
+            })
+            .collect();
+        (vec![("Part".to_owned(), edges)], vec![faces])
+    }
+
+    #[test]
+    fn roundings_that_reach_each_other_start_at_the_inner_corner() {
+        let input = |z: f64| super::Input {
+            point: [5.0, 0.0, z],
+            ends: ([0.0, 0.0, z], [10.0, 0.0, z]),
+            tangent: [1.0, 0.0, 0.0],
+            length: 10.0,
+            straight: true,
+            circle: None,
+            recorded: None,
+        };
+        let split = |height: f64, radius: Option<f64>| {
+            let (bodies, faces) = wall(height);
+            let pending = super::Pending {
+                radius,
+                ..proof(vec![input(height), input(0.0)])
+            };
+            let whole = vec![super::Selection {
+                body: "Part".to_owned(),
+                points: vec![[5.0, 0.0, height], [5.0, 0.0, 0.0]],
+            }];
+            super::inner_first(&pending, whole, &bodies, &faces)
+                .into_iter()
+                .map(|part| part.points)
+                .collect::<Vec<_>>()
+        };
+        let (top, foot) = ([5.0, 0.0, 4.0], [5.0, 0.0, 0.0]);
+        assert_eq!(split(4.0, Some(3.0)), [vec![foot], vec![top]]);
+        // Two roundings with room for both stay one step, as does a fillet of varying radius.
+        assert_eq!(split(4.0, Some(2.0)), [vec![top, foot]]);
+        assert_eq!(split(4.0, Some(1.0)), [vec![top, foot]]);
+        assert_eq!(split(4.0, None), [vec![top, foot]]);
+    }
+
     fn proof(edges: Vec<super::Input>) -> super::Pending {
         super::Pending {
             feature: 0,
@@ -3738,6 +4002,7 @@ mod tests {
             trimmed: false,
             path: false,
             chain: false,
+            radius: None,
         }
     }
 

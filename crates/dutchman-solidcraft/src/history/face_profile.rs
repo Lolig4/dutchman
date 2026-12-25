@@ -228,6 +228,7 @@ pub(super) fn map(
         trimmed: false,
         path: false,
         chain: false,
+        radius: None,
     });
     Ok((key, profiles))
 }
@@ -412,6 +413,7 @@ pub(super) fn map_wall(
     ctx.blends.push(super::blend::Pending {
         carriers: Vec::new(),
         chain: false,
+        radius: None,
         named_edges: Vec::new(),
         feature: 0,
         outcome: 0,
@@ -1039,6 +1041,7 @@ impl EntryFace {
             trimmed: false,
             path: false,
             chain: false,
+            radius: None,
         }
     }
 }

@@ -3470,6 +3470,7 @@ fn map_into(
                         trimmed: false,
                         path: false,
                         chain: false,
+                        radius: None,
                     });
                 }
 
@@ -4376,6 +4377,7 @@ pub(crate) fn prove_blends(
                     Some(Ok(before)) => match &pending.face {
                         None => blend::prove(pending, &before.bodies, &before.faces).and_then(
                             |selections| {
+                                let selections = blend::inner_first(pending, selections, &before.bodies, &before.faces);
                                 if pending.path {
                                     let [selection] = selections.as_slice() else {
                                         return Err("its input edge path crosses several rebuilt bodies, which is not supported yet".to_owned());
@@ -8362,6 +8364,7 @@ mod tests {
         let plain = blend::Pending {
             carriers: Vec::new(),
             chain: false,
+            radius: None,
             named_edges: Vec::new(),
             feature: 1,
             outcome: 1,
@@ -8432,6 +8435,7 @@ mod tests {
         history.blends.push(blend::Pending {
             carriers: Vec::new(),
             chain: false,
+            radius: None,
             named_edges: Vec::new(),
             feature: 1,
             outcome: 1,

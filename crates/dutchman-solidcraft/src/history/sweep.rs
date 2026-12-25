@@ -223,6 +223,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 trimmed: false,
                 path: true,
                 chain: false,
+                radius: None,
             });
         } else {
             fields.insert("path_sketch".to_owned(), json!(path_sketch));
