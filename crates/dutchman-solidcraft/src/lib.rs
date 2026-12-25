@@ -30,6 +30,7 @@ mod missing;
 mod opening;
 mod openscad;
 mod output_links;
+mod picks;
 mod work;
 mod written_verification;
 #[cfg(not(target_family = "wasm"))]
@@ -5196,6 +5197,17 @@ impl Writer for SolidCraftWriter {
                     .get()
                     .map_or(error, |why| Error::Encode(why.clone())))
             }
+        };
+        let bytes = if self.construction {
+            bytes
+        } else {
+            let cli = builder.selected_evaluator(&builder.replay);
+            let named = cli.ok().and_then(|cli| {
+                verify::construction(|| {
+                    picks::named(cli.as_ref(), &bytes, builder.opening_budget())
+                })
+            });
+            named.unwrap_or(bytes)
         };
         #[cfg(not(target_family = "wasm"))]
         answers::tell("while building");
