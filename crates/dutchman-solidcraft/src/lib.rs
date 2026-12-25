@@ -3453,6 +3453,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.contradicted(id)
     }
 
+    fn operand_shapes(&mut self, part: &Model) -> history::infer::OperandShapes {
+        self.0.operand_shapes(part)
+    }
+
     fn bridges(&self) -> std::collections::BTreeMap<String, history::bridge::Bridge> {
         self.0.bridges()
     }
@@ -3497,6 +3501,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
+    fn operand_shapes(&mut self, part: &Model) -> history::infer::OperandShapes {
+        self.stored.operand_shapes(part)
+    }
+
     fn step(&mut self, feature: &str) -> Option<StoredStep> {
         let mut step = self.stored.after(self.model, feature)?;
         // One body without a box would leave the whole state unusable.

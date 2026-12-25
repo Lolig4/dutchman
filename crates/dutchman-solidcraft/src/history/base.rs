@@ -642,6 +642,11 @@ pub(super) fn import_recorded_slot(
     let (Some(nest), None) = (nests.next(), nests.next()) else {
         return Ok(None);
     };
+    // This component's states may hold the body as it was before another one changed it.
+    let nest = id
+        .and_then(|id| ctx.operand_shapes.get(&(id.to_owned(), nest.id.clone())))
+        .cloned()
+        .unwrap_or(nest);
     let own = nest.records.bodies.first();
     let stored_name = own.and_then(|body| body.name.clone());
     if own.is_some_and(placed_apart) {

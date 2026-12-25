@@ -1817,6 +1817,8 @@ pub(crate) struct Context<'a> {
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// Bodies taken from other components, in the shape the whole design last gave them.
+    operand_shapes: infer::OperandShapes,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
     /// captured history body registered beside the final body it becomes. An alias shares
     /// its body's name without making that name ambiguous.
@@ -1939,6 +1941,7 @@ impl<'a> Context<'a> {
             topological_replay_required: false,
             native_loft_replay_required: false,
             named_bodies: Vec::new(),
+            operand_shapes: Default::default(),
             body_aliases: std::collections::BTreeSet::new(),
             imported_slots: Vec::new(),
             unnamed_bodies: false,
@@ -2762,6 +2765,7 @@ fn map_into(
     // Base imports use their explicit tool output; face-selection proofs continue
     // to read the original sampled input rows in `wire`.
     ctx.set_source(base_source.as_ref().unwrap_or(model));
+    ctx.operand_shapes = check.operand_shapes(model);
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;

@@ -9,6 +9,7 @@
 //! Only Fusion's states are measured. What other formats store at a step has not been compared
 //! with their files yet.
 
+use super::RecordedBody;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
@@ -160,6 +161,15 @@ impl<'a> DesignStates<'a> {
             limits: LIMITS,
             measured: OnceLock::new(),
         }
+    }
+
+    /// The shapes, as the whole design last left them, of the bodies `part`'s features take
+    /// from other components, by feature and body.
+    pub fn operand_shapes(&self, part: &Model) -> BTreeMap<(String, String), RecordedBody> {
+        if !part.ir.fragment {
+            return BTreeMap::new();
+        }
+        super::StateIndex::new(&self.design.ir).operand_shapes(&part.ir)
     }
 
     /// The bodies of `part` the source stores after `feature`. `part` is the design or a slice

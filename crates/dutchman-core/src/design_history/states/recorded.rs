@@ -269,6 +269,49 @@ impl StateIndex<'_> {
             .collect()
     }
 
+    /// For each body a feature of `part`, a component's slice, takes from another component:
+    /// that body as the last earlier feature of the whole design that picks or outputs it
+    /// left it. The slice's own states may still hold it as it was before that. Keyed by the
+    /// taking feature and the body; absent when that last state isn't stored.
+    pub(super) fn operand_shapes(&self, part: &CadIr) -> BTreeMap<(String, String), RecordedBody> {
+        let foreign: BTreeSet<&str> = marked(part, FOREIGN).collect();
+        let mut shapes = BTreeMap::new();
+        if foreign.is_empty() {
+            return shapes;
+        }
+        let rank = |id: &str| {
+            let place = self.outputs.places.get(id)?;
+            self.outputs.positions.get(&place.after).copied()
+        };
+        let makers = super::measures::makers(self);
+        let order: BTreeMap<usize, &Feature> = self
+            .ir
+            .design
+            .features
+            .iter()
+            .filter_map(|row| Some((rank(row.id.as_str())?, row)))
+            .collect();
+        for taker in &part.design.features {
+            let Some(at) = rank(taker.id.as_str()) else {
+                continue;
+            };
+            let (ids, _) = named(taker, false);
+            for id in ids.iter().filter(|id| foreign.contains(id.as_str())) {
+                let last = order.range(..at).map(|(_, row)| row).rev().find(|row| {
+                    makers.get(id).is_some_and(|by| by == row.id.as_str())
+                        || named(row, false).0.contains(id)
+                });
+                let body = last
+                    .and_then(|row| self.recorded(row.id.as_str()))
+                    .and_then(|recorded| recorded.after.into_iter().find(|b| &b.id == id));
+                if let Some(body) = body {
+                    shapes.insert((taker.id.as_str().to_owned(), id.clone()), body);
+                }
+            }
+        }
+        shapes
+    }
+
     /// The bodies a base feature moves elsewhere, as into a new component: each is gone at
     /// the feature, and a new body with the same points and surfaces is there instead. Those
     /// marked on a component's slice, whose own history lacks that feature, count too.

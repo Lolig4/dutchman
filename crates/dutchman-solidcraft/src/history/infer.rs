@@ -36,6 +36,12 @@ pub(crate) struct Measure {
     pub(crate) deviation: Option<crate::verify::Deviation>,
 }
 
+/// [`dutchman_core::design_history::states::measures::DesignStates::operand_shapes`].
+pub(crate) type OperandShapes = std::collections::BTreeMap<
+    (String, String),
+    dutchman_core::design_history::states::RecordedBody,
+>;
+
 /// The measurement the writer supplies: the existing body comparison (body count, box,
 /// volume and area against the source's final shape, or the centers of the bodies the source
 /// stores after the feature). `final_state` means no later active feature builds geometry, so
@@ -74,6 +80,11 @@ pub(crate) trait Host {
         _stored: &[crate::verify::StoredBody],
     ) -> Option<Vec<(String, crate::verify::Placed)>> {
         None
+    }
+
+    /// The bodies features take from other components, as the whole design last left them.
+    fn operand_shapes(&mut self, _part: &dutchman_core::Model) -> OperandShapes {
+        OperandShapes::default()
     }
 
     /// Whether an earlier replay showed that the profile given for the source feature `id` does

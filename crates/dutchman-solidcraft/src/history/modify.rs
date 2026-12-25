@@ -410,6 +410,15 @@ pub(super) fn bring_in_other_history_bodies(
         }
         return Ok(());
     }
+    if matches!(
+        selection.get("kind").and_then(Value::as_str),
+        Some("bodies" | "resolved" | "resolved_set")
+    ) {
+        for id in members(selection)?.into_iter().filter_map(|id| id.as_str()) {
+            bring_in_plain_body(source, id, ctx)?;
+        }
+        return Ok(());
+    }
     if selection.get("kind").and_then(Value::as_str) != Some("historical") {
         return Ok(());
     }
@@ -425,6 +434,37 @@ pub(super) fn bring_in_other_history_bodies(
     };
     for slot in unmade_slots(source, &held, selection, ctx) {
         super::base::import_recorded_slot(source, slot, ctx)?;
+    }
+    Ok(())
+}
+
+/// Brings in a body picked by its plain id that no feature of the source's own component made,
+/// and names it by that id: the import its slot already has, else one of the recorded shape.
+fn bring_in_plain_body(source: &Value, id: &str, ctx: &mut Context) -> Result<(), String> {
+    let own = source.get("product_definition").and_then(Value::as_str);
+    let Some(slot) = super::recorded::slot(id) else {
+        return Ok(());
+    };
+    let made_here = ctx.arena("features").iter().any(|row| {
+        row.get("product_definition").and_then(Value::as_str) == own
+            && row
+                .get("outputs")
+                .and_then(Value::as_array)
+                .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+    });
+    if own.is_none() || made_here || ctx.named_bodies.iter().any(|(known, _)| known == id) {
+        return Ok(());
+    }
+    let mut imported = ctx.imported_slots.iter().filter(|(held, _)| *held == slot);
+    let name = match (imported.next(), imported.next()) {
+        (Some((_, name)), None) => Some(name.clone()),
+        (None, _) if !slot_claimed(source, slot, ctx) => {
+            super::base::import_recorded_slot(source, slot, ctx)?
+        }
+        _ => None,
+    };
+    if let Some(name) = name {
+        ctx.named_bodies.push((id.to_owned(), name));
     }
     Ok(())
 }
@@ -1866,6 +1906,34 @@ mod tests {
             ("f3d:history-body:entity#h1-3".into(), "Body 3".into()),
         ]);
         assert!(slot_bodies(&source, &held, &pick("s:3"), &ctx).is_none());
+    }
+
+    #[test]
+    fn a_plain_pick_of_another_components_body_is_the_import_of_its_slot() {
+        let body = "f3d:brep/x.smbh/brep:entity#17";
+        let model = json!({"features": [
+            {"id": "there", "ordinal": 1, "product_definition": "other", "outputs": [body]},
+        ]});
+        let selection = json!({"kind": "bodies", "value": [body]});
+        let source = json!({"ordinal": 2, "product_definition": "own"});
+        let mut ctx = Context::testing(&model);
+        ctx.imported_slots.push((17, "Tool".to_owned()));
+        bring_in_other_history_bodies(&source, &selection, &mut ctx).unwrap();
+        assert_eq!(body_names(&source, &selection, &ctx).unwrap(), ["Tool"]);
+    }
+
+    #[test]
+    fn a_plain_pick_of_an_own_body_that_was_not_built_is_not_imported() {
+        let body = "f3d:brep/x.smbh/brep:entity#17";
+        let model = json!({"features": [
+            {"id": "here", "ordinal": 1, "product_definition": "own", "outputs": [body]},
+        ]});
+        let selection = json!({"kind": "bodies", "value": [body]});
+        let source = json!({"ordinal": 2, "product_definition": "own"});
+        let mut ctx = Context::testing(&model);
+        ctx.imported_slots.push((17, "Tool".to_owned()));
+        bring_in_other_history_bodies(&source, &selection, &mut ctx).unwrap();
+        assert!(body_names(&source, &selection, &ctx).is_err());
     }
 
     #[test]
