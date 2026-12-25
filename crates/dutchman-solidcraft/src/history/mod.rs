@@ -1370,53 +1370,14 @@ impl History {
             }
         }
         for feature in &mut self.features {
-            for link in projections(feature) {
-                for key in ["face_name", "edge_name"] {
-                    if let Some(Value::String(name)) = link.get_mut(key) {
-                        *name = projection::shift_name(name, offset);
-                    }
-                }
-                let edges = link.get_mut("curve_edges").and_then(Value::as_array_mut);
-                for edge in edges.into_iter().flatten() {
-                    if let Value::String(name) = edge {
-                        *name = projection::shift_name(name, offset);
-                    }
-                }
-            }
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
-            for key in ["id", "sketch", "path_sketch"] {
-                if let Some(id) = fields.get(key).and_then(Value::as_u64) {
-                    if key == "path_sketch" && id == 0 {
-                        continue;
-                    }
-                    fields.insert(key.to_owned(), Value::from(id.saturating_add(offset)));
-                }
+            if let Some(id) = fields.get("id").and_then(Value::as_u64) {
+                fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
-            // Hole locations and pattern paths name their sketch inside their own row.
-            for (parent, key) in [("points", "sketch"), ("pattern", "path_sketch")] {
-                if let Some(sketch) = fields.get_mut(parent).and_then(|row| row.get_mut(key)) {
-                    if let Some(id) = sketch.as_u64() {
-                        *sketch = Value::from(id.saturating_add(offset));
-                    }
-                }
-            }
-            // A loft names the sketch of each section, and a sweep that of each rail.
-            for key in ["sections", "rails"] {
-                let Some(Value::Array(rows)) = fields.get_mut(key) else {
-                    continue;
-                };
-                for row in rows {
-                    if let Some(sketch) = row.get("sketch").and_then(Value::as_u64) {
-                        if let Some(row) = row.as_object_mut() {
-                            row.insert(
-                                "sketch".to_owned(),
-                                Value::from(sketch.saturating_add(offset)),
-                            );
-                        }
-                    }
-                }
+            for (key, value) in fields.iter_mut() {
+                follow(key, value, offset, false);
             }
             fields.insert("component".to_owned(), Value::from(component));
             // Feature distances and angles that name a parameter follow its renaming.
@@ -1770,6 +1731,40 @@ impl History {
             .collect();
         self.preserve_import_names();
         replay_cleanup
+    }
+}
+
+/// Moves every reference to a feature in `value`, the field `key` of a feature or of anything in
+/// one, by `offset`: a sketch by its number wherever a row names one (a profile, a hole's
+/// points, a pattern's path, the sections and rails of a loft), and features in the names of
+/// edges and faces. All text a projection's link holds is such a name but its body's, so that a
+/// link of another kind needs nothing here; `linked` is whether `value` is in one.
+fn follow(key: &str, value: &mut Value, offset: u64, linked: bool) {
+    let linked = linked || key == "links";
+    match value {
+        // A path of no sketch has the number 0.
+        Value::Number(id) if matches!(key, "sketch" | "path_sketch") => {
+            if let Some(id) = id.as_u64().filter(|id| key == "sketch" || *id != 0) {
+                *value = Value::from(id.saturating_add(offset));
+            }
+        }
+        Value::String(name)
+            if linked && !matches!(key, "body" | "id")
+                || matches!(key, "edge_names" | "face_names") =>
+        {
+            *name = projection::shift_name(name, offset);
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                follow(key, row, offset, linked);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                follow(key, value, offset, linked);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -347,3 +347,44 @@ fn an_edge_name_follows_its_features_into_the_assembly() {
     );
     assert_eq!(shift_name("Fillet:1|F2", 5), "Fillet:1|F2");
 }
+
+/// Every feature number in the edge and face names anywhere in `value`.
+fn named_features(value: &Value, found: &mut Vec<u64>) {
+    match value {
+        Value::String(text) => {
+            let starts = text
+                .match_indices('F')
+                .filter(|(at, _)| !text[..*at].ends_with(|c: char| c.is_alphanumeric()));
+            for (at, _) in starts {
+                let name = &text[at + 1..];
+                let rest = name.trim_start_matches(|c: char| c.is_ascii_digit());
+                if rest.starts_with(':') {
+                    found.extend(name[..name.len() - rest.len()].parse::<u64>().ok());
+                }
+            }
+        }
+        Value::Array(rows) => rows.iter().for_each(|row| named_features(row, found)),
+        Value::Object(fields) => fields.values().for_each(|row| named_features(row, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_name_a_link_is_written_with_moves_into_the_assembly() {
+    for fault in [Fault::None, Fault::TwoPieces, Fault::OneUnnamed] {
+        let mut history = history();
+        link(&mut history, &mut solidcraft(fault));
+        let features = |history: &History| {
+            let mut found = Vec::new();
+            for feature in &history.features {
+                named_features(feature, &mut found);
+            }
+            found
+        };
+        let alone = features(&history);
+        assert!(!alone.is_empty());
+        history.relocate(100, 2, "Part", &mut Default::default());
+        let moved: Vec<u64> = alone.iter().map(|id| id + 100).collect();
+        assert_eq!(features(&history), moved);
+    }
+}
