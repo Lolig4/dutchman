@@ -24,6 +24,7 @@ pub mod drawing;
 mod empty_bodies;
 mod evaluator;
 mod linked;
+mod memo;
 mod mesh;
 mod missing;
 mod opening;

@@ -46,6 +46,7 @@ use serde_json::{json, Value};
 
 use super::sketch::{cross, dot, synthesized, unit, v3, Mapped, V3};
 use super::Context;
+use crate::memo::{Key, Memo};
 use crate::verify::joined::{Surface, Used};
 
 /// What the refusals say first.
@@ -489,26 +490,15 @@ pub(super) fn map(
                 .filter(|(before, after)| before.bound == 0.0 && after.bound == 0.0)
                 .map(|(before, after)| (after.volume - before.volume).abs()),
         };
-        // Walls that take nothing from the body are those of what a cut left standing: the
-        // profile then surrounds them, which only the faces it changed show.
-        let read = match attached(&given) {
-            Ok(found) if removes_nothing(&given, &found) => match from_changes(&given) {
-                Ok(changes) => Err((
-                    "the walls the feature made are those of what it left standing".to_owned(),
-                    changes,
-                )),
-                Err(_) => Ok(found),
-            },
-            Ok(found) => Ok(found),
-            Err(first) => match from_changes(&given) {
-                Ok(changes) => Err((first, changes)),
-                Err(second) => {
-                    return Err(format!(
-                        "{first}; read from the faces it changed instead: {second}"
-                    ))
-                }
-            },
-        };
+        let key = Key::new()
+            .with(op.as_bytes())
+            .number(span.total)
+            .number(span.before)
+            .json(result.as_ref())
+            .and_then(|key| key.json(before_body.as_ref()));
+        let (read, chosen) = READINGS.get(key, || (read(&given), assumed.get()));
+        assumed.set(chosen);
+        let read = read?;
         match read {
             Ok(found) => {
                 ctx.recovered_among = 1;
@@ -804,6 +794,37 @@ pub(super) fn grown_from(body: &Value, after: &Value) -> bool {
         .zip(volume(after))
         .is_some_and(|(body, after)| after.volume > body.volume + body.bound + after.bound);
     grew && read() == Some(true)
+}
+
+/// The profile on a cap of the body, or why it is not there and the profiles that fit the faces
+/// the feature changed.
+type Reading = Result<(Vec<Edge>, V3, V3, V3), (String, (Vec<Candidate>, Vec<Option<Redrawn>>))>;
+
+/// What [`read`] found for the operation, the span and the two recorded bodies, and whether a
+/// side was assumed. That is all it reads: `change` comes from the bodies too.
+static READINGS: Memo<(Result<Reading, String>, bool)> = Memo::new();
+
+fn read(given: &Given<'_, '_>) -> Result<Reading, String> {
+    // Walls that take nothing from the body are those of what a cut left standing: the
+    // profile then surrounds them, which only the faces it changed show.
+    Ok(match attached(given) {
+        Ok(found) if removes_nothing(given, &found) => match from_changes(given) {
+            Ok(changes) => Err((
+                "the walls the feature made are those of what it left standing".to_owned(),
+                changes,
+            )),
+            Err(_) => Ok(found),
+        },
+        Ok(found) => Ok(found),
+        Err(first) => match from_changes(given) {
+            Ok(changes) => Err((first, changes)),
+            Err(second) => {
+                return Err(format!(
+                    "{first}; read from the faces it changed instead: {second}"
+                ))
+            }
+        },
+    })
 }
 
 /// What attaching an extrude to the body before it needs from both bodies.
