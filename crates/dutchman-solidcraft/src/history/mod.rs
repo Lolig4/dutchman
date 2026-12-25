@@ -3318,6 +3318,9 @@ fn map_into(
                         check,
                     );
                 }
+                if operation_kind(feature) == Some("delete_face") && bridge.is_none() {
+                    infer::put_into_effect(feature, &mut ctx, &mut history, &params, check);
+                }
                 // A step that changes no shape is kept in the timeline, suppressed.
                 let idle = operation_kind(feature) == Some("delete_face")
                     && history.features.last().is_some_and(|written| {

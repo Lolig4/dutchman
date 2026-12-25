@@ -476,7 +476,14 @@ pub(super) fn map(
     }
     if !final_state {
         if let Some(mapped) = confirmed_but_refused(
-            feature, &refused, stored.as_deref(), ctx, report, history, params, check,
+            feature,
+            &refused,
+            stored.as_deref(),
+            ctx,
+            report,
+            history,
+            params,
+            check,
         ) {
             return Some(Ok(mapped));
         }
@@ -532,7 +539,9 @@ fn confirmed_but_refused(
     params: &[Value],
     check: &mut Check<'_>,
 ) -> Option<Mapped> {
-    let op = super::operation(feature).get("op").and_then(Value::as_str)?;
+    let op = super::operation(feature)
+        .get("op")
+        .and_then(Value::as_str)?;
     let stored = stored.filter(|bodies| !bodies.is_empty())?;
     let after: Option<f64> = stored.iter().map(|body| body.volume).sum();
     let after = after?;
@@ -565,7 +574,14 @@ fn confirmed_but_refused(
     }
     let (candidate, targets) = confirmed?;
     let mut failure = None;
-    let trial = Trial::map(candidate, targets.as_ref(), ctx, history, params, &mut failure)?;
+    let trial = Trial::map(
+        candidate,
+        targets.as_ref(),
+        ctx,
+        history,
+        params,
+        &mut failure,
+    )?;
     *ctx = trial.ctx;
     history.features = trial.preceding;
     report.append(trial.notes);
@@ -1747,6 +1763,59 @@ pub(super) fn untarget_repeated(
     }
 }
 
+/// Puts a Delete Face that changes nothing into effect when the replay of it, too, gives the
+/// bodies the source recorded after `feature`: after an edit it may have something to take away,
+/// as in the source. Otherwise, or where its picks name no face, it stays suppressed.
+pub(super) fn put_into_effect(
+    feature: &Value,
+    ctx: &mut Context,
+    history: &mut History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) {
+    let mut features = history.features.clone();
+    let Some(step) = features.last_mut().and_then(Value::as_object_mut) else {
+        return;
+    };
+    let picks = step.get("faces").and_then(Value::as_array);
+    let name = step
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(|name| name.strip_suffix(super::delete_face::NO_CHANGE))
+        .map(str::to_owned);
+    let (Some(name), true) = (name, picks.is_some_and(|picks| !picks.is_empty())) else {
+        return;
+    };
+    if history
+        .features
+        .iter()
+        .any(|other| other.get("name").and_then(Value::as_str) == Some(&name))
+    {
+        return;
+    }
+    step.insert("suppressed".to_owned(), Value::Bool(false));
+    step.insert("name".to_owned(), Value::String(name.clone()));
+    let Some(mut stored) = stored_body_centers(feature) else {
+        return;
+    };
+    super::stored_body_volumes(feature, ctx, &mut stored);
+    super::attach_recorded_result(feature, ctx, &mut stored);
+    if !stored.iter().any(|body| body.volume.is_some()) {
+        return;
+    }
+    let mut prefix = so_far(ctx, history, params);
+    prefix.features = features;
+    if matches!(
+        check.fit(&prefix, Some(&stored), false, false),
+        Fit::Matches(_)
+    ) {
+        history.features = prefix.features;
+        if let Some(id) = feature.get("id").and_then(Value::as_str) {
+            ctx.feature_names.insert(id.to_owned(), name);
+        }
+    }
+}
+
 /// The one body a join extrude's output names, when the source stores as many bodies right
 /// after it as right before it, so the join consumed none. `None` when either state is not
 /// stored, or the join has several outputs.
@@ -1958,8 +2027,14 @@ mod tests {
     #[test]
     fn only_the_refusal_of_the_step_itself_counts() {
         let step = serde_json::json!({"name": "Cut"});
-        assert!(super::step_refused(&step, "feature \"Cut\" failed: no solid"));
-        assert!(!super::step_refused(&step, "feature \"Other\" failed: no solid"));
+        assert!(super::step_refused(
+            &step,
+            "feature \"Cut\" failed: no solid"
+        ));
+        assert!(!super::step_refused(
+            &step,
+            "feature \"Other\" failed: no solid"
+        ));
         assert!(!super::step_refused(&step, "the volume differs"));
     }
 
@@ -2255,6 +2330,40 @@ mod tests {
             super::untarget_repeated(&features[0], &ctx, &mut history, 0, &[], false, &mut check);
             assert_eq!(history.features[0].get("targets").is_none(), without);
         }
+    }
+
+    #[test]
+    fn a_delete_face_without_effect_is_active_only_where_the_replay_shows_the_record() {
+        let mut body = crate::history::recovered_profile::tests::block("cut", 2.0, 2.0, 2.0);
+        body["id"] = json!("nest-2");
+        body["topology"]["body"]["id"] = json!("h#s-2");
+        body["produced_by"] = json!("delete");
+        let model = json!({"history_bodies": [body], "features": [
+            {"id": "delete", "source_properties": {"body_centers": "2:0,0,0",
+                "body_centers_exact": "2"},
+                "definition": {"kind": "operation", "value": {"kind": "delete_face"}}}]});
+        let mut ctx = super::Context::testing(&model);
+        let mut active = |picks: serde_json::Value, without: bool| {
+            let mut history = super::History {
+                features: vec![json!({"type": "delete_face", "suppressed": true,
+                    "name": "Delete (no change)", "faces": picks})],
+                ..super::History::default()
+            };
+            let mut check = Untargeted { without };
+            super::put_into_effect(
+                &model["features"][0],
+                &mut ctx,
+                &mut history,
+                &[],
+                &mut check,
+            );
+            let step = history.features[0].clone();
+            assert_eq!(step["name"] == "Delete", step["suppressed"] == false);
+            step["suppressed"] == false
+        };
+        assert!(active(json!([[0, 0, 0]]), true));
+        assert!(!active(json!([[0, 0, 0]]), false), "another result");
+        assert!(!active(json!([]), true), "no face to take away");
     }
 
     #[test]

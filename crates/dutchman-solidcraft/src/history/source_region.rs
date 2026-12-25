@@ -114,7 +114,9 @@ pub(super) fn candidates(
 
 /// `feature` extruding the other way, seen from its profile.
 fn turned(feature: &mut Value) -> Option<()> {
-    let definition = feature.pointer_mut("/definition/value/value")?.as_object_mut()?;
+    let definition = feature
+        .pointer_mut("/definition/value/value")?
+        .as_object_mut()?;
     let kind = match definition
         .get("direction")
         .and_then(|direction| direction.get("kind"))
@@ -193,14 +195,9 @@ fn by_material(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) 
                 .map(|at| at + lift * normal.next().unwrap_or(0.0))
         })
         .collect();
-    let changed = super::recovered_profile::changed_over(
-        reading,
-        definition,
-        ctx,
-        into.normal,
-        &world,
-    )
-    .ok()?;
+    let changed =
+        super::recovered_profile::changed_over(reading, definition, ctx, into.normal, &world)
+            .ok()?;
     let picked: Vec<P2> = points
         .into_iter()
         .zip(changed)
@@ -495,7 +492,10 @@ mod tests {
             "kind": "extrude", "value": {"op": "cut"}}}});
         let direction = "/definition/value/value/direction/kind";
         turned(&mut feature).unwrap();
-        assert_eq!(feature.pointer(direction), Some(&json!("reversed_profile_normal")));
+        assert_eq!(
+            feature.pointer(direction),
+            Some(&json!("reversed_profile_normal"))
+        );
         turned(&mut feature).unwrap();
         assert_eq!(feature.pointer(direction), Some(&json!("profile_normal")));
     }

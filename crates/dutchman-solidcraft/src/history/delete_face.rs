@@ -9,7 +9,8 @@
 //! refused.
 //!
 //! Where the source recorded the bodies around the step, [`super::delete_rule`] is asked first:
-//! a step that leaves the shape as it was is kept in the timeline without effect, and one that
+//! a step that leaves the shape as it was is kept in the timeline without effect, active only
+//! where the replay shows that it has none in SolidCraft either, and one that
 //! takes a whole prism away while naming only part of it is written as an extrude of its end.
 
 use serde_json::{json, Map, Value};
