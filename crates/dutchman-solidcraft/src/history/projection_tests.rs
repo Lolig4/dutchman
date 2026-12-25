@@ -26,7 +26,7 @@ fn history() -> History {
     ];
     history.projections = vec![Pending {
         sketch: 3,
-        curves: ["l1", "l2", "l3", "l4"].map(str::to_owned).to_vec(),
+        faces: vec![["l1", "l2", "l3", "l4"].map(str::to_owned).to_vec()],
         missing: 0,
     }];
     history
@@ -82,7 +82,7 @@ fn solidcraft(
                         links.push(json!({"id": "j1", "face_name": "F1:top",
                             "curve_edges": names}));
                     }
-                    json!({"status": "solved", "dof": 2, "constraints": [],
+                    json!({"status": "solved", "dof": if linked { 0 } else { 2 }, "constraints": [],
                         "points": points, "curves": curves, "links": links})
                 }
                 "document.inspect" => {
@@ -155,12 +155,16 @@ fn only_projected_sketch_records_are_linked() {
     let row = |projected, kind, name| {
         json!({"projected": projected, "kind": kind, "result_refs": [name, null]})
     };
-    let document = json!({"native": {"f3d": {"sketch_derivations": [
-        row(true, 1, "a"), row(false, 1, "b"), row(true, 2, "c"), row(true, 3, "d"),
-    ]}}});
+    let rows = [
+        row(true, 1, "a"),
+        row(false, 1, "b"),
+        row(true, 2, "c"),
+        row(true, 3, "d"),
+    ];
+    let entities = ["a", "b", "c", "d"].map(|name| (name, name)).into();
     assert_eq!(
-        projected_entities(&document),
-        ["a", "d"].map(str::to_owned).into()
+        grouped(&rows, &entities),
+        ["a", "d"].map(|name| [name.to_owned()].into()).to_vec()
     );
 }
 

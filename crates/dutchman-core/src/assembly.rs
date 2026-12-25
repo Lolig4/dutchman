@@ -5327,8 +5327,25 @@ fn slice(
     })
 }
 
+/// Copies the records of which sketch curves a Fusion design projected from its model. A record
+/// names its curves by their native records, so those of other components name nothing here.
+fn keep_projections(source: &cadmpeg_ir::native::Native, part: &mut cadmpeg_ir::native::Native) {
+    const ARENA: &str = "sketch_derivations";
+    let Some((name, records)) = source.namespace_any("f3d").and_then(|space| {
+        let mut arenas = space.arenas().iter();
+        arenas.find(|(name, records)| name.as_str() == ARENA && !records.is_empty())
+    }) else {
+        return;
+    };
+    if let Some(codec) = cadmpeg_core::text::CodecId::new("f3d") {
+        let space = part.namespace_any_mut(codec);
+        space.arenas_mut().insert(name.clone(), records.clone());
+    }
+}
+
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
-/// slice makes, and the document's other fields whole. Native records are left out.
+/// slice makes, and the document's other fields whole. Native records are left out, except
+/// those that say which sketch curves were projected.
 fn typed_part(
     model: &Model,
     slices: &slicing::Index<'_>,
@@ -5360,6 +5377,7 @@ fn typed_part(
         .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
         .cloned()
         .collect();
+    keep_projections(&source.native, &mut ir.native);
     // A constraint names its sketch, and nothing the slice follows names the constraint.
     ir.design.sketch_constraints = source
         .design

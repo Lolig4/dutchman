@@ -1889,8 +1889,8 @@ pub(crate) struct Context<'a> {
     sheet_rules: Vec<sheet::SheetRule>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
-    /// The native records of the sketch entities the source projected.
-    pub(crate) projected: BTreeSet<String>,
+    /// The sketch entities of each projection, by id.
+    pub(crate) projected: Vec<BTreeSet<String>>,
     pub(crate) projections: Vec<projection::Pending>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
     terminal_faces: Vec<face_profile::Proof>,
@@ -2000,7 +2000,7 @@ impl<'a> Context<'a> {
             builds: false,
             sheet_rules: Vec::new(),
             blends: Vec::new(),
-            projected: BTreeSet::new(),
+            projected: Vec::new(),
             projections: Vec::new(),
             terminal_faces: Vec::new(),
             extra: Vec::new(),
@@ -2833,7 +2833,7 @@ fn map_into(
     let param_ids = param_names.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
-    ctx.projected = projection::projected_entities(&document);
+    ctx.projected = projection::projections(&model.ir);
     // Base imports use their explicit tool output; face-selection proofs continue
     // to read the original sampled input rows in `wire`.
     ctx.set_source(base_source.as_ref().unwrap_or(model));

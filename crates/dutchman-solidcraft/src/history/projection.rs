@@ -1,14 +1,16 @@
 //! Sketch curves the source projected from a face of the model, written as SolidCraft's own
 //! projection of that face, which follows it when the design changes.
 //!
-//! The curves stay the ones written from the source's own geometry. What is added is the link:
+//! The source records one face projection per face, with the sketch entities it made. The curves
+//! stay the ones written from the source's own geometry. What is added is a link per record:
 //! the face they came from, by a point on it, and each curve's persistent edge name, both read
 //! from SolidCraft after it projects that face on a replay. Nothing is linked unless every
-//! projected curve of the sketch is an edge of that one face with a name, the sketch solves as
+//! projected curve of the sketch is an edge of such a face with a name, the sketch solves as
 //! before and every step that uses the sketch still gives the same bodies.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use super::History;
@@ -24,28 +26,48 @@ const SAME_VOLUME: f64 = 1e-6;
 pub(crate) struct Pending {
     /// The written sketch feature.
     pub sketch: u64,
-    /// Its projected curves, by their written ids.
-    pub curves: Vec<String>,
+    /// Its projected curves, by their written ids, one group per projected face.
+    pub faces: Vec<Vec<String>>,
     /// Projected source entities that became no curve.
     pub missing: usize,
 }
 
-/// The native records of the sketch entities the source projected onto their sketch plane
-/// (Fusion's derivation records). A source that only includes or intersects geometry is not one.
-pub(crate) fn projected_entities(document: &Value) -> BTreeSet<String> {
-    let rows = document
-        .pointer("/native/f3d/sketch_derivations")
-        .and_then(Value::as_array);
-    rows.into_iter()
-        .flatten()
+/// The sketch entities of each projection onto a sketch plane, by their ids (Fusion's
+/// derivation records, one per projected face). A source that only includes or intersects
+/// geometry is not one.
+pub(crate) fn projections(ir: &CadIr) -> Vec<BTreeSet<String>> {
+    let Some(space) = ir.native.namespace_any("f3d") else {
+        return Vec::new();
+    };
+    let rows: Vec<Value> = space
+        .arenas()
+        .iter()
+        .filter(|(name, _)| name.as_str() == "sketch_derivations")
+        .flat_map(|(_, records)| records.iter())
+        .filter_map(|record| serde_json::to_value(record).ok())
+        .collect();
+    let entities: BTreeMap<&str, &str> = ir
+        .design
+        .sketch_entities
+        .iter()
+        .filter_map(|e| Some((e.native_ref.as_ref()?.as_str(), e.id.as_str())))
+        .collect();
+    grouped(&rows, &entities)
+}
+
+/// The entities of each projecting record of `rows`; `entities` names them by native record.
+fn grouped(rows: &[Value], entities: &BTreeMap<&str, &str>) -> Vec<BTreeSet<String>> {
+    rows.iter()
         .filter(|row| {
             row.get("projected").and_then(Value::as_bool) == Some(true)
                 && matches!(row.get("kind").and_then(Value::as_u64), Some(1 | 3))
         })
         .filter_map(|row| row.get("result_refs").and_then(Value::as_array))
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
+        .map(|refs| {
+            refs.iter()
+                .filter_map(|r| entities.get(r.as_str()?).map(|id| (*id).to_owned()))
+                .collect()
+        })
         .collect()
 }
 
@@ -106,7 +128,7 @@ fn link_sketch(
     pending: &Pending,
     run: &mut Runner<'_>,
 ) -> Result<(), String> {
-    if pending.missing > 0 || pending.curves.is_empty() {
+    if pending.missing > 0 || pending.faces.is_empty() {
         return Err("not all of its projected curves are written as curves".to_owned());
     }
     let id = pending.sketch;
@@ -120,7 +142,11 @@ fn link_sketch(
         &[roll(id), inspect_sketch(id), inspect(false)],
     )?;
     let sketch = shown.get(1).ok_or("SolidCraft gave no sketch")?;
-    let curves = written_curves(sketch, &pending.curves)?;
+    let groups = pending
+        .faces
+        .iter()
+        .map(|ids| written_curves(sketch, ids))
+        .collect::<Result<Vec<_>, _>>()?;
     let bodies: Vec<&str> = shown
         .get(2)
         .and_then(|v| v.get("bodies"))
@@ -135,30 +161,41 @@ fn link_sketch(
         script.push(json!({"command": "model.faces", "params": {"body": body}}));
     }
     let topology = run(history, &steps[..1], &script)?;
-    let (body, point) = source_face(&curves, &bodies, &topology)?;
+    let faces = groups
+        .iter()
+        .map(|curves| source_face(curves, &bodies, &topology))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let projected = run(
-        history,
-        &steps[..1],
-        &[
-            roll(id),
-            json!({"command": "sketch.project", "params": {
-                "sketch": id,
-                "construction": true,
-                "refs": [{"face": point, "body": body}],
-            }}),
-            inspect_sketch(id),
-        ],
-    )?;
-    let (face_name, names) = link_names(projected.get(2), &curves)?;
+    let mut script = vec![roll(id)];
+    for (body, point) in &faces {
+        script.push(json!({"command": "sketch.project", "params": {
+            "sketch": id,
+            "construction": true,
+            "refs": [{"face": point, "body": body}],
+        }}));
+    }
+    script.push(inspect_sketch(id));
+    let projected = run(history, &steps[..1], &script)?;
+    let projected = projected.last().filter(|_| projected.len() == script.len());
 
     let drawn = history.features[at].clone();
-    let link = json!({
-        "kind": "project",
-        "source": {"at": point, "body": body, "type": "face"},
-        "face_name": face_name,
-    });
-    attach(&mut history.features[at], link, &names)?;
+    let attached = groups
+        .iter()
+        .zip(&faces)
+        .enumerate()
+        .try_for_each(|(k, (curves, (body, point)))| {
+            let (face_name, names) = link_names(projected, groups.len() - k, curves)?;
+            let link = json!({
+                "kind": "project",
+                "source": {"at": point, "body": body, "type": "face"},
+                "face_name": face_name,
+            });
+            attach(&mut history.features[at], link, &names)
+        });
+    if let Err(why) = attached {
+        history.features[at] = drawn;
+        return Err(why);
+    }
     let after = observe(history, &steps, run);
     match after.and_then(|after| unchanged(&before, &after)) {
         Ok(()) => Ok(()),
@@ -246,8 +283,12 @@ fn unchanged(before: &Observed, after: &Observed) -> Result<(), String> {
     if after.status != "solved" {
         return Err("the sketch does not solve with the link".to_owned());
     }
-    if after.dof != before.dof || after.constraints != before.constraints {
-        return Err("the sketch is held differently with the link".to_owned());
+    // The link fixes the points it projects, so fewer may be free; more would be a lost hold.
+    if after.dof > before.dof || after.constraints != before.constraints {
+        return Err(format!(
+            "the sketch is held differently with the link (dof {:?} to {:?}, {} to {} constraints)",
+            before.dof, after.dof, before.constraints, after.constraints
+        ));
     }
     let same = before.bodies.len() == after.bodies.len()
         && before.bodies.iter().zip(&after.bodies).all(|(a, b)| {
@@ -419,9 +460,11 @@ fn source_face(
     }
 }
 
-/// The name SolidCraft gives the projected face, and the edge name of each of `curves`.
+/// The name SolidCraft gives the face of the `from_end`th link from the last one, and the edge
+/// name of each of `curves`.
 fn link_names(
     sketch: Option<&Value>,
+    from_end: usize,
     curves: &[Curve],
 ) -> Result<(String, BTreeMap<String, String>), String> {
     const UNNAMED: &str = "SolidCraft names not every edge of the face, so an edit would lose one";
@@ -429,7 +472,7 @@ fn link_names(
     let link = sketch
         .get("links")
         .and_then(Value::as_array)
-        .and_then(|links| links.last())
+        .and_then(|links| links.get(links.len().checked_sub(from_end)?))
         .ok_or("SolidCraft did not link the face")?;
     let face = link
         .get("face_name")
@@ -521,7 +564,7 @@ fn attach(
         note(row.get("id").and_then(Value::as_str).unwrap_or_default());
         if ends.contains(&(index as u64)) {
             let row = row.as_object_mut().ok_or(BAD)?;
-            row.insert("link".to_owned(), json!(id));
+            row.entry("link").or_insert_with(|| json!(id));
             row.insert("fixed".to_owned(), json!(true));
         }
     }

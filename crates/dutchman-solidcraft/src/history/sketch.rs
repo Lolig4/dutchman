@@ -276,26 +276,30 @@ pub(crate) fn map(
 
     let mut projected = super::projection::Pending {
         sketch: id,
-        curves: Vec::new(),
+        faces: Vec::new(),
         missing: 0,
     };
-    for entity in &entities {
-        let native = entity.get("native_ref").and_then(Value::as_str);
-        if !native.is_some_and(|native| ctx.projected.contains(native)) {
-            continue;
-        }
-        let shape = entity
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| builder.shapes.get(id));
-        match shape {
-            Some(Shape::Curve(curve)) if curve.pieces.is_empty() => {
-                projected.curves.push(curve.id.clone());
+    for records in &ctx.projected {
+        let mut curves = Vec::new();
+        for entity in &entities {
+            let source = entity.get("id").and_then(Value::as_str);
+            let point = entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("point");
+            if point || !source.is_some_and(|id| records.contains(id)) {
+                continue;
             }
-            _ => projected.missing += 1,
+            let shape = source.and_then(|id| builder.shapes.get(id));
+            match shape {
+                Some(Shape::Curve(curve)) if curve.pieces.is_empty() => {
+                    curves.push(curve.id.clone());
+                }
+                _ => projected.missing += 1,
+            }
+        }
+        if !curves.is_empty() {
+            projected.faces.push(curves);
         }
     }
-    if !projected.curves.is_empty() || projected.missing > 0 {
+    if !projected.faces.is_empty() || projected.missing > 0 {
         ctx.projections.push(projected);
     }
 
