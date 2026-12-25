@@ -1854,7 +1854,10 @@ pub(crate) fn source_checkpoint(
                 .and_then(Value::as_u64),
         })
         .collect();
-    joined::recount(cli, timeout, design, stored, &mut placed);
+    if !joined::recount(cli, timeout, design, stored, &mut placed) {
+        let why = joined::UNCOUNTED.to_owned();
+        return (Outcome::Unverified(why), None, notes);
+    }
     if !notes.is_empty() {
         // Match each measured body to a distinct stored center before allowing the
         // explicitly unmeasured source bodies to account for remaining centers.

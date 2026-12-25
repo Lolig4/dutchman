@@ -15,6 +15,7 @@ use super::{
     has_face_count, replayed_edge, replayed_face, within, Placed, ReplayedEdge, ReplayedFace,
     StoredBody, VOLUME_TOLERANCE,
 };
+use crate::evaluator::transport_stop;
 use crate::tolerances::{FACE_DIRECTION, FACE_POSITION_MM};
 use crate::SolidCraftEvaluator;
 
@@ -221,18 +222,22 @@ fn count(faces: &[ReplayedFace], edges: &[ReplayedEdge]) -> Option<u64> {
     u64::try_from(faces.len().checked_sub(fewer)?).ok()
 }
 
+/// What to say of bodies whose faces SolidCraft did not list when asked to count them.
+pub(crate) const UNCOUNTED: &str =
+    "SolidCraft did not list the faces of a body that agrees with the source but for their number";
+
 /// Counts the faces of those `bodies` anew that differ from their recorded body in nothing but
-/// the number of faces. Without an answer they keep the count they have.
+/// the number of faces. False without an answer, as from a machine too busy to give one in time:
+/// they keep the count they have, which then tells nothing.
+#[must_use]
 pub(crate) fn recount(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
     design: &[u8],
     stored: &[StoredBody],
     bodies: &mut [Placed],
-) {
-    if only_miscounted(stored, bodies) {
-        recount_each(cli, timeout, design, stored, bodies);
-    }
+) -> bool {
+    !only_miscounted(stored, bodies) || recount_each(cli, timeout, design, stored, bodies)
 }
 
 /// Whether `bodies` differ from `stored` in nothing but the number of faces.
@@ -303,23 +308,46 @@ fn uncounted(body: &Placed) -> Placed {
 /// As [`recount`], for each body that one of `stored` is but for its number of faces, whatever
 /// the other bodies are. Also where SolidCraft's own count is the one the source stores without
 /// joining any: then the joined ones are the counts to compare.
+#[must_use]
 pub(crate) fn recount_each(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
     design: &[u8],
     stored: &[StoredBody],
     bodies: &mut [Placed],
-) {
-    let miscounted = |body: &Placed| stored.iter().any(|stored| miscounts(stored, body));
-    if !bodies.iter().any(miscounted) {
-        return;
+) -> bool {
+    if !bodies
+        .iter()
+        .any(|body| stored.iter().any(|stored| miscounts(stored, body)))
+    {
+        return true;
     }
-    let Ok(super::Evaluation::Done(measured)) = super::evaluate(cli, timeout, "prefix", design)
-    else {
-        return;
+    // One more try: an answer that did not come in time may come the next time. A host that
+    // can't list faces has answered, and its own count stands.
+    (0..2).any(
+        |_| match counted_anew(cli, timeout, design, stored, bodies) {
+            Ok(()) => true,
+            Err(why) => !transport_stop(&why),
+        },
+    )
+}
+
+/// One try of [`recount_each`]; why there are no counts.
+fn counted_anew(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    stored: &[StoredBody],
+    bodies: &mut [Placed],
+) -> Result<(), String> {
+    const UNREAD: &str = "SolidCraft's list of faces is not usable";
+    let miscounted = |body: &Placed| stored.iter().any(|stored| miscounts(stored, body));
+    let measured = match super::evaluate(cli, timeout, "prefix", design)? {
+        super::Evaluation::Done(measured) => measured,
+        super::Evaluation::Failed(why) => return Err(why),
     };
     let (placed, Some(names)) = super::placed_bodies(&measured) else {
-        return;
+        return Err(UNREAD.to_owned());
     };
     let named: Vec<(usize, &str)> = placed
         .iter()
@@ -337,31 +365,37 @@ pub(crate) fn recount_each(
         })
         .collect();
     if script.is_empty() {
-        return;
+        return Ok(());
     }
-    let Ok(results) = cli.run(design, &script, timeout, "faces") else {
-        return;
-    };
+    let results = cli.run(design, &script, timeout, "faces")?;
+    if results.len() != script.len() {
+        return Err(UNREAD.to_owned());
+    }
+    let mut counts = Vec::new();
     for ((at, name), pair) in named.iter().zip(results.chunks(2)) {
-        let [faces, edges] = pair else { return };
+        let [faces, edges] = pair else {
+            return Err(UNREAD.to_owned());
+        };
         let of = |row: &Value| row.get("body").and_then(Value::as_str) == Some(*name);
         if !of(faces) || !of(edges) {
-            return;
+            return Err(UNREAD.to_owned());
         }
         let rows = |row: &Value, key: &str| row.get(key).and_then(Value::as_array).cloned();
-        let (Some(faces), Some(edges)) = (rows(faces, "faces"), rows(edges, "edges")) else {
-            return;
+        let (faces, edges) = (rows(faces, "faces"), rows(edges, "edges"));
+        let (Some(faces), Some(edges)) = (faces, edges) else {
+            return Err(UNREAD.to_owned());
         };
         let faces: Result<Vec<_>, _> = faces.iter().map(replayed_face).collect();
         let edges: Result<Vec<_>, _> = edges.iter().map(replayed_edge).collect();
-        let (Ok(faces), Ok(edges)) = (faces, edges) else {
-            return;
-        };
-        let (Some(counted), Some(body)) = (count(&faces, &edges), bodies.get_mut(*at)) else {
-            continue;
-        };
-        take_count(stored, body, counted);
+        // A list that can't be read is an answer too: asking again gives the same.
+        if let (Ok(faces), Ok(edges)) = (faces, edges) {
+            counts.extend(count(&faces, &edges).map(|counted| (*at, counted)));
+        }
     }
+    for (at, counted) in counts {
+        take_count(stored, bodies.get_mut(at).ok_or(UNREAD)?, counted);
+    }
+    Ok(())
 }
 
 /// The joined face counts of the bodies `design` holds after each of the features `after`, in
@@ -372,9 +406,18 @@ pub(crate) fn after_steps(
     design: &[u8],
     after: &[u64],
 ) -> Vec<Option<Vec<Option<u64>>>> {
-    let steps = super::replay_edges(cli, timeout, design, after, true, false);
+    let steps = match super::replay_edges(cli, timeout, design, after, true, false) {
+        // Fewer states at a time take less of the time one answer has.
+        Err(why) if transport_stop(&why) && after.len() > 1 => {
+            let (first, second) = after.split_at(after.len().div_ceil(2));
+            return [first, second]
+                .into_iter()
+                .flat_map(|part| after_steps(cli, timeout, design, part))
+                .collect();
+        }
+        steps => steps.unwrap_or_default(),
+    };
     steps
-        .unwrap_or_default()
         .into_iter()
         .map(|step| {
             let step = step.ok()?;
@@ -549,13 +592,13 @@ mod tests {
             let cli = Shown(faces.clone(), edges.clone(), volume);
             let measured = crate::verify::replay(&cli, Duration::from_secs(1), &[]).1;
             let mut bodies = measured.unwrap();
-            recount(
+            assert!(recount(
                 &cli,
                 Duration::from_secs(1),
                 &[],
                 &[stored(merged)],
                 &mut bodies,
-            );
+            ));
             (
                 bodies[0].faces,
                 crate::verify::profile_bodies_differ(Some(&[stored(merged)]), Some(&bodies))
@@ -574,9 +617,88 @@ mod tests {
         let mut elsewhere = stored(2);
         elsewhere.center = [50.0; 3];
         let both = [elsewhere, stored(2)];
-        recount(&cli, Duration::from_secs(1), &[], &both, &mut bodies);
+        let second = Duration::from_secs(1);
+        assert!(recount(&cli, second, &[], &both, &mut bodies));
         assert_eq!(bodies[0].faces, Some(3));
-        recount_each(&cli, Duration::from_secs(1), &[], &both, &mut bodies);
+        assert!(recount_each(&cli, second, &[], &both, &mut bodies));
         assert_eq!(bodies[0].faces, Some(2));
+    }
+
+    /// Answers like [`Shown`], but not in time for the first few lists and never for more than
+    /// `1` states at once.
+    #[derive(Debug)]
+    struct Busy(Shown, std::sync::atomic::AtomicUsize, usize);
+    impl SolidCraftEvaluator for Busy {
+        fn evaluate(&self, d: &[u8], t: Duration, label: &str) -> Result<Value, String> {
+            self.0.evaluate(d, t, label)
+        }
+        fn run(
+            &self,
+            d: &[u8],
+            script: &[Value],
+            t: Duration,
+            l: &str,
+        ) -> Result<Vec<Value>, String> {
+            use std::sync::atomic::Ordering;
+            if self.1.load(Ordering::Relaxed) > 0 {
+                self.1.fetch_sub(1, Ordering::Relaxed);
+                return Err("SolidCraft timed out".to_owned());
+            }
+            let states = script
+                .iter()
+                .filter(|c| c["command"] == "timeline.roll_to")
+                .count();
+            if states > self.2 {
+                return Err("SolidCraft timed out".to_owned());
+            }
+            if states == 0 {
+                return self.0.run(d, script, t, l);
+            }
+            let bodies = self.0.evaluate(d, t, l)?;
+            Ok(script
+                .iter()
+                .map(|command| match command["command"].as_str() {
+                    Some("document.inspect") => bodies.clone(),
+                    Some("model.faces") => json!({"body": "B", "faces": self.0 .0}),
+                    Some("model.edges") => json!({"body": "B", "edges": self.0 .1}),
+                    _ => json!({}),
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn a_count_that_does_not_come_in_time_is_no_difference() {
+        let stored = [StoredBody {
+            center: [1.0, 2.0, 3.0],
+            lengths: None,
+            exact: true,
+            volume: Some(100.0),
+            volume_bound: 0.0,
+            faces: Some(4),
+            merged: Some(2),
+            complete: true,
+        }];
+        let (faces, edges) = wall(3e-6);
+        let second = Duration::from_secs(1);
+        let busy = |fails: usize| Busy(Shown(faces.clone(), edges.clone(), 100.0), fails.into(), 1);
+        let after = |fails| {
+            let cli = busy(fails);
+            let mut bodies = crate::verify::replay(&cli, second, &[]).1.unwrap();
+            let answered = recount(&cli, second, &[], &stored, &mut bodies);
+            (answered, bodies[0].faces)
+        };
+        assert_eq!(after(1), (true, Some(2)), "asked once more");
+        assert_eq!(after(2), (false, Some(3)));
+        let (outcome, bodies, _) =
+            crate::verify::source_checkpoint(&busy(2), second, &[], &[], &stored);
+        assert!(
+            matches!(outcome, crate::verify::Outcome::Unverified(_)),
+            "{outcome:?}"
+        );
+        assert!(bodies.is_none());
+        // Several states that take too long together are counted one by one.
+        let counts = after_steps(&busy(0), second, &[], &[7, 8, 9]);
+        assert_eq!(counts, vec![Some(vec![Some(2)]); 3]);
     }
 }

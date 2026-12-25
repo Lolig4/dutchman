@@ -745,7 +745,8 @@ mod reuse_tests {
     }
 }
 
-fn transport_stop(why: &str) -> bool {
+/// Whether `why` says that no answer came for want of time or memory, not that there is none.
+pub(crate) fn transport_stop(why: &str) -> bool {
     let text = why.to_ascii_lowercase();
     text.contains("timed out")
         || text.contains("timeout")

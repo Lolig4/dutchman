@@ -1155,7 +1155,9 @@ impl SolidCraftWriter {
             return Err(why);
         }
         if let Some(bodies) = &mut bodies {
-            verify::joined::recount(cli, self.timeout, &design, stored, bodies);
+            if !verify::joined::recount(cli, self.timeout, &design, stored, bodies) {
+                return Err(verify::joined::UNCOUNTED.to_owned());
+            }
         }
         verify::outside_bodies_match(stored, bodies.as_deref()).map_err(|_| {
             "its result differs from the bodies the source stores at this step".to_owned()
@@ -1863,7 +1865,9 @@ impl SolidCraftWriter {
             }
         }
         if let Some(bodies) = &mut bodies {
-            verify::joined::recount(cli.as_ref(), self.timeout, &design, stored, bodies);
+            if !verify::joined::recount(cli.as_ref(), self.timeout, &design, stored, bodies) {
+                return Fit::Unknown;
+            }
         }
         match (outcome, bodies) {
             (verify::Outcome::Matches, Some(bodies))
@@ -2272,7 +2276,9 @@ impl SolidCraftWriter {
                         }
                     }
                     if let Some((stored, bodies)) = stored.zip(bodies.as_deref_mut()) {
-                        verify::joined::recount(&counted, remaining, &design, stored, bodies);
+                        // Without an answer the walk over the steps below asks for each.
+                        let _ =
+                            verify::joined::recount(&counted, remaining, &design, stored, bodies);
                     }
                     let differs = verify::profile_bodies_differ(stored, bodies.as_deref());
                     // A whole-sketch profile of several stays only when the source's bodies
@@ -3862,8 +3868,8 @@ impl history::infer::Host for Measuring<'_, '_> {
                 if placed.len() == names.len() =>
             {
                 let (cli, timeout) = (cli.as_ref(), writer.timeout);
-                verify::joined::recount_each(cli, timeout, &design, stored, &mut placed);
-                Some(names.into_iter().zip(placed).collect())
+                verify::joined::recount_each(cli, timeout, &design, stored, &mut placed)
+                    .then(|| names.into_iter().zip(placed).collect())
             }
             _ => None,
         }
