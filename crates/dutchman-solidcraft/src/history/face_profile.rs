@@ -169,7 +169,12 @@ pub(super) fn map(
             [start, mid, end]
         })
         .collect();
-    let (origin, normal) = plane(&faces, &points)?;
+    let (origin, mut normal) = plane(&faces, &points)?;
+    // The sketch starts on the face's outward side where the source states its surface. Until
+    // the replay proves the side, later steps are tried on this sketch as it stands.
+    if outward(value, ctx).is_some_and(|out| dot(out, normal) < 0.0) {
+        normal = scale(normal, -1.0);
+    }
     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
         .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
@@ -1608,6 +1613,32 @@ pub(super) fn whole_cylinder(
 pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
 
 /// Reads the boundary of every selected face from the feature's input topology.
+/// The outward normal of the first selected face, where the input topology states it as a
+/// plane.
+fn outward(value: &Value, ctx: &Context) -> Option<V3> {
+    let state_id = value.get("state").and_then(Value::as_str)?;
+    let face = value.get("faces").and_then(Value::as_array)?.first()?;
+    let stated = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .find(|state| state.get("id").and_then(Value::as_str) == Some(state_id))?
+        .get("face_geometry")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|row| row.get("face") == Some(face))?;
+    let surface = stated.get("surface")?;
+    if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+        return None;
+    }
+    let normal = super::sketch::v3(surface.get("normal"))?;
+    let reversed = stated.get("reversed").and_then(Value::as_bool)?;
+    Some(if reversed {
+        scale(normal, -1.0)
+    } else {
+        normal
+    })
+}
+
 fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
     let state_id = value
         .get("state")
@@ -2651,6 +2682,34 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+
+    #[test]
+    fn a_face_sketch_starts_on_the_side_its_surface_states() {
+        let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let edges: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .take(4)
+            .enumerate()
+            .map(|(k, (a, b))| {
+                json!({"edge": format!("e{k}"), "faces": ["f"], "start": point(a[0], a[1]),
+                    "end": point(b[0], b[1]),
+                    "interior": point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0),
+                    "tangent": {"x": (b[0] - a[0]) / 4.0, "y": (b[1] - a[1]) / 4.0, "z": 0.0}})
+            })
+            .collect();
+        for (reversed, z) in [(false, 1.0), (true, -1.0)] {
+            let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
+                "faces": ["f"], "edge_geometry": edges, "face_geometry": [{"face": "f",
+                    "reversed": reversed, "surface": {"kind": "plane",
+                        "normal": {"x": 0.0, "y": 0.0, "z": 1.0}}}]}]});
+            let mut ctx = Context::testing(&model);
+            let value = json!({"state": "state", "faces": ["f"]});
+            map(&json!({"id": "extrude"}), &value, &mut ctx, None).unwrap();
+            let normal = ctx.sketches.values().next().unwrap().normal;
+            assert_eq!(normal, [0.0, 0.0, z]);
+        }
+    }
 
     #[test]
     fn faces_with_a_hole_are_the_regions_of_their_own_loops() {
