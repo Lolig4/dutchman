@@ -4152,7 +4152,7 @@ fn project_face(
         (Ok(a), Ok(b)) => match (a.first(), b.first()) {
             (Some(Ok(a)), Some(Ok(b))) => same_shapes(a, b),
             // The outline drawn does not replay: the projection is all there is to check.
-            (Some(Ok(_)), Some(Err(_))) => true,
+            (Some(Err(_)), Some(Ok(_))) => true,
             _ => false,
         },
         _ => false,
