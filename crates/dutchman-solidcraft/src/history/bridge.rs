@@ -77,6 +77,8 @@ pub(crate) struct Retries {
     pub(crate) contradicted: BTreeSet<String>,
     /// Whether the edge groups of one size of a fillet are read as one.
     pub(crate) merge_fillets: bool,
+    /// The source fillets to write without tangent chain: only the picked edges are rounded.
+    pub(crate) unchained: BTreeSet<String>,
 }
 
 impl Retries {
@@ -95,6 +97,8 @@ pub(crate) enum Next {
     Contradicted(String),
     /// Read a fillet's edge groups of one size as one.
     MergeFillets,
+    /// Round only the picked edges of this source fillet, not those tangent to them.
+    Unchain(String),
     /// Nothing else rebuilds the step.
     Bridge(String, Bridge),
 }
@@ -117,6 +121,9 @@ pub(crate) fn next_for(
         return Some(Next::MergeFillets);
     }
     let cause = cause.filter(|cause| Cause::bridged(Some(*cause)))?;
+    if row.kind == "fillet" && !tried.unchained.contains(&id) {
+        return Some(Next::Unchain(id));
+    }
     Some(Next::Bridge(id, Bridge { at, reason, cause }))
 }
 
@@ -257,24 +264,28 @@ pub(crate) fn run<T: Attempt, E>(
             break;
         }
         // A whole run has had every retry for its first stop.
-        eprintln!(
-            "bridge: step {at} (\"{}\"): 0 probes",
-            row.name.as_deref().unwrap_or("?")
-        );
-        retries.bridge(
-            id,
-            Bridge {
-                at,
-                reason: row.reason.clone().unwrap_or_default(),
-                cause,
-            },
-        );
+        // Except a fillet's tangent chain, which is switched off before anything is imported.
+        if !(row.kind == "fillet" && retries.unchained.insert(id.clone())) {
+            eprintln!(
+                "bridge: step {at} (\"{}\"): 0 probes",
+                row.name.as_deref().unwrap_or("?")
+            );
+            retries.bridge(
+                id,
+                Bridge {
+                    at,
+                    reason: row.reason.clone().unwrap_or_default(),
+                    cause,
+                },
+            );
+        }
         while retries.bridges.len() < MOST {
             let found = probe(&retries)?;
             cost.probes += 1;
             match found {
                 Some(Next::Contradicted(id)) if retries.contradicted.insert(id.clone()) => {}
                 Some(Next::MergeFillets) if !retries.merge_fillets => retries.merge_fillets = true,
+                Some(Next::Unchain(id)) if retries.unchained.insert(id.clone()) => {}
                 Some(Next::Bridge(id, bridge)) if retries.bridges.contains_key(&id) => {
                     // The import of a chosen step did not work: no whole run is needed to
                     // see that.
@@ -328,8 +339,15 @@ pub(crate) fn run<T: Attempt, E>(
             }
         }
     }
+    // Without an import, a run is kept when switching a chain off got it further.
+    let further = |run: &T| {
+        retries.bridges.is_empty()
+            && !retries.unchained.is_empty()
+            && stop(run.mapping()).unwrap_or(usize::MAX)
+                > stop(first.mapping()).unwrap_or(usize::MAX)
+    };
     Ok(match current {
-        Some(run) if carries_on(run.mapping()) => run,
+        Some(run) if carries_on(run.mapping()) || further(&run) => run,
         _ => best.unwrap_or(first),
     })
 }

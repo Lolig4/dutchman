@@ -125,6 +125,51 @@ fn looped(
 }
 
 #[test]
+fn a_fillet_is_tried_without_its_chain_before_it_is_imported() {
+    // Step 1 is a fillet that rebuilds only without its chain.
+    let replayed = |retries: &Retries| {
+        let mut found = mapping(if retries.unchained.contains("f1") {
+            "mmm"
+        } else {
+            "mxx"
+        });
+        found.features[1].kind = "fillet".to_owned();
+        if let Some(at) = stop(&found) {
+            found.causes.insert(at, Cause::Refused);
+        }
+        found
+    };
+    let kept = run(
+        &|_| true,
+        &AtomicUsize::new(0),
+        Run(replayed(&Retries::default())),
+        |retries| Ok::<_, ()>(Run(replayed(retries))),
+        |retries| {
+            let found = replayed(retries);
+            let Some(at) = stop(&found) else {
+                return Ok(None);
+            };
+            let cause = found.causes.get(&at).copied();
+            Ok(next_for(&found.features[at], at, cause, retries, || false))
+        },
+    )
+    .unwrap();
+    assert_eq!(states(&kept), "mmm");
+}
+
+#[test]
+fn only_a_chain_that_is_on_is_switched_off() {
+    let mut features = [
+        serde_json::json!({"type": "fillet"}),
+        serde_json::json!({"type": "extrude"}),
+    ];
+    assert!(super::super::unchain(features.iter_mut()));
+    assert_eq!(features[0]["tangent_chain"], false);
+    assert!(features[1].get("tangent_chain").is_none());
+    assert!(!super::super::unchain(features.iter_mut()));
+}
+
+#[test]
 fn a_probe_takes_the_blocked_steps_so_one_whole_run_bridges_them_all() {
     let (kept, whole) = bridged(6, &[1, 3], &[]);
     assert_eq!(kept, "mimimm");
@@ -196,6 +241,11 @@ fn every_other_reading_is_tried_before_a_bridge() {
         Some(Next::MergeFillets)
     );
     read.merge_fillets = true;
+    assert_eq!(
+        next_for(&blocked, 0, refused, &read, || true),
+        Some(Next::Unchain("f0".into()))
+    );
+    read.unchained.insert("f0".into());
     assert!(matches!(
         next_for(&blocked, 0, refused, &read, || true),
         Some(Next::Bridge(..))

@@ -98,6 +98,11 @@ pub(crate) trait Host {
         Default::default()
     }
 
+    /// Whether the source fillet `id` is written without tangent chain.
+    fn unchains(&self, _id: &str) -> bool {
+        false
+    }
+
     /// Whether the edge groups of one size of a fillet are read as one ([`crate::fillet_merge`]).
     fn merges_fillets(&self) -> bool {
         false

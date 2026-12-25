@@ -153,6 +153,8 @@ pub struct SolidCraftWriter {
     contradicted: std::collections::BTreeSet<String>,
     /// Read the edge groups of one size of a fillet as one ([`fillet_merge`]).
     merge_fillets: bool,
+    /// The source fillets to write without tangent chain.
+    unchained: std::collections::BTreeSet<String>,
     /// The source features whose recorded result is imported in their place.
     bridges: std::sync::Arc<std::collections::BTreeMap<String, history::bridge::Bridge>>,
 }
@@ -189,6 +191,7 @@ impl Default for SolidCraftWriter {
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             contradicted: Default::default(),
             merge_fillets: false,
+            unchained: Default::default(),
             bridges: Default::default(),
         }
     }
@@ -3561,6 +3564,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.bridges()
     }
 
+    fn unchains(&self, id: &str) -> bool {
+        self.0.unchains(id)
+    }
+
     fn bodies(
         &mut self,
         prefix: &history::History,
@@ -3631,6 +3638,10 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn merges_fillets(&self) -> bool {
         self.writer.merge_fillets
+    }
+
+    fn unchains(&self, id: &str) -> bool {
+        self.writer.unchained.contains(id)
     }
 
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {

@@ -114,6 +114,7 @@ impl SolidCraftWriter {
             .contradicted
             .extend(retries.contradicted.iter().cloned());
         writer.merge_fillets |= retries.merge_fillets;
+        writer.unchained.extend(retries.unchained.iter().cloned());
         writer
     }
 
@@ -238,6 +239,7 @@ impl SolidCraftWriter {
             bridges: self.bridges.as_ref().clone(),
             contradicted: self.contradicted.clone(),
             merge_fillets: self.merge_fillets,
+            unchained: self.unchained.clone(),
         };
         if let Some(at) = bridge::stop(&mapping) {
             let Some(row) = mapping.features.get(at) else {

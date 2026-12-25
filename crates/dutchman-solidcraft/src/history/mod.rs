@@ -3152,6 +3152,19 @@ fn map_into(
             )
             .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
         };
+        let unchains = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| check.unchains(id));
+        let mapped = mapped.map(|mut mapped| {
+            if let (true, Mapped::Feature(built)) = (unchains, &mut mapped) {
+                let extra = ctx.extra.iter_mut();
+                if unchain(std::iter::once(built).chain(extra)) {
+                    report.push(Severity::Degraded, describe(feature), UNCHAINED);
+                }
+            }
+            mapped
+        });
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays. A hollow coil brings the body it cuts.
         let brings_body = ctx
@@ -4797,6 +4810,26 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
 pub(crate) const CONTRADICTED: &str = "body differs from the source after this feature: ";
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
+const UNCHAINED: &str = "written without the tangent chain the source states, since with it the step is \
+    refused or gives another body: later edits don't round edges that become tangent to the picked ones";
+
+/// Switches the tangent chain off on each fillet among `features`. True when one had it on.
+pub(crate) fn unchain<'a>(features: impl Iterator<Item = &'a mut Value>) -> bool {
+    let mut changed = false;
+    for feature in features {
+        if feature.get("type").and_then(Value::as_str) != Some("fillet")
+            || feature.get("tangent_chain") == Some(&Value::Bool(false))
+        {
+            continue;
+        }
+        if let Some(fields) = feature.as_object_mut() {
+            fields.insert("tangent_chain".to_owned(), Value::Bool(false));
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(crate) fn shorten_for(
     mapping: &mut Mapping,
     source: usize,
