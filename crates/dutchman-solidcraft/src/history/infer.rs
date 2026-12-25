@@ -342,6 +342,8 @@ pub(super) fn map(
     // touches, also one the source kept out of it.
     // When no trial fits, each is tried once more on the bodies the record shows it changed.
     let mut scoped = inferred_profile && !final_state;
+    // Chosen sketch regions whose boolean SolidCraft refused.
+    let mut refused: Vec<(&Value, Option<Vec<String>>)> = Vec::new();
     loop {
         let Some((candidate, targets)) = trials.pop_front() else {
             if std::mem::take(&mut scoped) && tried > 0 {
@@ -382,6 +384,10 @@ pub(super) fn map(
         let measure = match fit_ {
             Fit::Matches(measure) => measure,
             Fit::Differs(why) => {
+                if candidate.get("profile_on_source").is_some() && step_refused(&trial.mapped, &why)
+                {
+                    refused.push((candidate, targets));
+                }
                 difference = Some(why);
                 continue;
             }
@@ -468,6 +474,13 @@ pub(super) fn map(
             return Some(found);
         }
     }
+    if !final_state {
+        if let Some(mapped) = confirmed_but_refused(
+            feature, &refused, stored.as_deref(), ctx, report, history, params, check,
+        ) {
+            return Some(Ok(mapped));
+        }
+    }
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
     }) {
@@ -485,6 +498,84 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// Whether `why` is SolidCraft's refusal to build the written step itself.
+fn step_refused(mapped: &Value, why: &str) -> bool {
+    mapped
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed:")))
+}
+
+/// Whether the volume a cut or join changed by is that of the material of its regions alone.
+fn volume_explains(op: &str, before: f64, after: f64, prism: f64) -> bool {
+    let changed = match op {
+        "cut" => before - after,
+        "join" => after - before,
+        _ => return false,
+    };
+    changed > 0.0 && (changed - prism).abs() <= crate::verify::VOLUME_TOLERANCE * changed
+}
+
+/// The step on chosen sketch regions that SolidCraft refuses to cut or join, when the same
+/// regions extruded on their own hold exactly the volume the recorded bodies changed by. The
+/// step is kept as written: the refusal is then SolidCraft's alone, as for any mapped step.
+#[allow(clippy::too_many_arguments)]
+fn confirmed_but_refused(
+    feature: &Value,
+    refused: &[(&Value, Option<Vec<String>>)],
+    stored: Option<&[crate::verify::StoredBody]>,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<Mapped> {
+    let op = super::operation(feature).get("op").and_then(Value::as_str)?;
+    let stored = stored.filter(|bodies| !bodies.is_empty())?;
+    let after: Option<f64> = stored.iter().map(|body| body.volume).sum();
+    let after = after?;
+    let total = |bodies: Vec<(String, crate::verify::Placed)>| -> Option<f64> {
+        bodies.iter().map(|(_, body)| body.volume).sum()
+    };
+    let before = total(check.bodies(&so_far(ctx, history, params), &[])?)?;
+    // Only one choice of regions may explain the change.
+    let mut confirmed: Option<(&Value, &Option<Vec<String>>)> = None;
+    for (candidate, targets) in refused {
+        if confirmed.is_some_and(|(known, _)| {
+            known.get("profile_on_source") == candidate.get("profile_on_source")
+        }) {
+            continue;
+        }
+        let mut alone = (*candidate).clone();
+        *alone.pointer_mut("/definition/value/value/op")? = Value::from("new_body");
+        let mut failure = None;
+        let Some(trial) = Trial::map(&alone, None, ctx, history, params, &mut failure) else {
+            continue;
+        };
+        let Some(with) = check.bodies(&trial.prefix, &[]).and_then(total) else {
+            continue;
+        };
+        if volume_explains(op, before, after, with - before)
+            && confirmed.replace((candidate, targets)).is_some()
+        {
+            return None;
+        }
+    }
+    let (candidate, targets) = confirmed?;
+    let mut failure = None;
+    let trial = Trial::map(candidate, targets.as_ref(), ctx, history, params, &mut failure)?;
+    *ctx = trial.ctx;
+    history.features = trial.preceding;
+    report.append(trial.notes);
+    report.push_coded(
+        Severity::Degraded,
+        describe(feature),
+        "history/profile-region-inferred",
+        "Its profile regions were chosen by the recorded bodies and hold exactly the volume they changed by, but SolidCraft refused to build the step",
+    );
+    Some(Mapped::Feature(trial.mapped))
 }
 
 fn circular_start(
@@ -1854,6 +1945,24 @@ pub(super) fn edges(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn regions_are_confirmed_only_by_the_volume_the_body_changed_by() {
+        assert!(super::volume_explains("cut", 1000.0, 948.0, 52.0));
+        assert!(super::volume_explains("join", 948.0, 1000.0, 52.0));
+        // One region too few, a body that grew under a cut, and no change at all.
+        assert!(!super::volume_explains("cut", 1000.0, 948.0, 48.1));
+        assert!(!super::volume_explains("cut", 948.0, 1000.0, 52.0));
+        assert!(!super::volume_explains("cut", 1000.0, 1000.0, 0.0));
+    }
+
+    #[test]
+    fn only_the_refusal_of_the_step_itself_counts() {
+        let step = serde_json::json!({"name": "Cut"});
+        assert!(super::step_refused(&step, "feature \"Cut\" failed: no solid"));
+        assert!(!super::step_refused(&step, "feature \"Other\" failed: no solid"));
+        assert!(!super::step_refused(&step, "the volume differs"));
+    }
+
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
     use crate::work::Budget;
     use std::time::Duration;
