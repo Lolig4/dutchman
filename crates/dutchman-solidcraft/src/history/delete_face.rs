@@ -295,8 +295,8 @@ pub(super) fn count_pieces_as_one(
             .copied()
             .filter(|body| key.is_some() && recovered_pool::slot(body) == key)
             .collect();
-        if let ([_], Some(shape)) = (own.as_slice(), delete_rule::shape(&own)) {
-            center.merged = Some(delete_rule::joined_count(&shape));
+        if let [body] = own.as_slice() {
+            center.merged = super::recovered_profile::merged_faces(body);
         }
     }
 }

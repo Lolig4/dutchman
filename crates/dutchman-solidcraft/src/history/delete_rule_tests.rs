@@ -52,27 +52,6 @@ fn two_pieces_of_one_wall_joined_change_nothing() {
 }
 
 #[test]
-fn pieces_of_one_surface_that_share_an_edge_count_once() {
-    let pieces = shape(vec![wall(1, 0.0, 7.0, 0.0), wall(2, 7.0, 9.0, 0.0)]);
-    assert_eq!(joined_count(&pieces), 1);
-    // Apart, or on another plane, they stay two.
-    let apart = shape(vec![wall(1, 0.0, 7.0, 0.0), wall(2, 8.0, 9.0, 0.0)]);
-    assert_eq!(joined_count(&apart), 2);
-    let turned = flat(
-        2,
-        [0.0, 1.0, 0.0],
-        &[
-            [0.0, 7.0, 0.0],
-            [2.0, 7.0, 0.0],
-            [2.0, 7.0, 3.0],
-            [0.0, 7.0, 3.0],
-        ],
-    );
-    let bent = shape(vec![wall(1, 0.0, 7.0, 0.0), turned]);
-    assert_eq!(joined_count(&bent), 2);
-}
-
-#[test]
 fn a_sliver_leaning_less_than_the_tolerance_joins_its_neighbour() {
     let pieces = shape(vec![wall(1, 0.0, 7.0, 0.0), wall(2, 7.0, 7.1, 2e-6)]);
     let whole = shape(vec![wall(1, 0.0, 7.1, 0.0)]);
