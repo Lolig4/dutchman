@@ -215,6 +215,56 @@ fn an_import_that_does_not_work_costs_no_whole_run() {
     assert!(whole.is_empty());
 }
 
+/// The loop with a probe of its own; the whole runs stop at the steps in `hard`.
+fn probed(
+    count: usize,
+    hard: &[usize],
+    mut probe: impl FnMut(&Retries, usize) -> Option<usize>,
+) -> (String, Vec<Vec<String>>) {
+    let whole = RefCell::new(Vec::new());
+    let mut calls = 0;
+    let kept = run(
+        &|_| true,
+        &AtomicUsize::new(0),
+        Run(replayed(count, hard, &[], &Retries::default())),
+        |retries| {
+            whole
+                .borrow_mut()
+                .push(retries.bridges.keys().cloned().collect());
+            Ok::<_, ()>(Run(replayed(count, hard, &[], retries)))
+        },
+        |retries| {
+            calls += 1;
+            Ok(probe(retries, calls).map(|at| {
+                let reason = String::new();
+                let cause = Cause::Refused;
+                Next::Bridge(format!("f{at}"), Bridge { at, reason, cause })
+            }))
+        },
+    )
+    .unwrap();
+    (states(&kept), whole.into_inner())
+}
+
+#[test]
+fn a_probe_cannot_take_back_a_step_the_whole_run_confirmed() {
+    // Behind the import of step 3, the probe calls the confirmed step 1 refused.
+    let (kept, whole) = probed(6, &[3], |_, _| Some(1));
+    assert_eq!(kept, "mmmimm");
+    assert_eq!(whole, [["f3"]]);
+}
+
+#[test]
+fn the_run_that_gets_furthest_is_kept() {
+    let short = Run(mapping("mimxxx"));
+    let long = Run(mapping("mimmmx"));
+    let kept = further_of(further_of(None, long), short).unwrap();
+    assert_eq!(states(&kept), "mimmmx");
+    // An import nothing is rebuilt behind carries no history on.
+    let useless = Run(mapping("mmmmmi"));
+    assert_eq!(states(&further_of(Some(kept), useless).unwrap()), "mimmmx");
+}
+
 #[test]
 fn a_step_without_recorded_bodies_stays_the_stop() {
     let (kept, whole) = bridged(4, &[1], &["f1"]);

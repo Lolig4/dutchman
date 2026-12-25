@@ -243,7 +243,9 @@ pub(crate) fn run<T: Attempt, E>(
 ) -> Result<T, E> {
     let mut retries = Retries::default();
     let mut current = None;
-    let mut best = None;
+    let mut best: Option<T> = None;
+    // How far a probe got, and with what.
+    let mut reached: Option<(usize, Retries)> = None;
     // What the last whole run did; the first did nothing but rebuild.
     let mut ran = Retries::default();
     let mut cost = Cost::new(replays);
@@ -294,6 +296,14 @@ pub(crate) fn run<T: Attempt, E>(
         while retries.bridges.len() < MOST {
             let found = probe(&retries)?;
             cost.probes += 1;
+            let got = match &found {
+                Some(Next::Bridge(_, bridge)) => Some(bridge.at),
+                Some(_) => None,
+                None => Some(usize::MAX),
+            };
+            if let Some(got) = got.filter(|got| reached.as_ref().is_none_or(|(far, _)| got > far)) {
+                reached = Some((got, retries.clone()));
+            }
             match found {
                 Some(Next::Contradicted(id)) if retries.contradicted.insert(id.clone()) => {}
                 Some(Next::MergeFillets) if !retries.merge_fillets => retries.merge_fillets = true,
@@ -308,6 +318,15 @@ pub(crate) fn run<T: Attempt, E>(
                         bridge.reason
                     );
                     retries.bridges.remove(&id);
+                    break;
+                }
+                // The last whole run confirmed this step, and nothing before it was changed
+                // since: only another whole run can say that it does not hold.
+                Some(Next::Bridge(_, bridge))
+                    if bridge.at < at
+                        && retries.contradicted == ran.contradicted
+                        && retries.merge_fillets == ran.merge_fillets =>
+                {
                     break;
                 }
                 Some(Next::Bridge(id, bridge)) if recorded(&id) => {
@@ -334,9 +353,21 @@ pub(crate) fn run<T: Attempt, E>(
             cost.take()
         );
         if let Some(previous) = current.replace(next) {
-            if carries_on(previous.mapping()) {
-                best = Some(previous);
+            best = further_of(best, previous);
+        }
+    }
+    // A run that jumped back to an earlier step may end before what a probe got to.
+    let got = |run: Option<&T>| run.map_or(0, |run| got_to(run.mapping()));
+    if let Some((far, with)) = reached {
+        let ended = got(current.as_ref().filter(|run| carries_on(run.mapping())))
+            .max(got(best.as_ref()))
+            .max(got_to(first.mapping()));
+        if far > ended && with != ran && !with.bridges.is_empty() {
+            let next = again(&with)?;
+            if let Some(previous) = current.replace(next) {
+                best = further_of(best, previous);
             }
+            retries = with;
         }
     }
     if let Some(run) = &current {
@@ -351,9 +382,7 @@ pub(crate) fn run<T: Attempt, E>(
                     "bridge: whole run without the last imports: {}",
                     cost.take()
                 );
-                if carries_on(trimmed.mapping()) {
-                    return Ok(trimmed);
-                }
+                best = further_of(best, trimmed);
             }
         }
     }
@@ -364,10 +393,31 @@ pub(crate) fn run<T: Attempt, E>(
             && stop(run.mapping()).unwrap_or(usize::MAX)
                 > stop(first.mapping()).unwrap_or(usize::MAX)
     };
-    Ok(match current {
-        Some(run) if carries_on(run.mapping()) || further(&run) => run,
-        _ => best.unwrap_or(first),
-    })
+    let kept = match current {
+        Some(run) if further(&run) => Some(run),
+        Some(run) => further_of(best, run),
+        None => best,
+    };
+    Ok(kept
+        .filter(|run| got_to(run.mapping()) >= got_to(first.mapping()))
+        .unwrap_or(first))
+}
+
+/// Where a history stops, or behind every step when it does not.
+fn got_to(mapping: &Mapping) -> usize {
+    stop(mapping).unwrap_or(usize::MAX)
+}
+
+/// The run that gets further, of those whose imports rebuilt steps follow: the later one when
+/// both get as far.
+fn further_of<T: Attempt>(best: Option<T>, run: T) -> Option<T> {
+    if !carries_on(run.mapping()) {
+        return best;
+    }
+    match best {
+        Some(best) if got_to(best.mapping()) > got_to(run.mapping()) => Some(best),
+        _ => Some(run),
+    }
 }
 
 /// One report entry for each step `mapping` imports: the step, why it can't be rebuilt, and
