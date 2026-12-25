@@ -3571,6 +3571,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.unchains(id)
     }
 
+    fn refuses(&mut self, prefix: &history::History) -> bool {
+        self.0.refuses(prefix)
+    }
+
     fn bodies(
         &mut self,
         prefix: &history::History,
@@ -3645,6 +3649,20 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn unchains(&self, id: &str) -> bool {
         self.writer.unchained.contains(id)
+    }
+
+    fn refuses(&mut self, prefix: &history::History) -> bool {
+        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
+            return false;
+        };
+        let Ok(design) =
+            self.writer
+                .history_design(self.model, prefix, self.step, Live::History, false)
+        else {
+            return false;
+        };
+        let (outcome, _) = verify::replay(cli.as_ref(), self.writer.timeout, &design);
+        matches!(outcome, verify::Outcome::Differs(_))
     }
 
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {

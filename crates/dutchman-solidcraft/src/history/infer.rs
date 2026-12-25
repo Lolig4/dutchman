@@ -87,6 +87,11 @@ pub(crate) trait Host {
         OperandShapes::default()
     }
 
+    /// Whether SolidCraft refuses a step of `prefix`. False where it cannot be asked.
+    fn refuses(&mut self, _prefix: &History) -> bool {
+        false
+    }
+
     /// Whether an earlier replay showed that the profile given for the source feature `id` does
     /// not rebuild the body recorded after it.
     fn contradicted(&self, _id: &str) -> bool {
@@ -249,11 +254,7 @@ pub(super) fn map(
     // otherwise only show in the steps after it.
     let faced = !spatial
         && stated_faces(feature)
-        && super::recovered_profile::has_body(feature, ctx)
-        && feature
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| check.stored(id).is_some());
+        && super::recovered_profile::has_body(feature, ctx);
     let inferred_profile = !spatial && (!first.is_empty() || stale || faced);
     if first.is_empty() && scope.is_none() && !stale && !faced {
         return None;
@@ -334,6 +335,33 @@ pub(super) fn map(
             .get("id")
             .and_then(Value::as_str)
             .and_then(|id| check.stored(id));
+    }
+    // Without a stored state there is nothing to measure a trial against. The replay still
+    // tells whether SolidCraft builds the step, and a face it refuses would break every
+    // step after it.
+    if faced && stored.is_none() && !final_state {
+        for candidate in &candidates {
+            let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) else {
+                continue;
+            };
+            if check.refuses(&trial.prefix) {
+                continue;
+            }
+            if candidate == feature {
+                return None;
+            }
+            *ctx = trial.ctx;
+            history.features = trial.preceding;
+            report.append(trial.notes);
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-inferred",
+                "SolidCraft does not build the face this extrude states as its profile; the profile was recovered from the recorded body, and no stored state is there to check it against",
+            );
+            return Some(Ok(Mapped::Feature(trial.mapped)));
+        }
+        return None;
     }
     let mut mapping_failure = None;
     let mut tried = 0usize;
