@@ -2754,6 +2754,8 @@ fn map_into(
     if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
         return Err("planning time budget reached".to_owned());
     }
+    #[cfg(not(target_family = "wasm"))]
+    crate::answers::tell("before this mapping");
     if crate::design_only_history(model) {
         let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());

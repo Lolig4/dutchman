@@ -10,6 +10,8 @@
 //! model). The adapter writes the container itself rather than linking SolidCraft's crates,
 //! so it carries none of SolidCraft's kernel or renderer.
 
+#[cfg(not(target_family = "wasm"))]
+mod answers;
 mod assembly;
 mod bridged;
 mod canvas;
@@ -5124,8 +5126,12 @@ impl Writer for SolidCraftWriter {
                     .map_or(error, |why| Error::Encode(why.clone())))
             }
         };
+        #[cfg(not(target_family = "wasm"))]
+        answers::tell("while building");
         if !self.construction {
             self.verify_written(model, &bytes, report, progress);
+            #[cfg(not(target_family = "wasm"))]
+            answers::tell("while checking the written design");
         }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))

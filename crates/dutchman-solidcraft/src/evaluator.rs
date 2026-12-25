@@ -80,9 +80,15 @@ impl SolidCraftEvaluator for CliEvaluator {
     }
 
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
-        let dir = crate::verify::scratch_folder(&self.path)
-            .map_err(|err| format!("no scratch folder: {err}"))?;
-        crate::verify::evaluate_json(&self.path, timeout, dir.path(), label, design)
+        let ask = || {
+            let dir = crate::verify::scratch_folder(&self.path)
+                .map_err(|err| format!("no scratch folder: {err}"))?;
+            crate::verify::evaluate_json(&self.path, timeout, dir.path(), label, design)
+        };
+        match crate::answers::Answers::from_environment(&self.path) {
+            Some(answers) => answers.answer("evaluate", design, ask),
+            None => ask(),
+        }
     }
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
@@ -124,12 +130,30 @@ impl SolidCraftEvaluator for CliEvaluator {
         label: &str,
     ) -> Result<Vec<Value>, String> {
         let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
-        let dir = crate::verify::scratch_folder(&self.path)
-            .map_err(|err| format!("no scratch folder: {err}"))?;
-        let extension = crate::verify::evaluator_extension(design);
-        let input = dir.path().join(format!("history.{extension}"));
-        std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
-        crate::verify::run_script_until(&self.path, deadline, dir.path(), label, &input, commands)
+        let ask = || {
+            let dir = crate::verify::scratch_folder(&self.path)
+                .map_err(|err| format!("no scratch folder: {err}"))?;
+            let extension = crate::verify::evaluator_extension(design);
+            let input = dir.path().join(format!("history.{extension}"));
+            std::fs::write(&input, design)
+                .map_err(|err| format!("cannot stage the design: {err}"))?;
+            crate::verify::run_script_until(
+                &self.path,
+                deadline,
+                dir.path(),
+                label,
+                &input,
+                commands,
+            )
+        };
+        let Some(answers) = crate::answers::Answers::from_environment(&self.path) else {
+            return ask();
+        };
+        let question = format!("run {}", Value::from(commands));
+        match answers.answer(&question, design, || ask().map(Value::Array))? {
+            Value::Array(results) => Ok(results),
+            _ => Err("a kept answer is not a list of results".to_owned()),
+        }
     }
 }
 
@@ -401,6 +425,15 @@ mod budget_tests {
     }
 }
 
+/// Whether SolidCraft gave no result. That may be a matter of time or memory, and is asked for
+/// again.
+pub(crate) fn failed(value: &Value) -> bool {
+    value.get("ok") == Some(&Value::Bool(false))
+        || ["error", "evaluation_failed"]
+            .iter()
+            .any(|key| value.get(key).is_some_and(|why| !why.is_null()))
+}
+
 /// The successful answers for the archives one part's history was measured with: mapping it
 /// again, and checking it step by step, replays many of the same bytes. Bound to one evaluator
 /// instance, and so to its binary, version and options; the archive states the target version.
@@ -445,13 +478,6 @@ impl Remembering {
             return Ok(known);
         }
         let found = ask()?;
-        // A failure may be a matter of time or memory, and is asked for again.
-        let failed = |value: &Value| {
-            value.get("ok") == Some(&Value::Bool(false))
-                || ["error", "evaluation_failed"]
-                    .iter()
-                    .any(|key| value.get(key).is_some_and(|why| !why.is_null()))
-        };
         if let Ok(mut known) = self.answers.lock() {
             if known.len() < Self::LIMIT && !found.iter().any(failed) {
                 known.insert(key, found.clone());
