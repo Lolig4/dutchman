@@ -1557,6 +1557,57 @@ impl SolidCraftWriter {
         walked
     }
 
+    /// How each of `recovered` compares with the body recorded after it, measured several at a
+    /// time. `None` for one that is still to be measured, as all are for a single worker.
+    fn recovered_fits(
+        &self,
+        model: &Model,
+        history: &history::History,
+        recovered: &[history::Recovered],
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Vec<Option<history::infer::Fit>> {
+        /// What one SolidCraft process takes, generously.
+        const REPLAY_BYTES: u64 = 1 << 30;
+        const MOST: usize = 4;
+        let workers =
+            dutchman_core::parallel::workers(self.threads, recovered.len(), REPLAY_BYTES).min(MOST);
+        if workers < 2 {
+            return recovered.iter().map(|_| None).collect();
+        }
+        dutchman_core::parallel::prepare_ordered(recovered, workers, |row| {
+            let prefix = through_last(history, &[row.id]);
+            let prefix = prefix.as_ref().unwrap_or(history);
+            match self.recovered_fit(model, prefix, step, &row.stored, progress) {
+                // Alone it may still end in time.
+                history::infer::Fit::Exhausted(why) => Err(why),
+                fit => Ok(fit),
+            }
+        })
+    }
+
+    fn recovered_fit(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        step: &str,
+        stored: &Option<Vec<verify::StoredBody>>,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> history::infer::Fit {
+        match stored {
+            Some(stored) => self.bounded_profile_check(
+                model,
+                prefix,
+                step,
+                Some(stored),
+                false,
+                self.timeout,
+                progress,
+            ),
+            None => history::infer::Fit::Unknown,
+        }
+    }
+
     /// The source row of the first recovered profile that is not shown to rebuild the body the
     /// source recorded after it, and why.
     fn unrebuilt_recovery(
@@ -1576,15 +1627,21 @@ impl SolidCraftWriter {
             "the removal written for a cut that empties a body, replayed on the history before it,";
         const WALL_WHY: &str =
             "the flat region of the cylinder wall it extrudes, replayed on the history before it,";
-        for history::Recovered {
-            id,
-            source,
-            stored,
-            edit,
-            wall,
-            stale,
-            removed,
-        } in history.recovered()
+        let recovered = history.recovered();
+        // Each step is replayed on its own prefix, so several at a time say the same.
+        let fits = self.recovered_fits(model, history, &recovered, step, progress);
+        for (
+            history::Recovered {
+                id,
+                source,
+                stored,
+                edit,
+                wall,
+                stale,
+                removed,
+            },
+            fit,
+        ) in recovered.into_iter().zip(fits)
         {
             let why_prefix = if removed.is_some() {
                 REMOVAL_WHY
@@ -1611,18 +1668,8 @@ impl SolidCraftWriter {
                     continue;
                 }
             }
-            let fit = match &stored {
-                Some(stored) => self.bounded_profile_check(
-                    model,
-                    prefix,
-                    step,
-                    Some(stored),
-                    false,
-                    self.timeout,
-                    progress,
-                ),
-                None => Fit::Unknown,
-            };
+            let fit =
+                fit.unwrap_or_else(|| self.recovered_fit(model, prefix, step, &stored, progress));
             let why = match fit {
                 Fit::Matches(_) => continue,
                 Fit::Differs(why) if edit || wall || removed.is_some() => {

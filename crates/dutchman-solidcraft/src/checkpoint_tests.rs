@@ -921,6 +921,38 @@ fn a_recovered_profile_stays_only_when_it_rebuilds_the_recorded_body() {
 }
 
 #[test]
+fn recovered_profiles_measured_together_name_the_same_first_failure() {
+    let (model, step, mut history) = fixture();
+    let mut stored = history.stored_bodies.get(&3).unwrap().clone();
+    for body in &mut stored {
+        body.volume = Some(1000.0);
+        body.faces = Some(6);
+    }
+    let ids: Vec<u64> = history.sources.keys().copied().collect();
+    assert!(ids.len() > 2);
+    for id in ids {
+        history
+            .measured
+            .insert(id, history::recovered_profile::KIND);
+        history.stored_bodies.insert(id, stored.clone());
+    }
+    assert!(history.recovered().len() > 2);
+    let check = |threads: usize, replay| {
+        let mut writer = SolidCraftWriter::default()
+            .target_version(Some(SolidCraftVersion::default()))
+            .threads(threads);
+        writer.evaluator = Some(std::sync::Arc::new(Rebuilt(replay)));
+        writer.unrebuilt_recovery(&model, &history, &step, None)
+    };
+    for replay in [None, Some((1000.0, 6)), Some((990.0, 6))] {
+        assert_eq!(check(4, replay), check(1, replay));
+    }
+    let (source, why) = check(4, Some((990.0, 6))).unwrap();
+    assert_eq!(source, 0);
+    assert!(why.contains("volume"), "{why}");
+}
+
+#[test]
 fn an_extrude_whose_selection_lost_curves_stays_only_when_every_body_it_made_is_rebuilt() {
     let (model, step, mut history) = fixture();
     let check = |history: &history::History, replay| {
