@@ -251,6 +251,12 @@ pub(crate) fn run<T: Attempt, E>(
         let run: &T = current.as_ref().unwrap_or(&first);
         let mapping = run.mapping();
         let Some(at) = stop(mapping) else { break };
+        eprintln!(
+            "bridge: stop {at} {:?} unmapped {:?}: {:?}",
+            mapping.causes.get(&at),
+            run.unmapped(),
+            mapping.features.get(at).map(|row| (&row.name, &row.reason))
+        );
         let Some(row) = mapping.features.get(at) else {
             break;
         };
@@ -305,7 +311,13 @@ pub(crate) fn run<T: Attempt, E>(
                     break;
                 }
                 Some(Next::Bridge(id, bridge)) if recorded(&id) => {
-                    eprintln!("bridge: step {} after {}", bridge.at, cost.take());
+                    eprintln!(
+                        "bridge: step {} after {}: {:?} {}",
+                        bridge.at,
+                        cost.take(),
+                        bridge.cause,
+                        bridge.reason
+                    );
                     retries.bridge(id, bridge);
                 }
                 _ => break,
