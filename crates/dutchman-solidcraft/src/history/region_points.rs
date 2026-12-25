@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 
 use super::crossing::{meetings, Piece};
 use super::sketch::P2;
+use crate::memo::{Key, Memo};
 
 /// How far (mm) an outline lies from the sketch curves it runs along.
 const REACH: f64 = crate::tolerances::FACE_POSITION_MM;
@@ -225,6 +226,28 @@ pub(super) fn every(curves: &[Piece]) -> Option<Vec<P2>> {
 
 /// A point in each region that `curves` divide the inside of `outline` into.
 pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
+    static FOUND: Memo<Option<Vec<P2>>> = Memo::new();
+    let key = [outline, curves]
+        .into_iter()
+        .fold(Key::new(), |key, pieces| key.with(&written(pieces)));
+    FOUND.get(Some(key), || find_inside(outline, curves))
+}
+
+/// Every number of `pieces`, in order.
+fn written(pieces: &[Piece]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for piece in pieces {
+        let (kind, numbers) = match *piece {
+            Piece::Line([a, b], [c, d]) => (0, [a, b, c, d, 0.0]),
+            Piece::Arc([u, v], radius, from, sweep) => (1, [u, v, radius, from, sweep]),
+        };
+        out.push(kind);
+        out.extend(numbers.into_iter().flat_map(f64::to_le_bytes));
+    }
+    out
+}
+
+fn find_inside(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
     if outline.len() > CURVES || curves.len() > CURVES {
         return None;
     }
