@@ -144,6 +144,30 @@ pub(super) fn handed_on<'a>(feature: &Value, ctx: &Context<'a>) -> Option<Copied
     handed.then_some(Copied { slot, from, body })
 }
 
+/// The id the source gives the result of a join that [`handed_on`] a body, when that body is
+/// the only one of `targets`: the result goes by the target's name in SolidCraft.
+pub(super) fn handed_name(feature: &Value, ctx: &Context, targets: &[String]) -> Option<String> {
+    let handed = handed_on(feature, ctx)?;
+    let [target] = targets else { return None };
+    let known = |body: &Value| {
+        body.pointer("/topology/body/id")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    let from = known(handed.body)?;
+    if !ctx
+        .named_bodies
+        .iter()
+        .any(|(id, name)| *id == from && name == target)
+    {
+        return None;
+    }
+    let made = recovered_pool::bodies(ctx, feature.get("id")?.as_str()?, false);
+    made.into_iter()
+        .find(|body| recovered_pool::slot(body) == Some(handed.slot))
+        .and_then(known)
+}
+
 /// The new slots of a join that leaves every body it could have joined unchanged: `None` for
 /// any other feature, and when the records do not show it. An error when the source records a
 /// join that both adds a separate body and changes a target, which one extrude cannot write.
@@ -435,7 +459,7 @@ pub(super) fn emptied(feature: &Value, ctx: &Context) -> Option<(u64, Emptied)> 
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{changed, copied, emptied, gone, handed_on, separate, Context};
+    use super::{changed, copied, emptied, gone, handed_name, handed_on, separate, Context};
     use crate::history::recovered_profile::tests::block;
 
     /// A recorded cube of `size` in `slot` at `state`, consumed or produced by a feature.
@@ -701,6 +725,20 @@ mod tests {
         assert_eq!(found(&model), Some((1, 3)));
         let ctx = Context::testing(&model);
         assert_eq!(separate(&model["features"][1], &ctx), Ok(None));
+        // The result is the body the join adds to, under another id.
+        let id = |at: usize| {
+            let id = model["history_bodies"][at].pointer("/topology/body/id");
+            id.unwrap().as_str().unwrap().to_owned()
+        };
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies = vec![(id(0), "Cube".into()), ("other".into(), "Other".into())];
+        let name = |targets: &[&str]| {
+            let targets: Vec<String> = targets.iter().map(|name| (*name).to_owned()).collect();
+            handed_name(&model["features"][1], &ctx, &targets)
+        };
+        assert_eq!(name(&["Cube"]), Some(id(1)));
+        assert_eq!(name(&["Other"]), None);
+        assert_eq!(name(&["Cube", "Other"]), None);
         // A slot that held a body before is no emptied one, and one still listed is not gone.
         let mut held = model.clone();
         held["features"][0]["source_properties"]["body_centers"] = json!("1:5,5,5;3:9,5,5");

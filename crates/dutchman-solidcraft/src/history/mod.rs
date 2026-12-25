@@ -5840,11 +5840,12 @@ fn map_feature(
                 let output = kept.and_then(|slot| {
                     let mut outputs = feature.get("outputs")?.as_array()?.iter().filter_map(Value::as_str);
                     let ends = |id: &&str| recorded::slot(id) == Some(slot);
-                    outputs.find(ends)
+                    outputs.find(ends).map(str::to_owned)
                 });
+                let output = output.or_else(|| new_piece::handed_name(feature, ctx, &targets));
                 if let (Some(output), Some(name)) = (output, targets.first()) {
-                    ctx.named_bodies.retain(|(id, known)| id != output && !targets.contains(known));
-                    ctx.named_bodies.push((output.to_owned(), name.clone()));
+                    ctx.named_bodies.retain(|(id, known)| *id != output && !targets.contains(known));
+                    ctx.named_bodies.push((output, name.clone()));
                 }
             }
             if ctx.measured == Some(recovered_profile::KIND) {
