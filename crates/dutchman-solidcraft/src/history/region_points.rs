@@ -149,20 +149,43 @@ fn inside(p: P2, outline: &[Piece]) -> Option<bool> {
     })
 }
 
+/// The corners of the box around a piece, of an arc's whole circle.
+fn around(piece: Piece) -> [P2; 2] {
+    match piece {
+        Piece::Line(a, b) => [
+            [a[0].min(b[0]), a[1].min(b[1])],
+            [a[0].max(b[0]), a[1].max(b[1])],
+        ],
+        Piece::Arc(c, r, ..) => [[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]],
+    }
+}
+
+/// Whether pieces in these boxes are too far apart to meet: by much more than [`REACH`].
+fn apart([a, b]: [P2; 2], [c, d]: [P2; 2]) -> bool {
+    a[0] > d[0] + CLEAR || c[0] > b[0] + CLEAR || a[1] > d[1] + CLEAR || c[1] > b[1] + CLEAR
+}
+
 /// One of `samples` for each region among them. Two that see each other lie in one region, and
 /// so do two that a chain of such pairs joins, as in a region that bends round a corner; a
 /// selection must not name a region twice.
 fn one_each(samples: &[P2], curves: &[Piece]) -> Vec<P2> {
     let mut region: Vec<usize> = (0..samples.len()).collect();
+    // Every two samples look past every curve, and most curves are nowhere near.
+    let boxed: Vec<_> = curves
+        .iter()
+        .map(|curve| (*curve, around(*curve)))
+        .collect();
     for (i, p) in samples.iter().enumerate() {
         for (j, q) in samples.iter().enumerate().take(i) {
             let (Some(&a), Some(&b)) = (region.get(i), region.get(j)) else {
                 continue;
             };
             let seen = || {
-                curves
-                    .iter()
-                    .all(|curve| meetings(Piece::Line(*p, *q), *curve, REACH).is_empty())
+                let sight = Piece::Line(*p, *q);
+                let room = around(sight);
+                boxed.iter().all(|(curve, its)| {
+                    apart(room, *its) || meetings(sight, *curve, REACH).is_empty()
+                })
             };
             if a != b && seen() {
                 region.iter_mut().filter(|r| **r == a).for_each(|r| *r = b);
@@ -191,13 +214,13 @@ pub(super) fn every(curves: &[Piece]) -> Option<Vec<P2>> {
     }
     let [a, c] = [[low[0] - 1.0, low[1] - 1.0], [high[0] + 1.0, high[1] + 1.0]];
     let (b, d) = ([c[0], a[1]], [a[0], c[1]]);
-    let around = [
+    let frame = [
         Piece::Line(a, b),
         Piece::Line(b, c),
         Piece::Line(c, d),
         Piece::Line(d, a),
     ];
-    inside_of(&around, curves)
+    inside_of(&frame, curves)
 }
 
 /// A point in each region that `curves` divide the inside of `outline` into.
@@ -281,6 +304,44 @@ mod tests {
             Piece::Line([0.0, -5.0], [0.0, 15.0]),
             Piece::Line([10.0, -5.0], [10.0, 15.0]),
         ]
+    }
+
+    #[test]
+    fn a_curve_whose_box_is_apart_from_a_line_never_meets_it() {
+        // A fixed sequence of numbers in 0..1.
+        let mut state = 1_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 40) as f64 / (1_u64 << 24) as f64
+        };
+        let (mut skipped, mut met) = (0, 0);
+        for _ in 0..20_000 {
+            let mut point = || [10.0 * next(), 10.0 * next()];
+            let (sight, other) = (Piece::Line(point(), point()), Piece::Line(point(), point()));
+            let [centre, sizes] = [point(), point()];
+            let arc = Piece::Arc(
+                centre,
+                0.1 + sizes[0] / 5.0,
+                sizes[1] / 2.0,
+                0.1 + sizes[0] / 2.0,
+            );
+            for curve in [other, arc] {
+                let meets = !meetings(sight, curve, REACH).is_empty();
+                met += usize::from(meets);
+                if apart(around(sight), around(curve)) {
+                    skipped += 1;
+                    assert!(!meets);
+                }
+            }
+        }
+        assert!(skipped > 5_000 && met > 5_000, "{skipped} {met}");
+        // A touch at the very edge of the box is still looked at.
+        let wall = Piece::Line([0.0, 0.0], [0.0, 5.0]);
+        let round = Piece::Arc([-1.0 - 0.5 * REACH, 2.0], 1.0, 0.0, TAU);
+        assert!(!apart(around(wall), around(round)));
+        assert!(!meetings(wall, round, REACH).is_empty());
     }
 
     #[test]
