@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::crossing::Piece;
 use super::region_points;
-use super::sketch::{dot, Mapped, P2, V3};
+use super::sketch::{dot, number, Mapped, P2, V3};
 use super::Context;
 
 /// The field of a candidate feature that names the sketch and the regions found on it.
@@ -90,12 +90,18 @@ pub(super) fn candidates(
     ctx: &Context,
     written: &[Value],
 ) -> Vec<Value> {
-    found(reading, sketch, ctx, written)
-        .unwrap_or_default()
+    let (outlined, against) = found(reading, sketch, ctx, written).unwrap_or_default();
+    // What the bodies show is judged along the direction the source states from its sketch.
+    // An outline states it from the profile as read, which this sketch may face away from.
+    outlined
         .into_iter()
-        .chain(by_material(reading, sketch, ctx, written))
-        .filter_map(|found| {
+        .map(|found| (found, against))
+        .chain(by_material(reading, sketch, ctx, written).map(|found| (found, false)))
+        .filter_map(|(found, against)| {
             let mut candidate = feature.clone();
+            if against {
+                turned(&mut candidate)?;
+            }
             candidate.as_object_mut()?.insert(
                 FIELD.to_owned(),
                 json!({"sketch": sketch, "profiles": found.profiles, "bounds": found.bounds,
@@ -106,7 +112,30 @@ pub(super) fn candidates(
         .collect()
 }
 
-fn found(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) -> Option<Vec<Found>> {
+/// `feature` extruding the other way, seen from its profile.
+fn turned(feature: &mut Value) -> Option<()> {
+    let definition = feature.pointer_mut("/definition/value/value")?.as_object_mut()?;
+    let kind = match definition
+        .get("direction")
+        .and_then(|direction| direction.get("kind"))
+        .and_then(Value::as_str)
+    {
+        None | Some("profile_normal") => "reversed_profile_normal",
+        Some("reversed_profile_normal") => "profile_normal",
+        Some(_) => return None,
+    };
+    definition.insert("direction".to_owned(), json!({"kind": kind}));
+    Some(())
+}
+
+/// The regions of `sketch` the outline of `reading` covers, and whether the sketch faces against
+/// the profile as read.
+fn found(
+    reading: &Value,
+    sketch: &str,
+    ctx: &Context,
+    written: &[Value],
+) -> Option<(Vec<Found>, bool)> {
     let into = ctx.sketches.get(sketch)?;
     let row = written
         .iter()
@@ -114,7 +143,8 @@ fn found(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) -> Opt
     let mut trial = ctx.clone();
     let (key, selection) =
         super::recovered_profile::map(reading, super::operation(reading), &mut trial).ok()?;
-    let outline = (trial.extra.last()?, trial.sketches.get(&key)?);
+    let plane = trial.sketches.get(&key)?;
+    let outline = (trial.extra.last()?, plane);
     let mut found = Vec::new();
     if let Some(profiles) = regions(&selection, outline, (row, into)) {
         let bounds = bounds(&profiles);
@@ -125,12 +155,23 @@ fn found(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) -> Opt
         }));
     }
     found.extend(by_points(&selection, outline, (row, into)).unwrap_or_default());
-    Some(found)
+    Some((found, dot(plane.normal, into.normal) < 0.0))
 }
 
 /// The regions of `sketch` over which the recorded bodies show the extrude `reading` took or
 /// added material. This needs no outline: each region of the sketch is asked for itself.
 fn by_material(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) -> Option<Found> {
+    let definition = super::operation(reading);
+    // Where the extrude begins, from the sketch's plane along its normal.
+    let start = definition.get("start");
+    let lift = match start
+        .and_then(|start| start.get("kind"))
+        .and_then(Value::as_str)
+    {
+        None | Some("profile_plane") => 0.0,
+        Some("offset_profile_plane") => start.and_then(|start| number(start.get("offset")))?,
+        Some(_) => return None,
+    };
     let into = ctx.sketches.get(sketch)?;
     let row = written
         .iter()
@@ -144,10 +185,17 @@ fn by_material(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) 
         .into_iter()
         .unzip();
     let points = region_points::every(&pieces)?;
-    let world: Vec<V3> = points.iter().map(|&[u, v]| into.world([u, v])).collect();
+    let world: Vec<V3> = points
+        .iter()
+        .map(|&[u, v]| {
+            let mut normal = into.normal.into_iter();
+            into.world([u, v])
+                .map(|at| at + lift * normal.next().unwrap_or(0.0))
+        })
+        .collect();
     let changed = super::recovered_profile::changed_over(
         reading,
-        super::operation(reading),
+        definition,
         ctx,
         into.normal,
         &world,
@@ -439,6 +487,17 @@ mod tests {
         let mut helper = circle("b", 0.0, 1.0);
         helper["construction"] = json!(true);
         assert_eq!(ring_on(&[circle("a", 0.0, 3.0), helper]), None);
+    }
+
+    #[test]
+    fn an_extrude_turned_seen_from_the_other_side_turns_back_again() {
+        let mut feature = json!({"definition": {"kind": "operation", "value": {
+            "kind": "extrude", "value": {"op": "cut"}}}});
+        let direction = "/definition/value/value/direction/kind";
+        turned(&mut feature).unwrap();
+        assert_eq!(feature.pointer(direction), Some(&json!("reversed_profile_normal")));
+        turned(&mut feature).unwrap();
+        assert_eq!(feature.pointer(direction), Some(&json!("profile_normal")));
     }
 
     #[test]
