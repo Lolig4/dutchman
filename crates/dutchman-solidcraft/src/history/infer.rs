@@ -244,8 +244,18 @@ pub(super) fn map(
     } else {
         UNCONFIRMED
     };
-    let inferred_profile = !spatial && (!first.is_empty() || stale);
-    if first.is_empty() && scope.is_none() && !stale {
+    // Faces the source states as the profile are tried like any reading, and the recorded
+    // body stands behind them: a face that cannot be written, or whose step differs, would
+    // otherwise only show in the steps after it.
+    let faced = !spatial
+        && stated_faces(feature)
+        && super::recovered_profile::has_body(feature, ctx)
+        && feature
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| check.stored(id).is_some());
+    let inferred_profile = !spatial && (!first.is_empty() || stale || faced);
+    if first.is_empty() && scope.is_none() && !stale && !faced {
         return None;
     }
     let mut candidates = if contradicted {
@@ -300,7 +310,7 @@ pub(super) fn map(
                     }
                 }
             }
-            if slot.is_some() {
+            if slot.is_some() || faced {
                 candidates.extend(readings);
             }
         }
@@ -417,8 +427,9 @@ pub(super) fn map(
             report.push(Severity::Info, describe(feature), "its planar 3D sketch profile is written as a separate planar sketch; the source body check confirmed it");
             return Some(Ok(Mapped::Feature(trial.mapped)));
         }
-        let recovered = candidate.get(super::new_piece::RECOVER).is_some();
-        let mapped = if inferred_profile && !recovered {
+        let stated = faced && candidate == feature;
+        let recovered = candidate.get(super::new_piece::RECOVER).is_some() || faced && !stated;
+        let mapped = if inferred_profile && !recovered && !stated {
             trial.admit(ctx, history, report, measure, tried, 1)
         } else {
             *ctx = trial.ctx;
@@ -434,7 +445,14 @@ pub(super) fn map(
                 "The source body check confirmed the extrude's selected target bodies",
             );
         }
-        if recovered {
+        if faced && !stated {
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-inferred",
+                "The face this extrude states as its profile does not rebuild the body it records; the profile was recovered from that recorded body and the source body check confirmed it",
+            );
+        } else if recovered {
             report.push_coded(
                 Severity::Degraded,
                 describe(feature),
@@ -442,7 +460,8 @@ pub(super) fn map(
                 "No reading of the sketch selection rebuilds the body this feature records; its profile was recovered from that recorded body and the source body check confirmed it; the dimensions of its sketch do not change this feature",
             );
         }
-        if inferred_profile && !recovered && candidate.get("recovered_choice").is_none() {
+        if inferred_profile && !recovered && !stated && candidate.get("recovered_choice").is_none()
+        {
             report.push_coded(
             Severity::Degraded,
             describe(feature),
@@ -467,8 +486,9 @@ pub(super) fn map(
         }
         eprintln!("HDBG failed {:?} stored {stored:?} tried {tried} mapping {mapping_failure:?} diff {difference:?} choices {} changed {:?} copied {}", feature.get("name"), super::recovered_profile::choices(feature, super::operation(feature), ctx), super::new_piece::changed(feature, ctx), super::new_piece::copied(feature, ctx).is_some());
     }
-    // Scope trials cannot replace ordinary mapping without confirmation.
-    if !inferred_profile && !spatial {
+    // Scope trials cannot replace ordinary mapping without confirmation, and stated faces
+    // that no trial confirms are mapped as they are.
+    if (!inferred_profile || faced) && !spatial {
         return None;
     }
     if !spatial {
@@ -811,6 +831,21 @@ impl<'a> Trial<'a> {
         report.append(self.notes);
         Mapped::Feature(self.mapped)
     }
+}
+
+/// Whether an extrude states faces of the model as its profile.
+fn stated_faces(feature: &Value) -> bool {
+    // The design projection calls captured face selections `historical`.
+    super::operation_kind(feature) == Some("extrude")
+        && super::operation(feature)
+            .pointer("/profile")
+            .map(super::profile::planar)
+            .is_some_and(|profile| {
+                matches!(
+                    profile.get("kind").and_then(Value::as_str),
+                    Some("historical" | "historical_faces")
+                ) && profile.pointer("/value/faces").is_some()
+            })
 }
 
 /// A distance in whole nanometres, so the report compares equal.
