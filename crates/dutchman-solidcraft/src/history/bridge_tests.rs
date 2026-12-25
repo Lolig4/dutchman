@@ -170,6 +170,31 @@ fn only_a_chain_that_is_on_is_switched_off() {
 }
 
 #[test]
+fn a_chain_stays_on_where_the_record_has_no_measure_to_confirm_it() {
+    let body = |faces| crate::verify::StoredBody {
+        lengths: None,
+        center: [0.0; 3],
+        exact: false,
+        volume: None,
+        volume_bound: 0.0,
+        faces,
+        merged: None,
+        complete: false,
+    };
+    let mut history = History {
+        features: vec![serde_json::json!({"id": 7, "type": "fillet"})],
+        ..History::default()
+    };
+    assert!(!super::super::unchain_recorded(&mut history, 7, 0));
+    history.stored_bodies.insert(7, vec![body(None)]);
+    assert!(!super::super::unchain_recorded(&mut history, 7, 0));
+    assert!(history.features[0].get("tangent_chain").is_none());
+    history.stored_bodies.insert(7, vec![body(Some(6))]);
+    assert!(super::super::unchain_recorded(&mut history, 7, 0));
+    assert_eq!(history.features[0]["tangent_chain"], false);
+}
+
+#[test]
 fn a_probe_takes_the_blocked_steps_so_one_whole_run_bridges_them_all() {
     let (kept, whole) = bridged(6, &[1, 3], &[]);
     assert_eq!(kept, "mimimm");

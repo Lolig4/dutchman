@@ -3167,15 +3167,6 @@ fn map_into(
             .get("id")
             .and_then(Value::as_str)
             .is_some_and(|id| check.unchains(id));
-        let mapped = mapped.map(|mut mapped| {
-            if let (true, Mapped::Feature(built)) = (unchains, &mut mapped) {
-                let extra = ctx.extra.iter_mut();
-                if unchain(std::iter::once(built).chain(extra)) {
-                    report.push(Severity::Degraded, describe(feature), UNCHAINED);
-                }
-            }
-            mapped
-        });
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays. A hollow coil brings the body it cuts.
         let brings_body = ctx
@@ -3640,6 +3631,9 @@ fn map_into(
                     history.unconfirmed.insert(id);
                 }
             }
+        }
+        if unchains && last_emitted.is_some_and(|id| unchain_recorded(&mut history, id, before)) {
+            report.push(Severity::Degraded, describe(feature), UNCHAINED);
         }
     }
     history.growth = growth;
@@ -4826,6 +4820,13 @@ pub(crate) const CONTRADICTED: &str = "body differs from the source after this f
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
 const UNCHAINED: &str = "written without the tangent chain the source states, since with it the step is \
     refused or gives another body: later edits don't round edges that become tangent to the picked ones";
+
+/// Switches the chain off on the fillets of the step ending at `id`, the features from `from`
+/// on, when the record gives a volume or face count of its bodies: without one nothing would
+/// confirm the result, and the step stays as written.
+pub(crate) fn unchain_recorded(history: &mut History, id: u64, from: usize) -> bool {
+    history.records_measures_after(id) && unchain(history.features.iter_mut().skip(from))
+}
 
 /// Switches the tangent chain off on each fillet among `features`. True when one had it on.
 pub(crate) fn unchain<'a>(features: impl Iterator<Item = &'a mut Value>) -> bool {
