@@ -459,18 +459,21 @@ pub(crate) fn refused(mapping: &Mapping, why: &str) -> Option<usize> {
 /// bound of that record. The record check's own tolerance admits a wrong body this close.
 const VOLUME: f64 = 1e-6;
 
-/// Whether an imported body is the recorded one by its volume and its joined faces.
+/// Whether an imported body is the recorded one by its volume and its faces.
 fn same_measures(recorded: &StoredBody, placed: &Placed) -> bool {
     let volume = recorded.volume.is_none_or(|want| {
         placed
             .volume
             .is_some_and(|got| (got - want).abs() <= want.abs() * VOLUME + recorded.volume_bound)
     });
+    // The faces both kernels hold, or those of both with the ones of one surface joined: never
+    // one kind against the other.
+    let kernel = recorded.faces.is_some() && recorded.faces == placed.kernel_faces;
     let faces = recorded
         .faces
         .zip(placed.faces)
         .is_none_or(|(want, got)| got == recorded.merged.unwrap_or(want));
-    volume && faces
+    volume && (kernel || faces)
 }
 
 /// The bodies the source stores after `feature`, by slot.

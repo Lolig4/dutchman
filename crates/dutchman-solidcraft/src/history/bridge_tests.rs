@@ -452,6 +452,13 @@ fn an_imported_body_has_the_recorded_volume_and_faces() {
     // Joined faces are the ones to compare, where any of the recorded ones join.
     assert!(!same_measures(&stored, &placed(1000.0, 8)));
     assert!(!same_measures(&stored, &placed(1000.0, 7)));
+    // The kernel's own faces compare with those recorded, not with the joined ones.
+    let held = |kernel| Placed {
+        kernel_faces: Some(kernel),
+        ..placed(1000.0, 7)
+    };
+    assert!(same_measures(&stored, &held(8)));
+    assert!(!same_measures(&stored, &held(6)));
 }
 
 #[test]
