@@ -1216,6 +1216,8 @@ pub(super) fn selected_targets(feature: &Value, ctx: &Context) -> Option<Vec<Str
             .as_ref()
             .is_some_and(|recorded| recorded.before.iter().all(|body| body.id != id))
     });
+    let emptied = super::new_piece::emptied_before(feature, ctx).unwrap_or_default();
+    let selection = left_bodies(&selection, &emptied);
     let names = super::modify::body_names(feature, &selection, ctx);
     if let Err(why) = &names {
         eprintln!(
@@ -1225,6 +1227,22 @@ pub(super) fn selected_targets(feature: &Value, ctx: &Context) -> Option<Vec<Str
         );
     }
     names.ok().filter(|names| !names.is_empty())
+}
+
+/// `selection` without the bodies of the slots an earlier step `emptied`, which the source goes
+/// on naming. One of which nothing is left stays whole.
+fn left_bodies(selection: &Value, emptied: &[u64]) -> Value {
+    let mut out = selection.clone();
+    if let Some(bodies) = out.get_mut("value").and_then(Value::as_array_mut) {
+        let gone = |body: &Value| {
+            let slot = body.as_str().and_then(super::recorded::slot);
+            slot.is_some_and(|slot| emptied.contains(&slot))
+        };
+        if !bodies.iter().all(gone) {
+            bodies.retain(|body| !gone(body));
+        }
+    }
+    out
 }
 
 /// `selection` without the pieces of a split body the step leaves as they are, or that are gone
@@ -2387,6 +2405,38 @@ mod tests {
         fn contradicted(&self, id: &str) -> bool {
             self.0 && id == "cut"
         }
+    }
+
+    #[test]
+    fn a_body_an_earlier_step_emptied_is_no_target() {
+        let step = |ordinal: u64, centers: &str| {
+            json!({"id": format!("f{ordinal}"), "ordinal": ordinal, "product_definition": "part",
+                "source_properties": {"body_centers": centers}})
+        };
+        let mut join = step(4, "1:0,0,0");
+        join["definition"] = json!({"kind": "operation", "value": {"kind": "extrude", "value": {
+            "op": "join", "targets": {"kind": "bodies", "value": ["b#1", "b#2", "b#3"]}}}});
+        let targets = |join: &serde_json::Value, other: &str| {
+            let model = json!({"features": [
+                step(1, "1:0,0,0;2:5,0,0"),
+                {"id": "f2", "ordinal": 2, "product_definition": other,
+                    "source_properties": {"body_centers": "4:0,0,9"}},
+                step(3, "1:0,0,0;3:9,0,0"),
+                join.clone()]});
+            let mut ctx = super::Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_44_1;
+            ctx.named_bodies = vec![("b#1".into(), "One".into()), ("b#3".into(), "Three".into())];
+            super::selected_targets(join, &ctx)
+        };
+        assert_eq!(
+            targets(&join, "other"),
+            Some(vec!["One".to_owned(), "Three".to_owned()])
+        );
+        // One that was never in this component is not known to be gone, only not known.
+        join["definition"]["value"]["value"]["targets"]["value"] = json!(["b#1", "b#4"]);
+        assert_eq!(targets(&join, "other"), None);
+        let emptied = json!({"kind": "bodies", "value": ["b#2"]});
+        assert_eq!(super::left_bodies(&emptied, &[2]), emptied);
     }
 
     #[test]

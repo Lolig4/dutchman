@@ -315,6 +315,27 @@ pub(crate) struct Emptied {
     pub merged: Option<u64>,
 }
 
+/// The slots that held a body at some step before `feature` and hold none just before it.
+/// `None` when the source does not record that, or lacks a body there.
+pub(super) fn emptied_before(feature: &Value, ctx: &Context) -> Option<Vec<u64>> {
+    if super::lost_bodies::incomplete(feature).is_some() {
+        return None;
+    }
+    let left = previous_centers(feature, ctx)?;
+    let ordinal = feature.get("ordinal")?.as_u64()?;
+    let scope = feature.get("product_definition");
+    let earlier = ctx.arena("features").iter().filter(|row| {
+        row.get("product_definition") == scope
+            && row
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_some_and(|other| other < ordinal)
+    });
+    let held = earlier.filter_map(centers).flatten();
+    let gone = held.filter(|(slot, _)| left.iter().all(|(other, _)| other != slot));
+    Some(gone.map(|(slot, _)| slot).collect())
+}
+
 /// The body centers of the closest earlier feature of the same component that lists any.
 fn previous_centers<'a>(feature: &Value, ctx: &'a Context) -> Option<Vec<(u64, &'a str)>> {
     let ordinal = feature.get("ordinal")?.as_u64()?;
