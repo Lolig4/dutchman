@@ -9,7 +9,8 @@
 //!   The plane comes from the boundary's points, never from the final model.
 //! - The edges must chain into closed loops. Loops inside loops are holes, as SolidCraft's
 //!   own profile rule has them.
-//! - The loops become a sketch on that plane, and the extrude takes every profile of it.
+//! - The loops become a sketch on that plane, and the extrude takes the regions the faces
+//!   bound: every profile of the sketch, where no face has a hole.
 //!
 //! The sketch's side is not known from the boundary alone: the extrude runs along the face's
 //! outward normal, which only the body knows. Mapping assumes a side ([`Proof`]); once
@@ -198,6 +199,7 @@ pub(super) fn map(
         solved: ctx.solved.values().cloned().collect(),
     };
     let (sketch, mapped) = proof.sketch(false)?;
+    let profiles = face_regions(&proof.faces, x, y, &mapped)?;
     let key = format!(
         "historical-face:{}{}",
         feature.get("id").and_then(Value::as_str).unwrap_or("?"),
@@ -222,7 +224,61 @@ pub(super) fn map(
         path: false,
         chain: false,
     });
-    Ok((key, json!({"type": "all"})))
+    Ok((key, profiles))
+}
+
+/// The regions of the sketch that are the selected faces. Where no face has a hole, that is
+/// every profile of the sketch. A hole bounds a profile of its own there, so faces with
+/// holes are stated one by one, each as its outer loop with its inner ones.
+fn face_regions(
+    faces: &[Boundary],
+    x: V3,
+    y: V3,
+    mapped: &super::sketch::Mapped,
+) -> Result<Value, String> {
+    let mut profiles = Vec::new();
+    let mut holed = false;
+    let mut first = 0usize;
+    for face in faces {
+        // The area of a loop's bounding box: a face's outer loop has the largest one.
+        let extent = |ring: &[(usize, bool)]| {
+            let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for edge in ring.iter().filter_map(|(k, _)| face.edges.get(*k)) {
+                let points = match edge {
+                    Edge::Line { start, end } => vec![(start, 0.0), (end, 0.0)],
+                    Edge::Arc {
+                        start, mid, end, ..
+                    } => vec![(start, 0.0), (mid, 0.0), (end, 0.0)],
+                    Edge::Circle { center, radius, .. } => vec![(center, *radius)],
+                };
+                for (point, around) in points {
+                    let at = [dot(*point, x), dot(*point, y)];
+                    low = [low[0].min(at[0] - around), low[1].min(at[1] - around)];
+                    high = [high[0].max(at[0] + around), high[1].max(at[1] + around)];
+                }
+            }
+            (high[0] - low[0]) * (high[1] - low[1])
+        };
+        let mut rings = loops(&face.edges)?;
+        rings.sort_by(|a, b| extent(b).total_cmp(&extent(a)));
+        holed |= rings.len() > 1;
+        let named = rings
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .map(|(k, _)| format!("face-edge-{}", first.saturating_add(*k)))
+                    .collect()
+            })
+            .collect();
+        let mut rings = mapped.boundaries(named)?.into_iter();
+        let outer = rings.next().ok_or("its face has no boundary")?;
+        profiles.push(json!({"outer": outer, "holes": rings.collect::<Vec<_>>()}));
+        first = first.saturating_add(face.edges.len());
+    }
+    if !holed {
+        return Ok(json!({"type": "all"}));
+    }
+    super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": profiles}))
 }
 
 /// The profile of an extrude of the wall of a cylinder, a face that has no plane to sketch.
@@ -2595,6 +2651,41 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+
+    #[test]
+    fn faces_with_a_hole_are_the_regions_of_their_own_loops() {
+        let square = |low: f64, high: f64| {
+            let corners = [[low, low], [high, low], [high, high], [low, high]];
+            corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .take(4)
+                .map(|(a, b)| {
+                    json!({"faces": ["plate"], "start": point(a[0], a[1]), "end": point(b[0], b[1]),
+                        "interior": point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0),
+                        "tangent": {"x": (b[0] - a[0]) / (high - low),
+                            "y": (b[1] - a[1]) / (high - low), "z": 0.0}})
+                })
+                .enumerate()
+                .map(|(k, mut edge)| {
+                    edge["edge"] = json!(format!("{low}-{k}"));
+                    edge
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut edges = square(0.0, 10.0);
+        edges.extend(square(3.0, 7.0));
+        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
+            "faces": ["plate"], "edge_geometry": edges}]});
+        let mut ctx = Context::testing(&model);
+        let value = json!({"state": "state", "faces": ["plate"]});
+        let (_, profiles) = map(&json!({"id": "extrude"}), &value, &mut ctx, None).unwrap();
+        assert_eq!(profiles["type"], "whole_boundaries");
+        let regions = profiles["profiles"].as_array().unwrap();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0]["outer"].as_array().unwrap().len(), 4);
+        assert_eq!(regions[0]["holes"][0].as_array().unwrap().len(), 4);
+    }
 
     #[test]
     fn next_face_coverage_checks_the_profile_interior() {
