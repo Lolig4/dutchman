@@ -39,7 +39,7 @@ pub(crate) struct Measure {
 /// [`dutchman_core::design_history::states::measures::DesignStates::operand_shapes`].
 pub(crate) type OperandShapes = std::collections::BTreeMap<
     (String, String),
-    dutchman_core::design_history::states::RecordedBody,
+    (String, dutchman_core::design_history::states::RecordedBody),
 >;
 
 /// The measurement the writer supplies: the existing body comparison (body count, box,

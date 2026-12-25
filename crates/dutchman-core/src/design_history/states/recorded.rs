@@ -277,8 +277,9 @@ impl StateIndex<'_> {
     /// For each body a feature of `part`, a component's slice, takes from another component:
     /// that body as the last earlier feature of the whole design that picks or outputs it
     /// left it. The slice's own states may still hold it as it was before that. Keyed by the
-    /// taking feature and the body; absent when that last state isn't stored.
-    pub(super) fn operand_shapes(&self, part: &CadIr) -> BTreeMap<(String, String), RecordedBody> {
+    /// taking feature and the body, with the id of that earlier feature; absent when its
+    /// state isn't stored.
+    pub(super) fn operand_shapes(&self, part: &CadIr) -> BTreeMap<(String, String), (String, RecordedBody)> {
         let foreign: BTreeSet<&str> = marked(part, FOREIGN).collect();
         let mut shapes = BTreeMap::new();
         if foreign.is_empty() {
@@ -306,9 +307,11 @@ impl StateIndex<'_> {
                     makers.get(id).is_some_and(|by| by == row.id.as_str())
                         || named(row, false).0.contains(id)
                 });
-                let body = last
-                    .and_then(|row| self.recorded(row.id.as_str()))
-                    .and_then(|recorded| recorded.after.into_iter().find(|b| &b.id == id));
+                let body = last.and_then(|row| {
+                    let recorded = self.recorded(row.id.as_str())?;
+                    let body = recorded.after.into_iter().find(|b| &b.id == id)?;
+                    Some((row.id.as_str().to_owned(), body))
+                });
                 if let Some(body) = body {
                     shapes.insert((taker.id.as_str().to_owned(), id.clone()), body);
                 }

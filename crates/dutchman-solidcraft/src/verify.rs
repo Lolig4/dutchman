@@ -765,6 +765,9 @@ pub enum VersionGate {
     CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
     RemoveBody,
+    /// A body moved from one component to another (`body_transfer`). SolidCraft has it
+    /// earlier; the gate starts at the default target, which is inside the support window.
+    BodyTransfer,
     /// Earlier body snapshots used by editable history.
     HistoryBody,
     /// Coplanar input faces used as a Split Body tool.
@@ -826,7 +829,7 @@ impl VersionGate {
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve => SolidCraftVersion::V0_60_0,
-            Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
+            Self::TwoDistanceFillet | Self::BodyTransfer => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,

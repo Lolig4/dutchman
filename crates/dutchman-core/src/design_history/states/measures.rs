@@ -102,6 +102,10 @@ pub struct StoredStep {
     pub may_be_short: bool,
 }
 
+/// Bodies features take from other components, by taking feature and body: the earlier
+/// feature that last left each, and the body as it left it.
+pub type OperandShapes = BTreeMap<(String, String), (String, RecordedBody)>;
+
 /// The stored states of one design, measured together the first time any of them is asked for
 /// and shared by all its components.
 pub struct DesignStates<'a> {
@@ -110,7 +114,7 @@ pub struct DesignStates<'a> {
     limits: Limits,
     measured: OnceLock<Measured>,
     /// [`Self::operand_shapes`] by part name: a history is mapped many times over.
-    operands: Mutex<BTreeMap<String, BTreeMap<(String, String), RecordedBody>>>,
+    operands: Mutex<BTreeMap<String, OperandShapes>>,
 }
 
 /// Everything measured, as plain values.
@@ -168,9 +172,9 @@ impl<'a> DesignStates<'a> {
 
     /// The shapes, as the whole design last left them, of the bodies `part`'s features take
     /// from other components, by feature and body.
-    pub fn operand_shapes(&self, part: &Model) -> BTreeMap<(String, String), RecordedBody> {
+    pub fn operand_shapes(&self, part: &Model) -> OperandShapes {
         if !part.ir.fragment || !super::recorded::takes_foreign_bodies(&part.ir) {
-            return BTreeMap::new();
+            return OperandShapes::new();
         }
         // The lock is held while computing, so one history computes them once.
         let mut held = match self.operands.lock() {

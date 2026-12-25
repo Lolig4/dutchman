@@ -241,6 +241,7 @@ pub(crate) fn write(
         groups: Vec::new(),
         own_group: None,
         hidden: BTreeSet::new(),
+        written_from: BTreeMap::new(),
         partial_hidden: BTreeSet::new(),
         reference_sketches: Vec::new(),
         emitted_sketches: BTreeMap::new(),
@@ -284,6 +285,7 @@ pub(crate) fn write(
         }
     }
     let groups = builder.timeline_groups();
+    builder.link_foreign_copies();
     history::base::store(&mut builder.features, &mut builder.container)?;
     let mut doc = json!({
         "format": FORMAT,
@@ -1280,6 +1282,34 @@ fn prepare_parts(
     })
 }
 
+/// Where `component` stands in the design, when it and each component it is in are placed
+/// exactly once; the root component is 0.
+fn world_frame(
+    placements: &BTreeMap<u64, (u64, [[f64; 4]; 3])>,
+    occurrences: &[Value],
+    component: u64,
+) -> Option<[[f64; 4]; 3]> {
+    let mut frame = IDENTITY;
+    let mut at = component;
+    // No component is deeper than there are placements.
+    for _ in 0..=placements.len() {
+        if at == 0 {
+            return Some(frame);
+        }
+        let mut placed = placements.iter().filter(|(_, (held, _))| *held == at);
+        let (Some((id, (_, transform))), None) = (placed.next(), placed.next()) else {
+            return None;
+        };
+        frame = compose(transform, &frame);
+        at = occurrences
+            .iter()
+            .find(|row| row.get("id").and_then(Value::as_u64) == Some(*id))?
+            .get("parent")?
+            .as_u64()?;
+    }
+    None
+}
+
 /// The design's components, occurrences and Import features as they are built.
 struct Builder<'r> {
     progress: Option<&'r dutchman_core::Progress<'r>>,
@@ -1335,6 +1365,8 @@ struct Builder<'r> {
     groups: Vec<(String, std::ops::Range<usize>)>,
     own_group: Option<usize>,
     /// The occurrences to hide, including retained partial history.
+    /// The written features of each source feature.
+    written_from: BTreeMap<String, Vec<u64>>,
     hidden: BTreeSet<u64>,
     /// Retained-history occurrences, distinguished from source-hidden placements in notes.
     partial_hidden: BTreeSet<u64>,
@@ -1491,6 +1523,33 @@ impl Builder<'_> {
             groups.push(json!({"id": id, "name": name, "features": features, "parent": null}));
         }
         groups
+    }
+
+    /// Writes each import of another component's body as a copy of that body where the
+    /// history of its component builds it ([`history::foreign_copy`]).
+    fn link_foreign_copies(&mut self) {
+        let supported = crate::VersionGate::BodyTransfer.supported(self.writer.resolved_version());
+        let frame = |component: u64| world_frame(&self.placements, &self.occurrences, component);
+        let outcomes = history::foreign_copy::link(
+            &mut self.features,
+            &self.written_from,
+            &|source, taker| supported && frame(source).is_some() && frame(source) == frame(taker),
+            &mut self.next_id,
+        );
+        for (import, outcome) in outcomes {
+            match outcome {
+                Ok(()) => self.report.push(
+                    Severity::Info,
+                    HISTORY,
+                    format!("{import}: written as a copy of the other component's body, which follows its changes"),
+                ),
+                Err(why) => self.report.push(
+                    Severity::Degraded,
+                    HISTORY,
+                    format!("{import}: the recorded shape stays imported and does not follow the other component: {why}"),
+                ),
+            }
+        }
     }
 
     /// Joints in the frames the core places their parts by. Source offsets are already
@@ -2213,6 +2272,9 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
+        if !hidden {
+            self.remember_written(&history);
+        }
         self.features.append(&mut history.features);
         if let Some(bodies) = history
             .replayed_bodies
@@ -2461,6 +2523,7 @@ impl Builder<'_> {
         self.mark_written(part);
         self.unused_sketches.extend(history.hidden_sketches());
         self.next_id = history.next_id;
+        self.remember_written(&history);
         self.features.append(&mut history.features);
         if !names.is_empty() {
             let id = self.id();
@@ -2551,6 +2614,16 @@ impl Builder<'_> {
             &mut self.written_params,
         );
         self.params.append(&mut kept.params);
+    }
+
+    /// Remembers which written features each source feature of a relocated history has.
+    fn remember_written(&mut self, history: &history::History) {
+        for (id, source) in &history.source_ids {
+            self.written_from
+                .entry(source.clone())
+                .or_default()
+                .push(*id);
+        }
     }
 
     fn remember_sketch_outputs(&mut self, history: &history::History) {

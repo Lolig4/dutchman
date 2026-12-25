@@ -1,0 +1,217 @@
+//! A body another component built, taken by a step of this one, written as a copy of that
+//! body instead of the import of its recorded shape.
+//!
+//! The copy is a move that keeps its source, in the source's component right after the step
+//! that leaves the body as the taker finds it, followed by a transfer into the taker's
+//! component. Later changes to the source body come after the copy and don't reach it.
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+/// On an import of a recorded body: the source feature that left the body in that shape.
+pub(crate) const OF: &str = "_copy_of";
+/// On a feature written here: it needs the features before it in the source component.
+const LINKED: &str = "_linked_copy";
+
+fn component(feature: &Value) -> u64 {
+    feature.get("component").and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn id(feature: &Value) -> Option<u64> {
+    feature.get("id").and_then(Value::as_u64)
+}
+
+/// The one body a written feature leaves, by the name it gives or picks.
+fn body_of(feature: &Value) -> Option<&str> {
+    let names = feature.get("body_names").or_else(|| feature.get("bodies"))?;
+    match names.as_array()?.as_slice() {
+        [name] => name.as_str(),
+        _ => None,
+    }
+}
+
+/// Replaces each marked import among `features` by a copy, where `written_from` holds the
+/// source step and `same_frame` says both components share their coordinates. Gives each
+/// marked import's name with what became of it.
+pub(crate) fn link(
+    features: &mut Vec<Value>,
+    written_from: &BTreeMap<String, Vec<u64>>,
+    same_frame: &dyn Fn(u64, u64) -> bool,
+    next_id: &mut u64,
+) -> Vec<(String, Result<(), String>)> {
+    let mut marked = Vec::new();
+    for feature in features.iter_mut() {
+        let own = id(feature);
+        if let Some(Value::String(of)) = feature.as_object_mut().and_then(|f| f.remove(OF)) {
+            marked.extend(own.map(|own| (own, of)));
+        }
+    }
+    let outcomes = marked
+        .into_iter()
+        .filter_map(|(import, of)| {
+            let name = features
+                .iter()
+                .find(|f| id(f) == Some(import))?
+                .get("name")?
+                .as_str()?
+                .to_owned();
+            let outcome = link_one(features, import, written_from.get(&of), same_frame, next_id);
+            Some((name, outcome))
+        })
+        .collect();
+    for feature in features.iter_mut() {
+        if let Some(fields) = feature.as_object_mut() {
+            fields.remove(LINKED);
+        }
+    }
+    outcomes
+}
+
+fn link_one(
+    features: &mut Vec<Value>,
+    import: u64,
+    written: Option<&Vec<u64>>,
+    same_frame: &dyn Fn(u64, u64) -> bool,
+    next_id: &mut u64,
+) -> Result<(), String> {
+    let at = |features: &[Value], wanted: u64| features.iter().position(|f| id(f) == Some(wanted));
+    let taken = at(features, import).ok_or("the import is gone")?;
+    let step = written
+        .into_iter()
+        .flatten()
+        .filter_map(|&step| at(features, step))
+        .max()
+        .ok_or("the step that leaves that body is not written")?;
+    let (Some(source), Some(target)) = (features.get(step), features.get(taken)) else {
+        return Err("the import is gone".to_owned());
+    };
+    let (from, to) = (component(source), component(target));
+    if from == to {
+        return Err("that body belongs to the same component".to_owned());
+    }
+    if !same_frame(from, to) {
+        return Err("the two components don't share their coordinates".to_owned());
+    }
+    let body = body_of(source)
+        .ok_or("the step that leaves that body names no single body")?
+        .to_owned();
+    let copy = body_of(target).ok_or("the import names no single body")?.to_owned();
+    // The source component's features up to the step, which have to come before the taker.
+    let late: Vec<usize> = (taken..=step)
+        .filter(|&i| features.get(i).is_some_and(|f| component(f) == from))
+        .collect();
+    if late
+        .iter()
+        .any(|&i| features.get(i).is_some_and(|f| f.get(LINKED).is_some()))
+    {
+        return Err("the two components take bodies from each other".to_owned());
+    }
+    let mut moved: Vec<Value> = late.iter().rev().map(|&i| features.remove(i)).collect();
+    moved.reverse();
+    let after = if moved.is_empty() {
+        step + 1
+    } else {
+        let after = taken + moved.len();
+        features.splice(taken..taken, moved);
+        after
+    };
+    let mut new_id = || {
+        let id = *next_id;
+        *next_id += 1;
+        id
+    };
+    let (move_id, transfer_id) = (new_id(), new_id());
+    let identity = json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+    let written = [
+        json!({"id": move_id, "name": format!("Copy of {copy}"), "type": "move", "suppressed": false,
+            "component": from, "bodies": [body], "body_names": [copy], "copy": true,
+            "translate": ["0 mm", "0 mm", "0 mm"]}),
+        json!({"id": transfer_id, "name": format!("Transfer of {copy}"), "type": "body_transfer",
+            "suppressed": false, "component": to, "bodies": [copy], "from": from, "to": to,
+            "transform": identity, LINKED: true}),
+    ];
+    features.splice(after..after, written);
+    let taken = at(features, import).ok_or("the import is gone")?;
+    features.remove(taken);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feature(id: u64, component: u64, body: &str) -> Value {
+        json!({"id": id, "name": format!("F{id}"), "component": component, "body_names": [body]})
+    }
+
+    fn import(id: u64, component: u64, body: &str, of: &str) -> Value {
+        let mut row = feature(id, component, body);
+        row[OF] = json!(of);
+        row
+    }
+
+    fn written(of: &str, id: u64) -> BTreeMap<String, Vec<u64>> {
+        [(of.to_owned(), vec![id])].into()
+    }
+
+    fn names(features: &[Value]) -> Vec<String> {
+        let name = |f: &Value| f["name"].as_str().unwrap_or("").to_owned();
+        features.iter().map(name).collect()
+    }
+
+    #[test]
+    fn an_import_becomes_a_copy_right_after_the_step_that_leaves_the_body() {
+        // The source component is written after the taker, and changes its body again.
+        let mut features = vec![
+            import(1, 1, "Tool (2)", "move"),
+            feature(2, 1, "Target"),
+            feature(3, 2, "Tool"),
+            feature(4, 2, "Tool"),
+        ];
+        let mut next = 5;
+        let done = link(&mut features, &written("move", 3), &|_, _| true, &mut next);
+        assert_eq!(done, [("F1".to_owned(), Ok(()))]);
+        assert_eq!(
+            names(&features),
+            ["F3", "Copy of Tool (2)", "Transfer of Tool (2)", "F2", "F4"]
+        );
+        assert_eq!(features[1]["bodies"], json!(["Tool"]));
+        assert_eq!(features[1]["component"], json!(2));
+        assert_eq!(features[2]["to"], json!(1));
+        assert_eq!(next, 7);
+    }
+
+    #[test]
+    fn an_import_stays_where_its_source_step_is_not_written() {
+        let mut features = vec![import(1, 1, "Tool", "move")];
+        let done = link(&mut features, &BTreeMap::new(), &|_, _| true, &mut 2);
+        assert_eq!(
+            done[0].1,
+            Err("the step that leaves that body is not written".to_owned())
+        );
+        assert_eq!(features, [feature(1, 1, "Tool")]);
+    }
+
+    #[test]
+    fn components_that_take_bodies_from_each_other_keep_the_import() {
+        // 1 takes what 2 builds only after 2 has taken what 1 builds after that.
+        let mut features = vec![
+            import(1, 1, "B (2)", "b"),
+            feature(2, 1, "A"),
+            import(3, 2, "A (2)", "a"),
+            feature(4, 2, "B"),
+        ];
+        let mut from = written("a", 2);
+        from.extend(written("b", 4));
+        let done = link(&mut features, &from, &|_, _| true, &mut 5);
+        assert_eq!(done[0].1, Ok(()));
+        assert_eq!(
+            done[1].1,
+            Err("the two components take bodies from each other".to_owned())
+        );
+        assert!(features
+            .iter()
+            .all(|f| f.get(OF).is_none() && f.get(LINKED).is_none()));
+    }
+}

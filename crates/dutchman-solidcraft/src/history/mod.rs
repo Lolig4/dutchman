@@ -12,6 +12,7 @@ pub(crate) mod base;
 mod blend;
 mod blocks;
 pub(crate) mod bridge;
+pub(crate) mod foreign_copy;
 mod cap;
 mod chain;
 mod constraints;
@@ -111,6 +112,8 @@ pub(crate) struct History {
     pub(crate) rest_from: Option<String>,
     /// The source row that emitted each feature, including auxiliary features.
     pub(crate) sources: BTreeMap<u64, usize>,
+    /// The source feature each feature was written for, by written id.
+    pub(crate) source_ids: BTreeMap<u64, String>,
     /// Delete Face steps written together: the source row their features stand under, and the
     /// first row of the group, which a history cut there cuts from.
     pub(crate) grouped: BTreeMap<usize, usize>,
@@ -1318,6 +1321,10 @@ impl History {
             !name.is_some_and(|name| shared.contains_key(name))
         });
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
+            .into_iter()
+            .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
+            .collect();
+        self.source_ids = std::mem::take(&mut self.source_ids)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
             .collect();
@@ -3501,6 +3508,9 @@ fn map_into(
                     history.removals.insert(id, gone);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
+                if let Some(source) = feature.get("id").and_then(Value::as_str) {
+                    history.source_ids.insert(id, source.to_owned());
+                }
                 // However it was read, a selection that lost curves is only as good as the
                 // bodies it rebuilds.
                 let stale = Some(id) == last_emitted

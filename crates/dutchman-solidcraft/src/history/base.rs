@@ -643,10 +643,13 @@ pub(super) fn import_recorded_slot(
         return Ok(None);
     };
     // This component's states may hold the body as it was before another one changed it.
-    let nest = id
+    let later = id
         .and_then(|id| ctx.operand_shapes.get(&(id.to_owned(), nest.id.clone())))
-        .cloned()
-        .unwrap_or(nest);
+        .cloned();
+    let (changed_by, nest) = match later {
+        Some((by, body)) => (Some(by), body),
+        None => (None, nest),
+    };
     let own = nest.records.bodies.first();
     let stored_name = own.and_then(|body| body.name.clone());
     if own.is_some_and(placed_apart) {
@@ -676,7 +679,7 @@ pub(super) fn import_recorded_slot(
         n += 1;
     }
     ctx.builds = true;
-    ctx.extra.push(json!({
+    let mut import = json!({
         "id": feature_id,
         "name": label,
         "type": "import",
@@ -685,7 +688,12 @@ pub(super) fn import_recorded_slot(
         "step": "",
         STEP: text,
         "body_names": [body],
-    }));
+    });
+    // The assembly may replace this import by a copy of the body that feature leaves.
+    if let (Some(by), Some(fields)) = (changed_by, import.as_object_mut()) {
+        fields.insert(super::foreign_copy::OF.to_owned(), Value::String(by));
+    }
+    ctx.extra.push(import);
     ctx.imported_slots.push((slot, body.clone()));
     Ok(Some(body))
 }
