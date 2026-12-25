@@ -107,8 +107,12 @@ pub(super) fn bindings(design_entities: &[&Value], built: &mut [Value]) {
             };
             Some((*point).to_owned())
         };
-        if let (Some(a), Some(b)) = (endpoint("start"), endpoint("end")) {
+        let (ends, center) = ((endpoint("start"), endpoint("end")), endpoint("center"));
+        if let (Some(a), Some(b)) = ends {
             row["endpoint_refs"] = json!([a, b]);
+        }
+        if let Some(center) = center {
+            row["center_ref"] = json!(center);
         }
     }
 }

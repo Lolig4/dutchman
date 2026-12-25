@@ -854,7 +854,8 @@ impl Builder {
     }
 
     /// The point at `pos`: the one already placed for `endpoint_ref` or at that position
-    /// (never the fixed sketch origin), else a new one.
+    /// (never the fixed sketch origin), else a new one. Two source points stay two: a ref takes
+    /// only a point that stands for no other one, else a new point exactly on it.
     fn point(&mut self, pos: P2, endpoint_ref: Option<&str>) -> usize {
         let by_ref = endpoint_ref.and_then(|r| {
             self.endpoint_refs
@@ -862,23 +863,30 @@ impl Builder {
                 .find(|(known, _)| known == r)
                 .map(|(_, index)| *index)
         });
-        let index = by_ref.or_else(|| {
+        let near = || {
             self.positions
                 .iter()
                 .enumerate()
                 .skip(1)
                 .map(|(index, at)| (index, distance(*at, pos)))
                 .filter(|(_, away)| *away <= GAP)
-                .min_by(|(_, a), (_, b)| a.total_cmp(b))
-                .map(|(index, _)| index)
+        };
+        let nearest = |a: &(usize, f64), b: &(usize, f64)| a.1.total_cmp(&b.1);
+        let taken = |index: usize| {
+            endpoint_ref.is_some() && self.endpoint_refs.iter().any(|(_, at)| *at == index)
+        };
+        let index = by_ref.or_else(|| {
+            let free = near().filter(|(index, _)| !taken(*index));
+            free.min_by(nearest).map(|(index, _)| index)
         });
-        let index = index.unwrap_or_else(|| {
-            let id = self.fresh("p");
-            self.points
-                .push(json!({"id": id, "pos": pos, "fixed": false}));
-            self.positions.push(pos);
-            self.positions.len() - 1
-        });
+        let index = match index {
+            Some(index) => index,
+            None => {
+                let beside = near().min_by(nearest).map(|(index, _)| index);
+                let at = beside.and_then(|index| self.positions.get(index).copied());
+                self.own_point(at.unwrap_or(pos))
+            }
+        };
         if let Some(&written) = self.positions.get(index) {
             self.point_displacement = self.point_displacement.max(distance(pos, written));
         }
@@ -1047,6 +1055,7 @@ impl Builder {
             .and_then(Value::as_array)
             .map(|refs| refs.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        let middle = entity.get("center_ref").and_then(Value::as_str);
         let source = entity.get("id").and_then(Value::as_str);
         if let Some(id) = source {
             if self.shapes.contains_key(id) {
@@ -1064,7 +1073,7 @@ impl Builder {
         match kind {
             "point" => {
                 let at = p2(geometry.get("position")).ok_or_else(bad)?;
-                let index = self.point(at, refs.first().copied());
+                let index = self.point(at, refs.first().copied().or(source));
                 if let Some(source) = source {
                     self.shapes.insert(source.to_owned(), Shape::Point(index));
                 }
@@ -1134,7 +1143,7 @@ impl Builder {
                 if radius <= 0.0 {
                     return Err("a sketch circle has no positive radius; repair the circle before converting".to_owned());
                 }
-                let c = self.point(center, None);
+                let c = self.point(center, middle);
                 self.curve(
                     source,
                     "c",
@@ -1170,7 +1179,7 @@ impl Builder {
                         center[1] + radius * angle.sin(),
                     ]
                 };
-                let c = self.point(center, None);
+                let c = self.point(center, middle);
                 let a = self.point(at(start), refs.first().copied());
                 let b = self.point(at(end), refs.get(1).copied());
                 self.settle(a, at(start));
@@ -1298,7 +1307,7 @@ impl Builder {
                     center[0] + major * angle.cos(),
                     center[1] + major * angle.sin(),
                 ];
-                let c = self.point(center, None);
+                let c = self.point(center, middle);
                 let m = self.point(end, None);
                 self.curve(
                     source,
@@ -2325,6 +2334,24 @@ mod tests {
                 json!({"id": "l4", "type": "line", "a": 4, "b": 1, "construction": false}),
             ]
         );
+    }
+
+    #[test]
+    fn ends_the_source_keeps_apart_stay_two_points_at_one_place() {
+        for (second, points) in [("b", 4), ("c", 5)] {
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            for (from, to, refs) in [
+                ([1.0, 1.0], [5.0, 1.0], ["a", "b"]),
+                ([5.0, 1.0], [5.0, 4.0], [second, "d"]),
+            ] {
+                let mut row = line(from, to);
+                row["endpoint_refs"] = json!(refs);
+                builder.entity(&row, &mut report).unwrap();
+            }
+            assert_eq!(builder.points.len(), points);
+            assert!(builder.positions[1..].contains(&[5.0, 1.0]));
+        }
     }
 
     #[test]
