@@ -1,0 +1,583 @@
+//! Sketch curves the source projected from a face of the model, written as SolidCraft's own
+//! projection of that face, which follows it when the design changes.
+//!
+//! The curves stay the ones written from the source's own geometry. What is added is the link:
+//! the face they came from, by a point on it, and each curve's persistent edge name, both read
+//! from SolidCraft after it projects that face on a replay. Nothing is linked unless every
+//! projected curve of the sketch is an edge of that one face with a name, the sketch solves as
+//! before and every step that uses the sketch still gives the same bodies.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Value};
+
+use super::History;
+
+/// How close (mm) an edge must run to a projected curve.
+const NEAR: f64 = 1e-5;
+
+/// Relative volume difference of a step's bodies that counts as unchanged.
+const SAME_VOLUME: f64 = 1e-6;
+
+/// A written sketch that holds curves the source projected.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pending {
+    /// The written sketch feature.
+    pub sketch: u64,
+    /// Its projected curves, by their written ids.
+    pub curves: Vec<String>,
+    /// Projected source entities that became no curve.
+    pub missing: usize,
+}
+
+/// The native records of the sketch entities the source projected onto their sketch plane
+/// (Fusion's derivation records). A source that only includes or intersects geometry is not one.
+pub(crate) fn projected_entities(document: &Value) -> BTreeSet<String> {
+    let rows = document
+        .pointer("/native/f3d/sketch_derivations")
+        .and_then(Value::as_array);
+    rows.into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("projected").and_then(Value::as_bool) == Some(true)
+                && matches!(row.get("kind").and_then(Value::as_u64), Some(1 | 3))
+        })
+        .filter_map(|row| row.get("result_refs").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The commands that show the sketch `id` and the faces and edges of the bodies after it.
+pub(crate) type Runner<'a> =
+    dyn FnMut(&History, &[u64], &[Value]) -> Result<Vec<Value>, String> + 'a;
+
+/// Links the projected curves of every pending sketch that can be linked without changing any
+/// step, and says which sketches stay fixed. `run` runs a script on the history up to the last
+/// of the given features.
+pub(crate) fn link(history: &mut History, run: &mut Runner<'_>) -> Vec<(String, String)> {
+    let pending = std::mem::take(&mut history.projections);
+    let mut kept = Vec::new();
+    for pending in pending {
+        let Some(at) = history
+            .features
+            .iter()
+            .position(|f| f.get("id").and_then(Value::as_u64) == Some(pending.sketch))
+        else {
+            continue;
+        };
+        let name = history.features[at]
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if let Err(why) = link_sketch(history, at, &pending, run) {
+            kept.push((name, why));
+        }
+    }
+    kept
+}
+
+/// The features that take their profile or path from the sketch.
+fn consumers(history: &History, sketch: u64) -> Vec<u64> {
+    fn uses(value: &Value, sketch: u64) -> bool {
+        match value {
+            Value::Object(fields) => fields.iter().any(|(key, value)| {
+                (matches!(key.as_str(), "sketch" | "path_sketch") && value.as_u64() == Some(sketch))
+                    || uses(value, sketch)
+            }),
+            Value::Array(rows) => rows.iter().any(|row| uses(row, sketch)),
+            _ => false,
+        }
+    }
+    history
+        .features
+        .iter()
+        .filter(|f| f.get("id").and_then(Value::as_u64) != Some(sketch))
+        .filter(|f| uses(f, sketch))
+        .filter_map(|f| f.get("id").and_then(Value::as_u64))
+        .collect()
+}
+
+fn link_sketch(
+    history: &mut History,
+    at: usize,
+    pending: &Pending,
+    run: &mut Runner<'_>,
+) -> Result<(), String> {
+    if pending.missing > 0 || pending.curves.is_empty() {
+        return Err("not all of its projected curves are written as curves".to_owned());
+    }
+    let id = pending.sketch;
+    let steps: Vec<u64> = std::iter::once(id)
+        .chain(consumers(history, id))
+        .collect();
+    let before = observe(history, &steps, run)?;
+    let shown = run(
+        history,
+        &steps[..1],
+        &[roll(id), inspect_sketch(id), inspect(false)],
+    )?;
+    let sketch = shown.get(1).ok_or("SolidCraft gave no sketch")?;
+    let curves = written_curves(sketch, &pending.curves)?;
+    let bodies: Vec<&str> = shown
+        .get(2)
+        .and_then(|v| v.get("bodies"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.get("name").and_then(Value::as_str))
+        .collect();
+    let mut script = vec![roll(id)];
+    for body in &bodies {
+        script.push(json!({"command": "model.edges", "params": {"body": body}}));
+        script.push(json!({"command": "model.faces", "params": {"body": body}}));
+    }
+    let topology = run(history, &steps[..1], &script)?;
+    let (body, point) = source_face(&curves, &bodies, &topology)?;
+
+    let projected = run(
+        history,
+        &steps[..1],
+        &[
+            roll(id),
+            json!({"command": "sketch.project", "params": {
+                "sketch": id,
+                "construction": true,
+                "refs": [{"face": point, "body": body}],
+            }}),
+            inspect_sketch(id),
+        ],
+    )?;
+    let (face_name, names) = link_names(projected.get(2), &curves)?;
+
+    let drawn = history.features[at].clone();
+    let link = json!({
+        "kind": "project",
+        "source": {"at": point, "body": body, "type": "face"},
+        "face_name": face_name,
+    });
+    attach(&mut history.features[at], link, &names)?;
+    let after = observe(history, &steps, run);
+    match after.and_then(|after| unchanged(&before, &after)) {
+        Ok(()) => Ok(()),
+        Err(why) => {
+            history.features[at] = drawn;
+            Err(why)
+        }
+    }
+}
+
+fn roll(id: u64) -> Value {
+    crate::replay::roll_commands(id)[0].clone()
+}
+
+fn inspect(measure: bool) -> Value {
+    json!({"command": "document.inspect", "params": {"measure": measure}})
+}
+
+fn inspect_sketch(id: u64) -> Value {
+    json!({"command": "sketch.inspect", "params": {"sketch": id}})
+}
+
+/// The sketch's state and each consumer's bodies.
+struct Observed {
+    status: String,
+    dof: Option<u64>,
+    constraints: usize,
+    bodies: Vec<Vec<(String, Option<u64>, f64)>>,
+}
+
+fn observe(history: &History, steps: &[u64], run: &mut Runner<'_>) -> Result<Observed, String> {
+    let Some((&sketch, consumers)) = steps.split_first() else {
+        return Err("it has no sketch".to_owned());
+    };
+    let mut script = vec![roll(sketch), inspect_sketch(sketch)];
+    for &step in consumers {
+        script.push(roll(step));
+        script.push(inspect(true));
+    }
+    let results = run(history, steps, &script)?;
+    let shown = results.get(1).ok_or("SolidCraft gave no sketch")?;
+    let bodies = (0..consumers.len())
+        .map(|k| {
+            let rolled = results.get(2 * k + 2);
+            if let Some(failing) = rolled.and_then(|r| r.get("failing")?.as_array()) {
+                if !failing.is_empty() {
+                    return Err("a step fails".to_owned());
+                }
+            }
+            let rows = results
+                .get(2 * k + 3)
+                .and_then(|r| r.get("bodies")?.as_array())
+                .ok_or("SolidCraft gave no bodies")?;
+            Ok(rows
+                .iter()
+                .map(|b| {
+                    (
+                        b.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        b.get("faces").and_then(Value::as_u64),
+                        b.get("volume_mm3").and_then(Value::as_f64).unwrap_or(0.0),
+                    )
+                })
+                .collect())
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Observed {
+        status: shown
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        dof: shown.get("dof").and_then(Value::as_u64),
+        constraints: shown
+            .get("constraints")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len),
+        bodies,
+    })
+}
+
+fn unchanged(before: &Observed, after: &Observed) -> Result<(), String> {
+    if after.status != "solved" {
+        return Err("the sketch does not solve with the link".to_owned());
+    }
+    if after.dof != before.dof || after.constraints != before.constraints {
+        return Err("the sketch is held differently with the link".to_owned());
+    }
+    let same = before.bodies.len() == after.bodies.len()
+        && before.bodies.iter().zip(&after.bodies).all(|(a, b)| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() <= SAME_VOLUME * a.2.abs().max(1.0)
+                })
+        });
+    if same {
+        Ok(())
+    } else {
+        Err("a step gives other bodies with the link".to_owned())
+    }
+}
+
+type Point = [f64; 3];
+
+/// A written curve: its id, the world points at its ends and its sketch points there.
+struct Curve {
+    id: String,
+    ends: [Point; 2],
+    straight: bool,
+    center: Option<Point>,
+}
+
+fn point(value: Option<&Value>) -> Option<Point> {
+    let rows = value?.as_array()?;
+    Some([
+        rows.first()?.as_f64()?,
+        rows.get(1)?.as_f64()?,
+        rows.get(2)?.as_f64()?,
+    ])
+}
+
+/// The world position of every point of an inspected sketch, by id.
+fn positions(sketch: &Value) -> BTreeMap<&str, Point> {
+    sketch
+        .get("points")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p.get("id")?.as_str()?, point(p.get("world"))?)))
+        .collect()
+}
+
+fn curve(row: &Value, at: &BTreeMap<&str, Point>) -> Option<Curve> {
+    let end = |key: &str| row.get(key).and_then(Value::as_str).and_then(|id| at.get(id));
+    let straight = match row.get("type")?.as_str()? {
+        "line" => true,
+        "arc" => false,
+        _ => return None,
+    };
+    Some(Curve {
+        id: row.get("id")?.as_str()?.to_owned(),
+        ends: [*end("start")?, *end("end")?],
+        straight,
+        center: end("center").copied(),
+    })
+}
+
+fn written_curves(sketch: &Value, ids: &[String]) -> Result<Vec<Curve>, String> {
+    let at = positions(sketch);
+    let rows = sketch
+        .get("curves")
+        .and_then(Value::as_array)
+        .ok_or("SolidCraft gave no curves")?;
+    ids.iter()
+        .map(|id| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(|row| curve(row, &at))
+                .ok_or_else(|| "only projected lines and arcs can be linked".to_owned())
+        })
+        .collect()
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (a - b) * (a - b))
+        .sum::<f64>()
+        .sqrt()
+}
+
+fn same_ends(a: [Point; 2], b: [Point; 2]) -> bool {
+    (distance(a[0], b[0]) <= NEAR && distance(a[1], b[1]) <= NEAR)
+        || (distance(a[0], b[1]) <= NEAR && distance(a[1], b[0]) <= NEAR)
+}
+
+/// Whether a model edge (start, end and middle) runs along `curve`.
+fn runs_along(edge: &Value, curve: &Curve) -> bool {
+    let (Some(start), Some(end), Some(mid)) = (
+        point(edge.get("start")),
+        point(edge.get("end")),
+        point(edge.get("mid")),
+    ) else {
+        return false;
+    };
+    let half = [0, 1, 2].map(|i| (start[i] + end[i]) / 2.0);
+    let straight = distance(mid, half) <= NEAR;
+    same_ends(curve.ends, [start, end])
+        && straight == curve.straight
+        && curve.center.filter(|_| !straight).is_none_or(|center| {
+            (distance(mid, center) - distance(curve.ends[0], center)).abs() <= NEAR
+        })
+}
+
+/// The two faces an edge name separates: its parts at the top level.
+fn faces_of(name: &str) -> Vec<&str> {
+    let mut depth = 0usize;
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for (i, c) in name.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => {
+                parts.push(&name[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&name[from..]);
+    parts
+}
+
+/// The one face whose edges are exactly the projected curves: its body and a point on it.
+fn source_face(
+    curves: &[Curve],
+    bodies: &[&str],
+    topology: &[Value],
+) -> Result<(String, Value), String> {
+    let mut found = Vec::new();
+    for (k, body) in bodies.iter().enumerate() {
+        let edges = topology
+            .get(2 * k + 1)
+            .and_then(|r| r.get("edges")?.as_array())
+            .ok_or("SolidCraft gave no edges")?;
+        let faces = topology
+            .get(2 * k + 2)
+            .and_then(|r| r.get("faces")?.as_array())
+            .ok_or("SolidCraft gave no faces")?;
+        for face in faces {
+            let Some(name) = face.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let bounds: Vec<&Value> = edges
+                .iter()
+                .filter(|edge| {
+                    edge.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|edge| faces_of(edge).contains(&name))
+                })
+                .collect();
+            let exactly = bounds.len() == curves.len()
+                && curves
+                    .iter()
+                    .all(|curve| bounds.iter().filter(|e| runs_along(e, curve)).count() == 1);
+            if let (true, Some(at)) = (exactly, face.get("point")) {
+                found.push(((*body).to_owned(), at.clone()));
+            }
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err("no single face of a body has exactly its projected curves as edges".to_owned()),
+        _ => Err("several faces have exactly its projected curves as edges".to_owned()),
+    }
+}
+
+/// The name SolidCraft gives the projected face, and the edge name of each of `curves`.
+fn link_names(
+    sketch: Option<&Value>,
+    curves: &[Curve],
+) -> Result<(String, BTreeMap<String, String>), String> {
+    const UNNAMED: &str = "SolidCraft names not every edge of the face, so an edit would lose one";
+    let sketch = sketch.ok_or("SolidCraft gave no projection")?;
+    let link = sketch
+        .get("links")
+        .and_then(Value::as_array)
+        .and_then(|links| links.last())
+        .ok_or("SolidCraft did not link the face")?;
+    let face = link
+        .get("face_name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or(UNNAMED)?;
+    let id = link.get("id").and_then(Value::as_str).unwrap_or_default();
+    let names = link
+        .get("curve_edges")
+        .and_then(Value::as_array)
+        .ok_or(UNNAMED)?;
+    let at = positions(sketch);
+    let linked: Vec<Option<Curve>> = sketch
+        .get("curves")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("link").and_then(Value::as_str) == Some(id))
+        .map(|row| curve(row, &at))
+        .collect();
+    if linked.len() != curves.len() || names.len() != curves.len() {
+        return Err("SolidCraft's projection has other curves".to_owned());
+    }
+    let mut out = BTreeMap::new();
+    for curve in curves {
+        let mut same = linked.iter().zip(names).filter(|(l, _)| {
+            l.as_ref()
+                .is_some_and(|l| l.straight == curve.straight && same_ends(l.ends, curve.ends))
+        });
+        let (Some((_, name)), None) = (same.next(), same.next()) else {
+            return Err("SolidCraft's projection has other curves".to_owned());
+        };
+        let name = name.as_str().filter(|n| !n.is_empty()).ok_or(UNNAMED)?;
+        out.insert(curve.id.clone(), name.to_owned());
+    }
+    Ok((face.to_owned(), out))
+}
+
+/// Makes the curves named in `names` (and their points) those of `link`, in the sketch's order.
+fn attach(
+    feature: &mut Value,
+    mut link: Value,
+    names: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    const BAD: &str = "the written sketch is malformed";
+    let sketch = feature.get_mut("sketch").ok_or(BAD)?;
+    let links = sketch
+        .get("links")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let id = format!("j{}", links + 1);
+    let mut order = Vec::new();
+    let mut ends = BTreeSet::new();
+    let mut highest: BTreeMap<String, u64> = BTreeMap::new();
+    let mut note = |name: &str| {
+        let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+        if let Ok(n) = digits.parse::<u64>() {
+            let prefix = name[..name.len() - digits.len()].to_owned();
+            let held = highest.entry(prefix).or_default();
+            *held = (*held).max(n);
+        }
+    };
+    for row in sketch
+        .get_mut("curves")
+        .and_then(Value::as_array_mut)
+        .ok_or(BAD)?
+    {
+        let curve = row.get("id").and_then(Value::as_str).unwrap_or_default();
+        note(curve);
+        if let Some(edge) = names.get(curve) {
+            order.push(edge.clone());
+            for key in ["a", "b", "c"] {
+                if let Some(point) = row.get(key).and_then(Value::as_u64) {
+                    ends.insert(point);
+                }
+            }
+            row.as_object_mut()
+                .ok_or(BAD)?
+                .insert("link".to_owned(), json!(id));
+        }
+    }
+    for (index, row) in sketch
+        .get_mut("points")
+        .and_then(Value::as_array_mut)
+        .ok_or(BAD)?
+        .iter_mut()
+        .enumerate()
+    {
+        note(row.get("id").and_then(Value::as_str).unwrap_or_default());
+        if ends.contains(&(index as u64)) {
+            let row = row.as_object_mut().ok_or(BAD)?;
+            row.insert("link".to_owned(), json!(id));
+            row.insert("fixed".to_owned(), json!(true));
+        }
+    }
+    let fields = link.as_object_mut().ok_or(BAD)?;
+    fields.insert("id".to_owned(), json!(id));
+    fields.insert("curve_edges".to_owned(), json!(order));
+    let sketch = sketch.as_object_mut().ok_or(BAD)?;
+    sketch
+        .entry("links")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or(BAD)?
+        .push(link);
+    let counters = sketch
+        .entry("counters")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(BAD)?;
+    highest.insert("j".to_owned(), links as u64 + 1);
+    for (prefix, n) in highest {
+        let held = counters.get(&prefix).and_then(Value::as_u64).unwrap_or(0);
+        counters.insert(prefix, json!(held.max(n)));
+    }
+    Ok(())
+}
+
+/// A persistent face or edge name with every feature it mentions numbered `offset` higher.
+pub(crate) fn shift_name(name: &str, offset: u64) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    let mut boundary = true;
+    while let Some(c) = rest.chars().next() {
+        let digits = if boundary && c == 'F' {
+            let after = &rest[1..];
+            after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len()
+        } else {
+            0
+        };
+        let id = rest.get(1..=digits).and_then(|d| d.parse::<u64>().ok());
+        match id {
+            Some(id) if matches!(rest[digits + 1..].chars().next(), Some(':' | '.')) => {
+                out.push('F');
+                out.push_str(&id.saturating_add(offset).to_string());
+                rest = &rest[digits + 1..];
+                boundary = false;
+            }
+            _ => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+                boundary = matches!(c, '|' | '[' | ',' | '@' | '(');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "projection_tests.rs"]
+mod tests;

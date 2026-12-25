@@ -43,6 +43,7 @@ pub(crate) use new_piece::Emptied;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
+mod projection;
 mod profile;
 mod profile_group;
 mod recorded;
@@ -178,6 +179,8 @@ pub(crate) struct History {
     /// Features whose input edges or faces wait for SolidCraft's replay before them
     /// ([`prove_blends`]); until then each has no body.
     pub(crate) blends: Vec<blend::Pending>,
+    /// Sketches with curves the source projected, waiting to be linked ([`link_projections`]).
+    pub(crate) projections: Vec<projection::Pending>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -1367,6 +1370,17 @@ impl History {
             }
         }
         for feature in &mut self.features {
+            for link in projections(feature) {
+                if let Some(Value::String(name)) = link.get_mut("face_name") {
+                    *name = projection::shift_name(name, offset);
+                }
+                let edges = link.get_mut("curve_edges").and_then(Value::as_array_mut);
+                for edge in edges.into_iter().flatten() {
+                    if let Value::String(name) = edge {
+                        *name = projection::shift_name(name, offset);
+                    }
+                }
+            }
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
@@ -1875,6 +1889,9 @@ pub(crate) struct Context<'a> {
     sheet_rules: Vec<sheet::SheetRule>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
+    /// The native records of the sketch entities the source projected.
+    pub(crate) projected: BTreeSet<String>,
+    pub(crate) projections: Vec<projection::Pending>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
     terminal_faces: Vec<face_profile::Proof>,
     /// Features the feature being mapped needs before it (a sketch of a face's boundary).
@@ -1983,6 +2000,8 @@ impl<'a> Context<'a> {
             builds: false,
             sheet_rules: Vec::new(),
             blends: Vec::new(),
+            projected: BTreeSet::new(),
+            projections: Vec::new(),
             terminal_faces: Vec::new(),
             extra: Vec::new(),
             sole_builder: false,
@@ -2273,6 +2292,24 @@ impl<'a> Context<'a> {
         home.get(name)
             .and_then(Value::as_array)
             .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Links the curves the source projected to the faces they came from where that changes no
+/// step ([`projection`]), and says which sketches do not follow their source.
+pub(crate) fn link_projections(
+    mapping: &mut Mapping,
+    mut run: impl FnMut(&History, &[u64], &[Value]) -> Result<Vec<Value>, String>,
+) {
+    let Ok(history) = &mut mapping.result else {
+        return;
+    };
+    for (sketch, why) in projection::link(history, &mut run) {
+        mapping.notes.push(
+            Severity::Degraded,
+            &format!("sketch \"{sketch}\""),
+            format!("it doesn't follow the face its curves were projected from: {why}"),
+        );
     }
 }
 
@@ -2796,6 +2833,7 @@ fn map_into(
     let param_ids = param_names.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
+    ctx.projected = projection::projected_entities(&document);
     // Base imports use their explicit tool output; face-selection proofs continue
     // to read the original sampled input rows in `wire`.
     ctx.set_source(base_source.as_ref().unwrap_or(model));
@@ -3778,6 +3816,7 @@ fn map_into(
     history.topological_replay_required = ctx.topological_replay_required;
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
+    history.projections = std::mem::take(&mut ctx.projections);
     Ok(history)
 }
 

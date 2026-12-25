@@ -1107,6 +1107,22 @@ impl SolidCraftWriter {
                 }
             },
         );
+        if failure.is_none() {
+            history::link_projections(mapping, |history, after, script| {
+                if let Some(why) = self.memory_refusal() {
+                    return Err(why);
+                }
+                let cli = self
+                    .selected_evaluator(&self.replay)
+                    .map_err(|why| why.to_string())?;
+                let prefix = through_last(history, after);
+                let history = prefix.as_ref().unwrap_or(history);
+                let design = self
+                    .history_design(model, history, step, Live::History, false)
+                    .map_err(|err| err.to_string())?;
+                cli.run(&design, script, remaining, "projection")
+            });
+        }
         match failure {
             Some(err) => Err(err),
             None => Ok(()),
