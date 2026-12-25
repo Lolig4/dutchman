@@ -4348,6 +4348,23 @@ pub(crate) fn prove_blends(
         if let (true, false, Some(marker)) = (renamed, outside, marker) {
             read_anew(&mut replayed, step, *marker, pending, history, &mut replay);
         }
+        // A fillet refused before this step: no later one could be proven behind it.
+        while let Some(source) = replayed
+            .as_ref()
+            .ok()
+            .and_then(|states| states.get(step)?.as_ref().err())
+            .and_then(|why| unchain_refused(history, why, &mut result))
+        {
+            if let Some(fillet) = blends.iter().find(|fillet| fillet.outcome == source) {
+                mapping
+                    .notes
+                    .push(Severity::Degraded, &fillet.subject, UNCHAINED);
+            }
+            let remaining: Vec<u64> = after.iter().skip(index).flatten().copied().collect();
+            let later = blends.get(index..).unwrap_or_default();
+            replayed = replay_for(&mut replay, history, &remaining, later);
+            step = 0;
+        }
         // The proven face as SolidCraft's own projection, to be tried in place of its outline.
         let mut projected = None;
         let proven = if outside {
@@ -4911,6 +4928,50 @@ const UNCHAINED: &str = "written without the tangent chain the source states, si
 /// confirm the result, and the step stays as written.
 pub(crate) fn unchain_recorded(history: &mut History, id: u64, from: usize) -> bool {
     history.records_measures_after(id) && unchain(history.features.iter_mut().skip(from))
+}
+
+/// Writes the fillet that SolidCraft refused with `why` without its tangent chain, where the
+/// recorded body confirms the step so, as `result` tells. Its source feature then. The chain
+/// stays on otherwise.
+fn unchain_refused(
+    history: &mut History,
+    why: &str,
+    result: &mut impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
+) -> Option<usize> {
+    let text = |feature: &Value, key: &str| Some(feature.get(key)?.as_str()?.to_owned());
+    let id = |feature: &Value| feature.get("id").and_then(Value::as_u64);
+    let refused = history.features.iter().find(|feature| {
+        text(feature, "type").as_deref() == Some("fillet")
+            && text(feature, "name")
+                .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed")))
+    })?;
+    let source = *history.sources.get(&id(refused)?)?;
+    // One source fillet may be several features; the record is of the body after the last.
+    let of_source = |history: &History, feature: &Value| {
+        id(feature).and_then(|id| history.sources.get(&id)) == Some(&source)
+    };
+    let first = history
+        .features
+        .iter()
+        .position(|feature| of_source(history, feature))?;
+    let last = history
+        .features
+        .iter()
+        .rposition(|feature| of_source(history, feature))?;
+    let end = id(history.features.get(last)?)?;
+    let count = last.checked_sub(first)?.checked_add(1)?;
+    let chained = history.features.clone();
+    if history.records_measures_after(end)
+        && unchain(history.features.iter_mut().skip(first).take(count))
+        && matches!(
+            result(history, end, false, false),
+            Ok(infer::Fit::Matches(_))
+        )
+    {
+        return Some(source);
+    }
+    history.features = chained;
+    None
 }
 
 /// Switches the tangent chain off on each fillet among `features`. True when one had it on.

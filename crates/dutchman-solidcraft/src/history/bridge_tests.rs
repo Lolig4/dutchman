@@ -195,6 +195,75 @@ fn a_chain_stays_on_where_the_record_has_no_measure_to_confirm_it() {
 }
 
 #[test]
+fn a_refused_fillet_is_written_without_its_chain_where_the_record_confirms_it() {
+    use super::super::infer::{Fit, Measure};
+    let body = crate::verify::StoredBody {
+        lengths: None,
+        center: [0.0; 3],
+        exact: false,
+        volume: Some(5.0),
+        volume_bound: 0.0,
+        faces: None,
+        merged: None,
+        complete: false,
+    };
+    // The second source step, of two radii, is what SolidCraft refuses.
+    let history = || History {
+        features: vec![
+            serde_json::json!({"id": 1, "type": "fillet", "name": "Rim"}),
+            serde_json::json!({"id": 2, "type": "fillet", "name": "Foot"}),
+            serde_json::json!({"id": 3, "type": "fillet", "name": "Foot (2)"}),
+        ],
+        sources: [(1, 0), (2, 1), (3, 1)].into(),
+        stored_bodies: [(1, vec![body]), (3, vec![body])].into(),
+        ..History::default()
+    };
+    let chains = |history: &History| -> Vec<bool> {
+        let off = |feature: &serde_json::Value| feature.get("tangent_chain").is_none();
+        history.features.iter().map(off).collect()
+    };
+    let matches = || {
+        Ok(Fit::Matches(Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            deviation: None,
+        }))
+    };
+    let refusal = "feature \"Foot\" failed there: no room";
+    let mut changed = history();
+    let mut asked = Vec::new();
+    let mut confirm = |_: &mut History, id: u64, _: bool, _: bool| {
+        asked.push(id);
+        matches()
+    };
+    let found = super::super::unchain_refused(&mut changed, refusal, &mut confirm);
+    assert_eq!(found, Some(1));
+    assert_eq!(chains(&changed), [true, false, false]);
+    // It is refused without the chain too: nothing more to try.
+    let again = super::super::unchain_refused(&mut changed, refusal, &mut confirm);
+    assert_eq!(again, None);
+    assert_eq!(
+        asked,
+        [3],
+        "the body after the last of its features is compared"
+    );
+    // Another body, no record of one, or another step's refusal: the chain stays on.
+    let mut other = |_: &mut History, _: u64, _: bool, _: bool| Ok(Fit::Differs(String::new()));
+    let mut kept = history();
+    let found = super::super::unchain_refused(&mut kept, refusal, &mut other);
+    assert_eq!((found, chains(&kept)), (None, vec![true; 3]));
+    let mut agree = |_: &mut History, _: u64, _: bool, _: bool| matches();
+    let mut unknown = history();
+    unknown.stored_bodies.clear();
+    let found = super::super::unchain_refused(&mut unknown, refusal, &mut agree);
+    assert_eq!((found, chains(&unknown)), (None, vec![true; 3]));
+    let why = "feature \"Block\" failed there: no room";
+    assert_eq!(
+        super::super::unchain_refused(&mut unknown, why, &mut agree),
+        None
+    );
+}
+
+#[test]
 fn a_probe_takes_the_blocked_steps_so_one_whole_run_bridges_them_all() {
     let (kept, whole) = bridged(6, &[1, 3], &[]);
     assert_eq!(kept, "mimimm");
