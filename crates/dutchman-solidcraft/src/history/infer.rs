@@ -478,7 +478,7 @@ pub(super) fn map(
                 Severity::Degraded,
                 describe(feature),
                 "history/profile-region-inferred",
-                "The face this extrude states as its profile does not rebuild the body it records; the profile was recovered from that recorded body and the source body check confirmed it",
+                "The face this extrude states as its profile cannot be written so that it rebuilds the body it records; the profile was recovered from that recorded body and the source body check confirmed it",
             );
         } else if recovered {
             report.push_coded(
@@ -2933,14 +2933,16 @@ mod tests {
             );
             (mapped, ctx.extra)
         };
-        // The profile the source gives is mapped as it stands until a replay contradicts it.
-        assert!(run(false).0.is_none());
-        let (mapped, extra) = run(true);
-        assert!(matches!(mapped, Some(Ok(super::Mapped::Feature(_)))));
-        assert!(extra[0]["name"]
-            .as_str()
-            .unwrap()
-            .starts_with("Recovered Sketch"));
+        // The face this step states cannot be written, so it is read from the recorded body,
+        // whether or not an earlier replay contradicted it.
+        for known in [false, true] {
+            let (mapped, extra) = run(known);
+            assert!(matches!(mapped, Some(Ok(super::Mapped::Feature(_)))));
+            assert!(extra[0]["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("Recovered Sketch"));
+        }
     }
 
     #[test]
