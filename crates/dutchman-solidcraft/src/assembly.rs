@@ -2025,6 +2025,7 @@ impl Builder<'_> {
             part,
             step,
             name,
+            &self.bodies,
             &mut mapping,
             &mut part_report,
             &mut |mapping, report| {
@@ -2331,6 +2332,7 @@ impl Builder<'_> {
         part: &Model,
         step: &str,
         name: &str,
+        bodies: &history::BodyNames,
         mapping: &mut history::Mapping,
         report: &mut Report,
         check: &mut dyn FnMut(&mut history::Mapping, &mut Report) -> Result<(), Error>,
@@ -2338,7 +2340,7 @@ impl Builder<'_> {
         let offset = self.next_id - 1;
         while let Ok(history) = &mapping.result {
             let renamed = |written: &mut history::History| {
-                written.rename_bodies(name, &mut self.bodies.clone(), false);
+                written.rename_bodies(name, &mut bodies.clone(), false);
                 written.relocate(offset, 0, &prefix(name), &mut self.taken.clone());
                 for feature in &mut written.features {
                     if let Some(fields) = feature.as_object_mut() {
@@ -2347,7 +2349,7 @@ impl Builder<'_> {
                 }
             };
             let mut measure = |history: &history::History| writer.steps(part, history, step);
-            let (code, source, why) = match history.lost_body(name, &self.bodies) {
+            let (code, source, why) = match history.lost_body(name, bodies) {
                 Some((source, why)) => ("history/body-name-lost", source, why),
                 None => match history.as_written(renamed, &mut measure) {
                     Ok(names) => return Ok(names),
@@ -2417,11 +2419,16 @@ impl Builder<'_> {
         )?;
         let mut as_written = history::as_written::AsWritten::default();
         let check = if let Some(mut check) = check {
+            let bodies = match &mapping.result {
+                Ok(history) => self.bodies.with_bodies_of(history),
+                Err(_) => self.bodies.clone(),
+            };
             as_written = self.names_as_written(
                 self.writer,
                 part,
                 "",
                 name,
+                &bodies,
                 &mut mapping,
                 &mut part_report,
                 &mut |mapping, report| {
@@ -2463,7 +2470,8 @@ impl Builder<'_> {
             return Ok(false);
         }
         // Renaming follows the cleanup names too, so it runs while the history holds them.
-        let remeasure = history.rename_bodies(name, &mut self.bodies, true);
+        let mut bodies = self.bodies.with_bodies_of(&history);
+        let remeasure = history.rename_bodies(name, &mut bodies, true);
         let measured = as_written.apply(&mut history);
         let mut names = history.replayed_bodies.take();
         if remeasure && !measured {

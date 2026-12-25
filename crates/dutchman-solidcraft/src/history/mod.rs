@@ -1790,6 +1790,24 @@ impl BodyNames {
     pub(crate) fn add_defaults(&mut self, names: impl IntoIterator<Item = String>) {
         self.all.extend(names);
     }
+
+    /// These names and those `history` gives its bodies, so that every one of its bodies is
+    /// named after its component. SolidCraft looks a body up in the whole design: one that an
+    /// edit leaves behind, or a piece of it, must not bear the name of another component's.
+    pub(crate) fn with_bodies_of(&self, history: &History) -> Self {
+        let mut names = self.clone();
+        names.explicit.extend(
+            history
+                .features
+                .iter()
+                .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|name| !history.default_bodies.contains_key(*name))
+                .map(str::to_owned),
+        );
+        names
+    }
 }
 
 impl FromIterator<String> for BodyNames {
@@ -7248,6 +7266,29 @@ mod tests {
         let mut third = history();
         third.rename_bodies("Third", &mut taken, false);
         assert!(third.default_bodies.contains_key("Body (2)"));
+    }
+
+    #[test]
+    fn bodies_that_do_not_stay_are_named_after_their_component() {
+        let history = || History {
+            features: vec![
+                json!({"type": "extrude", "body_names": ["Body 1", "Body 2"]}),
+                json!({"type": "extrude", "operation": "cut", "targets": ["Body 2 (1)"]}),
+            ],
+            ..History::default()
+        };
+        let taken = BodyNames::default();
+        let mut first = history();
+        first.rename_bodies("First", &mut taken.with_bodies_of(&first), true);
+        assert_eq!(
+            first.features[0]["body_names"],
+            json!(["Body 1 (First)", "Body 2 (First)"])
+        );
+        assert_eq!(first.features[1]["targets"], json!(["Body 2 (First) (1)"]));
+        // A piece the first one leaves behind can't take a name the second one targets.
+        let mut second = history();
+        second.rename_bodies("Second", &mut taken.clone(), false);
+        assert_eq!(second.features[1]["targets"], json!(["Body 2 (1)"]));
     }
 
     #[test]
