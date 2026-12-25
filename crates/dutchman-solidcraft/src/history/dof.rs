@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 const STEP: f64 = 1e-6;
 /// A pivot smaller than this is no pivot: that direction is free.
 const PIVOT: f64 = 1e-7;
+/// How far the unknowns are pushed to tell an implied dimension from a degenerate position.
+const PUSH: f64 = 0.05;
 /// A sketch left with more freedom than this was drawn loose on purpose, not left a dimension
 /// short, and keeps it.
 const MAX_HELD: usize = 4;
@@ -91,9 +93,6 @@ impl Sketch {
                 }
             }
             shapes.push(Some(shape));
-        }
-        if start.len() > MAX_UNKNOWNS {
-            return None;
         }
         Some(Sketch {
             shapes,
@@ -386,6 +385,9 @@ pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -
     let Some(sketch) = Sketch::read(points, curves) else {
         return Vec::new();
     };
+    if sketch.start.len() > MAX_UNKNOWNS {
+        return Vec::new();
+    }
     let active: Vec<&Value> = constraints
         .iter()
         .filter(|c| c.get("driven").and_then(Value::as_bool) != Some(true))
@@ -443,6 +445,239 @@ pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -
     out
 }
 
+/// The dimensions, by their place in `constraints`, that the other constraints imply: each adds
+/// no rank to the constraints and the driving dimensions before it, in the source's order. The
+/// source application keeps such a dimension as a driven one; SolidCraft would hold both and
+/// refuse to solve once a value changes. The rank must be missing as drawn and at moved positions
+/// that still satisfy what is before, or the dimension stays driving: at a degenerate position
+/// (three points in a row) an independent dimension looks implied. A dimension that does not
+/// state what is drawn stays driving too, as does an angle.
+pub(crate) fn implied(points: &[Value], curves: &[Value], constraints: &[Value]) -> Vec<usize> {
+    let Some(sketch) = Sketch::read(points, curves) else {
+        return Vec::new();
+    };
+    let dimension = |c: &Value| {
+        c.get("value").is_some() || c.get("param").is_some() || c.get("half_of").is_some()
+    };
+    let driven = |c: &Value| c.get("driven").and_then(Value::as_bool) == Some(true);
+    if !constraints.iter().any(|c| dimension(c) && !driven(c)) {
+        return Vec::new();
+    }
+    let mut before: Vec<&Value> = constraints
+        .iter()
+        .filter(|c| !dimension(c) && !driven(c))
+        .collect();
+    // The drawn positions, then two moved ones; each with the row space of what is before.
+    let mut places = Vec::new();
+    for seed in [None, Some(1), Some(2)] {
+        let at = match seed {
+            None => Some(sketch.start.clone()),
+            Some(seed) => moved(&sketch, &before, seed),
+        };
+        let Some(at) = at else {
+            return Vec::new();
+        };
+        let Some((rows, _)) = equations(&sketch, &before, &at) else {
+            return Vec::new();
+        };
+        let mut space = RowSpace::default();
+        for row in rows {
+            space.add(row, 0.0);
+        }
+        places.push((at, space));
+    }
+    let mut out = Vec::new();
+    for (place, constraint) in constraints.iter().enumerate() {
+        if !dimension(constraint) || driven(constraint) {
+            continue;
+        }
+        let adds: Option<Vec<bool>> = places
+            .iter()
+            .map(|(at, space)| {
+                let rows = derivative(&sketch, constraint, at)?;
+                Some(rows.into_iter().any(|row| space.clone().add(row, 0.0)))
+            })
+            .collect();
+        // A kind of dimension this analysis does not model leaves the rest unjudged.
+        let Some(adds) = adds else {
+            break;
+        };
+        if adds.iter().all(|adds| !adds) && states_what_is_drawn(&sketch, constraint) {
+            out.push(place);
+            continue;
+        }
+        before.push(constraint);
+        // A moved position need not satisfy the new dimension's drawn value: it only has to
+        // satisfy what is before the next one.
+        for (seed, (at, space)) in places.iter_mut().enumerate() {
+            if seed > 0 {
+                let Some(next) = moved(&sketch, &before, seed as u64) else {
+                    return out;
+                };
+                *at = next;
+                let Some((rows, _)) = equations(&sketch, &before, at) else {
+                    return out;
+                };
+                *space = RowSpace::default();
+                for row in rows {
+                    space.add(row, 0.0);
+                }
+            } else if let Some(rows) = derivative(&sketch, constraint, at) {
+                for row in rows {
+                    space.add(row, 0.0);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether the value of a length or size dimension is the one drawn.
+fn states_what_is_drawn(sketch: &Sketch, constraint: &Value) -> bool {
+    let Some(value) = constraint.get("value").and_then(Value::as_f64) else {
+        return false;
+    };
+    let factor = match constraint.get("type").and_then(Value::as_str) {
+        Some("distance" | "distance_x" | "distance_y" | "point_line_distance") => 1.0,
+        Some("length" | "radius") => 1.0,
+        Some("diameter") => 2.0,
+        _ => return false,
+    };
+    residuals(sketch, constraint, &sketch.start).and_then(|drawn| {
+        drawn
+            .first()
+            .map(|d| (d.abs() * factor - value.abs()).abs() <= 1e-6)
+    }) == Some(true)
+}
+
+/// The rows of an orthonormal basis, each with the right side that goes with it.
+#[derive(Clone, Default)]
+struct RowSpace(Vec<(Vec<f64>, f64)>);
+
+impl RowSpace {
+    /// Takes `row = right` in; whether the row adds to the space.
+    fn add(&mut self, mut row: Vec<f64>, mut right: f64) -> bool {
+        let size = |row: &[f64]| row.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let whole = size(&row);
+        // Twice, so that rounding leaves no part along the basis.
+        for _ in 0..2 {
+            for (unit, value) in &self.0 {
+                let along: f64 = row.iter().zip(unit).map(|(a, b)| a * b).sum();
+                if along != 0.0 {
+                    for (cell, from) in row.iter_mut().zip(unit) {
+                        *cell -= along * from;
+                    }
+                    right -= along * value;
+                }
+            }
+        }
+        let rest = size(&row);
+        if rest <= PIVOT * whole.max(1.0) {
+            return false;
+        }
+        for cell in &mut row {
+            *cell /= rest;
+        }
+        self.0.push((row, right / rest));
+        true
+    }
+}
+
+/// The derivative of one constraint's residuals at `at`.
+fn derivative(sketch: &Sketch, constraint: &Value, at: &[f64]) -> Option<Vec<Vec<f64>>> {
+    let count = residuals(sketch, constraint, at)?.len();
+    let mut v = at.to_vec();
+    let mut rows = vec![vec![0.0; v.len()]; count];
+    for k in 0..v.len() {
+        let was = v[k];
+        v[k] = was + STEP;
+        let up = residuals(sketch, constraint, &v)?;
+        v[k] = was - STEP;
+        let down = residuals(sketch, constraint, &v)?;
+        v[k] = was;
+        for (row, (u, d)) in rows.iter_mut().zip(up.iter().zip(&down)) {
+            row[k] = (u - d) / (2.0 * STEP);
+        }
+    }
+    Some(rows)
+}
+
+/// Every equation of `constraints`, of the arcs and of the fixed unknowns at `at`: the rows of
+/// the derivative, and how far each is from what is drawn.
+fn equations(
+    sketch: &Sketch,
+    constraints: &[&Value],
+    at: &[f64],
+) -> Option<(Vec<Vec<f64>>, Vec<f64>)> {
+    let mut rows = Vec::new();
+    let mut off = Vec::new();
+    for constraint in constraints {
+        let drawn = residuals(sketch, constraint, &sketch.start)?;
+        let now = residuals(sketch, constraint, at)?;
+        off.extend(now.iter().zip(&drawn).map(|(n, d)| n - d));
+        rows.extend(derivative(sketch, constraint, at)?);
+    }
+    for shape in sketch.shapes.iter().flatten() {
+        if let Shape::Arc(c, a, b) = *shape {
+            let gap = |v: &[f64]| {
+                norm(sub(point(v, a), point(v, c))) - norm(sub(point(v, b), point(v, c)))
+            };
+            let mut v = at.to_vec();
+            let mut row = vec![0.0; v.len()];
+            for (k, cell) in row.iter_mut().enumerate() {
+                let was = v[k];
+                v[k] = was + STEP;
+                let up = gap(&v);
+                v[k] = was - STEP;
+                let down = gap(&v);
+                v[k] = was;
+                *cell = (up - down) / (2.0 * STEP);
+            }
+            off.push(gap(at) - gap(&sketch.start));
+            rows.push(row);
+        }
+    }
+    for (k, held) in sketch.fixed.iter().enumerate() {
+        if *held {
+            let mut row = vec![0.0; at.len()];
+            row[k] = 1.0;
+            off.push(at[k] - sketch.start[k]);
+            rows.push(row);
+        }
+    }
+    Some((rows, off))
+}
+
+/// The drawn positions pushed a little, each unknown its own way, and brought back onto
+/// `constraints`; `None` where that does not settle.
+fn moved(sketch: &Sketch, constraints: &[&Value], seed: u64) -> Option<Vec<f64>> {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut at = sketch.start.clone();
+    for value in &mut at {
+        // A fixed generator: a design converts the same way every time.
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *value += ((state >> 40) as f64 / (1_u64 << 24) as f64 - 0.5) * PUSH;
+    }
+    for _ in 0..20 {
+        let (rows, off) = equations(sketch, constraints, &at)?;
+        if off.iter().all(|gap| gap.abs() <= 1e-9) {
+            return Some(at);
+        }
+        let mut space = RowSpace::default();
+        for (row, gap) in rows.into_iter().zip(off) {
+            space.add(row, -gap);
+        }
+        for (unit, step) in &space.0 {
+            for (value, along) in at.iter_mut().zip(unit) {
+                *value += step * along;
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +713,63 @@ mod tests {
         assert_eq!(held[0]["p"], 3);
         assert_eq!(held[0]["value"], 1.0);
         assert!(held[0].get("param").is_none());
+    }
+
+    /// A rectangle held square, both of its widths dimensioned.
+    fn twice_dimensioned() -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+        let points = vec![
+            point("origin", 0.0, 0.0),
+            point("p1", 1.0, 1.0),
+            point("p2", 4.0, 1.0),
+            point("p3", 4.0, 9.0),
+            point("p4", 1.0, 9.0),
+        ];
+        let curves: Vec<Value> = (0..4)
+            .map(|k| json!({"type": "line", "a": 1 + k, "b": 1 + (k + 1) % 4}))
+            .collect();
+        let constraints = vec![
+            json!({"type": "distance", "p": 1, "q": 2, "value": 3.0, "param": "A"}),
+            json!({"type": "distance", "p": 3, "q": 4, "value": 3.0, "param": "B"}),
+            json!({"type": "perpendicular", "a": 0, "b": 1}),
+            json!({"type": "perpendicular", "a": 1, "b": 2}),
+            json!({"type": "perpendicular", "a": 2, "b": 3}),
+        ];
+        (points, curves, constraints)
+    }
+
+    #[test]
+    fn the_later_of_two_dimensions_that_say_the_same_is_implied() {
+        let (points, curves, mut constraints) = twice_dimensioned();
+        assert_eq!(implied(&points, &curves, &constraints), [1]);
+        constraints.swap(0, 1);
+        assert_eq!(implied(&points, &curves, &constraints), [1]);
+        // Without the third right angle the two widths are their own.
+        constraints.pop();
+        assert!(implied(&points, &curves, &constraints).is_empty());
+    }
+
+    #[test]
+    fn a_dimension_in_conflict_stays_driving() {
+        let (points, curves, mut constraints) = twice_dimensioned();
+        constraints[1]["value"] = json!(3.5);
+        assert!(implied(&points, &curves, &constraints).is_empty());
+    }
+
+    #[test]
+    fn points_drawn_in_a_row_keep_all_their_distances() {
+        // As drawn the third distance is the sum of the other two to first order; bent at the
+        // middle point it is not.
+        let points = vec![
+            point("origin", 0.0, 0.0),
+            point("p1", 2.0, 0.0),
+            point("p2", 5.0, 0.0),
+        ];
+        let constraints = vec![
+            json!({"type": "distance", "p": 0, "q": 1, "value": 2.0, "param": "A"}),
+            json!({"type": "distance", "p": 1, "q": 2, "value": 3.0, "param": "B"}),
+            json!({"type": "distance", "p": 0, "q": 2, "value": 5.0, "param": "C"}),
+        ];
+        assert!(implied(&points, &[], &constraints).is_empty());
     }
 
     #[test]

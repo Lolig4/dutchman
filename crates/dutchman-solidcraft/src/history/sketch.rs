@@ -245,6 +245,21 @@ pub(crate) fn map(
     if projected_origin(&entities) || origin_point_tied(&entities, &ties) {
         builder.anchor_at_origin(&mut constraints);
     }
+    for place in super::dof::implied(&builder.points, &builder.curves, &constraints) {
+        let Some(fields) = constraints.get_mut(place).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        fields.insert("driven".to_owned(), json!(true));
+        let dimension = fields
+            .get("param")
+            .and_then(Value::as_str)
+            .map_or_else(String::new, |param| format!(" {param}"));
+        report.push(
+            Severity::Info,
+            format!("sketch \"{name}\""),
+            format!("dimension{dimension} is implied by the others, so it is written as a driven dimension"),
+        );
+    }
     for mut hold in super::dof::holds(&builder.points, &builder.curves, &constraints) {
         if let Some(fields) = hold.as_object_mut() {
             fields.insert(
