@@ -114,6 +114,11 @@ pub(super) fn map(
     if let (Some((output, copy_name)), Some(fields)) = (copy_name, out.as_object_mut()) {
         // SolidCraft names the copy by the feature's stored name when that name is free.
         fields.insert("body_names".into(), json!([copy_name]));
+        if let Some(by) = feature.get("id").and_then(Value::as_str) {
+            // A later step may pick the copy as what this one made, by the body's own id.
+            ctx.generated_bodies
+                .push(((by.to_owned(), output.clone()), copy_name.clone()));
+        }
         ctx.named_bodies.push((output, copy_name));
     }
     if let (Some((axis, angle)), Some(fields)) = (rotation_fields, out.as_object_mut()) {
@@ -121,6 +126,60 @@ pub(super) fn map(
         fields.insert("angle".into(), json!(format!("{angle} rad")));
     }
     Ok(out)
+}
+
+/// The recorded shape of a copy made in place, imported where the copy can't be written from
+/// its source: the fallback for a pasted body, whose import no longer follows that source.
+/// None when the feature is another move, or the source records no new body for it.
+pub(super) fn recorded_copy(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+) -> Option<Value> {
+    let in_place = definition.get("copies").and_then(Value::as_u64) == Some(1)
+        && v3(definition.get("translation")) == Some([0.0; 3])
+        && definition.get("rotation").is_none_or(Value::is_null);
+    let by = feature.get("id").and_then(Value::as_str)?;
+    let new = in_place.then(|| made(feature, ctx))?;
+    let [new] = new.as_slice() else {
+        return None;
+    };
+    if ctx.named_bodies.iter().any(|(id, _)| id == new) {
+        return None;
+    }
+    let recorded = ctx.states()?.recorded(by)?;
+    let body = recorded.after.into_iter().find(|body| &body.id == new)?;
+    let slot = super::recorded::slot(new)?;
+    let label = format!(
+        "{} import of body {slot} (recorded shape)",
+        name(feature).unwrap_or("Copy")
+    );
+    let held = body.records.bodies.first();
+    let base = held
+        .and_then(|body| body.name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Body")
+        .to_owned();
+    let mut named = base.clone();
+    let mut n = 2;
+    while ctx.body_name_taken(&named) {
+        named = format!("{base} ({n})");
+        n += 1;
+    }
+    let model = ctx.source?;
+    let step =
+        super::base::recorded_step("recorded body", &label, model, &body.id, body.records).ok()?;
+    ctx.generated_bodies
+        .push(((by.to_owned(), new.clone()), named.clone()));
+    ctx.named_bodies.push((new.clone(), named.clone()));
+    ctx.builds = true;
+    let mut import = json!({"id": ctx.id(), "name": label, "type": "import", "suppressed": false,
+        "file": format!("{label}.step"), "step": "", "body_names": [named]});
+    import
+        .as_object_mut()?
+        .insert(super::base::STEP.to_owned(), Value::String(step));
+    Some(import)
 }
 
 /// The copy a move makes of its one selected body: the feature's one output that no earlier
@@ -133,13 +192,7 @@ pub(super) fn copy_name(
     let [source] = bodies else {
         return Err("copying several bodies in one move is not supported yet: CADIR does not pair each copy with its source".into());
     };
-    let outputs: Vec<&str> = feature
-        .get("outputs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let outputs = made(feature, ctx);
     let [output] = outputs.as_slice() else {
         return Err("its copied body is not its one output".into());
     };
@@ -159,7 +212,38 @@ pub(super) fn copy_name(
         name = format!("{base} ({n})");
         n += 1;
     }
-    Ok(((*output).to_owned(), name))
+    Ok((output.clone(), name))
+}
+
+/// The bodies `feature` made: its outputs, else those the stored states hold after it and not
+/// before it. A step that pastes a copy states no output.
+fn made(feature: &Value, ctx: &Context) -> Vec<String> {
+    let outputs = feature.get("outputs").and_then(Value::as_array);
+    let outputs: Vec<String> = outputs
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if !outputs.is_empty() {
+        return outputs;
+    }
+    let id = feature.get("id").and_then(Value::as_str);
+    let Some(recorded) = id.and_then(|id| ctx.states()?.recorded(id)) else {
+        return outputs;
+    };
+    let after = recorded.after.iter().map(|body| body.id.as_str());
+    appeared(recorded.before.iter().map(|body| body.id.as_str()), after)
+}
+
+/// The ids of `after` that `before` lacks.
+fn appeared<'i>(
+    before: impl Iterator<Item = &'i str>,
+    after: impl Iterator<Item = &'i str>,
+) -> Vec<String> {
+    let before: std::collections::BTreeSet<&str> = before.collect();
+    let new = after.filter(|id| !before.contains(id));
+    new.map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -191,6 +275,33 @@ mod tests {
         assert!(map(&json!({}), &duplicated, &mut ctx, &[])
             .unwrap_err()
             .contains("twice"));
+    }
+
+    #[test]
+    fn a_pasted_copy_is_what_its_step_made_with_or_without_a_component() {
+        for component in [None, Some("part")] {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("body".into(), "Block".into()));
+            let definition = json!({"bodies": {"kind": "bodies", "value": ["body"]},
+                "copies": 1, "translation": {"x": 0.0, "y": 0.0, "z": 0.0}});
+            let mut feature = json!({"id": "paste", "outputs": ["brep:entity#16"]});
+            if let Some(component) = component {
+                feature["product_definition"] = json!(component);
+            }
+            let copied = map(&feature, &definition, &mut ctx, &[]).unwrap();
+            assert_eq!(copied["type"], json!("move"));
+            assert_eq!(copied["copy"], json!(true));
+            assert_eq!(copied["bodies"], json!(["Block"]));
+            let key = ("paste".to_owned(), "brep:entity#16".to_owned());
+            assert_eq!(ctx.generated_bodies, [(key, "Block (2)".to_owned())]);
+        }
+    }
+
+    #[test]
+    fn a_body_that_appeared_is_one_the_state_before_lacks() {
+        let new = appeared(["a", "b"].into_iter(), ["b", "c"].into_iter());
+        assert_eq!(new, ["c"]);
     }
 
     #[test]

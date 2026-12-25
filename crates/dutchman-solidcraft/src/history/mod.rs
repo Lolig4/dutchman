@@ -5934,7 +5934,21 @@ fn map_feature(
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx).map(Mapped::Feature),
-        Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("move_body") => move_body::map(feature, definition, ctx, preceding)
+            .or_else(|why| {
+                ctx.extra.clear();
+                let import = move_body::recorded_copy(feature, definition, ctx).ok_or(why.clone())?;
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/body-fallback-imported",
+                    format!(
+                        "Its recorded shape was imported, as the body can't be copied ({why}); the import does not follow changes to the copied body"
+                    ),
+                );
+                Ok(import)
+            })
+            .map(Mapped::Feature),
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
