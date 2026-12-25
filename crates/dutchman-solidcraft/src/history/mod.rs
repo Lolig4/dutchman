@@ -1400,6 +1400,16 @@ impl History {
                 }
             }
             fields.insert("component".to_owned(), Value::from(component));
+            for link in projections(feature) {
+                if let Some(name) = link.get_mut("face_name") {
+                    if let Some(old) = name.as_str() {
+                        *name = Value::String(shift_face_name(old, offset));
+                    }
+                }
+            }
+            let Some(fields) = feature.as_object_mut() else {
+                continue;
+            };
             // Feature distances and angles that name a parameter follow its renaming.
             for (parent, key) in [
                 ("extent", "distance"),
@@ -1719,6 +1729,13 @@ impl History {
                     }
                 }
             }
+            for link in projections(feature) {
+                if let Some(value) = link.pointer_mut("/source/body") {
+                    if let Some(old) = value.as_str() {
+                        *value = Value::String(rename(old));
+                    }
+                }
+            }
         }
         self.looks = std::mem::take(&mut self.looks)
             .into_iter()
@@ -1745,6 +1762,26 @@ impl History {
         self.preserve_import_names();
         replay_cleanup
     }
+}
+
+/// The links of a sketch that project a face.
+fn projections(feature: &mut Value) -> impl Iterator<Item = &mut Value> {
+    feature
+        .pointer_mut("/sketch/links")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter(|link| link.get("kind").and_then(Value::as_str) == Some("project"))
+}
+
+/// A face's name with the feature it starts with, `F12:…`, numbered `offset` higher.
+fn shift_face_name(name: &str, offset: u64) -> String {
+    let shifted = name.strip_prefix('F').and_then(|rest| {
+        let (id, rest) = rest.split_once(':')?;
+        let id = id.parse::<u64>().ok()?;
+        Some(format!("F{}:{rest}", id.saturating_add(offset)))
+    });
+    shifted.unwrap_or_else(|| name.to_owned())
 }
 
 /// Explicit CADIR names keep their existing component disambiguation; newly
@@ -8139,6 +8176,19 @@ mod tests {
         // The one with a volume is left to the check of each feature; the other is refused.
         assert_eq!(history.measured.get(&1), Some(&recovered_profile::KIND));
         assert_eq!(results, [(1, String::new(), Some(2))]);
+    }
+
+    #[test]
+    fn a_projected_face_follows_its_history_into_the_assembly() {
+        assert_eq!(shift_face_name("F3:face:12", 40), "F43:face:12");
+        assert_eq!(shift_face_name("Fillet:1", 40), "Fillet:1");
+        let mut history = History::default();
+        history.features = vec![json!({"id": 5, "type": "sketch", "sketch": {"links": [
+            {"kind": "project", "face_name": "F3:face:1", "source": {"body": "Body1"}},
+        ]}})];
+        history.relocate(10, 0, "part", &mut BTreeSet::new());
+        let link = &history.features[0]["sketch"]["links"][0];
+        assert_eq!(link["face_name"], "F13:face:1");
     }
 
     #[test]
