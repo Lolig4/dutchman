@@ -5390,6 +5390,8 @@ fn typed_part(
             crate::design_history::states::mark_foreign(&mut ir, &foreign);
             let settled = states.settled_features(definition, &foreign);
             crate::design_history::states::mark_settled(&mut ir, &settled);
+            let elsewhere = states.changed_elsewhere(definition);
+            crate::design_history::states::mark_elsewhere(&mut ir, &elsewhere);
         }
     }
     ir.set_scope(source.scope());

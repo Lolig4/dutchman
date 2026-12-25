@@ -1196,6 +1196,63 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
     assert_eq!(recorded.after[0].id, "synthetic:other:body#0");
 }
 
+#[test]
+fn a_change_another_components_step_made_is_no_change_of_the_step_after_it() {
+    // Both bodies from the start; the other component moves its body at step 2.
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(2.0)), cut())),
+            feature(3, "Hole", extrude(2, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let earlier = &elsewhere(&ir);
+    let evaluations = {
+        let text = earlier.to_string();
+        let other = text.replace("synthetic:earlier:", "synthetic:other:");
+        let other: Value = serde_json::from_str(&other).unwrap();
+        let joined = |other: &Value| {
+            let mut both = earlier.clone();
+            for (name, arena) in both.as_object_mut().unwrap() {
+                let rows = arena.as_array_mut().unwrap();
+                rows.extend(other[name].as_array().unwrap().iter().cloned());
+            }
+            both
+        };
+        let mut changed = other.clone();
+        changed["points"][0]["position"]["x"] = json!(7.5);
+        vec![
+            state(1, 1, &joined(&other)),
+            state(2, 2, &joined(&changed)),
+            state(3, 3, &joined(&changed)),
+        ]
+    };
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = Value::Array(evaluations);
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (own, theirs) = (SCOPE, "test:design:product-definition#2");
+    for (feature, component) in ir.design.features.iter_mut().zip([own, theirs, own]) {
+        feature.component = Some(serde_json::from_value(json!(component)).unwrap());
+    }
+    let mut definition = cadmpeg_ir::products::ProductDefinition::new(
+        serde_json::from_value(json!(theirs)).unwrap(),
+        serde_json::from_value(json!({"kind": "embedded"})).unwrap(),
+    );
+    definition
+        .bodies
+        .push(serde_json::from_value(json!("synthetic:other:body#0")).unwrap());
+    ir.model.product_definitions.push(definition);
+    let index = super::StateIndex::new(&ir);
+    let elsewhere = index.changed_elsewhere(own);
+    assert_eq!(
+        elsewhere,
+        [format!("{}\tsynthetic:other:body#0", feature_id(3))].into()
+    );
+    assert!(index.changed_elsewhere(theirs).is_empty());
+}
+
 /// Two components take turns: the first makes a body, the second another, and a step of the
 /// first has an undecided pick that may mean the other's body, which it changes when `works`.
 fn undecided_step(works: bool) -> CadIr {

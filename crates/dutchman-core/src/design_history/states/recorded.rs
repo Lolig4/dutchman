@@ -56,6 +56,15 @@ const FOREIGN: &str = "dutchman:foreign_bodies";
 /// bodies other components made alone, though an undecided pick lists candidates.
 const SETTLED: &str = "dutchman:settled_features";
 
+/// The attribute a component's history slice carries in, for each of its steps, the bodies
+/// another component's step changed since this component's step before it.
+const ELSEWHERE: &str = "dutchman:changed_elsewhere";
+
+/// How [`ELSEWHERE`] names a body of a step.
+fn pair(feature: &str, body: &str) -> String {
+    format!("{feature}\t{body}")
+}
+
 /// The candidates of a pick the reader could not decide.
 const CANDIDATES: &str = "candidates";
 
@@ -168,6 +177,13 @@ pub(crate) fn mark_foreign(slice: &mut CadIr, foreign: &BTreeSet<String>) {
     mark(slice, id, FOREIGN, foreign);
 }
 
+/// Marks `slice`, the history of one component, with what [`StateIndex::changed_elsewhere`]
+/// found of its steps.
+pub(crate) fn mark_elsewhere(slice: &mut CadIr, elsewhere: &BTreeSet<String>) {
+    let id = "dutchman:slice:attribute#changed-elsewhere";
+    mark(slice, id, ELSEWHERE, elsewhere);
+}
+
 /// Marks `slice`, the history of one component, with its features whose undecided picks change
 /// no body another component made.
 pub(crate) fn mark_settled(slice: &mut CadIr, settled: &BTreeSet<String>) {
@@ -252,6 +268,63 @@ impl StateIndex<'_> {
             })
             .map(|(body, _)| body)
             .collect()
+    }
+
+    /// The bodies of other components that look changed by a step of `definition` but were
+    /// changed by their own component: a step of the component that holds the body in the end
+    /// ran since `definition`'s step before, and the body is after this step exactly as that
+    /// step left it. A component's history states only its own steps, so the state before one
+    /// of them may be older than that change.
+    pub(crate) fn changed_elsewhere(&self, definition: &str) -> BTreeSet<String> {
+        let features = self.ir.design.features.iter();
+        let components: BTreeMap<&str, &str> = features
+            .filter_map(|f| Some((f.id.as_str(), f.component.as_ref()?.as_str())))
+            .collect();
+        // Every step with a state after it, by where it stands.
+        let steps: BTreeMap<usize, (&str, &Evaluation)> = self
+            .outputs
+            .places
+            .iter()
+            .filter_map(|(id, place)| {
+                let at = *self.outputs.positions.get(&place.after)?;
+                let after = self.evaluations.at(place.scope, &place.after)?;
+                Some((at, (id.as_str(), after)))
+            })
+            .collect();
+        let body_after = |after: &Evaluation, body: &str| {
+            let state = self.resolve(after)?;
+            let records = state.state.records();
+            let held = holders(records);
+            filled(records, &held)
+                .contains(body)
+                .then(|| alone(records, &held, body))
+        };
+        let mut found = BTreeSet::new();
+        for part in &self.ir.model.product_definitions {
+            let owner = part.id.as_str();
+            if owner == definition {
+                continue;
+            }
+            for body in part.bodies.iter().map(|body| body.as_str()) {
+                let (mut theirs, mut own) = (None, None);
+                for (&at, &(id, after)) in &steps {
+                    match components.get(id) {
+                        Some(&component) if component == owner => theirs = Some((at, after)),
+                        Some(&component) if component == definition => {
+                            let since = theirs.filter(|(at, _)| own.is_none_or(|own| *at > own));
+                            own = Some(at);
+                            let Some((_, left)) = since else { continue };
+                            let left = body_after(left, body);
+                            if left.is_some() && left == body_after(after, body) {
+                                found.insert(pair(id, body));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The features of `definition` with an undecided pick that change none of the `foreign`
@@ -528,6 +601,19 @@ impl StateIndex<'_> {
         }
         had.retain(|id| !foreign.contains(id.as_str()));
         has.retain(|id| !foreign.contains(id.as_str()));
+        let elsewhere: BTreeSet<&str> = marked(self.ir, ELSEWHERE).collect();
+        if !elsewhere.is_empty() {
+            let row = self.ir.design.features.iter();
+            let taken = row
+                .filter(|row| row.id.as_str() == feature)
+                .flat_map(|row| named(row, false).0)
+                .collect::<BTreeSet<_>>();
+            let own = |id: &String| {
+                taken.contains(id) || !elsewhere.contains(pair(feature, id).as_str())
+            };
+            had.retain(own);
+            has.retain(own);
+        }
         let mut found = Recorded {
             kept: every_old.intersection(&every_new).cloned().collect(),
             ..Recorded::default()
