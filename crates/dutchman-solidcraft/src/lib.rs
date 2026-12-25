@@ -1846,7 +1846,7 @@ impl SolidCraftWriter {
         if let (Some(folder), verify::Outcome::Differs(why)) =
             (std::env::var_os("DUTCHMAN_REFUSED"), &outcome)
         {
-            if why.contains("complete source profile") {
+            if why.contains(" failed: ") {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::collections::hash_map::DefaultHasher::new();
                 design.hash(&mut hash);
