@@ -418,6 +418,7 @@ pub(super) fn copy(feature: &Value, ctx: &mut Context, written: &[Value]) -> Opt
             super::name(feature).unwrap_or("Extrude")
         )),
     );
+    ctx.projects_like(source, id);
     ctx.extra.push(row);
     Some(id)
 }
@@ -563,7 +564,15 @@ mod tests {
             json!([{"id": "k1", "type": "diameter", "c": 0, "param": "d1"}]);
         let model = json!({});
         let mut ctx = Context::new(&model);
+        let sketch = mapped.feature;
         ctx.sketches.insert("s".to_owned(), mapped);
+        ctx.projections.push(super::super::projection::Pending {
+            sketch,
+            faces: vec![vec!["c2".to_owned()]],
+            missing: 0,
+            curves: vec!["c2".to_owned()],
+            points: Vec::new(),
+        });
         let candidate = |copy: bool| {
             json!({"name": "Cut", FIELD: {"sketch": "s", "copy": copy, "bounds": ["c1"],
                 "profiles": whole(json!([{"outer": ["c1"], "holes": []}]))}})
@@ -579,6 +588,13 @@ mod tests {
         assert_eq!(made["sketch"]["points"], row["sketch"]["points"]);
         let solid = |at: usize| made["sketch"]["curves"][at]["construction"] != json!(true);
         assert!(solid(0) && !solid(1));
+        // What the sketch projects stays in place on the copy as well.
+        let held: Vec<(u64, &str)> = ctx
+            .projections
+            .iter()
+            .map(|pending| (pending.sketch, pending.curves[0].as_str()))
+            .collect();
+        assert_eq!(held, [(sketch, "c2"), (id, "c2")]);
     }
 
     /// A square sketch of side 10 with `more` curves inside, and the regions of it picked for

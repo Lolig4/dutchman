@@ -2216,6 +2216,21 @@ impl<'a> Context<'a> {
         found
     }
 
+    /// Notes that the sketch `copy` holds the curves the written sketch `original` projects,
+    /// under the same ids, so that they are linked or fixed there too.
+    fn projects_like(&mut self, original: u64, copy: u64) {
+        let copies: Vec<projection::Pending> = self
+            .projections
+            .iter()
+            .filter(|pending| pending.sketch == original)
+            .map(|pending| projection::Pending {
+                sketch: copy,
+                ..pending.clone()
+            })
+            .collect();
+        self.projections.extend(copies);
+    }
+
     fn id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);

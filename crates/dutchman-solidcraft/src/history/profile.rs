@@ -395,9 +395,10 @@ pub(super) fn whole_region_sketch(
         .filter_map(|entity| mapped.curve(entity))
         .flat_map(Curve::ids)
         .collect();
+    let original_id = mapped.feature;
     let original = preceding
         .iter()
-        .find(|row| row.get("id").and_then(Value::as_u64) == Some(mapped.feature))?;
+        .find(|row| row.get("id").and_then(Value::as_u64) == Some(original_id))?;
     let curves = original.pointer("/sketch/curves")?.as_array()?;
     if !curves.iter().any(|curve| {
         curve.get("construction").and_then(Value::as_bool) != Some(true)
@@ -430,6 +431,7 @@ pub(super) fn whole_region_sketch(
             super::name(feature).unwrap_or("Extrude")
         )),
     );
+    ctx.projects_like(original_id, id);
     ctx.extra.push(copy);
     Some(id)
 }
