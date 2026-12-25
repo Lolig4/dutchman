@@ -664,6 +664,8 @@ pub(super) fn import_recorded_slot(
     );
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
+    let elsewhere = changed_by.is_some()
+        || dutchman_core::design_history::states::takes_from_elsewhere(&model.ir, &nest.id);
     let text = recorded_step("recorded body", &label, model, &nest.id, nest.records)?;
     let base = stored_name
         .as_deref()
@@ -690,8 +692,9 @@ pub(super) fn import_recorded_slot(
         "body_names": [body],
     });
     // The assembly may replace this import by a copy of the body that feature leaves.
-    if let (Some(by), Some(fields)) = (changed_by, import.as_object_mut()) {
-        fields.insert(super::foreign_copy::OF.to_owned(), Value::String(by));
+    if let (true, Some(fields)) = (elsewhere, import.as_object_mut()) {
+        let by = changed_by.map_or(Value::Null, Value::String);
+        fields.insert(super::foreign_copy::OF.to_owned(), by);
     }
     ctx.extra.push(import);
     ctx.imported_slots.push((slot, body.clone()));

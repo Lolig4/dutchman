@@ -153,6 +153,11 @@ pub(super) fn takes_foreign_bodies(slice: &CadIr) -> bool {
     marked(slice, FOREIGN).next().is_some()
 }
 
+/// Whether `slice`, a component's history, is marked as holding `body` of another component.
+pub fn takes_from_elsewhere(slice: &CadIr, body: &str) -> bool {
+    marked(slice, FOREIGN).any(|id| id == body)
+}
+
 pub(crate) fn mark_moved(slice: &mut CadIr, moved: &BTreeSet<String>) {
     mark(slice, "dutchman:slice:attribute#moved-bodies", MOVED, moved);
 }

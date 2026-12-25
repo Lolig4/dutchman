@@ -1537,17 +1537,8 @@ impl Builder<'_> {
             &mut self.next_id,
         );
         for (import, outcome) in outcomes {
-            match outcome {
-                Ok(()) => self.report.push(
-                    Severity::Info,
-                    HISTORY,
-                    format!("{import}: written as a copy of the other component's body, which follows its changes"),
-                ),
-                Err(why) => self.report.push(
-                    Severity::Degraded,
-                    HISTORY,
-                    format!("{import}: the recorded shape stays imported and does not follow the other component: {why}"),
-                ),
+            if let Some(line) = history::foreign_copy::note(&import, &outcome) {
+                self.report.push(Severity::Degraded, HISTORY, line);
             }
         }
     }

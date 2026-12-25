@@ -9,13 +9,17 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-/// On an import of a recorded body: the source feature that left the body in that shape.
+/// On an import of another component's recorded body: the source feature that left the body
+/// in that shape, or null where none is known.
 pub(crate) const OF: &str = "_copy_of";
 /// On a feature written here: it needs the features before it in the source component.
 const LINKED: &str = "_linked_copy";
 
 fn component(feature: &Value) -> u64 {
-    feature.get("component").and_then(Value::as_u64).unwrap_or(0)
+    feature
+        .get("component")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
 }
 
 fn id(feature: &Value) -> Option<u64> {
@@ -24,7 +28,9 @@ fn id(feature: &Value) -> Option<u64> {
 
 /// The one body a written feature leaves, by the name it gives or picks.
 fn body_of(feature: &Value) -> Option<&str> {
-    let names = feature.get("body_names").or_else(|| feature.get("bodies"))?;
+    let names = feature
+        .get("body_names")
+        .or_else(|| feature.get("bodies"))?;
     match names.as_array()?.as_slice() {
         [name] => name.as_str(),
         _ => None,
@@ -43,8 +49,8 @@ pub(crate) fn link(
     let mut marked = Vec::new();
     for feature in features.iter_mut() {
         let own = id(feature);
-        if let Some(Value::String(of)) = feature.as_object_mut().and_then(|f| f.remove(OF)) {
-            marked.extend(own.map(|own| (own, of)));
+        if let Some(of) = feature.as_object_mut().and_then(|f| f.remove(OF)) {
+            marked.extend(own.map(|own| (own, of.as_str().map(str::to_owned))));
         }
     }
     let outcomes = marked
@@ -56,7 +62,10 @@ pub(crate) fn link(
                 .get("name")?
                 .as_str()?
                 .to_owned();
-            let outcome = link_one(features, import, written_from.get(&of), same_frame, next_id);
+            let outcome = match of {
+                Some(of) => link_one(features, import, written_from.get(&of), same_frame, next_id),
+                None => Err("no step of the other component is known to leave it".to_owned()),
+            };
             Some((name, outcome))
         })
         .collect();
@@ -66,6 +75,15 @@ pub(crate) fn link(
         }
     }
     outcomes
+}
+
+/// The report's line for an import that stayed; none where a copy was written instead.
+pub(crate) fn note(import: &str, outcome: &Result<(), String>) -> Option<String> {
+    let why = outcome.as_ref().err()?;
+    Some(format!(
+        "{import}: the recorded shape of another component's body is imported; later edits of \
+         its source do not reach it ({why})"
+    ))
 }
 
 fn link_one(
@@ -96,7 +114,9 @@ fn link_one(
     let body = body_of(source)
         .ok_or("the step that leaves that body names no single body")?
         .to_owned();
-    let copy = body_of(target).ok_or("the import names no single body")?.to_owned();
+    let copy = body_of(target)
+        .ok_or("the import names no single body")?
+        .to_owned();
     // The source component's features up to the step, which have to come before the taker.
     let late: Vec<usize> = (taken..=step)
         .filter(|&i| features.get(i).is_some_and(|f| component(f) == from))
@@ -122,7 +142,12 @@ fn link_one(
         id
     };
     let (move_id, transfer_id) = (new_id(), new_id());
-    let identity = json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+    let identity = json!([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0]
+    ]);
     let written = [
         json!({"id": move_id, "name": format!("Copy of {copy}"), "type": "move", "suppressed": false,
             "component": from, "bodies": [body], "body_names": [copy], "copy": true,
@@ -213,5 +238,22 @@ mod tests {
         assert!(features
             .iter()
             .all(|f| f.get(OF).is_none() && f.get(LINKED).is_none()));
+    }
+
+    #[test]
+    fn only_an_import_that_stays_gets_a_line_in_the_report() {
+        let mut unknown = feature(1, 1, "Tool");
+        unknown["name"] = json!("Cut import of body 7 (recorded shape)");
+        unknown[OF] = Value::Null;
+        let mut features = vec![
+            unknown,
+            import(2, 1, "Other", "move"),
+            feature(3, 2, "Source"),
+        ];
+        let done = link(&mut features, &written("move", 3), &|_, _| true, &mut 4);
+        let lines: Vec<String> = done.iter().filter_map(|(n, o)| note(n, o)).collect();
+        assert_eq!(lines.len(), 1, "{done:?}");
+        assert!(lines[0].starts_with("Cut import of body 7"), "{lines:?}");
+        assert!(lines[0].contains("later edits of its source do not reach it"));
     }
 }
