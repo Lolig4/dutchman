@@ -12,6 +12,7 @@
 // index below is in range by construction.
 #![allow(clippy::indexing_slicing)]
 
+use crate::memo::{Key, Memo};
 use serde_json::{json, Value};
 
 /// Step of the numerical derivative, in sketch units.
@@ -453,6 +454,14 @@ pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -
 /// (three points in a row) an independent dimension looks implied. A dimension that does not
 /// state what is drawn stays driving too, as does an angle.
 pub(crate) fn implied(points: &[Value], curves: &[Value], constraints: &[Value]) -> Vec<usize> {
+    static FOUND: Memo<Vec<usize>> = Memo::new();
+    let key = [points, curves, constraints]
+        .into_iter()
+        .try_fold(Key::new(), Key::json);
+    FOUND.get(key, || find_implied(points, curves, constraints))
+}
+
+fn find_implied(points: &[Value], curves: &[Value], constraints: &[Value]) -> Vec<usize> {
     let Some(sketch) = Sketch::read(points, curves) else {
         return Vec::new();
     };
