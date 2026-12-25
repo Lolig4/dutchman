@@ -203,10 +203,11 @@ fn placed_body(body: &MeasuredBody) -> Option<StoredBody> {
     let volume = body.volume.filter(|volume| states::exact_volume(*volume));
     Some(StoredBody {
         complete: false,
-        merged: body
-            .faces
-            .filter(|(joined, stored)| joined != stored)
-            .map(|(joined, _)| joined),
+        // By the rule the replayed bodies are counted by, where the record was read with it.
+        merged: body.shown.or_else(|| {
+            let (joined, stored) = body.faces?;
+            (joined != stored).then_some(joined)
+        }),
         volume_bound: 0.0,
         lengths: Some([to_x - x, to_y - y, to_z - z]),
         center: [(x + to_x) * 0.5, (y + to_y) * 0.5, (z + to_z) * 0.5],
