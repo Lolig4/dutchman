@@ -1533,7 +1533,15 @@ impl Builder<'_> {
         let outcomes = history::foreign_copy::link(
             &mut self.features,
             &self.written_from,
-            &|source, taker| supported && frame(source).is_some() && frame(source) == frame(taker),
+            &|source, taker| {
+                if !supported {
+                    Err("the targeted SolidCraft cannot carry a body into another component")
+                } else if frame(source).is_none() || frame(source) != frame(taker) {
+                    Err("the two components don't share their coordinates")
+                } else {
+                    Ok(())
+                }
+            },
             &mut self.next_id,
         );
         for (import, outcome) in outcomes {

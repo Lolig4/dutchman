@@ -38,12 +38,12 @@ fn body_of(feature: &Value) -> Option<&str> {
 }
 
 /// Replaces each marked import among `features` by a copy, where `written_from` holds the
-/// source step and `same_frame` says both components share their coordinates. Gives each
-/// marked import's name with what became of it.
+/// source step and `admit` allows a body to go from the first component to the second, else
+/// says why not. Gives each marked import's name with what became of it.
 pub(crate) fn link(
     features: &mut Vec<Value>,
     written_from: &BTreeMap<String, Vec<u64>>,
-    same_frame: &dyn Fn(u64, u64) -> bool,
+    admit: &dyn Fn(u64, u64) -> Result<(), &'static str>,
     next_id: &mut u64,
 ) -> Vec<(String, Result<(), String>)> {
     let mut marked = Vec::new();
@@ -63,7 +63,7 @@ pub(crate) fn link(
                 .as_str()?
                 .to_owned();
             let outcome = match of {
-                Some(of) => link_one(features, import, written_from.get(&of), same_frame, next_id),
+                Some(of) => link_one(features, import, written_from.get(&of), admit, next_id),
                 None => Err("no step of the other component is known to leave it".to_owned()),
             };
             Some((name, outcome))
@@ -90,7 +90,7 @@ fn link_one(
     features: &mut Vec<Value>,
     import: u64,
     written: Option<&Vec<u64>>,
-    same_frame: &dyn Fn(u64, u64) -> bool,
+    admit: &dyn Fn(u64, u64) -> Result<(), &'static str>,
     next_id: &mut u64,
 ) -> Result<(), String> {
     let at = |features: &[Value], wanted: u64| features.iter().position(|f| id(f) == Some(wanted));
@@ -108,9 +108,7 @@ fn link_one(
     if from == to {
         return Err("that body belongs to the same component".to_owned());
     }
-    if !same_frame(from, to) {
-        return Err("the two components don't share their coordinates".to_owned());
-    }
+    admit(from, to)?;
     let body = body_of(source)
         .ok_or("the step that leaves that body names no single body")?
         .to_owned();
@@ -195,7 +193,12 @@ mod tests {
             feature(4, 2, "Tool"),
         ];
         let mut next = 5;
-        let done = link(&mut features, &written("move", 3), &|_, _| true, &mut next);
+        let done = link(
+            &mut features,
+            &written("move", 3),
+            &|_, _| Ok(()),
+            &mut next,
+        );
         assert_eq!(done, [("F1".to_owned(), Ok(()))]);
         assert_eq!(
             names(&features),
@@ -210,7 +213,7 @@ mod tests {
     #[test]
     fn an_import_stays_where_its_source_step_is_not_written() {
         let mut features = vec![import(1, 1, "Tool", "move")];
-        let done = link(&mut features, &BTreeMap::new(), &|_, _| true, &mut 2);
+        let done = link(&mut features, &BTreeMap::new(), &|_, _| Ok(()), &mut 2);
         assert_eq!(
             done[0].1,
             Err("the step that leaves that body is not written".to_owned())
@@ -229,7 +232,7 @@ mod tests {
         ];
         let mut from = written("a", 2);
         from.extend(written("b", 4));
-        let done = link(&mut features, &from, &|_, _| true, &mut 5);
+        let done = link(&mut features, &from, &|_, _| Ok(()), &mut 5);
         assert_eq!(done[0].1, Ok(()));
         assert_eq!(
             done[1].1,
@@ -250,7 +253,7 @@ mod tests {
             import(2, 1, "Other", "move"),
             feature(3, 2, "Source"),
         ];
-        let done = link(&mut features, &written("move", 3), &|_, _| true, &mut 4);
+        let done = link(&mut features, &written("move", 3), &|_, _| Ok(()), &mut 4);
         let lines: Vec<String> = done.iter().filter_map(|(n, o)| note(n, o)).collect();
         assert_eq!(lines.len(), 1, "{done:?}");
         assert!(lines[0].starts_with("Cut import of body 7"), "{lines:?}");

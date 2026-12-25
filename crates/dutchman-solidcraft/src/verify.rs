@@ -828,8 +828,8 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
-            Self::SignedRevolve => SolidCraftVersion::V0_60_0,
-            Self::TwoDistanceFillet | Self::BodyTransfer => SolidCraftVersion::V0_68_0,
+            Self::SignedRevolve | Self::BodyTransfer => SolidCraftVersion::V0_60_0,
+            Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -6282,6 +6282,11 @@ mod cli_tests {
         assert_eq!(parse_version("solidcraft-cli v0.18"), Some([0, 18, 0]));
         assert_eq!(parse_version("solidcraft-cli 1.2.3-beta"), Some([1, 2, 3]));
         assert_eq!(parse_version("no version here"), None);
+    }
+
+    #[test]
+    fn a_default_conversion_can_carry_a_body_into_another_component() {
+        assert!(VersionGate::BodyTransfer.supported(SolidCraftVersion::default()));
     }
 
     #[test]
