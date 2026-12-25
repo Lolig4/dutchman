@@ -14,6 +14,48 @@ pub(super) fn normalize(operation: &Value, feature: &str, states: &[Value]) -> V
 }
 
 fn visit(value: &mut Value, feature: &str, states: &[Value], depth: usize, expected: Option<&str>) {
+    visit_operand(value, feature, states, depth, expected, false);
+}
+
+/// A profile the source states as several faces through one record, which lie in one plane
+/// and so bear no witness to tell them apart: each face is then a pick of its own, which
+/// [`resolve`] proves like any other. Anything stated beside the faces keeps the pick whole.
+fn one_pick_per_face(picks: &mut Vec<Value>) {
+    let faces = |pick: &Value| -> Option<Vec<Value>> {
+        let fields = pick.as_object()?;
+        if fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "target" | "native" | "resolved"))
+            || pick.get("target").and_then(kind) != Some("native")
+        {
+            return None;
+        }
+        let rows = pick.get("resolved")?.as_array()?;
+        (rows.len() > 1
+            && rows.len() <= 256
+            && rows.iter().all(|row| kind(row) == Some("face")))
+        .then(|| rows.clone())
+    };
+    let split = std::mem::take(picks);
+    for pick in split {
+        match faces(&pick) {
+            Some(rows) => picks.extend(
+                rows.into_iter()
+                    .map(|face| json!({"target": {"kind": "native", "value": {}}, "resolved": [face]})),
+            ),
+            None => picks.push(pick),
+        }
+    }
+}
+
+fn visit_operand(
+    value: &mut Value,
+    feature: &str,
+    states: &[Value],
+    depth: usize,
+    expected: Option<&str>,
+    profile: bool,
+) {
     if depth > 64 {
         return;
     }
@@ -34,6 +76,9 @@ fn visit(value: &mut Value, feature: &str, states: &[Value], depth: usize, expec
                 {
                     if !picks.is_empty() && picks.len() <= 256 {
                         proven = true;
+                        if profile {
+                            one_pick_per_face(picks);
+                        }
                         for pick in picks {
                             if let Some(target) = resolve(pick, state, expected) {
                                 *pick = json!({"target":target,"resolved":[target]});
@@ -77,7 +122,7 @@ fn visit(value: &mut Value, feature: &str, states: &[Value], depth: usize, expec
                     "bodies" | "body" => Some("body"),
                     _ => expected,
                 };
-                visit(child, feature, states, depth + 1, operand);
+                visit_operand(child, feature, states, depth + 1, operand, key == "profile");
             }
         }
         Value::Array(rows) => {
@@ -310,6 +355,29 @@ fn inventor_sketch_generated_edges(picks: &[&Value]) -> Option<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_of_several_stated_faces_is_one_pick_per_face() {
+        let faces = json!([{"kind":"face","value":"a"},{"kind":"face","value":"b"}]);
+        let operation = json!({"kind":"extrude","value":{"profile":{
+            "at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native"},"resolved":faces}]}}}});
+        let state = json!({"input_of":"f","faces":["a","b"]});
+        let out = normalize(&operation, "f", std::slice::from_ref(&state));
+        assert_eq!(
+            out.pointer("/value/profile/picks/value"),
+            Some(&json!([
+                {"target":{"kind":"face","value":"a"},"resolved":[{"kind":"face","value":"a"}]},
+                {"target":{"kind":"face","value":"b"},"resolved":[{"kind":"face","value":"b"}]}]))
+        );
+        // A face the input does not hold leaves the profile unproven.
+        let state = json!({"input_of":"f","faces":["a"]});
+        let out = normalize(&operation, "f", std::slice::from_ref(&state));
+        assert_ne!(
+            out.pointer("/value/profile/picks/value/1/target/kind"),
+            Some(&json!("face"))
+        );
+    }
 
     #[test]
     fn resolved_targets_require_unique_input_membership_for_each_kind() {
