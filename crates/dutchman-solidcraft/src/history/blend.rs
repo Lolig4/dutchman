@@ -1698,6 +1698,58 @@ pub(super) enum Carrier {
 }
 
 impl Carrier {
+    /// The line or circle an open rebuilt `edge` lies on.
+    fn of(edge: &ReplayedEdge) -> Option<Self> {
+        if straight(edge) {
+            return Some(Self::Line {
+                origin: edge.start,
+                direction: unit(sub(edge.end, edge.start))?,
+            });
+        }
+        let ends = (edge.start, edge.end);
+        let circle = match edge.circle.as_ref() {
+            Some(found) => CutCircle {
+                centre: found.center,
+                axis: unit(found.axis)?,
+                radius: found.radius,
+            },
+            None => {
+                let (centre, axis) = circle_through(edge.mid, ends)?;
+                CutCircle {
+                    centre,
+                    axis: unit(axis)?,
+                    radius: distance(edge.mid, centre),
+                }
+            }
+        };
+        let carrier = Self::Circle(circle);
+        (!closed(edge) && carrier.holds(edge)).then_some(carrier)
+    }
+
+    /// Whether `point` lies on it.
+    fn passes(&self, point: V3) -> bool {
+        match *self {
+            Self::Line { origin, direction } => {
+                let along = scale(direction, dot(sub(point, origin), direction));
+                near(point, add(origin, along))
+            }
+            Self::Circle(circle) => {
+                dot(sub(point, circle.centre), circle.axis).abs() <= TOLERANCE
+                    && (distance(point, circle.centre) - circle.radius).abs() <= TOLERANCE
+            }
+        }
+    }
+
+    /// Whether the two are curves that can touch in one place, as a line and a circle do: two
+    /// lines, or two arcs of one circle, may run along each other instead.
+    fn may_touch(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Line { .. }, Self::Line { .. }) => false,
+            (Self::Circle(a), Self::Circle(b)) => !near(a.centre, b.centre),
+            _ => true,
+        }
+    }
+
     /// Whether the whole rebuilt `edge` lies on this carrier.
     fn holds(&self, edge: &ReplayedEdge) -> bool {
         match *self {
@@ -2067,6 +2119,7 @@ pub(crate) fn prove(
                     near(input.point, edge.mid)
                         || measured_open_arc(input, edge)
                         || on_recorded_curve(input, edge)
+                        || !pending.path && slid(input, edge, edges)
                 };
                 if hit {
                     on.push((b, e));
@@ -2100,7 +2153,9 @@ pub(crate) fn prove(
             && (on_segment(edge.start, input.ends) && on_segment(edge.end, input.ends)
                 || on_segment(input.ends.0, (edge.start, edge.end))
                     && on_segment(input.ends.1, (edge.start, edge.end)));
-        if !resized {
+        // Its ends and its curve are proven then; its length differs by what the ends slid.
+        let slid = !pending.path && slid(input, edge, edges);
+        if !resized && !slid {
             if straight(edge) != input.straight {
                 return Err(INPUT_KIND.to_owned());
             }
@@ -2133,7 +2188,7 @@ pub(crate) fn prove(
         }
         chosen.push((*b, *e));
         picks.push(
-            if measured_open_arc(input, edge) || on_recorded_curve(input, edge) {
+            if slid || measured_open_arc(input, edge) || on_recorded_curve(input, edge) {
                 edge.mid
             } else {
                 input.point
@@ -2224,6 +2279,43 @@ fn on_recorded_curve(input: &Input, edge: &ReplayedEdge) -> bool {
             && recorded.holds(edge.mid)
             && rebuilt_length(edge, input)
     })
+}
+
+/// Whether a rebuilt edge is the input edge, with an end that slid along it. Where an edge meets
+/// the next one almost along its own direction, their crossing is hardly fixed: two places far
+/// apart for the position tolerance both lie on both curves within it. So an end may be another
+/// than the recorded one only if the recorded one lies on this edge's curve and on that of the
+/// edge it meets there, each within the tolerance.
+fn slid(input: &Input, edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> bool {
+    if input.is_closed()
+        || input.recorded.is_some()
+        || straight(edge) != input.straight
+        || same(input.ends, (edge.start, edge.end))
+        // Which circle an arc runs on is measured, not read from its samples.
+        || !input.straight && edge.circle.is_none()
+    {
+        return false;
+    }
+    let Some(curve) = Carrier::of(edge) else {
+        return false;
+    };
+    let meets = |recorded: V3, rebuilt: V3| {
+        near(recorded, rebuilt)
+            || curve.passes(recorded)
+                && edges
+                    .iter()
+                    .filter(|next| near(next.start, rebuilt) || near(next.end, rebuilt))
+                    .filter_map(Carrier::of)
+                    .any(|next| curve.may_touch(&next) && next.passes(recorded))
+    };
+    let (from, to) = input.ends;
+    let ends = meets(from, edge.start) && meets(to, edge.end)
+        || meets(from, edge.end) && meets(to, edge.start);
+    // Of the two arcs between the same ends, the one whose middle is the nearer.
+    let middle = distance(input.point, edge.mid);
+    ends && curve.passes(input.point)
+        && middle < distance(input.point, edge.start)
+        && middle < distance(input.point, edge.end)
 }
 
 /// A measured carrier can prove an arc even when its display samples use another parameter.
@@ -6570,6 +6662,90 @@ mod tests {
             circle: None,
             recorded: None,
         }
+    }
+
+    /// The measured circle of an open arc about the origin.
+    fn measured_arc_about_origin(radius: f64, length: f64) -> crate::verify::ReplayedCircle {
+        crate::verify::ReplayedCircle {
+            center: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            radius,
+            length,
+            whole: false,
+        }
+    }
+
+    /// A wall at y = `top` and an arc of radius 2 about the origin that almost touches it, as
+    /// they meet beside x = 0: the wall edge from x = -10, and the arc on to (2, 0).
+    fn almost_touching(top: f64) -> [crate::verify::ReplayedEdge; 2] {
+        let x = (4.0 - top * top).sqrt();
+        let half = (top.atan2(x) / 2.0).sin_cos();
+        let arc = crate::verify::ReplayedEdge {
+            mid: [2.0 * half.1, 2.0 * half.0, 0.0],
+            length: 2.0 * top.atan2(x),
+            circle: Some(measured_arc_about_origin(2.0, 2.0 * top.atan2(x))),
+            ..line([x, top, 0.0], [2.0, 0.0, 0.0])
+        };
+        [line([-10.0, top, 0.0], [x, top, 0.0]), arc]
+    }
+
+    fn recorded_as(edge: &crate::verify::ReplayedEdge, straight: bool) -> super::Input {
+        super::Input {
+            point: edge.mid,
+            ends: (edge.start, edge.end),
+            tangent: [1.0, 0.0, 0.0],
+            length: edge.length,
+            straight,
+            circle: None,
+            recorded: None,
+        }
+    }
+
+    #[test]
+    fn an_edge_that_meets_the_next_almost_along_itself_may_end_beside_the_recorded_end() {
+        // The walls are 4e-7 mm apart, the ends more than 1e-4 mm.
+        let recorded = almost_touching(2.0 - 2e-7);
+        let rebuilt = almost_touching(2.0 - 6e-7);
+        assert!(super::distance(recorded[0].end, rebuilt[0].end) > 1e-4);
+        let bodies = |edges: &[crate::verify::ReplayedEdge]| vec![("A".to_owned(), edges.to_vec())];
+        for (at, straight) in [(0, true), (1, false)] {
+            let pending = proof(vec![recorded_as(&recorded[at], straight)]);
+            let found = super::prove(&pending, &bodies(&rebuilt), &[]).unwrap();
+            assert_eq!(found[0].points, vec![rebuilt[at].mid]);
+            // Not without the edge it meets there, which alone says how far the end may slide.
+            assert!(super::prove(&pending, &bodies(&rebuilt[at..=at]), &[]).is_err());
+            // Not in a second body too.
+            let twice = [bodies(&rebuilt), bodies(&rebuilt)].concat();
+            assert!(super::prove(&pending, &twice, &[]).is_err());
+            // Nor where the wall really is somewhere else.
+            let moved = almost_touching(2.0 - 5e-6);
+            assert!(super::prove(&pending, &bodies(&moved), &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_shorter_straight_edge_that_runs_on_in_another_is_not_the_recorded_one() {
+        let whole = line([0.0; 3], [10.0, 0.0, 0.0]);
+        let pieces = [
+            line([0.0; 3], [9.0, 0.0, 0.0]),
+            line([9.0, 0.0, 0.0], [12.0, 0.0, 0.0]),
+        ];
+        let input = recorded_as(&whole, true);
+        assert!(!super::slid(&input, &pieces[0], &pieces));
+        // An arc that runs on in another piece of its own circle, likewise.
+        let point = |angle: f64| [angle.cos(), angle.sin(), 0.0];
+        let arc = |from: f64, to: f64| crate::verify::ReplayedEdge {
+            mid: point(f64::midpoint(from, to)),
+            length: to - from,
+            circle: Some(measured_arc_about_origin(1.0, to - from)),
+            ..line(point(from), point(to))
+        };
+        let arcs = [arc(0.0, 0.9), arc(0.9, 2.0)];
+        assert!(!super::slid(
+            &recorded_as(&arc(0.0, 1.0), false),
+            &arcs[0],
+            &arcs
+        ));
     }
 
     fn arc_edge() -> crate::verify::ReplayedEdge {
