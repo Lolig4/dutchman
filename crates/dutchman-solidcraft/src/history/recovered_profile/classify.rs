@@ -33,6 +33,28 @@ pub(super) struct Solid<'a, 'b> {
     pub(super) edges: &'a [Vec<Edge>],
 }
 
+/// A body looked at along one direction, for the many lines [`crossings`] sends through it.
+struct Sight<'a, 'b> {
+    solid: Solid<'a, 'b>,
+    axis: V3,
+    /// The box around the boundary of each face, seen along the axis.
+    boxes: Vec<Option<Frame>>,
+}
+
+impl<'a, 'b> Sight<'a, 'b> {
+    fn along(solid: Solid<'a, 'b>, axis: V3) -> Self {
+        let boxes = solid.edges.iter().map(|edges| around(axis, edges));
+        Self {
+            solid,
+            axis,
+            boxes: boxes.collect(),
+        }
+    }
+}
+
+/// Two directions square to a line of sight, each with the least and the greatest place along it.
+type Frame = [(V3, f64, f64); 2];
+
 /// How a region stands to the extrude.
 #[derive(Clone, Copy, PartialEq)]
 enum Class {
@@ -96,12 +118,13 @@ pub(super) fn changed(
     before: Solid<'_, '_>,
     after: Solid<'_, '_>,
 ) -> Result<Vec<bool>, String> {
+    let (before, after) = (Sight::along(before, axis), Sight::along(after, axis));
     points
         .iter()
         .map(|&point| {
             // A point over which nothing can be told picks nothing: the replay's comparison
             // with the recorded body refuses a selection that lacks a region.
-            Ok(classify(point, axis, slab, op, before, after)? == Some(Class::In))
+            Ok(classify(point, slab, op, &before, &after)? == Some(Class::In))
         })
         .collect()
 }
@@ -239,6 +262,7 @@ fn read(
     }
     xs.sort_by(f64::total_cmp);
     let vertical = |k: usize| graphs.get(k).is_some_and(|(_, xa, xb)| xb - xa <= NEAR);
+    let (before, after) = (Sight::along(before, axis), Sight::along(after, axis));
     // The cells of every vertical strip: the pieces that span it, bottom to top, and a class
     // for each gap between two of them.
     let mut strips: Vec<(Vec<usize>, Vec<Vec<Class>>)> = Vec::new();
@@ -276,7 +300,7 @@ fn read(
                     }
                     let y = yl + (yh - yl) * across;
                     let p0 = add(scale(arr.u, x), scale(arr.v, y));
-                    if let Some(class) = classify(p0, axis, (lo, hi), op, before, after)? {
+                    if let Some(class) = classify(p0, (lo, hi), op, &before, &after)? {
                         found.push(class);
                     }
                 }
@@ -705,16 +729,18 @@ pub(super) fn traces<'a>(
 /// of a body cannot be told from the segment's line (it runs along an edge).
 fn classify(
     p0: V3,
-    axis: V3,
     slab: (f64, f64),
     op: &str,
-    before: Solid<'_, '_>,
-    after: Solid<'_, '_>,
+    before: &Sight<'_, '_>,
+    after: &Sight<'_, '_>,
 ) -> Result<Option<Class>, String> {
-    let (Some(then), Some(now)) = (
-        material(before, p0, axis, slab),
-        material(after, p0, axis, slab),
-    ) else {
+    let Some(before) = crossings(before, p0) else {
+        return Ok(None);
+    };
+    let Some(after) = crossings(after, p0) else {
+        return Ok(None);
+    };
+    let (Some(then), Some(now)) = (material(&before, slab), material(&after, slab)) else {
         return Ok(None);
     };
     let same = then.len() == now.len()
@@ -725,10 +751,7 @@ fn classify(
     let full = |parts: &[(f64, f64)]| matches!(parts, [(a, b)] if (a - slab.0.min(slab.1)).abs() <= NEAR && (b - slab.0.max(slab.1)).abs() <= NEAR);
     // Outside the slab the two bodies agree, or the slab is only part of what the extrude did.
     let wide = (-1.0e7, 1.0e7);
-    if let (Some(then_all), Some(now_all)) = (
-        material(before, p0, axis, wide),
-        material(after, p0, axis, wide),
-    ) {
+    if let (Some(then_all), Some(now_all)) = (material(&before, wide), material(&after, wide)) {
         let (lo, hi) = (slab.0.min(slab.1), slab.0.max(slab.1));
         let beyond = |parts: &[(f64, f64)]| -> Vec<(f64, f64)> {
             let mut out = Vec::new();
@@ -770,11 +793,9 @@ fn classify(
     }
 }
 
-/// The stretches of the segment through `slab` over `p0` that lie in material.
-fn material(solid: Solid<'_, '_>, p0: V3, axis: V3, slab: (f64, f64)) -> Option<Vec<(f64, f64)>> {
+/// The stretches within `slab` that lie in material, on a line that crosses the body at `hits`.
+fn material(hits: &[f64], slab: (f64, f64)) -> Option<Vec<(f64, f64)>> {
     let (lo, hi) = (slab.0.min(slab.1), slab.0.max(slab.1));
-    let mut hits = crossings(solid, p0, axis)?;
-    hits.sort_by(f64::total_cmp);
     let mut cuts = vec![lo];
     cuts.extend(
         hits.iter()
@@ -796,13 +817,15 @@ fn material(solid: Solid<'_, '_>, p0: V3, axis: V3, slab: (f64, f64)) -> Option<
     Some(out)
 }
 
-/// The heights at which the line along `axis` through `p0` crosses the faces of `solid`.
-fn crossings(solid: Solid<'_, '_>, p0: V3, axis: V3) -> Option<Vec<f64>> {
+/// The heights, in order, at which the line of sight through `p0` crosses the faces of the body.
+fn crossings(sight: &Sight<'_, '_>, p0: V3) -> Option<Vec<f64>> {
+    let axis = sight.axis;
     let mut hits = Vec::new();
-    for (face, edges) in solid.faces.iter().zip(solid.edges) {
+    let faces = sight.solid.faces.iter().zip(sight.solid.edges);
+    for ((face, edges), its) in faces.zip(&sight.boxes) {
         // A face on a plane, a cylinder or a cone lies within the box of its boundary.
         let ruled = face.plane.is_some() || face.cylinder.is_some() || face.conical;
-        if ruled && beside(p0, axis, edges) || passes(p0, axis, face.round) && !ruled {
+        if ruled && beside(p0, its.as_ref()) || passes(p0, axis, face.round) && !ruled {
             continue;
         }
         if let Some((normal, origin)) = face.plane {
@@ -854,6 +877,7 @@ fn crossings(solid: Solid<'_, '_>, p0: V3, axis: V3) -> Option<Vec<f64>> {
             return None;
         }
     }
+    hits.sort_by(f64::total_cmp);
     Some(hits)
 }
 
@@ -865,11 +889,9 @@ fn passes(p0: V3, axis: V3, ball: Option<(V3, f64)>) -> bool {
     })
 }
 
-/// Whether the line along `axis` through `p0` passes by the box around `edges`, seen along it.
-fn beside(p0: V3, axis: V3, edges: &[Edge]) -> bool {
-    let Some((u, v)) = frame(axis) else {
-        return false;
-    };
+/// The box around `edges`, seen along `axis`.
+fn around(axis: V3, edges: &[Edge]) -> Option<Frame> {
+    let (u, v) = frame(axis)?;
     let [mut low, mut high] = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
     for edge in edges {
         let spread = match edge {
@@ -885,22 +907,24 @@ fn beside(p0: V3, axis: V3, edges: &[Edge]) -> bool {
         };
         for p in at {
             for (k, way) in [u, v].into_iter().enumerate() {
-                let (Some(low), Some(high)) = (low.get_mut(k), high.get_mut(k)) else {
-                    return false;
-                };
+                let (low, high) = (low.get_mut(k)?, high.get_mut(k)?);
                 *low = low.min(dot(p, way) - spread);
                 *high = high.max(dot(p, way) + spread);
             }
         }
     }
-    [u, v]
-        .into_iter()
-        .zip(low)
-        .zip(high)
-        .any(|((way, low), high)| {
-            let at = dot(p0, way);
+    let ([u0, v0], [u1, v1]) = (low, high);
+    Some([(u, u0, u1), (v, v0, v1)])
+}
+
+/// Whether the line of sight through `p0` passes by the box `its`.
+fn beside(p0: V3, its: Option<&Frame>) -> bool {
+    its.is_some_and(|its| {
+        its.iter().any(|(way, low, high)| {
+            let at = dot(p0, *way);
             at < low - NEAR || at > high + NEAR
         })
+    })
 }
 
 fn frame(normal: V3) -> Option<(V3, V3)> {
@@ -1101,7 +1125,7 @@ pub(super) fn material_for_test(
     axis: V3,
     slab: (f64, f64),
 ) -> Option<Vec<(f64, f64)>> {
-    material(solid, p0, axis, slab)
+    material(&crossings(&Sight::along(solid, axis), p0)?, slab)
 }
 
 #[cfg(test)]
@@ -1139,8 +1163,14 @@ mod tests {
             })
             .collect();
         let up = [0.0, 0.0, 1.0];
-        assert!(!super::beside([1.0, 1.0, 0.0], up, &edges));
-        assert!(super::beside([3.0, 1.0, 0.0], up, &edges));
+        assert!(!super::beside(
+            [1.0, 1.0, 0.0],
+            super::around(up, &edges).as_ref()
+        ));
+        assert!(super::beside(
+            [3.0, 1.0, 0.0],
+            super::around(up, &edges).as_ref()
+        ));
         let ball = Some(([0.0, 0.0, 9.0], 2.0));
         assert!(!super::passes([1.0, 1.0, 0.0], up, ball));
         assert!(super::passes([3.0, 0.0, 0.0], up, ball));
