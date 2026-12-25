@@ -1225,22 +1225,7 @@ impl SolidCraftWriter {
         };
         let mut failed = self.unrebuilt_recovery(model, history, step, progress);
         if let Some((source, _)) = failed {
-            let feature = mapping
-                .features
-                .get(source)
-                .and_then(|f| f.source_id.as_deref());
-            if let Some(split) = feature.and_then(|feature| {
-                self.split_rounds(model, history, source, feature, step, progress)
-            }) {
-                report.push_coded(
-                    Severity::Degraded,
-                    model.name.as_str(),
-                    "history/fillet-split-by-side",
-                    "A fillet whose rounds of both sides run into each other was written as two \
-                     fillets, one side after the other: one SolidCraft fillet does not give the \
-                     body the source recorded",
-                );
-                mapping.result = Ok(split);
+            if self.split_source_fillet(model, mapping, source, step, report, progress) {
                 return self.confirm_recovered(model, mapping, step, report, progress);
             }
         }
@@ -1269,12 +1254,19 @@ impl SolidCraftWriter {
             Some((source, why)) => ("history/recovered-profile-refused", source, why),
             None => {
                 let walked = self.unmatched_measures(model, history, step);
+                if let Ok(history) = &mut mapping.result {
+                    history.compared = walked.compared;
+                    // Each kept removal has passed `not_removed` above.
+                    history.confirmed_removals = history.removals.keys().copied().collect();
+                }
+                if let Some(&(source, _)) = walked.differs.as_ref() {
+                    if self.split_source_fillet(model, mapping, source, step, report, progress) {
+                        return self.confirm_recovered(model, mapping, step, report, progress);
+                    }
+                }
                 let Ok(history) = &mut mapping.result else {
                     return false;
                 };
-                history.compared = walked.compared;
-                // Each kept removal has passed `not_removed` above.
-                history.confirmed_removals = history.removals.keys().copied().collect();
                 match walked.differs {
                     Some((source, why)) => ("history/body-mismatch", source, why),
                     None => {
@@ -1436,6 +1428,39 @@ impl SolidCraftWriter {
             })
     }
 
+    /// Writes the fillet of the source row `source` as two, one per side of its edges, when
+    /// that rebuilds the recorded body and one fillet does not. True when it did.
+    fn split_source_fillet(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        source: usize,
+        step: &str,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> bool {
+        let feature = mapping
+            .features
+            .get(source)
+            .and_then(|row| row.source_id.as_deref());
+        let (Some(feature), Ok(history)) = (feature, &mapping.result) else {
+            return false;
+        };
+        let Some(split) = self.split_rounds(model, history, source, feature, step, progress) else {
+            return false;
+        };
+        report.push_coded(
+            Severity::Degraded,
+            model.name.as_str(),
+            "history/fillet-split-by-side",
+            "A fillet whose rounds of both sides run into each other was written as two \
+             fillets, one side after the other: one SolidCraft fillet does not give the body \
+             the source recorded",
+        );
+        mapping.result = Ok(split);
+        true
+    }
+
     /// `history` with the fillet of the source feature `source` as two fillets, one per side
     /// of its edges, when one order of them rebuilds the body the source recorded
     /// ([`history::fillet_sides`]).
@@ -1467,8 +1492,26 @@ impl SolidCraftWriter {
                     .map(|(id, _)| *id)
                     .collect::<Vec<_>>();
                 let prefix = through_last(split, &last);
-                self.unrebuilt_recovery(model, prefix.as_ref().unwrap_or(split), step, progress)
+                let prefix = prefix.as_ref().unwrap_or(split);
+                // The second of the two keeps the id the recorded bodies are kept under.
+                let stored = last.iter().find(|id| split.stored_bodies.contains_key(id));
+                let Some(stored) = stored.and_then(|id| split.stored_bodies.get(id)) else {
+                    return false;
+                };
+                self.unrebuilt_recovery(model, prefix, step, progress)
                     .is_none()
+                    && matches!(
+                        self.bounded_profile_check(
+                            model,
+                            prefix,
+                            step,
+                            Some(stored),
+                            false,
+                            self.timeout,
+                            progress,
+                        ),
+                        history::infer::Fit::Matches(_)
+                    )
             })
     }
 
