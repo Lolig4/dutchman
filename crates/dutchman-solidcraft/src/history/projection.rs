@@ -137,9 +137,7 @@ fn keep_sketch(
     run: &mut Runner<'_>,
 ) -> Result<(), String> {
     let id = pending.sketch;
-    let steps: Vec<u64> = std::iter::once(id)
-        .chain(consumers(history, id))
-        .collect();
+    let steps: Vec<u64> = std::iter::once(id).chain(consumers(history, id)).collect();
     let before = observe(history, &steps, run)?;
     let drawn = history.features[at].clone();
     hold(&mut history.features[at], pending)?;
@@ -253,19 +251,20 @@ fn link_sketch(
     let projected = projected.last().filter(|_| projected.len() == script.len());
 
     let drawn = history.features[at].clone();
-    let attached = groups
-        .iter()
-        .zip(&faces)
-        .enumerate()
-        .try_for_each(|(k, (curves, (body, point)))| {
-            let (face_name, names) = link_names(projected, groups.len() - k, curves)?;
-            let link = json!({
-                "kind": "project",
-                "source": {"at": point, "body": body, "type": "face"},
-                "face_name": face_name,
+    let attached =
+        groups
+            .iter()
+            .zip(&faces)
+            .enumerate()
+            .try_for_each(|(k, (curves, (body, point)))| {
+                let (face_name, names) = link_names(projected, groups.len() - k, curves)?;
+                let link = json!({
+                    "kind": "project",
+                    "source": {"at": point, "body": body, "type": "face"},
+                    "face_name": face_name,
+                });
+                attach(&mut history.features[at], link, &names)
             });
-            attach(&mut history.features[at], link, &names)
-        });
     if let Err(why) = attached {
         history.features[at] = drawn;
         return Err(why);
@@ -375,7 +374,9 @@ fn unchanged(before: &Observed, after: &Observed) -> Result<(), String> {
         && before.bodies.iter().zip(&after.bodies).all(|(a, b)| {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
-                    a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() <= SAME_VOLUME * a.2.abs().max(1.0)
+                    a.0 == b.0
+                        && a.1 == b.1
+                        && (a.2 - b.2).abs() <= SAME_VOLUME * a.2.abs().max(1.0)
                 })
         });
     if same {
@@ -416,7 +417,11 @@ fn positions(sketch: &Value) -> BTreeMap<&str, Point> {
 }
 
 fn curve(row: &Value, at: &BTreeMap<&str, Point>) -> Option<Curve> {
-    let end = |key: &str| row.get(key).and_then(Value::as_str).and_then(|id| at.get(id));
+    let end = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .and_then(|id| at.get(id))
+    };
     let straight = match row.get("type")?.as_str()? {
         "line" => true,
         "arc" => false,

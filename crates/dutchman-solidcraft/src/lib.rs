@@ -1843,6 +1843,17 @@ impl SolidCraftWriter {
             return Fit::Unknown;
         };
         let (outcome, mut bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
+        if let (Some(folder), verify::Outcome::Differs(why)) =
+            (std::env::var_os("DUTCHMAN_REFUSED"), &outcome)
+        {
+            if why.contains("complete source profile") {
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                design.hash(&mut hash);
+                let file = format!("{:016x}.sc", hash.finish());
+                let _ = std::fs::write(std::path::Path::new(&folder).join(file), &design);
+            }
+        }
         if let Some(bodies) = &mut bodies {
             verify::joined::recount(cli.as_ref(), self.timeout, &design, stored, bodies);
         }

@@ -171,9 +171,7 @@ fn reference_curves_stay_free_where_fixing_them_changes_a_step() {
 
 #[test]
 fn only_projected_sketch_records_are_linked() {
-    let row = |projected, kind, name| {
-        json!({"projected": projected, "kind": kind, "result_refs": [name, null]})
-    };
+    let row = |projected, kind, name| json!({"projected": projected, "kind": kind, "result_refs": [name, null]});
     let rows = [
         row(true, 1, "a"),
         row(false, 1, "b"),
