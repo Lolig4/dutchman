@@ -4,7 +4,8 @@
 //! while the body stays as it is: after an edit it may lie on another one, or on none. A feature
 //! made in SolidCraft also stores the names of what it picked and finds it by them. So SolidCraft
 //! is asked for the names of the finished design's picks, by giving each feature the picks it
-//! has, and they are kept where every step still gives the same bodies with them.
+//! has, and they are kept where every step still gives the same bodies with them. Regions of a
+//! sketch picked by points get the curves around them the same way ([`region_picks`]).
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -13,6 +14,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use crate::evaluator::{failed, SolidCraftEvaluator};
+use crate::region_picks;
 
 /// The fields in which SolidCraft keeps the names.
 const NAMES: [&str; 3] = ["edge_names", "edge_refs", "face_names"];
@@ -21,7 +23,7 @@ const NAMES: [&str; 3] = ["edge_names", "edge_refs", "face_names"];
 const MOST: usize = 512;
 
 /// How often names that change a step are taken back before all of them are.
-const ROUNDS: usize = 4;
+const ROUNDS: usize = 8;
 
 /// A feature with picks: its place in the timeline, its id and the fields that hold them.
 struct Picking {
@@ -39,11 +41,27 @@ pub(crate) fn named(
     timeout: Duration,
 ) -> Option<Vec<u8>> {
     let document = document(design)?;
-    let picking = picking(&document);
-    if picking.is_empty() || picking.len() > MOST {
-        return None;
+    let mut picking = picking(&document);
+    let mut names = if picking.is_empty() || picking.len() > MOST {
+        picking.clear();
+        BTreeMap::new()
+    } else {
+        ask(cli, design, &picking, timeout)
+    };
+    for (at, profiles) in region_picks::by_curves(cli, design, &document, timeout) {
+        let feature = document.get("features")?.get(at)?;
+        if !picking.iter().any(|known| known.at == at) {
+            picking.push(Picking {
+                at,
+                id: feature.get("id")?.as_u64()?,
+                picks: Map::new(),
+                whole: false,
+            });
+        }
+        let fields = names.entry(at).or_default();
+        fields.insert("profiles".to_owned(), profiles);
     }
-    let mut names = ask(cli, design, &picking, timeout);
+    picking.sort_by_key(|feature| feature.at);
     if names.is_empty() {
         return None;
     }
@@ -177,6 +195,9 @@ fn ask(
 
 /// A face's name without the neighbours that tell a piece of it from the others. They are gone
 /// when an edit leaves the face in one piece; while there are several, the point decides.
+///
+/// The ball where rounds of one feature meet is named after one of them, with the others as its
+/// neighbours: without those the name is that round's own.
 fn whole_face(name: &str) -> &str {
     let Some(inner) = name.strip_suffix(']') else {
         return name;
@@ -193,10 +214,36 @@ fn whole_face(name: &str) -> &str {
                 .get(..at)
                 .and_then(|face| face.strip_suffix('#'))
                 .filter(|face| !face.is_empty())
+                .filter(|face| {
+                    let beside = inner.get(at.saturating_add(1)..).unwrap_or_default();
+                    !ball(face, beside)
+                })
                 .unwrap_or(name);
         }
     }
     name
+}
+
+/// Whether `face` is a round and all its neighbours, listed in `beside`, are rounds of the same
+/// feature.
+fn ball(face: &str, beside: &str) -> bool {
+    let Some((feature, _)) = face.split_once(":blend(") else {
+        return false;
+    };
+    let mut open = 0usize;
+    let mut neighbours = beside.split(|letter| {
+        match letter {
+            '[' | '(' => open = open.saturating_add(1),
+            ']' | ')' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        letter == ',' && open == 0
+    });
+    !feature.contains(['[', '(', '|'])
+        && neighbours.all(|name| {
+            name.split_once(":blend(")
+                .is_some_and(|(other, _)| other == feature)
+        })
 }
 
 fn rolled_to(at: usize) -> Value {
@@ -389,6 +436,15 @@ mod tests {
             ("F4:blend(F1:a|F1:b#[F1:c])", "F4:blend(F1:a|F1:b#[F1:c])"),
             ("F4:blend(F1:a#[F1:c])#[F2:b[1]]", "F4:blend(F1:a#[F1:c])"),
             ("odd]", "odd]"),
+            // A ball between rounds of one feature, and a round beside faces of others.
+            (
+                "F4:blend(F1:a|F1:b)#[F4:blend(F1:a|F1:c),F4:blend(F1:b#[F1:d,F1:e]|F1:c)]",
+                "F4:blend(F1:a|F1:b)#[F4:blend(F1:a|F1:c),F4:blend(F1:b#[F1:d,F1:e]|F1:c)]",
+            ),
+            (
+                "F4:blend(F1:a|F1:b)#[F4:blend(F1:a|F1:c),F5:blend(F1:b|F1:c)]",
+                "F4:blend(F1:a|F1:b)",
+            ),
         ] {
             assert_eq!(whole_face(piece), whole);
         }
