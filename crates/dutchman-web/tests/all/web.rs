@@ -380,6 +380,13 @@ async fn the_form_redirects_to_its_results_and_failures_are_shown() {
     assert_eq!(status, StatusCode::OK);
     let page = text(&page);
     assert!(page.contains("0 converted, 1 failed"), "{page}");
+    assert_eq!(
+        page.matches("Do you have this design in Fusion?").count(),
+        1
+    );
+    assert!(page.contains(dutchman::fusion_advice::RELEASES));
+    assert!(!page.contains("Use the Fusion exporter"));
+    assert!(page.contains("fusion_exporter_dismissed"));
     assert!(page.contains("Failed"));
     assert!(!page.contains("designs.zip"), "nothing to download: {page}");
 }

@@ -269,6 +269,7 @@ struct ResultsPage<'a> {
     plan: String,
     /// Whether some history went unchecked because the server has no SolidCraft.
     no_solidcraft: bool,
+    fusion_exporter: bool,
     converted: u64,
     failed: u64,
     skipped: u64,
@@ -406,6 +407,10 @@ async fn job_page(State(app): State<Shared>, UrlPath(job): UrlPath<String>) -> R
                             .unwrap_or_default(),
                     ),
                     no_solidcraft: report::no_solidcraft(&report),
+                    fusion_exporter: report
+                        .get("results")
+                        .and_then(Value::as_array)
+                        .is_some_and(|results| results.iter().any(dutchman::fusion_advice::needed)),
                     converted: count("converted"),
                     failed: count("failed"),
                     skipped: count("skipped"),

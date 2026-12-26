@@ -11,6 +11,16 @@
 <p class="muted">This server has no SolidCraft to check histories with, so they are marked unverified, and a few features that need SolidCraft to find their edges are not mapped. Whoever runs this server can add it: see <a href="https://github.com/dutchman-cad/dutchman/blob/main/docs/docker.md#checking-histories-in-solidcraft" target="_blank" rel="noopener">Checking histories in SolidCraft</a>.</p>
 {% endif %}
 
+{% if fusion_exporter %}
+<section class="card" id="fusion-exporter" data-version="{{ crate::APP_VERSION }}">
+  <h2>Do you have this design in Fusion?</h2>
+  <p>Our Fusion exporter reads the timeline inside Fusion, so it often keeps more steps. If something is still missing, we can usually fix it faster there.</p>
+  <p class="muted">If you have Fusion on another computer, try our Fusion exporter.
+    <a href="{{ dutchman::fusion_advice::RELEASES }}" target="_blank" rel="noopener">Fusion exporter releases</a></p>
+  <button type="button" class="quiet" id="fusion-exporter-dismiss">Not now</button>
+</section>
+{% endif %}
+
 {% for card in cards %}
 <section class="card">
   <header>
@@ -74,6 +84,16 @@
 {% endfor %}
 
 <script>
+  const fusion = document.getElementById("fusion-exporter");
+  if (fusion) {
+    const key = "fusion_exporter_dismissed";
+    try { fusion.hidden = localStorage.getItem(key) === fusion.dataset.version; } catch (_) {}
+    document.getElementById("fusion-exporter-dismiss").addEventListener("click", () => {
+      fusion.hidden = true;
+      try { localStorage.setItem(key, fusion.dataset.version); } catch (_) {}
+    });
+  }
+
   // Over plain http a browser has no clipboard API; the fallback copies the shown line.
   for (const button of document.querySelectorAll("button.dm")) {
     button.addEventListener("click", () => {

@@ -17,6 +17,11 @@ It converts exactly as `dutchman convert-all` does, each file in a process of it
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are
 deleted after a while (an hour by default).
 
+Failed or incomplete Fusion archives, including lost history steps, show one Fusion exporter
+suggestion per batch. The releases link is for Fusion on your own computer; it does not install
+anything on the server. **Not now** hides it in this browser for this Dutchman version, using
+local browser storage when available.
+
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning

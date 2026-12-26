@@ -938,7 +938,7 @@ fn addin_install_screenshots() {
             harness.get_by_label(last_row).scroll_to_me();
             harness.run_steps(8);
             if language == "en" && state == "3-installed" {
-                harness.get_by_label(Program::Fusion.next_step());
+                harness.get_by_label("How to use it");
             }
             shot(
                 &mut harness,
@@ -10944,4 +10944,118 @@ fn copy_report_matches_convert_text_report() {
         copied_texts(&harness),
         vec![std::fs::read_to_string(log).unwrap()]
     );
+}
+
+/// Fixed result and installation states: no Fusion folders or release endpoints are read.
+#[cfg(feature = "test-support")]
+fn fusion_exporter_preview(state: dutchman::addins::State, guide: bool) -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    h.state_mut().preview_solidcraft(Some("0.69.0"));
+    h.state_mut().preview_fusion_exporter(state, guide);
+    let row = |name: &str| dutchman_gui::app::Row {
+        input: PathBuf::from(name),
+        output: None,
+        status: Status::Failed,
+        progress: None,
+        report: Some(serde_json::json!({"ok": false, "input": {"path": name},
+            "error": {"message": "Synthetic failed conversion"}})),
+        job: None,
+        size: None,
+    };
+    h.state_mut()
+        .preview_batch_for_test(vec![row("bracket.f3d"), row("plate.f3z")]);
+    h.run_steps(8);
+    h
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn fusion_exporter_card_opens_guide_and_dismisses_batch() {
+    use dutchman::addins::State;
+    let mut h = fusion_exporter_preview(State::NotInstalled, false);
+    assert_eq!(
+        h.query_all_by_label("Do you have this design in Fusion?")
+            .count(),
+        1
+    );
+    h.get_by_label("Use the Fusion exporter").click();
+    h.run_steps(8);
+    h.get_by_label("Export from inside Fusion");
+    h.get_by_label("4. In Fusion: Utilities > Add-Ins, select DutchmanExport, and press Run. Tick Run on Startup to keep it.");
+    h.get_by_label("Tell us").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Tell us").click();
+    h.run_steps(8);
+    assert!(h.query_by_label("Export from inside Fusion").is_none());
+    let mut h = fusion_exporter_preview(State::NotInstalled, false);
+    h.get_by_label("Not now").click();
+    h.run_steps(8);
+    assert!(h
+        .query_by_label("Do you have this design in Fusion?")
+        .is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn fusion_exporter_elsewhere_card_has_no_install_action() {
+    use dutchman::addins::State;
+    for state in [State::ProgramNotFound, State::NotAvailable] {
+        let h = fusion_exporter_preview(state, false);
+        h.get_by_label("If you have Fusion on another computer, try our Fusion exporter.");
+        h.get_by_label("Fusion exporter releases");
+        assert!(h.query_by_label("Use the Fusion exporter").is_none());
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn fusion_exporter_screenshots() {
+    use dutchman::addins::State;
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, preference) in [
+        ("day", ThemePreference::Light),
+        ("night", ThemePreference::Dark),
+    ] {
+        for (case, state, guide) in [
+            ("card", State::NotInstalled, false),
+            ("elsewhere", State::NotAvailable, false),
+            (
+                "guide",
+                State::Installed {
+                    version: Some("0.1.0-preview.2".into()),
+                },
+                true,
+            ),
+        ] {
+            let mut h = fusion_exporter_preview(state, guide);
+            h.ctx.set_theme(preference);
+            h.run_steps(8);
+            shot(
+                &mut h,
+                &dir,
+                &mut index,
+                &format!("fusion-exporter-{case}"),
+                theme,
+                "Timeline exporter suggestion and guide, using frozen local states.",
+            );
+            if guide {
+                h.get_by_label("Tell us").scroll_to_me();
+                h.run_steps(8);
+                shot(
+                    &mut h,
+                    &dir,
+                    &mut index,
+                    "fusion-exporter-guide-next-steps",
+                    theme,
+                    "The manual Fusion steps and the reviewed steps report.",
+                );
+            }
+        }
+    }
+    std::fs::write(dir.join("fusion-exporter-index.md"), index).unwrap();
 }

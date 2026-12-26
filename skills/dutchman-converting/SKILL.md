@@ -21,6 +21,15 @@ those sides is not supported yet, so the final STEP geometry remains.
 
 # Converting CAD files with Dutchman
 
+After a failed or incomplete Fusion `.f3d`/`.f3z` conversion, or lost timeline steps,
+text-mode commands suggest `dutchman addin install fusion` once per batch. JSON and
+quiet mode omit this hint. If the person has Fusion, the separate DutchmanExport
+add-in often keeps more timeline steps. The desktop result card opens **Export
+from inside Fusion**, also available through Settings' **How to use it**. This is
+separate from CAD Lifeboat's bulk exporter. Follow [the seven steps](https://github.com/dutchman-cad/dutchman/blob/main/docs/fusion.md#export-from-inside-fusion).
+The `.steps-to-report.json` file describes steps without names; ask the person to
+review it before sharing, and never send it automatically.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression

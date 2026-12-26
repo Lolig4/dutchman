@@ -2096,6 +2096,7 @@ Defaults below apply before you make a choice. See also the [desktop guide](desk
 | `onshape_assembly_step` | Uses the assembly STEP export route for Onshape; off by default. |
 | `onshape_keys_saved` | Remembers whether Onshape credentials have been stored; false by default. This marker contains no keys. |
 | `report_ids` | Remembers report identifiers associated with report consent; empty by default. |
+| `fusion_exporter_dismissed` | Remembers the Dutchman version whose Fusion exporter suggestion you dismissed; null by default. A different version offers it again. |
 | `dismissed_unfinished` | Remembers the unfinished conversion notice you dismissed; absent by default. |
 | `update` | Groups the remembered update and header-link choices below. |
 | `update.automatic` | Checks for updates automatically; on by default. |

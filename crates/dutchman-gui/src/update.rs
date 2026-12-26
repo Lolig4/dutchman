@@ -859,6 +859,11 @@ impl Updater {
         self.settings = true;
     }
 
+    /// Reveal the main page when another Settings window links to its report panel.
+    pub(crate) fn close_settings(&mut self) {
+        self.settings = false;
+    }
+
     /// Returns whether Settings requested the Activity window.
     pub fn windows(&mut self, ctx: &egui::Context, can_restart: bool, top: f32) -> bool {
         let mut activity_requested = false;

@@ -153,3 +153,7 @@ the English labels. Hosts that supply no locale keep the English manifest text.
 Product names, file names, and option values stay unchanged. These fields contain no
 formatted decimal numbers. Tests check both catalogs recursively for matching keys,
 nonempty text, and unchanged choice values. The plugin has no screenshot test.
+
+`fusion_exporter_screenshots` uses frozen preview states to capture the suggestion,
+its other-computer variant, and the guide (including the lower manual steps) in both
+themes. It runs with the existing GUI screenshots workflow and `test-support`.

@@ -1,7 +1,7 @@
 //! Settings > "Export from inside Fusion and Inventor": a row per export add-in with its state
 //! and one button that installs it from its release (see [`dutchman::addins`]). The download and
-//! install run on a background thread; the row shows a spinner meanwhile, then what to do next
-//! in the program, or why nothing was installed.
+//! install run on a background thread; the row shows a spinner meanwhile. Fusion opens the
+//! shared timeline-export guide after installation; Inventor keeps its next-step line.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -10,6 +10,19 @@ use eframe::egui;
 
 use crate::i18n::{self, Locale, Text};
 use crate::theme;
+
+mod guide;
+
+type LocalState = (Vec<(Program, State)>, Option<String>);
+
+/// One suggestion per result batch, dismissed for the current Dutchman version only.
+pub(crate) fn offer_for_batch<'a>(
+    reports: impl IntoIterator<Item = &'a serde_json::Value>,
+    dismissed: Option<&str>,
+) -> bool {
+    dismissed != Some(dutchman::BUILD_VERSION)
+        && reports.into_iter().any(dutchman::fusion_advice::needed)
+}
 
 /// The last thing the button did for a program.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,11 +43,22 @@ pub struct Panel {
     read_at: Option<std::time::Instant>,
     /// No folder reads or installs (screenshots and tests).
     frozen: bool,
+    guide_open: bool,
+    guide_checking: dutchman_solidcraft::Verification,
+    solidcraft_version: Option<String>,
+    probe: Option<Receiver<LocalState>>,
+    release_check: Option<Receiver<Result<String, Problem>>>,
+    latest_release: Option<String>,
+    release_problem: Option<Problem>,
 }
 
 impl Default for Panel {
     fn default() -> Self {
-        Self::new(Places::here())
+        #[cfg(any(test, feature = "test-support"))]
+        let places = Places::default();
+        #[cfg(not(any(test, feature = "test-support")))]
+        let places = Places::here();
+        Self::new(places)
     }
 }
 
@@ -50,6 +74,13 @@ impl Panel {
             receiver,
             read_at: None,
             frozen: false,
+            guide_open: false,
+            guide_checking: dutchman_solidcraft::Verification::Auto,
+            solidcraft_version: None,
+            probe: None,
+            release_check: None,
+            latest_release: None,
+            release_problem: None,
         }
     }
 
@@ -68,21 +99,48 @@ impl Panel {
         panel
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, ctx: &egui::Context) {
         if self.frozen {
             return;
+        }
+        if let Some(probe) = &self.probe {
+            match probe.try_recv() {
+                Ok((states, version)) => {
+                    self.states = states;
+                    if self.guide_open {
+                        self.solidcraft_version = version;
+                    }
+                    self.probe = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.probe = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
         let now = std::time::Instant::now();
         let stale = self
             .read_at
             .is_none_or(|at| now.saturating_duration_since(at).as_secs() >= 5);
-        if stale {
-            self.states = Program::ALL
-                .iter()
-                .map(|p| (*p, addins::status(*p, &self.places)))
-                .collect();
+        if stale && self.probe.is_none() {
+            let (sender, receiver) = channel();
+            self.probe = Some(receiver);
             self.read_at = Some(now);
+            let places = self.places.clone();
+            let checking = self.guide_open.then(|| self.guide_checking.clone());
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let states = Program::ALL
+                    .iter()
+                    .map(|p| (*p, addins::status(*p, &places)))
+                    .collect();
+                let version = checking
+                    .as_ref()
+                    .and_then(dutchman_solidcraft::solidcraft_version)
+                    .and_then(|line| dutchman::json::solidcraft_release(&line));
+                sender.send((states, version)).ok();
+                ctx.request_repaint();
+            });
         }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
 
     fn start(&mut self, program: Program, ctx: &egui::Context) {
@@ -104,7 +162,12 @@ impl Panel {
             self.running = None;
             self.read_at = None;
             let outcome = match result {
-                Ok(version) => Outcome::Installed(version),
+                Ok(version) => {
+                    if program == Program::Fusion {
+                        self.open_guide();
+                    }
+                    Outcome::Installed(version)
+                }
                 Err(problem) => Outcome::Failed(problem),
             };
             self.outcomes.push((program, outcome));
@@ -114,7 +177,7 @@ impl Panel {
     /// Draws the section.
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui, locale: Locale) {
         self.receive();
-        self.refresh();
+        self.refresh(ui.ctx());
         let t = |text: Text| i18n::text(locale, text);
         let heading = ui.heading(t(Text::AddinsHeading));
         heading.ctx.accesskit_node_builder(heading.id, |node| {
@@ -134,6 +197,9 @@ impl Panel {
                     ui.strong(t(title));
                     ui.label(state_text(locale, program, &state));
                 });
+                if program == Program::Fusion && ui.button(t(Text::FusionGuideHow)).clicked() {
+                    self.open_guide();
+                }
                 let running = self.running == Some(program);
                 if running {
                     ui.horizontal(|ui| {
@@ -153,6 +219,7 @@ impl Panel {
                 }
                 if let Some((_, outcome)) = self.outcomes.iter().find(|(p, _)| *p == program) {
                     match outcome {
+                        Outcome::Installed(_) if program == Program::Fusion => {}
                         Outcome::Installed(_) => {
                             ui.label(
                                 egui::RichText::new(t(match program {

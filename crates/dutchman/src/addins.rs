@@ -497,6 +497,13 @@ enum PreSegment {
     Text(String),
 }
 
+/// Whether a known release is newer than an installed version (including preview numbers).
+pub fn newer_release(release: &str, installed: &str) -> bool {
+    version_key(release)
+        .zip(version_key(installed))
+        .is_some_and(|(new, old)| new > old)
+}
+
 fn version_key(tag: &str) -> Option<VersionKey> {
     let version = tag.trim_start_matches('v');
     let (core, pre) = match version.split_once('-') {

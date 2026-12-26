@@ -4226,5 +4226,113 @@
   "addins.script": {
     "source": "The add-in's installer stopped: {detail}",
     "text": "Das Installationsprogramm des Add-ins wurde beendet: {detail}"
+  },
+  "fusion_exporter.suggest_title": {
+    "source": "Do you have this design in Fusion?",
+    "text": "Hast du diesen Entwurf in Fusion?"
+  },
+  "fusion_exporter.suggest_body": {
+    "source": "Our Fusion exporter reads the timeline inside Fusion, so it often keeps more steps. If something is still missing, we can usually fix it faster there.",
+    "text": "Unser Fusion-Exporter liest die Zeitachse direkt in Fusion und behält deshalb oft mehr Schritte. Fehlt trotzdem etwas, können wir es dort meist schneller beheben."
+  },
+  "fusion_exporter.use": {
+    "source": "Use the Fusion exporter",
+    "text": "Fusion-Exporter verwenden"
+  },
+  "fusion_exporter.not_now": {
+    "source": "Not now",
+    "text": "Nicht jetzt"
+  },
+  "fusion_exporter.elsewhere": {
+    "source": "If you have Fusion on another computer, try our Fusion exporter.",
+    "text": "Wenn du Fusion auf einem anderen Computer hast, probiere unseren Fusion-Exporter aus."
+  },
+  "fusion_exporter.title": {
+    "source": "Export from inside Fusion",
+    "text": "Aus Fusion exportieren"
+  },
+  "fusion_exporter.how": {
+    "source": "How to use it",
+    "text": "So funktioniert es"
+  },
+  "fusion_exporter.install": {
+    "source": "Install",
+    "text": "Installieren"
+  },
+  "fusion_exporter.update": {
+    "source": "Update",
+    "text": "Aktualisieren"
+  },
+  "fusion_exporter.check_updates": {
+    "source": "Check for updates",
+    "text": "Nach Updates suchen"
+  },
+  "fusion_exporter.latest": {
+    "source": "Newest known release: {version}",
+    "text": "Neueste bekannte Version: {version}"
+  },
+  "fusion_exporter.version": {
+    "source": "SolidCraft {version}",
+    "text": "SolidCraft {version}"
+  },
+  "fusion_exporter.releases": {
+    "source": "Fusion exporter releases",
+    "text": "Versionen des Fusion-Exporters"
+  },
+  "fusion_exporter.solidcraft": {
+    "source": "Get SolidCraft",
+    "text": "SolidCraft herunterladen"
+  },
+  "fusion_exporter.done": {
+    "source": "Done",
+    "text": "Erledigt"
+  },
+  "fusion_exporter.todo": {
+    "source": "To do",
+    "text": "Noch zu tun"
+  },
+  "fusion_exporter.unknown": {
+    "source": "Can't tell",
+    "text": "Nicht erkennbar"
+  },
+  "fusion_exporter.unchecked": {
+    "source": "Export still works without SolidCraft 0.62 or newer, but the parts aren't checked.",
+    "text": "Der Export funktioniert auch ohne SolidCraft 0.62 oder neuer, aber die Teile werden dann nicht geprüft."
+  },
+  "fusion_exporter.tell_us": {
+    "source": "Tell us",
+    "text": "Melden"
+  },
+  "fusion_exporter.report_note": {
+    "source": "The file ending in .steps-to-report.json describes the steps without names. Look at it before sharing.",
+    "text": "Die Datei mit der Endung .steps-to-report.json beschreibt die Schritte ohne Namen. Sieh sie dir an, bevor du sie weitergibst."
+  },
+  "fusion_exporter.step1": {
+    "source": "1. Install Fusion and start it once.",
+    "text": "1. Installiere Fusion und starte es einmal."
+  },
+  "fusion_exporter.step2": {
+    "source": "2. Install the DutchmanExport add-in.",
+    "text": "2. Installiere das Add-in DutchmanExport."
+  },
+  "fusion_exporter.step3": {
+    "source": "3. Install SolidCraft 0.62 or newer.",
+    "text": "3. Installiere SolidCraft 0.62 oder neuer."
+  },
+  "fusion_exporter.step4": {
+    "source": "4. In Fusion: Utilities > Add-Ins, select DutchmanExport, and press Run. Tick Run on Startup to keep it.",
+    "text": "4. Öffne in Fusion Dienstprogramme > Add-Ins, wähle DutchmanExport aus und klicke auf Ausführen. Aktiviere Beim Start ausführen, damit es aktiv bleibt."
+  },
+  "fusion_exporter.step5": {
+    "source": "5. Open the design in Fusion (or open your .f3d file), then Utilities > Add-Ins > Export to SolidCraft...",
+    "text": "5. Öffne den Entwurf in Fusion (oder deine .f3d-Datei) und wähle dann Dienstprogramme > Add-Ins > Export to SolidCraft..."
+  },
+  "fusion_exporter.step6": {
+    "source": "6. Open the new .sc file in SolidCraft.",
+    "text": "6. Öffne die neue .sc-Datei in SolidCraft."
+  },
+  "fusion_exporter.step7": {
+    "source": "7. Steps missing? Tell us.",
+    "text": "7. Fehlen Schritte? Melde es uns."
   }
 }

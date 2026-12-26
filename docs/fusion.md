@@ -170,23 +170,53 @@ A separate add-in, [Dutchman's Fusion exporter](https://github.com/dutchman-cad/
 design with its feature history. Dutchman Convert reads the saved `.f3d` file instead. Try the
 add-in when a converted file keeps the shape but loses features you want to edit.
 
-You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 or newer on the same computer.
+You need Fusion on Windows, or on a Mac with Apple silicon. SolidCraft 0.62 or newer
+checks the exported parts; export still works without it, but the parts aren't checked.
 
-1. Start Fusion once, so its add-ins folder exists.
-2. In Dutchman, open **Settings** and, under **Export from inside Fusion and Inventor**, choose
-   **Install Fusion add-in**. Dutchman downloads the add-in's newest release (the highest version,
-   pre-releases included), checks it against the
-   release's checksums, and writes it into Fusion's add-ins folder. Nothing needs a terminal.
-3. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
-4. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.
-5. Open the saved `.sc` file in SolidCraft.
+After a `.f3d` or `.f3z` conversion fails, comes out incomplete, or loses history steps
+(including steps replaced by a finished shape), the desktop app shows one **Do you have
+this design in Fusion?** card for the batch. Complete results and other formats do not
+show it. **Not now** hides it for this version of Dutchman. **Use the Fusion exporter**
+opens the guide below. You can also open it from **Settings > Export from inside Fusion
+and Inventor > How to use it**. Installing the Fusion add-in opens the same guide.
+On Linux, in the web version, or when Fusion isn't found, the card links to the
+[exporter's releases](https://github.com/dutchman-cad/dutchman-export-fusion/releases)
+for use on another computer instead of offering an install button.
+
+### Export from inside Fusion: seven steps
+
+1. Install Fusion and start it once, so its API folder exists. The guide checks that folder;
+   it cannot tell whether Fusion is currently running.
+2. Install **DutchmanExport** with **Install** in the guide (or **Install Fusion add-in**
+   in Settings). Dutchman downloads the newest release, including previews, checks the
+   release's checksums, and installs it. **Check for updates** looks for a newer release;
+   **Update** appears when a newer version is known. No release check or download happens
+   until you press a button.
+3. Install SolidCraft **0.62 or newer**. The guide uses Dutchman's existing SolidCraft
+   finder, including a command-line program you chose. Without it, export still works,
+   but the parts aren't checked.
+4. In Fusion: **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
+   Tick **Run on Startup** to keep it.
+5. Open the design in Fusion. If you only have the `.f3d`, open that file in Fusion.
+   Then choose **Utilities > Add-Ins > Export to SolidCraft...** and pick where to save.
+6. Open the new `.sc` file in SolidCraft.
+7. Steps missing? Choose **Tell us** in the guide to open Dutchman's report panel.
+   The file ending in **.steps-to-report.json** describes the steps without names.
+   Look at it before sharing. Nothing is sent automatically.
+
+While the guide is open, local installation states refresh every few seconds off the
+window thread. They say **Done**, **To do**, or **Can't tell**. Steps 4 to 7 show no state,
+because Dutchman can't see what you do in Fusion or SolidCraft.
 
 From a script: `dutchman addin install fusion` (`dutchman addin status` shows what is installed).
-**Reinstall** in Settings, or running the command again, replaces the add-in with the newest release.
+**Reinstall** in Settings or the guide, or running the command again, replaces the add-in
+with the newest release. Failed or incomplete Fusion conversions, including lost history,
+print one exporter hint on stderr in text mode (once per batch); `--json` and `--quiet`
+suppress that hint. JSON reports may include the additive `fusion_exporter` advice field; see [JSON reports](json.md).
 
 A feature the add-in can't export exactly is refused by name, with the reason. The release page
-lists what exports and what doesn't yet. This add-in is not the one **Export from Fusion** uses
-below: that one downloads many designs from your account as files.
+lists what exports and what doesn't yet. This add-in is separate from **Export from Fusion**:
+that CAD Lifeboat bulk exporter downloads many designs from your account as files.
 
 ### Without Dutchman
 

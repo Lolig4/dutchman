@@ -1013,6 +1013,9 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `solidcraft.target_reason` | Why the target was selected. |
 | `link_record` | Written local link-record path. |
 | `link_record_error` | Why the link record could not be written. |
+| `fusion_exporter` | Advice when a Fusion archive fails, is incomplete, or loses history steps. |
+| `fusion_exporter.install_command` | Command that installs the Fusion add-in. |
+| `fusion_exporter.releases` | Where the exporter's releases are. |
 | `error` | Failure details. |
 | `error.kind` | Finer step that failed, as `kind` in `dutchman.convert/1` errors; `canceled` when the client canceled the conversion. |
 | `error.message` | What failed and what to do next. |
@@ -1780,3 +1783,8 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Conversion reports may include the optional `fusion_exporter` object when a Fusion archive
+fails, is incomplete, or loses history steps. It supplies an install command and a releases
+URL as advice; it installs nothing. See [the JSON field](json.md) and
+[Export from inside Fusion](fusion.md#export-from-inside-fusion).

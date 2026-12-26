@@ -222,6 +222,16 @@ content and as text, with `isError` set when `ok` is false. The schema is named 
 added: none is renamed, retyped, or removed. A change that would break a reader gets a new
 version (`dutchman.convert/2`).
 
+`dutchman.convert/1` optionally adds `fusion_exporter` when a Fusion `.f3d` or `.f3z`
+conversion fails, is incomplete, or loses history steps (including steps replaced by
+finished shapes). The object contains `install_command` (`dutchman addin install fusion`)
+and `releases` (`https://github.com/dutchman-cad/dutchman-export-fusion/releases`).
+It is omitted for complete results, other formats, and a file that couldn't be opened at
+all, and may be absent from older reports. Each affected result in a batch may include it. It offers an alternative;
+it performs no download or installation. This additive field retains schema version 1.
+The text hint goes to stderr once per batch and is suppressed by `--json` and `--quiet`.
+
+
 Sketch losses describe unresolved distance operands and ambiguous curve-only coincidences
 specifically, including dimension values that match neither the line nor its finite endpoint. Cosmetic thread blockers distinguish missing diameter/pitch from historical
 faces without input surface geometry. Unspecified modeled construction, when an annotation

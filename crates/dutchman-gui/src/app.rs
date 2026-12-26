@@ -220,6 +220,7 @@ struct PrivateAttachment {
 /// Dutchman Convert's window.
 pub struct App {
     activity_open: bool,
+    fusion_exporter_dismissed: Option<String>,
     sent_report_bundle: Option<tempfile::TempDir>,
     design_inbox: Option<std::sync::mpsc::Receiver<PathBuf>>,
     sent_design: Option<crate::send_to_app::Design>,
@@ -883,6 +884,11 @@ impl App {
             doctor: None,
             onshape: crate::onshape::Panel::new(&cc.egui_ctx).restore_settings(stored.as_ref()),
             fusion_export: crate::fusion_export::Panel::new(),
+            fusion_exporter_dismissed: stored
+                .as_ref()
+                .and_then(|value| value.get("fusion_exporter_dismissed"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             intake: crate::paste::Inbox::new(),
             output_picker: Box::new(|sender, ctx| worker::pick(Pick::Output, sender, ctx)),
             files_picker: Box::new(|sender, ctx| worker::pick(Pick::Files, sender, ctx)),
@@ -1777,6 +1783,22 @@ impl App {
         self.size_inputs = Some(self.inputs.clone());
         self.available = Some(available);
         self.estimate_key = None;
+    }
+
+    /// Frozen exporter guide/card states for headless UI checks and screenshots.
+    #[cfg(feature = "test-support")]
+    pub fn preview_fusion_exporter(&mut self, state: dutchman::addins::State, guide: bool) {
+        self.updater.addins = crate::addins_panel::Panel::preview(
+            vec![(dutchman::addins::Program::Fusion, state)],
+            None,
+            Vec::new(),
+        );
+        self.fusion_exporter_dismissed = None;
+        if guide {
+            self.updater
+                .addins
+                .preview_guide(self.found_version.clone());
+        }
     }
 
     /// Shows `text` as the Designs summary and drops any plan still being made, for screenshots
@@ -3267,6 +3289,19 @@ impl App {
             && !self.updater.combined.installing();
         if self.updater.windows(ctx, can_restart, self.header_bottom) {
             self.activity_open = true;
+        }
+        if self.updater.addins.guide_window(
+            ctx,
+            self.onshape_locale,
+            checking_with(self.options.solidcraft.as_ref()),
+        ) {
+            self.updater.close_settings();
+            self.report_row = self.rows.iter().position(|row| {
+                row.report
+                    .as_ref()
+                    .is_some_and(dutchman::fusion_advice::needed)
+            });
+            self.reveal_report = true;
         }
         // Usage statistics go out only while every kind of work is idle.
         let idle = !self.running()
@@ -5825,6 +5860,13 @@ impl App {
         if log_ready && self.rows.len() > 1 {
             self.batch_summary(ui);
         }
+        if crate::addins_panel::offer_for_batch(
+            self.rows.iter().filter_map(|row| row.report.as_ref()),
+            self.fusion_exporter_dismissed.as_deref(),
+        ) && self.updater.addins.suggestion(ui, self.onshape_locale)
+        {
+            self.fusion_exporter_dismissed = Some(dutchman::BUILD_VERSION.to_owned());
+        }
         let first = (reveal == Some(Reveal::FirstIssue)).then_some(view.first_to_show);
         let mut action = None;
         let running = !log_ready || self.diagnosis.is_some() || self.updater.blocks_conversions();
@@ -6529,6 +6571,10 @@ impl eframe::App for App {
                 serde_json::json!(self.onshape.keys_marker()),
             );
             object.insert("report_ids".into(), serde_json::json!(self.consent.ids));
+            object.insert(
+                "fusion_exporter_dismissed".into(),
+                serde_json::json!(self.fusion_exporter_dismissed),
+            );
             object.insert("update".into(), self.updater.saved());
             object.insert("report_policy".into(), self.report_policy.saved());
             if let Some(log) = &self.dismissed_unfinished {

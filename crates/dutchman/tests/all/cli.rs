@@ -593,7 +593,14 @@ fn an_unreadable_archive_suggests_recovery_in_text_and_json() {
     assert_eq!(report["error"]["stage"], "decode");
     assert_eq!(report["error"]["upstream"], "cadmpeg");
     let message = report["error"]["message"].as_str().unwrap();
-    assert_text_error_with_progress(&text, &input, &format!("dutchman: {message}"));
+    // A damaged archive also gets the way out for someone who still has the design in Fusion.
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            format!("dutchman: {message}"),
+            format!("dutchman: {}", dutchman::fusion_advice::HINT),
+        ]
+    );
     assert!(!output.exists());
 }
 
@@ -7102,6 +7109,38 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 requested.to_str().unwrap()
             );
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
+        }
+    }
+}
+
+#[test]
+fn fusion_exporter_hint_is_text_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("unreadable.f3d");
+    std::fs::write(&input, b"synthetic unreadable archive").unwrap();
+    for flags in [
+        vec![],
+        vec!["--json"],
+        vec!["--quiet"],
+        vec!["--json", "--quiet"],
+    ] {
+        let mut args = vec!["convert", input.to_str().unwrap(), "--no-verify"];
+        args.extend(flags.iter().copied());
+        let out = dutchman(&args);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches(dutchman::fusion_advice::HINT).count(),
+            usize::from(flags.is_empty()),
+            "{stderr}"
+        );
+        if flags.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(
+                report["fusion_exporter"]["install_command"],
+                "dutchman addin install fusion"
+            );
         }
     }
 }

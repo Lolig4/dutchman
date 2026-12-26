@@ -21,6 +21,7 @@ pub mod drawings;
 pub mod dxf;
 pub mod features;
 pub mod formats;
+pub mod fusion_advice;
 pub mod identity;
 pub mod inputs;
 pub mod investigate;
@@ -1107,7 +1108,9 @@ pub fn convert_success(input: &Path, output: &Path, report: &Report) -> Value {
         "output".to_owned(),
         json!({"path": output.display().to_string(), "format": format}),
     );
-    Value::Object(out)
+    let mut report = Value::Object(out);
+    fusion_advice::annotate(&mut report);
+    report
 }
 
 /// What converting a file would carry across, found without writing anything.
