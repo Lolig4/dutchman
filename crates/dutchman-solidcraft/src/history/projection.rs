@@ -687,15 +687,18 @@ struct End {
     held: bool,
 }
 
+/// What [`add_link`] wrote: its points, and its lines and arcs with whether each can be found
+/// again.
+type Added = (Vec<End>, Vec<(Curve, bool)>);
+
 /// Writes `link` with the curves and points SolidCraft's `made` link has in `projected`, as
-/// construction curves. Gives its points, and its lines and arcs, each with whether it can be
-/// found again.
+/// construction curves.
 fn add_link(
     feature: &mut Value,
     mut link: Value,
     made: &Value,
     projected: &Value,
-) -> Result<(Vec<End>, Vec<(Curve, bool)>), String> {
+) -> Result<Added, String> {
     const BAD: &str = "the written sketch is malformed";
     let id = made.get("id").ok_or(OTHER)?;
     let world = positions(projected);

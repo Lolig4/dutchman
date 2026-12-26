@@ -25,7 +25,7 @@ pub(crate) struct Unlinked {
 pub(crate) fn note(report: &mut Report, sketch: &Unlinked) {
     report.push(
         Severity::Degraded,
-        &format!("sketch \"{}\"", sketch.name),
+        format!("sketch \"{}\"", sketch.name),
         format!(
             "it doesn't follow the face its curves were projected from, and {}",
             sketch.why
