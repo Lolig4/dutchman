@@ -98,7 +98,8 @@ impl Panel {
                 _ => Text::FusionGuideUnknown,
             },
         );
-        if let Some(state) = &state {
+        // An installed add-in's version belongs to step 2; here it would read as Fusion's own.
+        if let Some(state) = state.as_ref().filter(|state| !local_fusion(state)) {
             ui.label(state_text(locale, Program::Fusion, state));
         }
         self.addin_step(ui, locale, state.as_ref());
@@ -149,7 +150,7 @@ impl Panel {
                 _ => Text::FusionGuideUnknown,
             },
         );
-        if let Some(state) = state {
+        if let Some(state) = state.filter(|state| local_fusion(state)) {
             ui.label(state_text(locale, Program::Fusion, state));
             if self.running == Some(Program::Fusion) {
                 ui.spinner();
