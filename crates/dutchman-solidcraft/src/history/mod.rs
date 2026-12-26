@@ -1267,9 +1267,6 @@ impl History {
         prefix: &str,
         taken: &mut std::collections::BTreeSet<String>,
     ) {
-        for sketch in &mut self.unlinked {
-            sketch.pending.sketch += offset;
-        }
         self.relocate_with(offset, component, prefix, taken, &BTreeMap::new());
     }
 
@@ -1337,6 +1334,9 @@ impl History {
         taken: &mut BTreeSet<String>,
         shared: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
+        for sketch in &mut self.unlinked {
+            sketch.pending.sketch = sketch.pending.sketch.saturating_add(offset);
+        }
         self.params.retain(|row| {
             let name = row.get("name").and_then(Value::as_str);
             !name.is_some_and(|name| shared.contains_key(name))

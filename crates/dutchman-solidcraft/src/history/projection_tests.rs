@@ -455,3 +455,16 @@ fn every_name_a_link_is_written_with_moves_into_the_assembly() {
         assert_eq!(features(&history), moved);
     }
 }
+
+#[test]
+fn a_sketch_waiting_for_the_other_parts_keeps_its_number_in_the_assembly() {
+    // Several parts of one source file, and one of a file of its own.
+    for file in [Some("one"), None] {
+        let mut history = history();
+        link(&mut history, &mut solidcraft(Fault::Elsewhere));
+        let (mut taken, mut written) = Default::default();
+        history.relocate_part(100, 2, "Part", &mut taken, file, &mut written);
+        assert_eq!(history.features[0]["id"], 103);
+        assert_eq!(history.unlinked[0].pending.sketch, 103);
+    }
+}
