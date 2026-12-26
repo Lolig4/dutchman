@@ -98,10 +98,10 @@ pub(crate) trait Host {
         None
     }
 
-    /// The volume SolidCraft measures of the one body recorded after the source feature with
-    /// this id, imported alone.
-    fn recorded_volume(&mut self, _feature: &str) -> Option<f64> {
-        None
+    /// The bodies recorded after the source feature with this id as SolidCraft holds each,
+    /// imported alone.
+    fn recorded_bodies(&mut self, _feature: &str) -> Vec<crate::verify::Placed> {
+        Vec::new()
     }
 
     /// Whether an earlier replay showed that the profile given for the source feature `id` does

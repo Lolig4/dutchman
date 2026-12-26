@@ -2446,6 +2446,19 @@ pub(crate) struct Placed {
     pub kernel_faces: Option<u64>,
 }
 
+impl Placed {
+    /// Whether this body lies where the source has `stored`, as near as an exact place is held.
+    pub(crate) fn lies_at(&self, stored: &StoredBody) -> bool {
+        let (Some(center), Some(size), true) = (self.center, self.size, stored.exact) else {
+            return false;
+        };
+        let (minimum, share) = crate::tolerances::STORED_EXACT;
+        let square = center.iter().zip(&stored.center);
+        let square: f64 = square.map(|(a, b)| (a - b) * (a - b)).sum();
+        square.sqrt() <= (size * share).max(minimum)
+    }
+}
+
 impl StoredBody {
     /// What a stored body is, where SolidCraft measured its own shape: only with its box and
     /// volume, since a box alone can't tell one shape from another.

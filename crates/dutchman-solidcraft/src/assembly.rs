@@ -1092,7 +1092,7 @@ fn map_and_check(
             progress,
             stored,
             known: BTreeMap::new(),
-            volumes: BTreeMap::new(),
+            recorded: BTreeMap::new(),
             refusal: None,
         },
         progress,

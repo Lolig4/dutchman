@@ -1320,24 +1320,28 @@ impl SolidCraftWriter {
         true
     }
 
-    /// The volume SolidCraft measures of the one body recorded after the source feature
-    /// `feature`, imported alone, for a record its volume cannot be worked out from.
-    fn recorded_volume(&self, model: &Model, feature: &str) -> Option<f64> {
-        let cli = self.selected_evaluator(&self.verification).ok()?;
-        let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
-        let mut nests = states.recorded(feature)?.after.into_iter();
-        let (nest, None) = (nests.next()?, nests.next()) else {
-            return None;
+    /// The bodies recorded after the source feature `feature` as SolidCraft holds each, imported
+    /// alone. One it cannot measure is left out.
+    fn recorded_bodies(&self, model: &Model, feature: &str) -> Vec<verify::Placed> {
+        /// The most bodies of one step that are measured.
+        const MOST: usize = 16;
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return Vec::new();
         };
-        let text = history::base::recorded_step(
-            "recorded body",
-            "recorded",
-            model,
-            &nest.id,
-            nest.records,
-        )
-        .ok()?;
-        self.measure_alone(model, cli.as_ref(), &text)?.volume
+        let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+        let nests = states.recorded(feature).map(|recorded| recorded.after);
+        let nests = nests
+            .filter(|nests| nests.len() <= MOST)
+            .unwrap_or_default();
+        nests
+            .into_iter()
+            .filter_map(|nest| {
+                let (id, records) = (&nest.id, nest.records);
+                let text =
+                    history::base::recorded_step("recorded body", "recorded", model, id, records);
+                self.measure_alone(model, cli.as_ref(), &text.ok()?)
+            })
+            .collect()
     }
 
     /// Takes the source's own state after each step as what the replay has to match. A body
@@ -3442,7 +3446,7 @@ impl SolidCraftWriter {
                 progress,
                 stored,
                 known: BTreeMap::new(),
-                volumes: BTreeMap::new(),
+                recorded: BTreeMap::new(),
                 refusal: None,
             },
             progress,
@@ -3626,8 +3630,8 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) stored: &'a DesignStates<'a>,
     /// The stored shapes SolidCraft measured for this inference.
     pub(crate) known: BTreeMap<String, Option<verify::states::Replayed>>,
-    /// The volumes SolidCraft measured of recorded bodies, by source feature.
-    pub(crate) volumes: BTreeMap<String, Option<f64>>,
+    /// The recorded bodies SolidCraft measured, by source feature.
+    pub(crate) recorded: BTreeMap<String, Vec<verify::Placed>>,
     /// The last refusal of a replay asked for its bodies.
     pub(crate) refusal: Option<String>,
 }
@@ -3670,8 +3674,8 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.refused()
     }
 
-    fn recorded_volume(&mut self, feature: &str) -> Option<f64> {
-        self.0.recorded_volume(feature)
+    fn recorded_bodies(&mut self, feature: &str) -> Vec<verify::Placed> {
+        self.0.recorded_bodies(feature)
     }
 
     fn bodies(
@@ -3769,13 +3773,12 @@ impl history::infer::Host for Measuring<'_, '_> {
         self.refusal.take()
     }
 
-    fn recorded_volume(&mut self, feature: &str) -> Option<f64> {
-        if let Some(known) = self.volumes.get(feature) {
-            return *known;
-        }
-        let volume = self.writer.recorded_volume(self.model, feature);
-        self.volumes.insert(feature.to_owned(), volume);
-        volume
+    fn recorded_bodies(&mut self, feature: &str) -> Vec<verify::Placed> {
+        let (writer, model) = (self.writer, self.model);
+        self.recorded
+            .entry(feature.to_owned())
+            .or_insert_with(|| writer.recorded_bodies(model, feature))
+            .clone()
     }
 
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
@@ -4704,7 +4707,7 @@ impl SolidCraftWriter {
                 progress,
                 stored,
                 known: BTreeMap::new(),
-                volumes: BTreeMap::new(),
+                recorded: BTreeMap::new(),
                 refusal: None,
             },
             progress,

@@ -736,26 +736,30 @@ pub(super) fn attach_recorded_result(
     }
 }
 
-/// Gives the one body `stored` after `feature` the volume SolidCraft measures of it where the
-/// record's own cannot be read, so that the step is held to it like any other. True when it did.
+/// Gives each body `stored` after `feature` whose own volume cannot be read from the record the
+/// one SolidCraft measures of it, so that the step is held to it like any other. The measured
+/// body is the only one that lies where the record has it. True when one was given.
 fn measure_unread(
     feature: &Value,
     stored: &mut [crate::verify::StoredBody],
     check: &mut infer::Check<'_>,
 ) -> bool {
-    let [body] = stored else {
-        return false;
-    };
-    if body.volume.is_some() || body.faces.is_none() {
-        return false;
-    }
+    let unread = |body: &crate::verify::StoredBody| body.volume.is_none() && body.faces.is_some();
     let id = feature.get("id").and_then(Value::as_str);
-    let Some(volume) = id.and_then(|id| check.recorded_volume(id)) else {
+    let Some(id) = id.filter(|_| stored.iter().any(unread)) else {
         return false;
     };
-    body.volume = Some(volume);
-    body.volume_bound = 0.0;
-    true
+    let measured = check.recorded_bodies(id);
+    let mut given = false;
+    for body in stored.iter_mut().filter(|body| unread(body)) {
+        let mut there = measured.iter().filter(|placed| placed.lies_at(body));
+        if let (Some(placed), None) = (there.next(), there.next()) {
+            body.volume = placed.volume;
+            body.volume_bound = 0.0;
+            given |= placed.volume.is_some();
+        }
+    }
+    given
 }
 
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
@@ -8366,6 +8370,16 @@ mod tests {
 
     #[test]
     fn a_recorded_body_whose_volume_cannot_be_read_is_measured() {
+        fn placed(x: f64, volume: f64) -> crate::verify::Placed {
+            crate::verify::Placed {
+                lengths: None,
+                center: Some([x, 0.0, 0.0]),
+                size: Some(10.0),
+                volume: Some(volume),
+                faces: Some(7),
+                kernel_faces: Some(9),
+            }
+        }
         struct Measures(usize);
         impl infer::Host for Measures {
             fn fit(
@@ -8377,50 +8391,44 @@ mod tests {
             ) -> infer::Fit {
                 infer::Fit::Unknown
             }
-            fn recorded_volume(&mut self, _: &str) -> Option<f64> {
+            fn recorded_bodies(&mut self, _: &str) -> Vec<crate::verify::Placed> {
                 self.0 += 1;
-                Some(5.0)
+                [0.0, 50.0].map(|x| placed(x, 5.0 + x)).to_vec()
             }
         }
-        let body = |volume| crate::verify::StoredBody {
+        let body = |x, volume, faces| crate::verify::StoredBody {
             lengths: None,
-            center: [0.0; 3],
+            center: [x, 0.0, 0.0],
             exact: true,
             volume,
             volume_bound: 0.0,
-            faces: Some(8),
+            faces,
             merged: Some(7),
             complete: false,
         };
         let step = json!({"id": "step"});
         let mut host = Measures(0);
-        // One with a volume, and one of several, which a single number can't speak for.
-        assert!(!measure_unread(&step, &mut [body(Some(4.0))], &mut host));
-        assert!(!measure_unread(
-            &step,
-            &mut [body(None), body(None)],
-            &mut host
-        ));
+        // One with a volume, and one the step left alone, of which nothing is recorded.
+        let mut read = [body(0.0, Some(4.0), Some(8)), body(9.0, None, None)];
+        assert!(!measure_unread(&step, &mut read, &mut host));
         assert_eq!(host.0, 0);
         // Its joined faces alone prove no body; with the volume measured they do.
-        let replayed = |volume| {
-            [crate::verify::Placed {
-                lengths: None,
-                center: Some([0.0; 3]),
-                size: Some(10.0),
-                volume: Some(volume),
-                faces: Some(7),
-                kernel_faces: Some(9),
-            }]
-        };
         let differs = |stored: &[crate::verify::StoredBody], volume| {
-            crate::verify::profile_bodies_differ(Some(stored), Some(&replayed(volume))).is_some()
+            let replayed = [placed(9.0, 1.0), placed(50.0, volume)];
+            crate::verify::profile_bodies_differ(Some(stored), Some(&replayed)).is_some()
         };
-        let mut stored = [body(None)];
-        assert!(differs(&stored, 5.0));
+        let mut stored = [body(9.0, None, None), body(50.0, None, Some(8))];
+        assert!(differs(&stored, 55.0));
         assert!(measure_unread(&step, &mut stored, &mut host));
-        assert!(!differs(&stored, 5.0));
-        assert!(differs(&stored, 6.0));
+        assert_eq!(stored.map(|body| body.volume), [None, Some(55.0)]);
+        assert!(!differs(&stored, 55.0));
+        assert!(differs(&stored, 56.0));
+        // None of the measured bodies lies there.
+        assert!(!measure_unread(
+            &step,
+            &mut [body(20.0, None, Some(8))],
+            &mut host
+        ));
     }
 
     #[test]

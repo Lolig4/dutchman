@@ -141,7 +141,7 @@ impl SolidCraftWriter {
                 progress,
                 stored,
                 known: Default::default(),
-                volumes: Default::default(),
+                recorded: Default::default(),
                 refusal: None,
             }),
             progress,
@@ -188,7 +188,7 @@ impl SolidCraftWriter {
             progress,
             stored,
             known: Default::default(),
-            volumes: Default::default(),
+            recorded: Default::default(),
             refusal: None,
         };
         let version = self.resolved_version();
