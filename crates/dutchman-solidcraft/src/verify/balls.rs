@@ -4,7 +4,7 @@
 //! free-form surface that describes the ball exactly, and then counts one spherical face fewer
 //! than the source has. A count can't tell that from a missing face, the faces themselves can:
 //! each ball face of the source has to be there as a face of its own, in the same place, with the
-//! same area and with its whole boundary on that ball.
+//! same area, with its whole boundary on that ball and with the ball's points inside it on it.
 
 use std::time::Duration;
 
@@ -18,6 +18,9 @@ type V3 = [f64; 3];
 
 /// Bodies with more faces or edges than this keep their counts.
 const LIMIT: usize = 20_000;
+
+/// How far from the middle of a face toward its boundary its inside is looked at.
+const INSIDE: [f64; 3] = [0.25, 0.5, 0.75];
 
 /// A face of the source that lies on a ball.
 struct Ball {
@@ -70,11 +73,48 @@ impl Ball {
                 .iter()
                 .all(|edge| [edge.start, edge.mid, edge.end].into_iter().all(on))
     }
+
+    /// The point of the ball in the direction of `at` from its center.
+    fn toward(&self, at: V3) -> Option<V3> {
+        let far = distance(at, self.center);
+        let [x, y, z] = at;
+        let [cx, cy, cz] = self.center;
+        let on = |p: f64, c: f64| c + (p - c) * self.radius / far;
+        (far > FACE_POSITION_MM).then(|| [on(x, cx), on(y, cy), on(z, cz)])
+    }
+
+    /// Points of the ball inside the face `edges` bound: its middle, and some on the way from
+    /// there to each edge.
+    fn inside(&self, edges: &[&ReplayedEdge]) -> Option<Vec<V3>> {
+        let middle = self.toward(self.centroid)?;
+        let mut points = vec![middle];
+        for edge in edges {
+            for end in [edge.start, edge.mid] {
+                for part in INSIDE {
+                    let [x, y, z] = middle;
+                    let [ex, ey, ez] = end;
+                    let at = |from: f64, to: f64| from + (to - from) * part;
+                    points.push(self.toward([at(x, ex), at(y, ey), at(z, ez)])?);
+                }
+            }
+        }
+        Some(points)
+    }
 }
 
-/// Whether every ball face among the source's `faces` is one of the `written` ones, each
-/// another one.
-fn all_there(faces: &[Value], written: &[Value], edges: &[ReplayedEdge]) -> Option<bool> {
+/// How far a point is from a face, measured on the face itself. None where SolidCraft answers
+/// from its display mesh, whose points lie beside a round face.
+fn off(answer: &Value) -> Option<f64> {
+    (answer.get("closest_exact").and_then(Value::as_bool) != Some(false))
+        .then(|| answer.get("distance_mm")?.as_f64())
+        .flatten()
+        .filter(|off| off.is_finite())
+}
+
+/// The points that have to lie on free-form faces, each with the index of its face, where every
+/// ball face among the source's `faces` is one of the `written` ones, each another one. None
+/// where one isn't or something is unread.
+fn all_there(faces: &[Value], written: &[Value], edges: &[ReplayedEdge]) -> Option<Vec<(u64, V3)>> {
     let names: Vec<&str> = written
         .iter()
         .map(|face| face.get("name")?.as_str())
@@ -94,21 +134,22 @@ fn all_there(faces: &[Value], written: &[Value], edges: &[ReplayedEdge]) -> Opti
         }
     }
     let mut taken = vec![false; written.len()];
-    let mut balls = 0usize;
+    let mut points = Vec::new();
     for face in faces.iter().filter(|face| kind(face) == Some("sphere")) {
         let ball = Ball::read(face)?;
-        balls = balls.saturating_add(1);
         let found = written
             .iter()
             .zip(&around)
             .zip(&mut taken)
             .find(|((face, edges), taken)| !**taken && ball.is(face, edges));
-        let Some((_, taken)) = found else {
-            return Some(false);
-        };
+        let ((face, edges), taken) = found?;
         *taken = true;
+        if kind(face) == Some("other") {
+            let index = face.get("index")?.as_u64()?;
+            points.extend(ball.inside(edges)?.into_iter().map(|at| (index, at)));
+        }
     }
-    Some(balls > 0)
+    Some(points)
 }
 
 /// Whether the replay lacks spherical faces and nothing else by their counts: `check` is a
@@ -173,13 +214,26 @@ pub(super) fn confirm(
                 .map(replayed_edge)
                 .collect::<Result<_, _>>()
                 .ok()?;
-            all_there(&faces, &there, &edges)
+            // The middle of a display triangle, which SolidCraft lists for such a face, isn't on
+            // it. These are points of the ball, measured to the face itself.
+            let points = all_there(&faces, &there, &edges)?;
+            let script: Vec<Value> = points
+                .iter()
+                .map(|(face, at)| {
+                    json!({"command": "inspect.measure", "params": {"items": [
+                        {"type": "vertex", "body": to, "point": at},
+                        {"type": "face", "body": to, "index": face}]}})
+                })
+                .collect();
+            let answers = cli.run(history, &script, timeout, "face points").ok()?;
+            let on = |answer| off(answer).is_some_and(|off| off <= FACE_POSITION_MM);
+            Some(!points.is_empty() && answers.len() == points.len() && answers.iter().all(on))
         })();
         if let (Some(true), Some(fields)) = (proven, check.as_object_mut()) {
             fields.insert("status".to_owned(), json!("pass"));
             fields.insert(
                 "reason".to_owned(),
-                json!("each spherical source face has a replayed face of its own with its place, area and boundary; SolidCraft measures some of them as free-form"),
+                json!("each spherical source face has a replayed face of its own with its place, area, boundary and inside; SolidCraft measures some of them as free-form"),
             );
         }
     }
@@ -225,7 +279,9 @@ mod tests {
         let mut faces = Vec::new();
         let mut edges = Vec::new();
         for (name, kind, x) in corners {
-            faces.push(corner(name, kind, *x));
+            let mut face = corner(name, kind, *x);
+            face["index"] = json!(faces.len());
+            faces.push(face);
             faces.extend((0..3).map(|at| {
                 json!({"name": format!("{name}w{at}"), "surface_type": "cylinder", "area": 5.0,
                     "centroid": [x, 5.0, 5.0], "point": [x, 5.0, 5.0]})
@@ -271,7 +327,18 @@ mod tests {
         ) -> Result<Vec<Value>, String> {
             let (faces, edges) = self.side(design);
             let answer = |step: &Value| {
-                if step["command"] == "model.faces" {
+                if step["command"] == "inspect.measure" {
+                    // A face is on its ball but where the test dents it, and says so itself.
+                    let items = &step["params"]["items"];
+                    let face =
+                        &faces[usize::try_from(items[1]["index"].as_u64().unwrap()).unwrap()];
+                    let at = vector(items[0].get("point")).unwrap();
+                    let center = [face["centroid"][0].as_f64().unwrap() - 1.0, 0.0, 0.0];
+                    assert!((distance(at, center) - 2.0).abs() < 1e-9);
+                    let middle = (at[1] - at[2]).abs() < 1e-9 && at[1] > 1.15 && at[1] < 1.16;
+                    let dent = face["dent"].as_f64().filter(|_| middle);
+                    json!({"distance_mm": dent.unwrap_or(1e-8), "closest_exact": face.get("exact")})
+                } else if step["command"] == "model.faces" {
                     json!({"body": step["params"]["body"], "faces": faces})
                 } else {
                     json!({"body": step["params"]["body"], "edges": edges})
@@ -327,12 +394,22 @@ mod tests {
         assert_eq!(written(&|_| {}), "pass");
         // Face 0 is the free-form corner at 40 mm, edges 0 to 2 bound it.
         type Edit = fn(&mut (Vec<Value>, Vec<Value>));
-        let edits: [(&str, Edit); 8] = [
+        let edits: [(&str, Edit); 11] = [
             ("another place", |body| {
                 body.0[0]["centroid"][1] = json!(1.001)
             }),
             ("another size", |body| body.0[0]["area"] = json!(6.2835)),
             ("another boundary", |body| body.1[1]["mid"][2] = json!(1.5)),
+            // As deep as a display triangle lies inside a round face of this size.
+            ("a dent in its middle", |body| {
+                body.0[0]["dent"] = json!(0.0078)
+            }),
+            ("points measured on the mesh", |body| {
+                body.0[0]["exact"] = json!(false)
+            }),
+            ("no index", |body| {
+                body.0[0].as_object_mut().unwrap().remove("index");
+            }),
             ("another kind", |body| {
                 body.0[0]["surface_type"] = json!("torus")
             }),

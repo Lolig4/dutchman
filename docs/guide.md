@@ -720,7 +720,7 @@ match for planes, cylinders, cones, and spheres. For sources with free-form face
 explicit analytic counts are minimums, allowing source B-splines to replay as analytic
 surfaces. SolidCraft can measure the ball where round edges meet as a free-form face: such a
 corner counts where a replayed face of its own has the centroid, area and boundary of the
-source's spherical one. Mesh bodies skip that check too. A mismatch
+source's spherical one, and points of that ball inside it lie on it. Mesh bodies skip that check too. A mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
 informational.
 
