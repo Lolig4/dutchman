@@ -572,6 +572,7 @@ mod tests {
             missing: 0,
             curves: vec!["c2".to_owned()],
             points: Vec::new(),
+            held: Vec::new(),
         });
         let candidate = |copy: bool| {
             json!({"name": "Cut", FIELD: {"sketch": "s", "copy": copy, "bounds": ["c1"],
