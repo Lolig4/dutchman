@@ -199,6 +199,18 @@ fn resolved_flange_edges_still_require_historical_membership() {
         project_row(&value).unwrap().0["value"]["edges"]["value"]["edges"],
         json!(["edge"])
     );
+    // An edge named by itself, as a pick whose identity was proven is.
+    let mut named = value.clone();
+    let pick = &mut named["kind"]["value"]["edges"]["picks"]["value"][0];
+    pick["target"] = json!({"kind":"edge","value":"edge"});
+    assert_eq!(
+        project_row(&named).unwrap().0["value"]["edges"]["value"]["edges"],
+        json!(["edge"])
+    );
+    // One whose target and identity are two edges names neither for certain.
+    let pick = &mut named["kind"]["value"]["edges"]["picks"]["value"][0];
+    pick["target"]["value"] = json!("other");
+    assert!(project_row(&named).is_err());
     value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"] =
         json!("final-edge");
     assert_eq!(
