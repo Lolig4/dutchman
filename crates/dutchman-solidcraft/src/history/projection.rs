@@ -65,6 +65,28 @@ pub(crate) struct Pending {
     pub held: Vec<String>,
 }
 
+/// Whether outlines with projected circles, and faces whose edges must be projected one by one, are
+/// linked. Off: SolidCraft refuses a sketch once an edge projected into it is gone, with all that
+/// is built from it, where the source keeps the curve in its last place.
+#[cfg(not(test))]
+fn single_edges_linked() -> bool {
+    const LINKED: bool = false;
+    LINKED
+}
+
+#[cfg(test)]
+thread_local! {
+    static SINGLE_EDGES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+fn single_edges_linked() -> bool {
+    SINGLE_EDGES.get()
+}
+
+const SINGLE_EDGES_OFF: &str =
+    "SolidCraft would refuse the sketch once one of its projected edges is gone";
+
 pub(super) const NOWHERE: &str =
     "no faces parallel to it have edges along all of its projected curves";
 
@@ -522,6 +544,21 @@ fn sources(
     steps: &[u64],
     run: &mut Runner<'_>,
 ) -> Result<(Survey, Vec<Face>, Edgewise), String> {
+    let mut rows = drawn
+        .pointer("/sketch/curves")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    let has_circle = rows.any(|row| {
+        row.get("type").and_then(Value::as_str) == Some("circle")
+            && row
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| pending.curves.iter().any(|curve| curve == id))
+    });
+    if has_circle && !single_edges_linked() {
+        return Err(SINGLE_EDGES_OFF.to_owned());
+    }
     let mut survey = survey(history, pending, steps, run)?;
     let mut faces = faces_along(&survey)?;
     let mut beside = Edgewise::default();
@@ -906,6 +943,9 @@ fn link_faces(
         .map(|(_, pick)| pick.face)
         .collect();
     if !nameless.is_empty() {
+        if !single_edges_linked() {
+            return Err(SINGLE_EDGES_OFF.to_owned());
+        }
         return Ok(Linked::Nameless(nameless));
     }
     let feature = history.features.get_mut(at).ok_or(OTHER)?;

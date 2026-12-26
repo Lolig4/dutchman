@@ -847,6 +847,29 @@ fn edges_solidcraft_would_join_are_projected_one_by_one() {
 }
 
 #[test]
+fn circles_and_single_edges_stay_fixed_while_they_are_not_linked() {
+    let round_edge = [round(3.0, TAU * 3.0)];
+    let circle = json!([{"id": "c1", "type": "circle", "c": 0, "r": 3.0}]);
+    let line = json!([{"id": "l1", "type": "line", "a": 0, "b": 1}]);
+    let joined = [
+        straight("joined|A", [0.0, 0.0, 1.0], [3.0, 0.0, 1.0]),
+        straight("joined|B", [3.0, 0.0, 1.0], [5.0, 0.0, 1.0]),
+    ];
+    let mut round = drawing(&[[5.0, 5.0]], circle, json!([]), &[&["c1"]]);
+    let mut single = drawing(&[[0.0, 0.0], [5.0, 0.0]], line, json!([]), &[&["l1"]]);
+    SINGLE_EDGES.set(false);
+    let first = link(&mut round, &mut scene(&[("T", UP)], &round_edge));
+    let second = link(&mut single, &mut scene(&[("joined", UP)], &joined));
+    SINGLE_EDGES.set(true);
+    for (history, why) in [(round, first), (single, second)] {
+        let sketch = &history.features[0]["sketch"];
+        assert_eq!(sketch.get("links"), None);
+        assert_eq!(sketch["curves"][0]["fixed"], true);
+        assert!(why[0].1.contains(SINGLE_EDGES_OFF), "{}", why[0].1);
+    }
+}
+
+#[test]
 fn an_edge_numbered_among_those_of_two_faces_is_beside_both() {
     let known = BTreeSet::from(["F1:top", "F2:side:l1", "F3:side:l4~2"]);
     assert_eq!(
