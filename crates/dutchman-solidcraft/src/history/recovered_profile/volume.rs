@@ -640,6 +640,12 @@ pub(in crate::history) fn nurbs_length(curve: &Value, range: (f64, f64)) -> Opti
     Some((fine, end(range.0)?, end(range.1)?))
 }
 
+/// The points of a NURBS curve over `range`, 65 per knot span.
+pub(in crate::history) fn nurbs_points(curve: &Value, (from, to): (f64, f64)) -> Option<Vec<V3>> {
+    let curve = Curve::read(curve)?;
+    Run::Nurbs { curve, from, to }.dense()
+}
+
 /// How far `point` lies from the NURBS curve `curve` between the parameters of `range`: the
 /// nearest of a fine sampling of each span, narrowed by ternary search. `None` when the curve
 /// is not read.

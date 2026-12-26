@@ -1406,7 +1406,8 @@ fn stored_inputs(
                 length,
                 straight: false,
                 circle: None,
-                recorded: Recorded::stored(sample, ends),
+                recorded: Recorded::stored(sample, ends)
+                    .map(|recorded| recorded.between(sample, state)),
             }
         };
         // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
@@ -2350,7 +2351,7 @@ pub(crate) fn prove(
                 )?;
                 same_length(measured, input.length)
             } else {
-                rebuilt_length(edge, input)
+                rebuilt_length(edge, input) || on_recorded_curve(input, edge)
             };
             if !fits {
                 return Err(INPUT_LENGTH.to_owned());
@@ -2421,7 +2422,12 @@ pub(crate) fn prove(
 #[derive(Clone, Debug)]
 enum Recorded {
     Ellipse(Ellipse),
-    Nurbs { curve: Value, range: (f64, f64) },
+    Nurbs {
+        curve: Value,
+        range: (f64, f64),
+        /// The surfaces of the two faces the source edge runs between.
+        sides: Option<[Value; 2]>,
+    },
 }
 
 impl Recorded {
@@ -2435,20 +2441,92 @@ impl Recorded {
         Some(Self::Nurbs {
             curve: sample.pointer("/carrier/curve")?.clone(),
             range: (range.first()?.as_f64()?, range.get(1)?.as_f64()?),
+            sides: None,
         })
+    }
+
+    /// The same with the faces its `sample` names, by their surfaces in `state`.
+    fn between(mut self, sample: &Value, state: &Value) -> Self {
+        let surface = |face: &Value| {
+            let rows = state.get("face_geometry")?.as_array()?;
+            let mut rows = rows.iter().filter(|row| row.get("face") == Some(face));
+            let (row, None) = (rows.next()?, rows.next()) else {
+                return None;
+            };
+            row.get("surface").cloned()
+        };
+        if let Self::Nurbs { sides, .. } = &mut self {
+            let faces = sample.get("faces").and_then(Value::as_array);
+            *sides = match faces.map(Vec::as_slice) {
+                Some([a, b]) if a != b => surface(a).zip(surface(b)).map(|(a, b)| [a, b]),
+                _ => None,
+            };
+        }
+        self
+    }
+
+    /// Whether `edge` is where the two faces of the source edge meet. A source can store that
+    /// curve as an approximation that leaves its own faces by far more than the position
+    /// tolerance, while the rebuilt edge runs on them. So the ends of the source edge and the
+    /// rebuilt midpoint each have to lie on both of the source's surfaces, which have to cross
+    /// there, and the rebuilt midpoint may be no farther from the stored curve than that curve
+    /// itself is from its faces.
+    fn crossing(&self, ends: Segment, edge: &ReplayedEdge) -> bool {
+        let Self::Nurbs {
+            curve,
+            range,
+            sides: Some([a, b]),
+        } = self
+        else {
+            return false;
+        };
+        let on = |point: V3| {
+            [a, b]
+                .iter()
+                .all(|side| off_surface(side, point).is_some_and(|(off, _)| off.abs() <= TOLERANCE))
+        };
+        let chord = distance(edge.start, edge.end);
+        if !same(ends, (edge.start, edge.end))
+            || !(edge.length > chord && !same_length(edge.length, chord))
+            || ![ends.0, ends.1, edge.mid].into_iter().all(on)
+        {
+            return false;
+        }
+        let crosses = || {
+            let (_, one) = off_surface(a, edge.mid)?;
+            let (_, other) = off_surface(b, edge.mid)?;
+            let sine = cross(one, other);
+            Some(dot(sine, sine).sqrt() >= CROSSING)
+        };
+        let stored = || {
+            use super::recovered_profile::volume::{nurbs_distance, nurbs_points};
+            let mut worst = 0.0_f64;
+            for point in nurbs_points(curve, *range)? {
+                for side in [a, b] {
+                    worst = worst.max(off_surface(side, point)?.0.abs());
+                }
+            }
+            let gap = nurbs_distance(curve, *range, edge.mid)?;
+            Some(gap <= worst.max(TOLERANCE))
+        };
+        crosses() == Some(true) && stored() == Some(true)
     }
 
     /// Whether `point` lies on the arc, as near as two points of one edge may be.
     fn holds(&self, point: V3) -> bool {
         match self {
             Self::Ellipse(ellipse) => ellipse.holds(point),
-            Self::Nurbs { curve, range } => {
+            Self::Nurbs { curve, range, .. } => {
                 super::recovered_profile::volume::nurbs_distance(curve, *range, point)
                     .is_some_and(|distance| distance <= TOLERANCE)
             }
         }
     }
 }
+
+/// The least sine of the angle at which two faces have to cross for a point on both to be on
+/// their edge: within ten position tolerances of it then.
+const CROSSING: f64 = 0.1;
 
 /// Whether a rebuilt edge is the recorded elliptical or NURBS arc, though its midpoint is not the
 /// recorded one: the two have the same ends, the rebuilt midpoint lies on the recorded arc,
@@ -2458,7 +2536,41 @@ fn on_recorded_curve(input: &Input, edge: &ReplayedEdge) -> bool {
         same(input.ends, (edge.start, edge.end))
             && recorded.holds(edge.mid)
             && rebuilt_length(edge, input)
+            || recorded.crossing(input.ends, edge)
     })
+}
+
+/// How far `point` is from a plane, cylinder, sphere or torus, and the direction square to the
+/// surface there. `None` for another surface, or at a point where that is not defined.
+fn off_surface(surface: &Value, point: V3) -> Option<(f64, V3)> {
+    let at = |key: &str| v3(surface.get(key));
+    let size = |key: &str| Some(surface.get(key)?.as_f64()?.abs());
+    let split = |origin: V3, axis: V3| {
+        let from = sub(point, origin);
+        let along = scale(axis, dot(from, axis));
+        (along, sub(from, along))
+    };
+    let length = |v: V3| dot(v, v).sqrt();
+    match surface.get("kind")?.as_str()? {
+        "plane" => {
+            let normal = at("normal").and_then(unit)?;
+            Some((dot(sub(point, at("origin")?), normal), normal))
+        }
+        "sphere" => {
+            let from = sub(point, at("center")?);
+            Some((length(from) - size("radius")?, unit(from)?))
+        }
+        "cylinder" => {
+            let (_, out) = split(at("origin")?, at("axis").and_then(unit)?);
+            Some((length(out) - size("radius")?, unit(out)?))
+        }
+        "torus" => {
+            let (along, out) = split(at("center")?, at("axis").and_then(unit)?);
+            let tube = add(along, sub(out, scale(unit(out)?, size("major_radius")?)));
+            Some((length(tube) - size("minor_radius")?, unit(tube)?))
+        }
+        _ => None,
+    }
 }
 
 /// Whether a rebuilt edge is the input edge, with an end that slid along it. Where an edge meets
@@ -5039,6 +5151,61 @@ mod tests {
                 "major_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
                 "major_radius": a, "minor_radius": b},
             "range": [0.0, to]}})
+    }
+
+    #[test]
+    fn an_edge_stored_beside_its_own_faces_is_accepted_where_those_faces_meet() {
+        // A quarter of the circle where a cylinder meets a plane, stored as one parabola that
+        // leaves the cylinder by 0.06 in its middle.
+        let xyz = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let ends = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let sample = json!({"faces": ["wall", "cap"], "carrier": {"range": [0.0, 1.0], "curve": {
+            "kind": "nurbs", "degree": 2, "knots": [0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0], "periodic": false,
+            "poles": {"kind": "polynomial",
+                "points": [xyz(ends.0), xyz([1.0, 0.25, 0.0]), xyz([0.875, 0.625, 0.0]), xyz([0.625, 0.875, 0.0]), xyz([0.25, 1.0, 0.0]), xyz(ends.1)]}}}});
+        let up = xyz([0.0, 0.0, 1.0]);
+        let origin = xyz([0.0; 3]);
+        let wall = json!({"kind": "cylinder", "origin": origin, "axis": up, "radius": 1.0});
+        let cap = json!({"kind": "plane", "origin": origin, "normal": up});
+        let state = |wall: &Value, cap: &Value| {
+            json!({"face_geometry": [
+                {"face": "wall", "surface": wall}, {"face": "cap", "surface": cap}]})
+        };
+        let mut input = circle_input();
+        input.ends = ends;
+        input.point = [0.75, 0.75, 0.0];
+        input.length = super::nurbs_edge_length(&sample, ends).unwrap();
+        input.circle = None;
+        let stored = super::Recorded::stored(&sample, ends).unwrap();
+        let on = |t: f64| [t.cos(), t.sin(), 0.0];
+        let mut edge = rebuilt(&input);
+        (edge.start, edge.end) = ends;
+        edge.mid = on(0.6);
+        edge.length = std::f64::consts::FRAC_PI_2;
+        edge.circle = None;
+        let prove = |state: &Value, edge: &crate::verify::ReplayedEdge| {
+            let mut input = input.clone();
+            input.recorded = Some(stored.clone().between(&sample, state));
+            super::prove(
+                &proof(vec![input]),
+                &vec![("B".to_owned(), vec![edge.clone()])],
+                &[],
+            )
+        };
+        let chosen = prove(&state(&wall, &cap), &edge).unwrap();
+        assert_eq!(chosen[0].points, vec![edge.mid]);
+        // Off one face, on the far side of both, or between other ends: another edge.
+        let mut other = edge.clone();
+        other.mid[2] = 1e-5;
+        assert!(prove(&state(&wall, &cap), &other).is_err());
+        other.mid = on(4.0);
+        assert!(prove(&state(&wall, &cap), &other).is_err());
+        other = edge.clone();
+        other.end = on(1.5);
+        assert!(prove(&state(&wall, &cap), &other).is_err());
+        // Faces that do not cross there, or are not known, prove nothing.
+        assert!(prove(&state(&wall, &wall), &edge).is_err());
+        assert!(prove(&json!({}), &edge).is_err());
     }
 
     #[test]
