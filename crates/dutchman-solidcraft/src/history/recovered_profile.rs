@@ -42,6 +42,7 @@
 //! the feature only when SolidCraft's replay up to it gives that body
 //! (`SolidCraftWriter::confirm_recovered`). A body whose volume cannot be read is refused here.
 
+use dutchman_core::design_history::profile_curves::{self, ProfileCurves};
 use serde_json::{json, Value};
 
 use super::sketch::{cross, dot, synthesized, unit, v3, Mapped, V3};
@@ -430,6 +431,10 @@ pub(super) fn map(
         .ok_or("it has no identity")?;
     let pool = |consumed: bool| bodies(feature, ctx, id, consumed);
     let find = |consumed: bool| one_body(pool(consumed));
+    let stated = ctx
+        .source
+        .zip(feature.get("native_ref").and_then(Value::as_str))
+        .and_then(|(source, record)| profile_curves::of(&source.ir, record));
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
     let tables = Tables::new(&result, WHY)?;
@@ -506,7 +511,14 @@ pub(super) fn map(
                 ctx.recovered_among = 1;
                 found
             }
-            Err((first, (candidates, redrawn))) => {
+            Err((first, (mut candidates, mut redrawn))) => {
+                if let Some(known) = stated.as_ref().and_then(|stated| {
+                    ctx.recovered_outlines
+                        .values()
+                        .find(|k| k.curves == *stated)
+                }) {
+                    known_first(&given, known, &mut candidates, &mut redrawn);
+                }
                 ctx.recovered_among = candidates.len();
                 // Every candidate is one the faces fit; the replay's comparison with the
                 // source tells them apart, so a feature offered without a choice is refused.
@@ -635,6 +647,21 @@ pub(super) fn map(
         }));
     }
     let entities = super::solved::seat(entities, (plane_origin, x, y), ctx.solved.values());
+    if let Some(curves) = stated {
+        let edges = boundary_cap
+            .iter()
+            .map(|edge| {
+                let off = dot(sub(plane_origin, add(edge.ends().0, shift)), normal);
+                edge.clone().moved(add(shift, scale(normal, off)))
+            })
+            .collect();
+        let outline = Outline {
+            curves,
+            edges,
+            plane: (normal, plane_origin),
+        };
+        ctx.recovered_outlines.insert(id.to_owned(), outline);
+    }
     let key = format!("recovered-profile:{id}");
     let sketch_id = ctx.id();
     let (sketch, mapped) = synthesized(
@@ -2147,6 +2174,53 @@ fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
         })
         .collect();
     moved.then_some(out)
+}
+
+/// An outline recovered for an extrude whose record still names the curves it was drawn with.
+#[derive(Clone, Debug)]
+pub(super) struct Outline {
+    curves: ProfileCurves,
+    /// The outline in its plane, given by its normal and a point.
+    edges: Vec<Edge>,
+    plane: (V3, V3),
+}
+
+/// Puts the outline `known` of an earlier extrude with the same profile first, for an extrude
+/// that starts from the plane it was drawn in: the recorded bodies leave open which part of the
+/// profile ran inside material that was already there, and that outline tells. The replay
+/// measures it like every other candidate.
+fn known_first(
+    given: &Given<'_, '_>,
+    known: &Outline,
+    found: &mut Vec<Candidate>,
+    redrawn: &mut Vec<Option<Redrawn>>,
+) {
+    // Only looking: which side was assumed is said of the candidate that is taken.
+    let looking = std::cell::Cell::new(false);
+    let given = Given {
+        assumed: &looking,
+        ..*given
+    };
+    let Some((axis, start, end)) = found.iter().find_map(|candidate| {
+        let (_, origin, travel, _) = place(&given, candidate).ok()?;
+        lies_in(known.plane, travel, origin).then_some((candidate.0, candidate.1, candidate.2))
+    }) else {
+        return;
+    };
+    let up = scale(axis, end - dot(known.plane.1, axis));
+    let edges: Vec<Edge> = known.edges.iter().map(|e| e.clone().moved(up)).collect();
+    let same = found.iter().position(|(other, from, to, rim)| {
+        norm(sub(*other, axis)) <= ANGLE
+            && same_sweep(&(*from, *to, rim.clone()), start, end, &edges, axis)
+    });
+    let (candidate, how) = match same {
+        Some(at) => (found.remove(at), redrawn.remove(at)),
+        None => ((axis, start, end, edges), None),
+    };
+    found.insert(0, candidate);
+    redrawn.insert(0, how);
+    found.truncate(CANDIDATES);
+    redrawn.truncate(CANDIDATES);
 }
 
 /// Puts the outlines of a join's free end before the profiles its walls leave open: that end
@@ -6084,6 +6158,86 @@ pub(in crate::history) mod tests {
             .collect();
         assert_eq!(caps_first(&mut full, capped), 0);
         assert_eq!(full.len(), CANDIDATES);
+    }
+
+    /// A box between two corners, its faces in the slots `slots`: -z, +z, -y, +y, -x, +x.
+    fn between(low: V3, high: V3, slots: [usize; 6]) -> Value {
+        let at = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] });
+        let rings = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let faces: Vec<_> = slots
+            .into_iter()
+            .zip(rings)
+            .map(|(slot, ring)| (slot, vec![ring.map(at).to_vec()]))
+            .collect();
+        polyhedron(&faces)
+    }
+
+    #[test]
+    fn a_join_takes_the_outline_of_an_earlier_extrude_with_the_same_curves() {
+        // A strip along a plate as high as the strip. The end of the join shows the outline of
+        // both together, and that rebuilds the body too. An earlier extrude of the same strip,
+        // to another height, says which it is.
+        let mut strip = between([0.0, 6.0, 0.0], [10.0, 8.0, 1.0], [31, 32, 33, 34, 35, 36]);
+        strip["produced_by"] = json!("first");
+        let mut before = between([0.0; 3], [10.0, 6.0, 4.0], [1, 2, 3, 4, 5, 6]);
+        before["consumed_by"] = json!("join");
+        let mut after = between([0.0; 3], [10.0, 8.0, 4.0], [1, 2, 3, 14, 5, 6]);
+        after["produced_by"] = json!("join");
+        let model = json!({"history_bodies": [strip, before, after]});
+        let record = |id: &str, curves: [u64; 4]| {
+            let members = curves
+                .map(|c| json!({"curve_primary_id": c, "kind": 3, "incidence_words": [0, 1]}));
+            json!({"id": id, "extrude_profile": {"entity_id": "sketch",
+                "region_selection": {"regions": [{"members": members}]}}})
+        };
+        let area = |second: [u64; 4]| {
+            let mut ir = cadmpeg_ir::CadIr::empty();
+            ir.native = serde_json::from_value(json!({"f3d": {"design_parameter_scopes": [
+                record("test:record:first#1", [1, 2, 3, 4]),
+                record("test:record:join#1", second)]}}))
+            .unwrap();
+            let source = dutchman_core::Model {
+                ir,
+                fidelity: None,
+                name: "Synthetic strip".into(),
+                source_file: None,
+                assembly: None,
+                source_step: None,
+                merge_bodies: false,
+                openscad: None,
+                configuration_geometry: Default::default(),
+            };
+            let mut ctx = Context::testing(&model);
+            ctx.source = Some(&source);
+            let first = json!({"id": "first", "native_ref": "test:record:first#1"});
+            map(&first, &blind(1.0, "new_body"), &mut ctx).unwrap();
+            ctx.extra.clear();
+            let join = json!({"id": "join", "native_ref": "test:record:join#1",
+                "recovered_choice": 0});
+            map(&join, &blind(4.0, "join"), &mut ctx).unwrap();
+            assert!(ctx.recovered_among > 1);
+            let points = &ctx.extra[0]["sketch"]["points"];
+            let along = |k: usize| {
+                let at = points.as_array().unwrap().iter();
+                let at: Vec<f64> = at
+                    .filter(|p| p["id"] != "origin")
+                    .map(|p| p["pos"][k].as_f64().unwrap())
+                    .collect();
+                at.iter().copied().fold(f64::MIN, f64::max)
+                    - at.iter().copied().fold(f64::MAX, f64::min)
+            };
+            along(0) * along(1)
+        };
+        assert!((area([4, 3, 2, 1]) - 20.0).abs() < 1e-9);
+        // Other curves say nothing: the outline of the end stays first.
+        assert!((area([1, 2, 3, 5]) - 80.0).abs() < 1e-9);
     }
 
     #[test]

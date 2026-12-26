@@ -1956,6 +1956,9 @@ pub(crate) struct Context<'a> {
     replayed_targets: Option<(u64, Vec<String>)>,
     /// Set by the recovery when the profile it wrote draws the one it read another way.
     redrawn: Option<recovered_profile::Redrawn>,
+    /// The outlines recovered so far for extrudes whose record still names the curves of their
+    /// deleted profile, by CADIR feature id.
+    recovered_outlines: BTreeMap<String, recovered_profile::Outline>,
     /// Set with `measured` by a removal written for an emptying cut.
     emptied: Option<new_piece::Emptied>,
     /// The Delete Face with the source's own pick, where the feature was written another way.
@@ -2047,6 +2050,7 @@ impl<'a> Context<'a> {
             recovered_among: 0,
             replayed_targets: None,
             redrawn: None,
+            recovered_outlines: BTreeMap::new(),
             emptied: None,
             as_picked: None,
         }

@@ -5343,9 +5343,38 @@ fn keep_projections(source: &cadmpeg_ir::native::Native, part: &mut cadmpeg_ir::
     }
 }
 
+/// Keeps the records named in `kept` that are of extrudes: they still name the curves of a profile
+/// whose sketch was deleted, by which two extrudes with one profile are known.
+fn keep_profile_curves(
+    source: &cadmpeg_ir::native::Native,
+    kept: &BTreeSet<&str>,
+    part: &mut cadmpeg_ir::native::Native,
+) {
+    let arena = crate::design_history::profile_curves::ARENA;
+    let Some((name, records)) = source.namespace_any("f3d").and_then(|space| {
+        let mut arenas = space.arenas().iter();
+        arenas.find(|(name, _)| name.as_str() == arena)
+    }) else {
+        return;
+    };
+    let records: Vec<_> = records
+        .iter()
+        .filter(|record| kept.contains(record.id()))
+        .filter(|record| record.field("extrude_profile").is_some())
+        .cloned()
+        .collect();
+    if records.is_empty() {
+        return;
+    }
+    if let Some(codec) = cadmpeg_core::text::CodecId::new("f3d") {
+        let space = part.namespace_any_mut(codec);
+        space.arenas_mut().insert(name.clone(), records);
+    }
+}
+
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
 /// slice makes, and the document's other fields whole. Native records are left out, except
-/// those that say which sketch curves were projected.
+/// those that say which sketch curves were projected and by which curves a profile was picked.
 fn typed_part(
     model: &Model,
     slices: &slicing::Index<'_>,
@@ -5378,6 +5407,9 @@ fn typed_part(
         .cloned()
         .collect();
     keep_projections(&source.native, &mut ir.native);
+    let records = ir.design.features.iter();
+    let records = records.filter_map(|feature| Some(feature.native_ref.as_ref()?.as_str()));
+    keep_profile_curves(&source.native, &records.collect(), &mut ir.native);
     // A constraint names its sketch, and nothing the slice follows names the constraint.
     ir.design.sketch_constraints = source
         .design
@@ -7991,6 +8023,34 @@ mod tests {
         };
         let part = slice_repeated_sketch(&model);
         assert!(feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
+    }
+
+    #[test]
+    fn a_component_keeps_the_picked_curves_of_its_own_extrudes_only() {
+        let mut model = repeated_sketch_part([100.0, 10.0], selected_layout_profile());
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            if feature["id"] == "synthetic:model:feature#extrude" {
+                feature["native_ref"] = json!("synthetic:design:scope#own");
+            }
+        }
+        let record = |id: &str| {
+            json!({"id": id, "extrude_profile": {"entity_id": "sketch", "region_selection":
+                {"regions": [{"members": [{"curve_primary_id": 1, "kind": 3,
+                    "incidence_words": [0, 1]}]}]}}})
+        };
+        model.ir = crate::test_products::read(&wire);
+        model.ir.native = serde_json::from_value(json!({"f3d": {
+            "design_parameter_scopes": [record("synthetic:design:scope#own"),
+                record("synthetic:design:scope#other")],
+            "other_records": [{"id": "synthetic:design:other#1"}]}}))
+        .unwrap();
+        let part = slice_repeated_sketch(&model);
+        let of = |id| crate::design_history::profile_curves::of(&part.ir, id);
+        assert!(of("synthetic:design:scope#own").is_some());
+        assert!(of("synthetic:design:scope#other").is_none());
+        let kept = part.ir.native.namespace_any("f3d").unwrap().arenas();
+        assert_eq!(kept.len(), 1);
     }
 
     #[test]

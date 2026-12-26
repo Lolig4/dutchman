@@ -51,6 +51,7 @@ mod parameters;
 mod pattern;
 mod plane;
 mod primitive;
+pub mod profile_curves;
 #[cfg(feature = "onshape")]
 mod reference;
 pub mod retention;
