@@ -34567,7 +34567,14 @@ fn a_later_difference_does_not_cut_at_an_earlier_unconfirmed_profile() {
     for key in ["sketch_entities", "sketch_constraints"] {
         wire["model"][key] = two["model"][key].clone();
     }
-    wire["model"]["sketches"][0]["profiles"] = two["model"]["sketches"][0]["profiles"].clone();
+    // A native selection leaves its sketch without a loop table; the edits pick the first loop
+    // by its boundary, so state both squares.
+    let ring = |first: u32| -> Vec<Value> {
+        (first..first + 4)
+            .map(|key| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false}))
+            .collect()
+    };
+    wire["model"]["sketches"][0]["profiles"] = json!([ring(1), ring(5)]);
     let rows = wire["model"]["features"].as_array_mut().unwrap();
     let extrude = rows[1].clone();
     let centers = |z: u32| json!({"body_centers": format!("1:5,5,{z}"), "body_centers_exact": "1"});
@@ -34589,7 +34596,7 @@ fn a_later_difference_does_not_cut_at_an_earlier_unconfirmed_profile() {
     blocker["definition"] = json!({"kind": "operation", "value": {"kind": "native",
             "value": {"kind": "Reference blocker", "parameters": {}}}});
     rows.push(blocker);
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let writer =
         SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
     let (document, report) = convert(&model, &writer);
