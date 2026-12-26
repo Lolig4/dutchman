@@ -189,7 +189,7 @@ pub(crate) fn map(
     } else if super::source_region::selection(feature).is_some() {
         super::source_region::copy(feature, ctx, preceding)
     } else {
-        super::profile::whole_region_sketch(feature, &sketch_id, ctx, preceding)
+        super::profile::whole_region_sketch(feature, &sketch_id, &mut profiles, ctx, preceding)
     };
     let sketch = ctx
         .sketches

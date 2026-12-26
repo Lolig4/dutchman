@@ -83,6 +83,11 @@ fn distance(piece: Piece, p: P2) -> f64 {
 
 /// The stretches of `piece` between its meetings with `others`, as distances from its start.
 fn stretches(piece: Piece, others: impl Iterator<Item = Piece>) -> Vec<(f64, f64)> {
+    cut(piece, others, SHORTEST)
+}
+
+/// The [`stretches`] of `piece` that are longer than `shortest`.
+fn cut(piece: Piece, others: impl Iterator<Item = Piece>, shortest: f64) -> Vec<(f64, f64)> {
     let whole = length(piece);
     let mut cuts = vec![0.0, whole];
     cuts.extend(
@@ -94,7 +99,7 @@ fn stretches(piece: Piece, others: impl Iterator<Item = Piece>) -> Vec<(f64, f64
     cuts.iter()
         .zip(cuts.iter().skip(1))
         .map(|(a, b)| (*a, *b))
-        .filter(|(a, b)| b - a > SHORTEST)
+        .filter(|(a, b)| b - a > shortest)
         .collect()
 }
 
@@ -269,6 +274,53 @@ pub(super) fn divided(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
 /// Whether `p` lies inside the closed `outline`; false where that can't be told.
 pub(super) fn covers(outline: &[Piece], p: P2) -> bool {
     inside(p, outline) == Some(true)
+}
+
+/// Whether the inside of the closed `outline` is one region of a sketch that also draws
+/// `curves`. They may touch the outline from outside, and one may end free inside it, where it
+/// bounds nothing. None may run along the outline: SolidCraft would then name that stretch by
+/// either curve. False where that can't be told.
+pub(super) fn undivided(outline: &[Piece], curves: &[Piece]) -> bool {
+    curves.iter().enumerate().all(|(index, curve)| {
+        let room = around(*curve);
+        let edges = || {
+            let near = outline.iter().copied();
+            near.filter(move |edge| !apart(room, around(*edge)))
+        };
+        let others = || {
+            let rest = curves.iter().enumerate();
+            rest.filter(move |(other, _)| *other != index)
+                .map(|(_, other)| *other)
+        };
+        let whole = length(*curve);
+        let on_outline = |along: f64| {
+            let (p, _) = at(*curve, along);
+            edges().any(|edge| distance(edge, p) <= REACH)
+        };
+        cut(*curve, edges(), REACH).into_iter().all(|(from, to)| {
+            if on_outline(f64::midpoint(from, to)) {
+                return false;
+            }
+            let (middle, _) = at(*curve, f64::midpoint(from, to));
+            match inside(middle, outline) {
+                Some(false) => true,
+                // It comes in once, meets no other curve in there, and its own end is free.
+                Some(true) => {
+                    let free = match (on_outline(from), on_outline(to)) {
+                        (true, false) => whole - to <= REACH,
+                        (false, true) => from <= REACH,
+                        _ => false,
+                    };
+                    free && others()
+                        .filter(|other| !apart(room, around(*other)))
+                        .flat_map(|other| meetings(*curve, other, SHORTEST))
+                        .map(|p| along(*curve, p))
+                        .all(|met| met < from - SHORTEST || met > to + SHORTEST)
+                }
+                None => false,
+            }
+        })
+    })
 }
 
 /// Every number of `pieces`, in order.
@@ -453,6 +505,46 @@ mod tests {
             Piece::Line([10.0, -5.0], [10.0, 15.0]),
         ];
         assert_eq!(under(&outline[..4], &short), None);
+    }
+
+    #[test]
+    fn an_outline_the_other_curves_only_touch_is_one_region() {
+        let outline = ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let one = |curves: &[Piece]| undivided(&outline, curves);
+        // On from a corner, away from the middle of a side, a circle resting on one, far off,
+        // and around all of it.
+        assert!(one(&[
+            Piece::Line([10.0, 0.0], [20.0, 0.0]),
+            Piece::Line([10.0, 5.0], [15.0, 5.0]),
+            Piece::Arc([5.0, 12.0], 2.0, 0.0, TAU),
+            Piece::Line([30.0, 0.0], [30.0, 10.0]),
+            Piece::Arc([5.0, 5.0], 50.0, 0.0, TAU),
+        ]));
+        // Running over by less than a position can be told is still a touch.
+        assert!(one(&[Piece::Line([10.0 - 0.1 * REACH, 5.0], [15.0, 5.0])]));
+        // Across it, a hole in it, and along one of its sides.
+        assert!(!one(&[Piece::Line([-5.0, 5.0], [15.0, 5.0])]));
+        assert!(!one(&[Piece::Arc([5.0, 5.0], 1.0, 0.0, TAU)]));
+        assert!(!one(&[Piece::Line([10.0, 2.0], [10.0, 20.0])]));
+    }
+
+    #[test]
+    fn a_line_that_ends_free_inside_an_outline_divides_nothing() {
+        let outline = ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let one = |curves: &[Piece]| undivided(&outline, curves);
+        let into = Piece::Line([15.0, 5.0], [6.0, 5.0]);
+        let back = Piece::Line([6.0, 5.0], [15.0, 5.0]);
+        assert!(one(&[into]) && one(&[back]));
+        // Inside a circle too, up to its centre.
+        let round = [Piece::Arc([0.0, 0.0], 3.0, 0.0, TAU)];
+        assert!(undivided(&round, &[Piece::Line([0.0, 0.0], [9.0, 0.0])]));
+        // Another curve goes on from its end, or meets it on the way.
+        assert!(!one(&[into, Piece::Line([6.0, 5.0], [6.0, 12.0])]));
+        assert!(!one(&[into, Piece::Line([8.0, 5.0], [8.0, 2.0])]));
+        // Its end lies on the far side, just short of it, or it never touches the outline.
+        assert!(!one(&[Piece::Line([15.0, 5.0], [0.0, 5.0])]));
+        assert!(!one(&[Piece::Line([15.0, 5.0], [0.5 * REACH, 5.0])]));
+        assert!(!one(&[Piece::Line([4.0, 5.0], [6.0, 5.0])]));
     }
 
     #[test]

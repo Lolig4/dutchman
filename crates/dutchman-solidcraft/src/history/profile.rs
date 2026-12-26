@@ -356,9 +356,14 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
 /// with its unused curves construction,
 /// while the shared sketch retains every trimmed boundary. Geometry, constraints, and curve ids
 /// are copied unchanged; SolidCraft still has to match the selected boundaries uniquely.
+///
+/// Where the unused curves divide none of the picked loops, there is no copy: the pick is
+/// written into `profiles` by its curves, on the sketch itself. A changed dimension can then
+/// open a picked loop, and the sketch's other curves still close the region.
 pub(super) fn whole_region_sketch(
     feature: &Value,
     sketch: &str,
+    profiles: &mut Value,
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Option<u64> {
@@ -409,6 +414,17 @@ pub(super) fn whole_region_sketch(
     }) {
         return None;
     }
+    if let Some(kept) = picked_by_curves(profiles).filter(|_| {
+        let solid: BTreeSet<&str> = curves
+            .iter()
+            .filter(|curve| curve.get("construction").and_then(Value::as_bool) != Some(true))
+            .filter_map(|curve| curve.get("id")?.as_str())
+            .collect();
+        undivided(reference, ctx, sketch, mapped, &solid) == Some(true)
+    }) {
+        *profiles = kept;
+        return None;
+    }
     let mut copy = original.clone();
     for curve in copy.pointer_mut("/sketch/curves")?.as_array_mut()? {
         if curve
@@ -434,6 +450,84 @@ pub(super) fn whole_region_sketch(
     ctx.projects_like(original_id, id);
     ctx.extra.push(copy);
     Some(id)
+}
+
+/// A selection of loops without holes, by the curves of each loop: the form SolidCraft can still
+/// follow when an edit merges the region with the one beside it.
+fn picked_by_curves(profiles: &Value) -> Option<Value> {
+    match profiles.get("type")?.as_str()? {
+        "curves" => Some(profiles.clone()),
+        "whole_boundaries" => {
+            let loops = profiles.get("profiles")?.as_array()?.iter().map(|region| {
+                let whole = region.get("holes")?.as_array()?.is_empty();
+                region.get("outer").filter(|_| whole).cloned()
+            });
+            let loops = loops.collect::<Option<Vec<_>>>()?;
+            Some(json!({"type": "curves", "loops": loops}))
+        }
+        _ => None,
+    }
+}
+
+/// Whether every loop `reference` picks whole is one region of the sketch with all its `solid`
+/// curves. `None` where that can't be told: a hole, or a curve that is no line, arc or circle.
+fn undivided(
+    reference: &Value,
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+    solid: &BTreeSet<&str>,
+) -> Option<bool> {
+    let picked: Vec<&Value> = match reference.get("kind")?.as_str()? {
+        "sketch_profiles" => reference
+            .pointer("/value/profiles")?
+            .as_array()?
+            .iter()
+            .collect(),
+        "sketch_regions" => reference
+            .pointer("/value/regions")?
+            .as_array()?
+            .iter()
+            .map(|region| {
+                let holes = region.get("holes").and_then(Value::as_array);
+                region
+                    .get("outer")
+                    .filter(|_| holes.is_none_or(Vec::is_empty))
+            })
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    let entities = sketch_entities(ctx, sketch);
+    let drawn: Vec<(&str, super::crossing::Piece)> = entities
+        .iter()
+        .filter_map(|entity| {
+            let id = entity.get("id")?.as_str()?;
+            let written = mapped.curve(id)?.ids();
+            written
+                .iter()
+                .any(|id| solid.contains(id.as_str()))
+                .then(|| super::crossing::Piece::of(entity).map(|piece| (id, piece)))
+        })
+        .collect::<Option<_>>()?;
+    for index in picked {
+        let members = source_members(ctx, sketch, index).ok()?;
+        super::crossing::loop_ring(members, &entities)?;
+        let own: BTreeSet<&str> = members
+            .iter()
+            .map(|member| member.get("entity")?.as_str())
+            .collect::<Option<_>>()?;
+        let (outline, others): (Vec<_>, Vec<_>) =
+            drawn.iter().partition(|(id, _)| own.contains(id));
+        let pieces = |of: Vec<&(&str, super::crossing::Piece)>| -> Vec<super::crossing::Piece> {
+            of.into_iter().map(|(_, piece)| *piece).collect()
+        };
+        if outline.len() != own.len()
+            || !super::region_points::undivided(&pieces(outline), &pieces(others))
+        {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// The area (mm squared) of the sketch region a profile reference selects, from the source's
@@ -2330,6 +2424,83 @@ mod tests {
             mapped,
             json!([{"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": []}]),
         )
+    }
+
+    /// What an extrude of a square of side 10 takes in a sketch with one `more` line, which no
+    /// loop uses: the selection written, and how many copies of the sketch were made for it.
+    fn square_beside(more: [[f64; 2]; 2], profile: Value, mut written: Value) -> (Value, usize) {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let mut lines: Vec<[[f64; 2]; 2]> =
+            (0..4).map(|k| [corners[k], corners[(k + 1) % 4]]).collect();
+        lines.push(more);
+        let entities: Vec<Value> = lines
+            .iter()
+            .enumerate()
+            .map(|(k, [a, b])| {
+                json!({"id": format!("e{k}"), "sketch": "s", "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}},
+                "endpoint_refs": [], "construction": false})
+            })
+            .collect();
+        let outer: Vec<Value> = (0..4)
+            .map(|k| json!({"entity": format!("e{k}"), "reversed": false}))
+            .collect();
+        let feature = json!({"id": "f", "name": "Pad", "definition": {"kind": "operation",
+            "value": {"kind": "extrude", "value": {"profile": {"kind": "planar", "value": profile}}}}});
+        let model = json!({
+            "sketches": [{"id": "s", "profiles": [outer]}],
+            "sketch_entities": entities,
+            "features": [feature],
+        });
+        let ids = ["l1", "l2", "l3", "l4", "l5"];
+        let mut ctx = Context::testing(&model);
+        let points: Vec<[f64; 2]> = corners.into_iter().chain(more).collect();
+        let curves: Vec<_> = (0..4)
+            .map(|k| (ids[k], "line", k, (k + 1) % 4, None))
+            .chain([(ids[4], "line", 4, 5, None)])
+            .collect();
+        ctx.sketches.insert("s".to_owned(), drawn(&points, &curves));
+        let row = json!({"id": 1, "type": "sketch", "name": "Sketch", "sketch": {"curves":
+            ids.map(|id| json!({"id": id, "type": "line", "construction": false}))}});
+        let copy = whole_region_sketch(&feature, "s", &mut written, &mut ctx, &[row]);
+        assert_eq!(copy.is_some(), !ctx.extra.is_empty());
+        (written, ctx.extra.len())
+    }
+
+    #[test]
+    fn a_region_the_other_curves_only_touch_is_picked_on_the_sketch_itself() {
+        let loops = json!({"type": "curves", "loops": [["l1", "l2", "l3", "l4"]]});
+        let whole = json!({"type": "whole_boundaries", "profiles": [
+            {"outer": ["l1", "l2", "l3", "l4"], "holes": []}]});
+        let listed = json!({"kind": "sketch_profiles",
+            "value": {"sketch": "s", "profiles": [0]}});
+        let region = json!({"kind": "sketch_regions", "value": {"sketch": "s",
+            "regions": [{"kind": "loops", "outer": 0, "holes": []}]}});
+        // A line on from a corner closes the region again once an edit opens the square.
+        let beside = [[10.0, 0.0], [10.0, -5.0]];
+        assert_eq!(
+            square_beside(beside, listed.clone(), loops.clone()),
+            (loops.clone(), 0)
+        );
+        assert_eq!(
+            square_beside(beside, region.clone(), whole.clone()),
+            (loops.clone(), 0)
+        );
+        // One that ends free in the square leaves it whole; one across divides it.
+        let within = [[15.0, 5.0], [6.0, 5.0]];
+        assert_eq!(
+            square_beside(within, listed.clone(), loops.clone()),
+            (loops.clone(), 0)
+        );
+        let across = [[-5.0, 5.0], [15.0, 5.0]];
+        assert_eq!(
+            square_beside(across, listed.clone(), loops.clone()),
+            (loops, 1)
+        );
+        assert_eq!(square_beside(across, region, whole.clone()), (whole, 1));
+        // A pick by points or with holes keeps its form and its copy.
+        let points = json!({"type": "points", "points": [[5.0, 5.0]]});
+        assert_eq!(square_beside(beside, listed, points.clone()), (points, 1));
     }
 
     #[test]
