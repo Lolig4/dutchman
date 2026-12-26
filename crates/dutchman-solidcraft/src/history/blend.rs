@@ -162,6 +162,16 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// Leaves its straight edges to be proven by their own ends alone: a step after which no
+    /// volume is recorded has nothing to confirm one that runs on past them.
+    pub(super) fn unconfirmed(&mut self) {
+        for input in &mut self.edges {
+            if matches!(input.recorded, Some(Recorded::Line { .. })) {
+                input.recorded = None;
+            }
+        }
+    }
+
     /// Whether the roundings of two of its edges may reach each other across a face between
     /// them: which of the two keeps its place then depends on their order ([`inner_first`]).
     fn close(&self) -> bool {
@@ -1389,7 +1399,7 @@ fn stored_inputs(
                 length: distance(ends.0, ends.1),
                 straight: true,
                 circle: None,
-                recorded: None,
+                recorded: Recorded::line(sample, ends, state),
             }
         } else {
             let length = arc_length(point, ends, tangent)
@@ -2340,7 +2350,14 @@ pub(crate) fn prove(
             if straight(edge) != input.straight {
                 return Err(INPUT_KIND.to_owned());
             }
-            if !same(input.ends, (edge.start, edge.end)) {
+            let runs_on = !pending.path
+                && !pending.angle_chamfer
+                && pending.unequal.is_none()
+                && input
+                    .recorded
+                    .as_ref()
+                    .is_some_and(|recorded| recorded.runs_on(input.ends, edge));
+            if !same(input.ends, (edge.start, edge.end)) && !runs_on {
                 return Err(INPUT_ENDS.to_owned());
             }
             // A curved sweep path needs its exact measured arc; other edges use the rebuilt
@@ -2351,7 +2368,7 @@ pub(crate) fn prove(
                 )?;
                 same_length(measured, input.length)
             } else {
-                rebuilt_length(edge, input) || on_recorded_curve(input, edge)
+                rebuilt_length(edge, input) || on_recorded_curve(input, edge) || runs_on
             };
             if !fits {
                 return Err(INPUT_LENGTH.to_owned());
@@ -2428,6 +2445,27 @@ enum Recorded {
         /// The surfaces of the two faces the source edge runs between.
         sides: Option<[Value; 2]>,
     },
+    /// A straight edge with the surfaces of its two faces and every other straight edge.
+    Line {
+        sides: [Value; 2],
+        lines: Vec<Segment>,
+    },
+}
+
+/// The surfaces in `state` of the two faces the edge of `sample` runs between.
+fn face_surfaces(sample: &Value, state: &Value) -> Option<[Value; 2]> {
+    let surface = |face: &Value| {
+        let rows = state.get("face_geometry")?.as_array()?;
+        let mut rows = rows.iter().filter(|row| row.get("face") == Some(face));
+        let (row, None) = (rows.next()?, rows.next()) else {
+            return None;
+        };
+        row.get("surface").cloned()
+    };
+    match sample.get("faces")?.as_array()?.as_slice() {
+        [a, b] if a != b => Some([surface(a)?, surface(b)?]),
+        _ => None,
+    }
 }
 
 impl Recorded {
@@ -2447,22 +2485,91 @@ impl Recorded {
 
     /// The same with the faces its `sample` names, by their surfaces in `state`.
     fn between(mut self, sample: &Value, state: &Value) -> Self {
-        let surface = |face: &Value| {
-            let rows = state.get("face_geometry")?.as_array()?;
-            let mut rows = rows.iter().filter(|row| row.get("face") == Some(face));
-            let (row, None) = (rows.next()?, rows.next()) else {
-                return None;
-            };
-            row.get("surface").cloned()
-        };
         if let Self::Nurbs { sides, .. } = &mut self {
-            let faces = sample.get("faces").and_then(Value::as_array);
-            *sides = match faces.map(Vec::as_slice) {
-                Some([a, b]) if a != b => surface(a).zip(surface(b)).map(|(a, b)| [a, b]),
-                _ => None,
-            };
+            *sides = face_surfaces(sample, state);
         }
         self
+    }
+
+    /// The straight edge of `sample`, where `state` has the shape of every edge beside it.
+    fn line(sample: &Value, ends: Segment, state: &Value) -> Option<Self> {
+        if sample.get("curve_kind")?.as_str()? != "line" {
+            return None;
+        }
+        let sides = face_surfaces(sample, state)?;
+        let edges = state.get("edges")?.as_array()?;
+        let known = state.get("edge_geometry")?.as_array()?;
+        if known.len() != edges.len() {
+            return None;
+        }
+        let others = known
+            .iter()
+            .filter(|other| other.get("edge") != sample.get("edge"));
+        let mut lines = Vec::new();
+        let mut meeting = [0_usize; 2];
+        for other in others {
+            let segment = (v3(other.get("start"))?, v3(other.get("end"))?);
+            for (count, end) in meeting.iter_mut().zip([ends.0, ends.1]) {
+                if near(segment.0, end) || near(segment.1, end) {
+                    *count = count.saturating_add(1);
+                }
+            }
+            if other.get("curve_kind").and_then(Value::as_str) == Some("line") {
+                lines.push(segment);
+            }
+        }
+        // Three edges or more meet at a corner of a solid; with fewer, one is not told.
+        meeting
+            .iter()
+            .all(|count| *count >= 2)
+            .then_some(Self::Line { sides, lines })
+    }
+
+    /// Whether the straight `edge` is the source edge run on past a corner, over nothing the
+    /// source has an edge of its own on: it holds both ends of the source edge, lies on both of
+    /// its faces, which cross there, and no other straight edge of the source runs along it.
+    /// What the step makes of it is still held to the body recorded after it.
+    fn runs_on(&self, ends: Segment, edge: &ReplayedEdge) -> bool {
+        let Self::Line {
+            sides: [a, b],
+            lines,
+        } = self
+        else {
+            return false;
+        };
+        let whole = (edge.start, edge.end);
+        let on = |point: V3| {
+            [a, b]
+                .iter()
+                .all(|side| off_surface(side, point).is_some_and(|(off, _)| off.abs() <= TOLERANCE))
+        };
+        let crosses = || {
+            let (_, one) = off_surface(a, edge.mid)?;
+            let (_, other) = off_surface(b, edge.mid)?;
+            let sine = cross(one, other);
+            Some(dot(sine, sine).sqrt() >= CROSSING)
+        };
+        let Some(along) = unit(sub(edge.end, edge.start)) else {
+            return false;
+        };
+        let length = distance(edge.start, edge.end);
+        // How much of another line runs along the rebuilt edge.
+        let shared = |line: &Segment| {
+            let at = |point: V3| dot(sub(point, edge.start), along);
+            let (from, to) = (at(line.0).min(at(line.1)), at(line.0).max(at(line.1)));
+            let (from, to) = (from.max(0.0), to.min(length));
+            let beside = |t: f64| {
+                let point = add(edge.start, scale(along, t));
+                on_segment_tolerant(point, *line)
+            };
+            to - from > TOLERANCE && beside(from) && beside(to)
+        };
+        straight(edge)
+            && on_segment_tolerant(ends.0, whole)
+            && on_segment_tolerant(ends.1, whole)
+            && [ends.0, ends.1, edge.start, edge.end].into_iter().all(on)
+            && crosses() == Some(true)
+            && !lines.iter().any(shared)
     }
 
     /// Whether `edge` is where the two faces of the source edge meet. A source can store that
@@ -2516,6 +2623,7 @@ impl Recorded {
     fn holds(&self, point: V3) -> bool {
         match self {
             Self::Ellipse(ellipse) => ellipse.holds(point),
+            Self::Line { .. } => false,
             Self::Nurbs { curve, range, .. } => {
                 super::recovered_profile::volume::nurbs_distance(curve, *range, point)
                     .is_some_and(|distance| distance <= TOLERANCE)
@@ -5151,6 +5259,67 @@ mod tests {
                 "major_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
                 "major_radius": a, "minor_radius": b},
             "range": [0.0, to]}})
+    }
+
+    #[test]
+    fn a_straight_edge_that_runs_on_past_a_corner_is_accepted_only_where_the_source_has_none() {
+        // The edge along z between the faces x = 0 and y = 0, from 0 to 10, with two more edges
+        // at each of its corners.
+        let xyz = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let line = |id: &str, a: [f64; 3], b: [f64; 3]| {
+            json!({"edge": id, "curve_kind": "line", "start": xyz(a), "end": xyz(b),
+                "faces": ["left", "front"]})
+        };
+        let input = straight_input(0.0);
+        let (low, high) = input.ends;
+        let around = vec![
+            line("e", low, high),
+            line("a", low, [5.0, 0.0, 0.0]),
+            line("b", low, [0.0, 5.0, 0.0]),
+            line("c", high, [5.0, 0.0, 10.0]),
+            line("d", high, [0.0, 5.0, 10.0]),
+        ];
+        let plane = |face: &str, normal: [f64; 3]| {
+            json!({"face": face, "surface":
+                {"kind": "plane", "origin": xyz([0.0; 3]), "normal": xyz(normal)}})
+        };
+        let state = |edges: &[Value]| {
+            let ids: Vec<&Value> = edges.iter().map(|edge| &edge["edge"]).collect();
+            json!({"edges": ids, "edge_geometry": edges, "face_geometry": [
+                plane("left", [1.0, 0.0, 0.0]), plane("front", [0.0, 1.0, 0.0])]})
+        };
+        let proven = |edges: &[Value], edge: &crate::verify::ReplayedEdge, confirmed: bool| {
+            let mut input = input.clone();
+            input.recorded = super::Recorded::line(&edges[0], input.ends, &state(edges));
+            let mut pending = proof(vec![input]);
+            if !confirmed {
+                pending.unconfirmed();
+            }
+            super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[])
+        };
+        let mut longer = rebuilt(&input);
+        longer.end[2] = 12.0;
+        longer.mid[2] = 6.0;
+        longer.length = 12.0;
+        assert_eq!(
+            proven(&around, &longer, true).unwrap()[0].points,
+            vec![input.point]
+        );
+        // No body is recorded after the step that could confirm it.
+        assert!(proven(&around, &longer, false).is_err());
+        // The source has a second edge on what the rebuilt one covers.
+        let mut second = around.clone();
+        second.push(line("f", high, [0.0, 0.0, 12.0]));
+        assert!(proven(&second, &longer, true).is_err());
+        // An edge of the source is not told, so it may be there.
+        assert!(proven(&around[..4], &longer, true).is_err());
+        // The rebuilt edge ends before the source's, or leaves its faces.
+        let mut other = longer.clone();
+        other.end[2] = 9.0;
+        assert!(proven(&around, &other, true).is_err());
+        other = longer.clone();
+        other.end[0] = 1e-5;
+        assert!(proven(&around, &other, true).is_err());
     }
 
     #[test]

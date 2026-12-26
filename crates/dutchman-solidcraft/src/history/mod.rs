@@ -4380,7 +4380,15 @@ pub(crate) fn prove_blends(
     } else {
         replay_for(&mut replay, history, &steps, &history.blends)
     };
-    let blends = std::mem::take(&mut history.blends);
+    let mut blends = std::mem::take(&mut history.blends);
+    for pending in &mut blends {
+        let id = history.features.get(pending.feature);
+        let id = id.and_then(|step| step.get("id")?.as_u64());
+        let stored = id.and_then(|id| history.stored_bodies.get(&id));
+        if !stored.is_some_and(|bodies| bodies.iter().any(|body| body.volume.is_some())) {
+            pending.unconfirmed();
+        }
+    }
     let mut step = 0usize;
     let mut renamed = false;
     let mut first = None;
