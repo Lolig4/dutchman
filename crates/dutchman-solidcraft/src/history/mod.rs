@@ -882,14 +882,18 @@ impl History {
         })
     }
 
-    /// The fillets recorded with one result body whose volume Dutchman cannot work out from
-    /// the record: each id with its source row.
-    pub(crate) fn unmeasured_fillets(&self) -> Vec<(u64, usize)> {
+    /// The steps recorded with one result body whose volume Dutchman cannot work out from the
+    /// record: each id with its source row. An import is the source's own geometry.
+    pub(crate) fn unmeasured_steps(&self) -> Vec<(u64, usize)> {
         self.features
             .iter()
-            .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("fillet"))
+            .filter(|feature| {
+                !matches!(
+                    feature.get("type").and_then(Value::as_str),
+                    Some("sketch" | "import")
+                )
+            })
             .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
-            .filter(|id| self.measured.get(id) == Some(&EDIT_KIND))
             .filter(|id| {
                 self.stored_bodies.get(id).is_some_and(|stored| {
                     matches!(stored.as_slice(), [body] if body.volume.is_none() && body.faces.is_some())
@@ -904,6 +908,7 @@ impl History {
         if let Some([body]) = self.stored_bodies.get_mut(&id).map(Vec::as_mut_slice) {
             body.volume = Some(volume);
             body.volume_bound = 0.0;
+            self.measured_alone.extend(self.sources.get(&id));
         }
     }
 
@@ -8353,6 +8358,59 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
+    }
+
+    #[test]
+    fn a_step_of_any_kind_whose_recorded_volume_cannot_be_read_is_measured() {
+        let body = |volume| crate::verify::StoredBody {
+            lengths: None,
+            center: [0.0; 3],
+            exact: true,
+            volume,
+            volume_bound: 0.0,
+            faces: Some(8),
+            merged: Some(7),
+            complete: false,
+        };
+        let mut history = History {
+            features: vec![
+                json!({"id": 1, "type": "import"}),
+                json!({"id": 2, "type": "fillet"}),
+                json!({"id": 3, "type": "extrude"}),
+                json!({"id": 4, "type": "extrude"}),
+                json!({"id": 5, "type": "extrude"}),
+            ],
+            sources: (1..=5).zip(10..).collect(),
+            ..History::default()
+        };
+        for id in 1..=3 {
+            history.stored_bodies.insert(id, vec![body(None)]);
+        }
+        // One with a volume, and one of several bodies, which a single number can't speak for.
+        history.stored_bodies.insert(4, vec![body(Some(5.0))]);
+        history
+            .stored_bodies
+            .insert(5, vec![body(None), body(None)]);
+        assert_eq!(history.unmeasured_steps(), [(2, 11), (3, 12)]);
+        // Its joined faces alone prove no body; with the volume measured they do.
+        let replayed = [crate::verify::Placed {
+            lengths: None,
+            center: Some([0.0; 3]),
+            size: Some(10.0),
+            volume: Some(5.0),
+            faces: Some(7),
+            kernel_faces: Some(9),
+        }];
+        let differs = |history: &History| {
+            let stored = history.stored_bodies.get(&3).map(Vec::as_slice);
+            crate::verify::profile_bodies_differ(stored, Some(&replayed)).is_some()
+        };
+        assert!(differs(&history));
+        history.set_recorded_volume(3, 5.0);
+        assert!(!differs(&history));
+        assert_eq!(history.measured_alone, [12].into());
+        history.set_recorded_volume(3, 6.0);
+        assert!(differs(&history));
     }
 
     #[test]

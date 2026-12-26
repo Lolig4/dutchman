@@ -1321,14 +1321,14 @@ impl SolidCraftWriter {
         true
     }
 
-    /// Gives each fillet whose recorded body's volume cannot be worked out from the record
-    /// the volume SolidCraft measures of that body, imported alone, so that the fillet is
-    /// checked like any other.
+    /// Gives each step whose recorded body's volume cannot be worked out from the record the
+    /// volume SolidCraft measures of that body, imported alone, so that the step is checked like
+    /// any other.
     fn measure_recorded(&self, model: &Model, mapping: &mut history::Mapping) {
         let Ok(history) = &mapping.result else {
             return;
         };
-        let unmeasured = history.unmeasured_fillets();
+        let unmeasured = history.unmeasured_steps();
         if unmeasured.is_empty() {
             return;
         }
