@@ -1036,6 +1036,10 @@ fn distinctive(name: &str) -> bool {
 /// `text` with what is inside double quotes, curly quotes, backticks and single quotes
 /// written `<name>`. A single quote opens only after a space or bracket and closes only before
 /// one, so an apostrophe (`assembly's`) is left alone.
+///
+/// Inside double quotes `\"` may be part of a name (`"1/4\" shaft"`) or end a path written as it
+/// is (`"C:\Parts\"`). Nothing tells the two apart, so from there all goes up to the last double
+/// quote of the text, or all the rest if that one has a backslash before it too.
 fn quoted(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let word = |i: Option<usize>| {
@@ -1044,8 +1048,23 @@ fn quoted(text: &str) -> String {
     };
     let mut out = String::with_capacity(text.len());
     let mut closing: Option<char> = None;
+    let mut unsure = false;
     for (i, &c) in chars.iter().enumerate() {
         match closing {
+            Some('"') if c == '"' => {
+                let slashes = chars
+                    .iter()
+                    .take(i)
+                    .rev()
+                    .take_while(|&&c| c == '\\')
+                    .count();
+                unsure |= slashes % 2 == 1;
+                if !unsure || slashes % 2 == 0 && chars.iter().skip(i + 1).all(|&c| c != '"') {
+                    out.push_str("<name>\"");
+                    closing = None;
+                    unsure = false;
+                }
+            }
             Some(close) if c == close && (close != '\'' || !word(Some(i + 1))) => {
                 out.push_str("<name>");
                 out.push(c);
@@ -1440,6 +1459,45 @@ mod tests {
             scrub.text("used Vendor Parts/M3/screw.ipt and acme/jigs, not body/region/shell"),
             "used Vendor <path> and <path>, not body/region/shell"
         );
+    }
+
+    #[test]
+    fn a_quote_inside_a_quoted_name_does_not_let_the_rest_of_it_out() {
+        for (text, scrubbed) in [
+            (
+                r#"joint "1/4\" shaft": it joins a component"#,
+                r#"joint "<name>": it joins a component"#,
+            ),
+            (
+                r#"joint "1/4\" shaft" (joint 2): it joins a component"#,
+                r#"joint "<name>" (joint 2): it joins a component"#,
+            ),
+            // A name that ends in a backslash.
+            (
+                r#"joint "shaft\\": it joins"#,
+                r#"joint "<name>": it joins"#,
+            ),
+            // Which quotes belong together can't be told here, so what is between them goes too.
+            (
+                r#"joint "1/4\" shaft": held by joint "Hinge" itself"#,
+                r#"joint "<name>" itself"#,
+            ),
+            (
+                r#"from "C:\Big Parts\" to "Hinge" now"#,
+                r#"from "<name>" now"#,
+            ),
+            (
+                r#"from "C:\Parts\" to "D:\Big Parts\" now"#,
+                r#"from "<name>"#,
+            ),
+            (
+                r#"two names, "Latch" and "Hinge""#,
+                r#"two names, "<name>" and "<name>""#,
+            ),
+        ] {
+            assert_eq!(quoted(text), scrubbed);
+            assert!(!Scrubber::default().text(text).contains("shaft"), "{text}");
+        }
     }
 
     #[test]

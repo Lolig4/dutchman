@@ -2976,6 +2976,12 @@ with the existing `subject: "joints"`. Each note identifies the joint and drive
 position, and the drive name or id when available, even if the joint connectors
 cannot resolve. No report fields are added.
 
+Joint mapping notes in losses with `subject: "joints"` identify a named source joint
+as `joint "Latch pivot"`. Unnamed or blank-named joints keep the one-based number
+(`joint 1`); duplicate names include both (`joint "Latch pivot" (joint 2)`). Names
+containing quotes or line breaks are escaped. This changes note text only, with no
+new fields or schema version.
+
 Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
 loss only when no history rows are written: the geometry is retained, but feature
 history, sketches, and parameters are not transferred. When datums, parameters and

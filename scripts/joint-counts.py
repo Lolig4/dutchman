@@ -12,7 +12,9 @@ import json
 import re
 import sys
 
-NOTE = re.compile(r"^joint \d+: ")
+# `joint 3: `, `joint "Hinge": `, or `joint "Hinge" (joint 3): ` where several have that name. A quote
+# inside the name is written `\"`.
+NOTE = re.compile(r'^joint (?:\d+|"(?:[^"\\]|\\.)*"(?: \(joint \d+\))?): ')
 # These joints are written: the note says how.
 KEPT = ("it is kept suppressed", "it is written, but ")
 
@@ -28,7 +30,12 @@ def counts(report):
     left_out = 0
     for loss in report.get("losses") or []:
         message = str(loss.get("message") or "")
-        if loss.get("subject") == "joints" and NOTE.match(message) and not any(wording in message for wording in KEPT):
+        note = NOTE.match(message)
+        if loss.get("subject") != "joints" or not note:
+            continue
+        # Only what comes after the name counts: a joint can be called anything.
+        said = message[note.end():]
+        if not any(wording in said for wording in KEPT):
             left_out += 1
     return written, left_out
 

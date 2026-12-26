@@ -610,6 +610,11 @@ Lines from the examples above, in plain words:
 file cannot be found is reported as `Dropped: <part>: its part is not in a separate file
 Dutchman can find`, and the rest of the assembly still converts.
 
+Joint mapping notes use the source's browser name when it has one, such as
+`joint "Latch pivot": it joins a component of another design`. Unnamed joints keep
+their one-based number (`joint 1`). Duplicate names also include that number, such as
+`joint "Latch pivot" (joint 2)`, so you can tell the joints apart.
+
 The first part of a subject such as `f3d/material.not-transferred` is a stable code from
 cadmpeg; in `--json` it is the `code` field, which scripts can match on.
 

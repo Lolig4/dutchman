@@ -999,6 +999,9 @@ transform, and each component as a product definition.
   another design or to one this design does not place, names its parts by way of the assembly
   they are in (not supported yet), or grounds a part inside a component placed more than once
   (grounding it would ground every copy).
+  These mapping notes identify a joint by its source browser name when present, or by
+  its one-based number otherwise. Duplicate names include the number too:
+  `joint "Latch pivot" (joint 2)`.
 
 ### Upstream gaps
 
