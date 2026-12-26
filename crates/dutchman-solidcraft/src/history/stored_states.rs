@@ -220,7 +220,7 @@ fn placed_body(body: &MeasuredBody) -> Option<StoredBody> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use dutchman_core::design_history::states::measures::StoredBox;
@@ -256,7 +256,7 @@ mod tests {
     /// The cadmpeg example cube, 10 mm a side, as a Fusion design of three features. States are
     /// stored after the first two, where the cube still stood 7 mm away along X: the third
     /// feature changes the body.
-    fn design() -> Model {
+    pub(crate) fn design() -> Model {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
         let format = dutchman_core::Format::FusionArchive;

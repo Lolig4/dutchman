@@ -5404,6 +5404,8 @@ fn typed_part(
         let states = crate::design_history::states::StateIndex::new(source).sharing(&slices.makers);
         crate::design_history::states::mark_moved(&mut ir, &states.moved_bodies());
         if let Some(definition) = definition {
+            let held = states.held_elsewhere(definition);
+            crate::design_history::states::mark_held_elsewhere(&mut ir, &held);
             let foreign = states.foreign_bodies(definition);
             crate::design_history::states::mark_foreign(&mut ir, &foreign);
             let settled = states.settled_features(definition, &foreign);

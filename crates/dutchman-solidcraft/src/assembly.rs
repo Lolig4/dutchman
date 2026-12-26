@@ -1105,6 +1105,7 @@ fn map_and_check(
     }
     let unmapped = history::bridge::unmapped(&mapping);
     writer.prove_blends(part, &mut mapping, step, progress)?;
+    part_report.append(std::mem::take(&mut mapping.notes));
     let mut checked = if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             None
@@ -1115,6 +1116,13 @@ fn map_and_check(
     } else {
         None
     };
+    // The final shape says nothing about the steps on the way: those the source recorded bodies
+    // after are held to them, as in a history that ends early.
+    if matches!(checked, Some(verify::Outcome::Matches))
+        && writer.confirm_recovered(part, &mut mapping, step, &mut part_report, progress)
+    {
+        checked = None;
+    }
     if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
         if let Some((confirmed, notes)) = writer.confirm_historical_profile(
             part,

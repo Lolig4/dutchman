@@ -1583,3 +1583,156 @@ fn a_cylinder_wall_extrude_stays_only_when_it_rebuilds_the_body_recorded_after_i
         .1
         .contains("could not be checked"));
 }
+
+/// Replays extrudes, each of which makes the 10 mm cube placed for its id along X, and removes.
+/// A design without extrudes is one body the source stores, measured as its STEP places it.
+#[derive(Debug)]
+struct Cubes(BTreeMap<u64, (&'static str, f64)>);
+
+/// Where the cube of the STEP `text` ends along X, less its 10 mm.
+fn cube_in(text: &str) -> f64 {
+    let points = text.split("CARTESIAN_POINT").skip(1);
+    let x = points.filter_map(|point| {
+        let inner = point.split("(").nth(2)?;
+        inner.split(',').next()?.trim().parse::<f64>().ok()
+    });
+    x.fold(f64::NEG_INFINITY, f64::max) - 10.0
+}
+
+impl SolidCraftEvaluator for Cubes {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let cube = |name: &str, x: f64| {
+            json!({"name": name, "volume_mm3": 1000.0, "faces": 6, "area_mm2": 600.0,
+                "center_of_mass": [x + 5.0, 5, 5], "bbox": {"min": [x, 0, 0],
+                "max": [x + 10.0, 10, 10]}})
+        };
+        let mut bodies = Vec::new();
+        let features = doc["features"].as_array().unwrap();
+        for step in features.iter().filter(|step| step["suppressed"] != true) {
+            if step["type"] == "extrude" {
+                let (name, x) = self.0[&step["id"].as_u64().unwrap()];
+                bodies.push(cube(name, x));
+            } else if step["type"] == "remove" {
+                let gone = step["bodies"].as_array().unwrap();
+                bodies.retain(|body: &Value| !gone.contains(&body["name"]));
+            } else if step["type"] == "import" {
+                let blob = step["step_blob"].as_str().unwrap();
+                let mut text = String::new();
+                let mut file = archive.by_name(blob).unwrap();
+                std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+                bodies.push(cube("Stored", cube_in(&text)));
+            }
+        }
+        Ok(json!({"bodies": bodies, "timeline": []}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+/// A design that ends with one cube, where its second step still had two others, 7 and 47 mm
+/// along X. The slice is marked with the bodies `moved` into another component and with those
+/// `held` by another one.
+fn moving_design(moved: &[&str], held: &[&str]) -> Model {
+    let mut model = history::stored_states::tests::design();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let states = wire["design"]["evaluations"].to_string();
+    let states = states.replace("synthetic:cube:", "synthetic:one:");
+    wire["design"]["evaluations"] = serde_json::from_str(&states).unwrap();
+    for state in wire["design"]["evaluations"].as_array_mut().unwrap() {
+        for rows in state["content"]["delta"]["records"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            let Some(rows) = rows.as_array_mut() else {
+                continue;
+            };
+            let other = Value::Array(rows.clone()).to_string();
+            let other = other.replace("synthetic:one:", "synthetic:two:");
+            let mut other: Vec<Value> = serde_json::from_str(&other).unwrap();
+            for row in &mut other {
+                for key in [
+                    "/position/x",
+                    "/geometry/origin/x",
+                    "/geometry/value/origin/x",
+                ] {
+                    if let Some(x) = row.pointer_mut(key) {
+                        *x = json!(x.as_f64().unwrap() + 40.0);
+                    }
+                }
+            }
+            rows.extend(other);
+        }
+    }
+    let mark = |name: &str, bodies: &[&str]| {
+        let values = bodies
+            .iter()
+            .map(|body| json!({"kind": "string", "value": body}));
+        json!({"id": format!("test:slice:attribute#{name}"),
+            "target": {"entity": {"kind": "document"}}, "name": format!("dutchman:{name}"),
+            "values": values.collect::<Vec<_>>()})
+    };
+    wire["model"]["attributes"] = json!([
+        mark("moved_bodies", moved),
+        mark("bodies_held_elsewhere", held),
+    ]);
+    let source = model.ir.source.clone();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    model
+}
+
+#[test]
+fn only_bodies_recorded_in_another_component_are_taken_out_at_the_end() {
+    type Cube = (u64, &'static str, f64);
+    let says = |moved: &[&str], held: &[&str], cubes: &[Cube]| {
+        let model = moving_design(moved, held);
+        let step = step::restate(&model, &mut Report::default()).unwrap();
+        let mut history = history::History {
+            next_id: 9,
+            ..Default::default()
+        };
+        for (row, (id, ..)) in cubes.iter().enumerate() {
+            let written = json!({"id": id, "type": "extrude", "name": format!("Step {id}")});
+            history.features.push(written);
+            history.sources.insert(*id, row);
+        }
+        let cubes = cubes.iter().map(|(id, name, x)| (*id, (*name, *x)));
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(Cubes(cubes.collect())))
+            .target_version(Some(SolidCraftVersion::default()));
+        let fit = writer.profile_check(&model, &history, &step, None, true, false, None);
+        let whole = matches!(fit, history::infer::Fit::Matches(_));
+        // The history proved is the one written: it ends with the step that takes them away.
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.result = Ok(history);
+        writer
+            .prove_blends(&model, &mut mapping, &step, None)
+            .unwrap();
+        let removed = mapping.result.unwrap().features.pop().unwrap()["bodies"].take();
+        (whole, removed, mapping.notes.losses().len())
+    };
+    let (one, two) = ("synthetic:one:body#0", "synthetic:two:body#0");
+    let (kept, first, second) = ((1, "Kept", 0.0), (2, "First", 7.0), (3, "Second", 47.0));
+    // One moved there by a step, one made there: both go, however they are recorded.
+    let all = [kept, first, second];
+    let both = json!(["First", "Second"]);
+    assert_eq!(says(&[one], &[two], &all), (true, both.clone(), 0));
+    assert_eq!(says(&[], &[one, two], &all), (true, both.clone(), 0));
+    // The same body, not recorded in another component, is one too many and stays.
+    assert_eq!(says(&[one], &[], &all), (false, json!(["First"]), 0));
+    assert_eq!(says(&[], &[], &all), (false, Value::Null, 0));
+    // So is one more than the source has in other components.
+    let extra = (4, "Extra", 30.0);
+    let found = says(&[one], &[two], &[kept, first, second, extra]);
+    assert_eq!((found.0, found.1), (false, both));
+    // No rebuilt body has the place of the second: only the first goes, and it is told.
+    let found = says(&[one], &[two], &[kept, first, extra]);
+    assert_eq!((found.0, found.2), (false, 1));
+    // A history that takes them away itself has nothing to add.
+    assert_eq!(says(&[one], &[two], &[kept]), (true, Value::Null, 0));
+}

@@ -30,7 +30,9 @@ use serde_json::{json, Value};
 pub mod measures;
 mod qualified;
 mod recorded;
-pub(crate) use recorded::{mark_elsewhere, mark_foreign, mark_moved, mark_settled};
+pub(crate) use recorded::{
+    mark_elsewhere, mark_foreign, mark_held_elsewhere, mark_moved, mark_settled,
+};
 pub use recorded::{takes_from_elsewhere, Recorded, RecordedBody};
 
 /// A body only a stored state of the history holds.

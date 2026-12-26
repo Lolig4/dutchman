@@ -49,6 +49,10 @@ fn alone(records: &Topology, held: &Holders<'_>, body: &str) -> Topology {
 /// The attribute a component's history slice carries the bodies moved out of it in.
 const MOVED: &str = "dutchman:moved_bodies";
 
+/// The attribute a component's history slice carries the bodies the design ends with in another
+/// component in.
+const HELD: &str = "dutchman:bodies_held_elsewhere";
+
 /// The attribute a component's history slice carries the bodies other components made in.
 const FOREIGN: &str = "dutchman:foreign_bodies";
 
@@ -169,6 +173,12 @@ pub fn takes_from_elsewhere(slice: &CadIr, body: &str) -> bool {
 
 pub(crate) fn mark_moved(slice: &mut CadIr, moved: &BTreeSet<String>) {
     mark(slice, "dutchman:slice:attribute#moved-bodies", MOVED, moved);
+}
+
+/// Marks `slice`, the history of one component, with the bodies the design ends with in another.
+pub(crate) fn mark_held_elsewhere(slice: &mut CadIr, held: &BTreeSet<String>) {
+    let id = "dutchman:slice:attribute#bodies-held-elsewhere";
+    mark(slice, id, HELD, held);
 }
 
 /// Marks `slice`, the history of one component, with the bodies other components made.
@@ -399,6 +409,37 @@ impl StateIndex<'_> {
             }
         }
         shapes
+    }
+
+    /// The bodies the design ends with in a component other than `definition`, and not in it.
+    /// A base feature may name no component of its own and still make its body in one: its step
+    /// then stands in a history that doesn't end with the body.
+    pub(crate) fn held_elsewhere(&self, definition: &str) -> BTreeSet<String> {
+        let (own, others): (Vec<_>, Vec<_>) = self
+            .ir
+            .model
+            .product_definitions
+            .iter()
+            .partition(|row| row.id.as_str() == definition);
+        let own: BTreeSet<&str> = own
+            .iter()
+            .flat_map(|row| row.bodies.iter().map(|body| body.as_str()))
+            .collect();
+        others
+            .iter()
+            .flat_map(|row| row.bodies.iter().map(|body| body.as_str()))
+            .filter(|body| !own.contains(body))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The bodies the source says the history of this document doesn't end with, since they are
+    /// another component's: those a base feature moves there ([`Self::moved_bodies`]), and those
+    /// a slice is marked with as held by another component.
+    pub fn bodies_elsewhere(&self) -> BTreeSet<String> {
+        let mut bodies = self.moved_bodies();
+        bodies.extend(marked(self.ir, HELD).map(str::to_owned));
+        bodies
     }
 
     /// The bodies a base feature moves elsewhere, as into a new component: each is gone at

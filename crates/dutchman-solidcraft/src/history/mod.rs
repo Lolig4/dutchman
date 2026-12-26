@@ -38,6 +38,7 @@ pub(crate) mod lost_bodies;
 mod modify;
 mod move_body;
 mod move_face;
+pub(crate) mod moved;
 mod new_piece;
 pub(crate) use new_piece::Emptied;
 pub(crate) mod params;
@@ -226,6 +227,10 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
+    /// The source bodies it holds under names of their own: (CADIR body id, name).
+    pub(crate) named_bodies: Vec<(String, String)>,
+    /// The step that takes away the bodies the source moves into other components ([`moved`]).
+    pub(crate) taken_out: Option<u64>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -3848,6 +3853,7 @@ fn map_into(
     history.hides_absorbed = hides_absorbed_sketches(model);
     history.looks = std::mem::take(&mut ctx.looks);
     history.default_bodies = std::mem::take(&mut ctx.default_bodies);
+    history.named_bodies = std::mem::take(&mut ctx.named_bodies);
     history.sheet_rules = ctx
         .sheet_rules
         .iter()
@@ -5079,6 +5085,7 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     let Ok(history) = &mut mapping.result else {
         return;
     };
+    history.put_back();
     history.features.retain(|feature| {
         feature.get("type").and_then(Value::as_str) == Some("sketch")
             || feature

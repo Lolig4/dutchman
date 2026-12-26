@@ -1045,6 +1045,10 @@ impl SolidCraftWriter {
                     });
                     return result_proof(agrees, outside, || contained(history));
                 }
+                let finished = final_state
+                    .then(|| self.finished(model, prefix, step).ok().flatten())
+                    .flatten();
+                let prefix = finished.as_ref().unwrap_or(prefix);
                 let design = self
                     .history_design(model, prefix, step, Live::History, false)
                     .map_err(|_| "the result could not be prepared for verification".to_owned())?;
@@ -1131,10 +1135,101 @@ impl SolidCraftWriter {
                 cli.run(&design, script, remaining, "projection")
             });
         }
-        match failure {
-            Some(err) => Err(err),
-            None => Ok(()),
+        if let Some(err) = failure {
+            return Err(err);
         }
+        if let Ok(history) = &mapping.result {
+            match self.finished(model, history, step) {
+                Ok(Some(finished)) => mapping.result = Ok(finished),
+                Ok(None) => {}
+                // The bodies stay, and the final comparison says that there are too many.
+                Err(why) => mapping.notes.push_coded(
+                    Severity::Degraded,
+                    model.name.as_str(),
+                    "history/moved-body-unconfirmed",
+                    why,
+                ),
+            }
+        }
+        Ok(())
+    }
+
+    /// The complete `history` as it ends: without the bodies the source moves into other
+    /// components or has there from the start, which a step at its end takes away. `None` where
+    /// there are none, or where it is not complete; `Err` where a moved body could not be told for certain among those the
+    /// history ends with, so that none is taken away.
+    fn finished(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+    ) -> Result<Option<history::History>, String> {
+        use history::moved;
+        if step.is_empty()
+            || history.stop.is_some()
+            || history.taken_out.is_some()
+            || self.memory_refusal().is_some()
+            || !VersionGate::RemoveBody.supported(self.resolved_version())
+        {
+            return Ok(None);
+        }
+        let recorded = moved::recorded(model);
+        if recorded.is_empty() {
+            return Ok(None);
+        }
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return Ok(None);
+        };
+        let count = recorded.len();
+        let moved: Vec<(String, verify::StoredBody)> = recorded
+            .into_iter()
+            .filter_map(|body| {
+                let text = history::base::recorded_alone(model, &body)?;
+                let alone = self.measure_alone(model, cli.as_ref(), &text)?;
+                Some((body.id, verify::StoredBody::measured(&alone)?))
+            })
+            .collect();
+        let design = self
+            .history_design(model, history, step, Live::History, false)
+            .map_err(|why| why.to_string())?;
+        let (verify::Outcome::Matches, Some(mut placed), Some(names)) =
+            verify::replay_named(cli.as_ref(), self.timeout, &design)
+        else {
+            // A replay that fails is the matter of the checks after this.
+            return Ok(None);
+        };
+        let stored: Vec<verify::StoredBody> = moved.iter().map(|(_, body)| *body).collect();
+        // Without an answer the faces keep SolidCraft's own count.
+        let _ =
+            verify::joined::recount_each(cli.as_ref(), self.timeout, &design, &stored, &mut placed);
+        let held: Vec<(String, verify::Placed)> = names.into_iter().zip(placed).collect();
+        let found = moved::pair(&moved, &history.named_bodies, &held);
+        let mut open: Vec<&str> = found
+            .iter()
+            .filter_map(|one| one.as_ref().err().copied())
+            .collect();
+        if moved.len() < count {
+            open.push("a recorded one could not be measured");
+        }
+        let names: Vec<String> = found.iter().flatten().cloned().collect();
+        let left = held.len().saturating_sub(names.len());
+        let final_bodies = solid_bodies(model).saturating_add(sheet_bodies(model));
+        for (id, one) in moved.iter().zip(&found) {
+            eprintln!("HDBG moved {id:?} {one:?}");
+        }
+        if let (Some(why), true) = (open.first(), left > final_bodies) {
+            return Err(format!(
+                "the source has {count} bodies of this history in other components, and \
+                 {} of them could not be told among the rebuilt ones: {why}",
+                count.saturating_sub(names.len())
+            ));
+        }
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let mut finished = history.clone();
+        finished.take_out(&names);
+        Ok(Some(finished))
     }
 
     /// Whether the replay of `prefix` holds exactly the bodies `stored`, which a Fusion design
@@ -1800,6 +1895,10 @@ impl SolidCraftWriter {
             return Fit::Unknown;
         };
         let _measuring = progress.map(|p| p.measuring());
+        let finished = final_state
+            .then(|| self.finished(model, prefix, step).ok().flatten())
+            .flatten();
+        let prefix = finished.as_ref().unwrap_or(prefix);
         let Ok(design) = self.history_design(model, prefix, step, Live::History, false) else {
             return Fit::Unknown;
         };
@@ -2003,6 +2102,10 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
+        // Every body of a history kept in part is taken away before the original.
+        if let Ok(history) = &mut mapping.result {
+            history.put_back();
+        }
         let mut compared = Compared::default();
         let check =
             self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
@@ -3790,6 +3893,9 @@ impl history::infer::Host for Measuring<'_, '_> {
         writer.timeout = writer.timeout.min(budget);
         let bounded = std::sync::Arc::new(evaluator::Budgeted::new(cli, budget));
         writer.evaluator = Some(bounded.clone());
+        let finished = writer.finished(self.model, prefix, self.step);
+        let finished = finished.ok().flatten();
+        let prefix = finished.as_ref().unwrap_or(prefix);
         let Ok(design) = writer.history_design(self.model, prefix, self.step, Live::History, false)
         else {
             return Fit::Unknown;

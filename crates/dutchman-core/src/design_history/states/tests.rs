@@ -1182,6 +1182,15 @@ fn a_body_another_component_made_is_no_change_of_a_step() {
     unnamed.model.product_definitions.push(definition);
     let unnamed = super::StateIndex::new(&unnamed);
     assert!(unnamed.foreign_bodies(own).is_empty());
+    // The body it makes there is told by the component that ends with it.
+    let held = unnamed.held_elsewhere(own);
+    assert!(held.is_superset(&foreign));
+    assert!(unnamed.held_elsewhere(theirs).is_disjoint(&foreign));
+    let mut slice = ir.clone();
+    super::mark_held_elsewhere(&mut slice, &held);
+    let slice = super::StateIndex::new(&slice);
+    assert_eq!(slice.bodies_elsewhere(), held);
+    assert!(slice.moved_bodies().is_empty());
     let mut slice = ir.clone();
     super::mark_foreign(&mut slice, &foreign);
     let recorded = super::StateIndex::new(&slice)

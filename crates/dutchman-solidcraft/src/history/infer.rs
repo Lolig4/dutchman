@@ -1471,6 +1471,7 @@ pub(super) fn so_far(ctx: &Context, history: &History, params: &[Value]) -> Hist
     prefix.next_id = ctx.next_id;
     prefix.looks = ctx.looks.clone();
     prefix.default_bodies = ctx.default_bodies.clone();
+    prefix.named_bodies = ctx.named_bodies.clone();
     super::params::unsigned_dimensions(&mut prefix, ctx);
     prefix.sheet_rules = ctx
         .sheet_rules
@@ -1999,6 +2000,7 @@ pub(super) fn replay_prefix(
     prefix.next_id = ctx.next_id;
     prefix.looks = ctx.looks.clone();
     prefix.default_bodies = ctx.default_bodies.clone();
+    prefix.named_bodies = ctx.named_bodies.clone();
     super::params::unsigned_dimensions(&mut prefix, ctx);
     prefix.sheet_rules = ctx
         .sheet_rules
