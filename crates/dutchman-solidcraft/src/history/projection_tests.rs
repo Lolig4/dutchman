@@ -50,16 +50,60 @@ enum Fault {
     TwoFaces,
     /// The step gives another body once the curves can't move.
     Held,
-    /// The first side is two edges.
-    TwoPieces,
-    /// The face has an edge besides the projected ones: only single edges can be linked.
-    NoFace,
-    /// Like `NoFace`, with the first and third side two edges each.
-    Opposite,
-    /// No body here has the projected curves as edges.
-    Elsewhere,
     /// Like `Unnamed`, but the projection states the faces across that side.
     Sided,
+    /// The face has an edge besides the projected ones.
+    Wider,
+    /// The first side is two edges of one face and the last side is another face's.
+    Shared,
+    /// No face has an edge along the first and third side.
+    Opposite,
+    /// Like `Unnamed`, but another face has that side too.
+    Backup,
+    /// No body here has faces along the projected curves.
+    Elsewhere,
+}
+
+type Side = (String, [f64; 3], [f64; 3]);
+
+/// The faces of the mock body with their edges: name, start and end.
+fn faces(fault: Fault) -> Vec<(&'static str, Vec<Side>)> {
+    let side = |face: &str, i: usize, a: [f64; 3], b: [f64; 3]| {
+        (format!("{face}:top|{face}:side:l{i}"), a, b)
+    };
+    let whole = |face: &str, i: usize| side(face, i, CORNERS[i], CORNERS[(i + 1) % 4]);
+    let all = |face: &str| (0..4).map(|i| whole(face, i)).collect::<Vec<_>>();
+    let half = [0.5, 1.0, 0.0];
+    match fault {
+        Fault::Elsewhere => Vec::new(),
+        Fault::TwoFaces => vec![("F1", all("F1")), ("F2", all("F2"))],
+        Fault::Wider => {
+            let mut edges = all("F1");
+            edges.push(side("F1", 9, [3.0, 3.0, 0.0], [4.0, 3.0, 0.0]));
+            vec![("F1", edges)]
+        }
+        Fault::Shared => vec![
+            (
+                "F1",
+                vec![
+                    side("F1", 0, CORNERS[0], half),
+                    whole("F1", 1),
+                    whole("F1", 2),
+                ],
+            ),
+            ("F3", vec![side("F3", 4, half, CORNERS[1]), whole("F3", 3)]),
+        ],
+        Fault::Backup => vec![
+            ("F1", all("F1")),
+            ("F3", vec![whole("F3", 1), whole("F3", 2), whole("F3", 3)]),
+        ],
+        Fault::Opposite => vec![("F1", vec![whole("F1", 1), whole("F1", 3)])],
+        _ => vec![("F1", all("F1"))],
+    }
+}
+
+fn mid(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0)
 }
 
 fn solidcraft(
@@ -69,64 +113,51 @@ fn solidcraft(
         let linked = history.features[0].pointer("/sketch/links").is_some();
         let fixed = history.features[0]["sketch"]["curves"][0]["fixed"] == true;
         let place = |id: String, at: [f64; 3]| json!({"id": id, "world": at, "at": [at[0], at[1]]});
-        let points: Vec<Value> = (1..)
-            .zip(CORNERS)
-            .map(|(i, at)| place(format!("p{i}"), at))
-            .collect();
-        let line = |i: usize, link: Option<&str>| {
-            json!({"id": format!("l{}", i + 1), "type": "line", "link": link,
-                "start": format!("p{}", i + 1), "end": format!("p{}", (i + 1) % 4 + 1)})
-        };
-        let projecting = script
-            .iter()
-            .any(|c| c.pointer("/params/refs/0/face").is_some());
-        let names: Vec<String> = (0..4)
-            .map(|i| {
-                if i == 2 && matches!(fault, Fault::Unnamed | Fault::Sided) {
-                    String::new()
-                } else {
-                    format!("F1:top|F1:side:l{i}")
-                }
-            })
-            .collect();
+        // Each face has a point of its own.
+        let spot = |k: usize| json!([0.5, 1.5 + 0.01 * k as f64, 0.0]);
         Ok(script
             .iter()
             .map(|command| match command["command"].as_str().unwrap_or_default() {
                 "sketch.inspect" => {
-                    let mut curves: Vec<Value> = (0..4).map(|i| line(i, None)).collect();
+                    let mut points: Vec<Value> = (1..)
+                        .zip(CORNERS)
+                        .map(|(i, at)| place(format!("p{i}"), at))
+                        .collect();
+                    let mut curves: Vec<Value> = (0..4)
+                        .map(|i| {
+                            json!({"id": format!("l{}", i + 1), "type": "line",
+                                "start": format!("p{}", i + 1), "end": format!("p{}", (i + 1) % 4 + 1)})
+                        })
+                        .collect();
                     let mut links = Vec::new();
-                    let mut points = points.clone();
-                    // A projection has lines and points of its own, one link per source.
-                    let mut copy = |link: &str, side: usize, points: &mut Vec<Value>| {
-                        let id = format!("{link}-{side}");
-                        points.push(place(format!("{id}a"), CORNERS[side]));
-                        points.push(place(format!("{id}b"), CORNERS[(side + 1) % 4]));
-                        curves.push(json!({"id": id, "type": "line", "link": link,
-                            "start": format!("{id}a"), "end": format!("{id}b")}));
-                    };
-                    if projecting {
-                        (0..4).for_each(|side| copy("j1", side, &mut points));
-                        let mut link = json!({"id": "j1", "face_name": "F1:top",
-                            "curve_edges": names});
-                        if fault == Fault::Sided {
-                            link["curve_sides"] = json!([[], [], ["F1:side:l2"], []]);
+                    // A projection has lines and points of its own, one link per face.
+                    let asked = script.iter().filter_map(|c| c.pointer("/params/refs/0/face"));
+                    for (n, at) in (1..).zip(asked) {
+                        let (_, edges) = faces(fault)
+                            .into_iter()
+                            .enumerate()
+                            .find(|(k, _)| spot(*k) == *at)
+                            .map(|(_, face)| face)
+                            .unwrap_or_default();
+                        let link = format!("j{n}");
+                        let mut names = Vec::new();
+                        for (i, (name, a, b)) in edges.iter().enumerate() {
+                            let id = format!("{link}-{i}");
+                            points.push(place(format!("{id}a"), *a));
+                            points.push(place(format!("{id}b"), *b));
+                            curves.push(json!({"id": id, "type": "line", "link": link,
+                                "start": format!("{id}a"), "end": format!("{id}b")}));
+                            let unnamed = name == "F1:top|F1:side:l2"
+                                && matches!(fault, Fault::Unnamed | Fault::Sided | Fault::Backup);
+                            names.push(if unnamed { String::new() } else { name.clone() });
                         }
-                        links.push(link);
-                    }
-                    // Every edge projected on its own.
-                    let asked = script
-                        .iter()
-                        .filter_map(|c| c.pointer("/params/refs/0/edge"));
-                    for (k, mid) in (1..).zip(asked) {
-                        let side = (0..4)
-                            .find(|&i| {
-                                let (a, b) = (CORNERS[i], CORNERS[(i + 1) % 4]);
-                                *mid == json!([0, 1, 2].map(|j| (a[j] + b[j]) / 2.0))
-                            })
-                            .unwrap_or(0);
-                        let link = format!("e{k}");
-                        copy(&link, side, &mut points);
-                        links.push(json!({"id": link}));
+                        let face = names.first().and_then(|n| n.split(':').next()).map(str::to_owned);
+                        let mut made = json!({"id": link, "curve_edges": names,
+                            "face_name": format!("{}:top", face.unwrap_or_default())});
+                        if fault == Fault::Sided {
+                            made["curve_sides"] = json!([[], [], ["F1:side:l2"], []]);
+                        }
+                        links.push(made);
                     }
                     json!({"status": "solved", "dof": if linked || fixed { 0 } else { 2 },
                         "constraints": history.features[0]["sketch"]["constraints"],
@@ -142,51 +173,27 @@ fn solidcraft(
                     };
                     json!({"bodies": [{"name": "Body1", "faces": 6, "volume_mm3": volume}]})
                 }
-                "model.edges" if fault == Fault::Elsewhere => json!({"edges": []}),
-                "model.edges"
-                    if matches!(fault, Fault::TwoPieces | Fault::NoFace | Fault::Opposite) =>
-                {
-                    let edge = |i: usize, a: [f64; 3], b: [f64; 3]| {
-                        let mid = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
-                        json!({"name": format!("F1:top|F1:side:l{i}"), "start": a, "end": b, "mid": mid})
-                    };
-                    let split: &[usize] = match fault {
-                        Fault::TwoPieces => &[0],
-                        Fault::Opposite => &[0, 2],
-                        _ => &[],
-                    };
-                    let mut edges = vec![edge(9, [3.0, 3.0, 0.0], [4.0, 3.0, 0.0])];
-                    for i in 0..4 {
-                        let (a, b) = (CORNERS[i], CORNERS[(i + 1) % 4]);
-                        if split.contains(&i) {
-                            let mid = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
-                            edges.extend([edge(i, a, mid), edge(i + 4, mid, b)]);
-                        } else {
-                            edges.push(edge(i, a, b));
-                        }
-                    }
-                    json!({"edges": edges})
-                }
                 "model.edges" => {
-                    let edges: Vec<Value> = (0..4)
-                        .map(|i| {
-                            let (a, b) = (CORNERS[i], CORNERS[(i + 1) % 4]);
-                            let mid = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
-                            json!({"name": format!("F1:top|F1:side:l{i}#[x|y]"),
-                                "start": a, "end": b, "mid": mid})
+                    let edges: Vec<Value> = faces(fault)
+                        .into_iter()
+                        .flat_map(|(_, edges)| edges)
+                        .map(|(name, a, b)| {
+                            json!({"name": name, "start": a, "end": b, "mid": mid(a, b)})
                         })
-                        .chain((0..4).filter(|_| fault == Fault::TwoFaces).map(|i| {
-                            let (a, b) = (CORNERS[i], CORNERS[(i + 1) % 4]);
-                            let mid = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
-                            json!({"name": "F2:top|F2:side", "start": a, "end": b, "mid": mid})
-                        }))
                         .collect();
                     json!({"edges": edges})
                 }
-                "model.faces" => json!({"faces": [
-                    {"name": "F1:top", "point": [0.5, 1.5, 0.0], "plane_normal": [0.0, 0.0, 1.0]},
-                    {"name": "F2:top", "point": [0.5, 1.5, 0.0]},
-                ]}),
+                "model.faces" => {
+                    let faces: Vec<Value> = faces(fault)
+                        .iter()
+                        .enumerate()
+                        .map(|(k, (face, _))| {
+                            json!({"name": format!("{face}:top"), "point": spot(k),
+                                "plane_normal": [0.0, 0.0, 1.0]})
+                        })
+                        .collect();
+                    json!({"faces": faces})
+                }
                 _ => json!({}),
             })
             .collect())
@@ -232,32 +239,49 @@ fn a_side_without_a_name_is_linked_where_the_faces_across_it_are_known() {
 }
 
 #[test]
-fn single_edges_are_linked_where_every_side_has_one() {
+fn a_face_with_further_edges_is_linked_whole() {
     let mut history = history();
-    assert_eq!(link(&mut history, &mut solidcraft(Fault::NoFace)), []);
+    assert_eq!(link(&mut history, &mut solidcraft(Fault::Wider)), []);
     let sketch = &history.features[0]["sketch"];
-    let links = sketch["links"].as_array().unwrap();
-    assert_eq!(links.len(), 4);
+    assert_eq!(sketch["links"].as_array().unwrap().len(), 1);
     assert_eq!(
-        links[0],
-        json!({"id": "j1", "kind": "project", "edge_name": "F1:top|F1:side:l0",
-            "source": {"at": [0.5, 1.0, 0.0], "body": "Body1", "type": "edge"},
-            "curve_edges": ["F1:top|F1:side:l0"]})
+        sketch["links"][0]["curve_edges"].as_array().unwrap().len(),
+        5
     );
     assert_eq!(sketch["constraints"].as_array().unwrap().len(), 4);
 }
 
 #[test]
-fn a_side_without_an_edge_of_its_own_keeps_the_sketch_fixed() {
-    for fault in [Fault::TwoPieces, Fault::Opposite] {
-        let mut history = history();
-        let kept = link(&mut history, &mut solidcraft(fault));
-        assert_eq!(kept.len(), 1);
-        assert!(kept[0].1.contains("every side"), "{}", kept[0].1);
-        let sketch = &history.features[0]["sketch"];
-        assert_eq!(sketch.get("links"), None);
-        assert_eq!(sketch["curves"][0]["fixed"], true);
-    }
+fn several_faces_give_the_sides_of_one_outline() {
+    let mut history = history();
+    assert_eq!(link(&mut history, &mut solidcraft(Fault::Shared)), []);
+    let sketch = &history.features[0]["sketch"];
+    let links = sketch["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0]["face_name"], "F1:top");
+    assert_eq!(links[1]["face_name"], "F3:top");
+    assert_eq!(sketch["constraints"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn another_face_is_tried_for_a_side_that_cannot_be_found_again() {
+    let mut history = history();
+    assert_eq!(link(&mut history, &mut solidcraft(Fault::Backup)), []);
+    let sketch = &history.features[0]["sketch"];
+    let links = sketch["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[1]["curve_edges"][1], "F3:top|F3:side:l2");
+    assert_eq!(sketch["constraints"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn a_side_without_an_edge_keeps_the_sketch_fixed_and_says_which() {
+    let mut history = history();
+    assert_eq!(link(&mut history, &mut solidcraft(Fault::Opposite)), []);
+    assert!(history.unlinked[0].why.contains("(not along l1, l3)"));
+    let sketch = &history.features[0]["sketch"];
+    assert_eq!(sketch.get("links"), None);
+    assert_eq!(sketch["curves"][0]["fixed"], true);
 }
 
 #[test]
@@ -265,6 +289,9 @@ fn a_sketch_stays_fixed_where_the_link_is_not_proven() {
     for fault in [Fault::Unnamed, Fault::OtherBody, Fault::TwoFaces] {
         let mut history = history();
         let kept = link(&mut history, &mut solidcraft(fault));
+        if fault == Fault::Unnamed {
+            assert!(kept[0].1.ends_with("(along l3)"), "{}", kept[0].1);
+        }
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].0, "Outline");
         let sketch = &history.features[0]["sketch"];
@@ -411,7 +438,7 @@ fn named_features(value: &Value, found: &mut Vec<u64>) {
 
 #[test]
 fn every_name_a_link_is_written_with_moves_into_the_assembly() {
-    for fault in [Fault::None, Fault::NoFace, Fault::Sided] {
+    for fault in [Fault::None, Fault::Shared, Fault::Sided] {
         let mut history = history();
         link(&mut history, &mut solidcraft(fault));
         let features = |history: &History| {

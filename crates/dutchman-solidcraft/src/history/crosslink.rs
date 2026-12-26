@@ -39,23 +39,39 @@ pub(crate) type Run<'a> = dyn FnMut(&Value, &[Value]) -> Result<Vec<Value>, Stri
 /// Links what it can of `unlinked` in `doc`; gives the sketches that stay unlinked.
 pub(crate) fn link(doc: &mut Value, unlinked: Vec<Unlinked>, run: &mut Run<'_>) -> Vec<Unlinked> {
     let mut left = Vec::new();
-    for sketch in unlinked {
+    for mut sketch in unlinked {
         // Its source may come before it already.
-        let done = link_one(doc, doc.clone(), &sketch, run)
-            || moved(doc, sketch.pending.sketch).is_some_and(|later| {
-                same_bodies(doc, &later, run) && link_one(doc, later, &sketch, run)
-            });
-        if !done {
+        let mut done = link_one(doc, doc.clone(), &sketch, run);
+        if let Err(why) = &done {
+            if !why.contains(projection::NOWHERE) {
+                sketch.why = why.clone();
+            }
+            if let Some(later) = moved(doc, sketch.pending.sketch) {
+                if same_bodies(doc, &later, run) {
+                    done = link_one(doc, later, &sketch, run);
+                }
+            }
+        }
+        if let Err(why) = done {
+            // Keep the reason that says most: a try where no source is yet has none.
+            if !why.contains(projection::NOWHERE) {
+                sketch.why = why;
+            }
             left.push(sketch);
         }
     }
     left
 }
 
-/// Links `sketch` in `tried`, which then becomes `doc`.
-fn link_one(doc: &mut Value, mut tried: Value, sketch: &Unlinked, run: &mut Run<'_>) -> bool {
+/// Links `sketch` in `tried`, which then becomes `doc`; else says why it stays unlinked.
+fn link_one(
+    doc: &mut Value,
+    mut tried: Value,
+    sketch: &Unlinked,
+    run: &mut Run<'_>,
+) -> Result<(), String> {
     let Some(features) = tried.get("features").and_then(Value::as_array) else {
-        return false;
+        return Err(sketch.why.clone());
     };
     let mut history = History {
         features: features.clone(),
@@ -67,15 +83,20 @@ fn link_one(doc: &mut Value, mut tried: Value, sketch: &Unlinked, run: &mut Run<
     let kept = projection::link(&mut history, &mut |history, after, script| {
         run(&prefix(&shell, &history.features, after), script)
     });
-    if !kept.is_empty() || !history.unlinked.is_empty() {
-        return false;
+    let why = kept
+        .into_iter()
+        .map(|(_, why)| why)
+        .chain(history.unlinked.into_iter().map(|sketch| sketch.why))
+        .next();
+    if let Some(why) = why {
+        return Err(why);
     }
     let Some(fields) = tried.as_object_mut() else {
-        return false;
+        return Err(sketch.why.clone());
     };
     fields.insert("features".to_owned(), Value::Array(history.features));
     *doc = tried;
-    true
+    Ok(())
 }
 
 /// `doc` with `features` up to the last of those in `after`.
