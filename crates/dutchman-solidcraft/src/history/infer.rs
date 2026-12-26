@@ -707,7 +707,7 @@ pub(super) fn settle(
 /// at an earlier step is no verdict on this one: that step is settled first and the trial made
 /// again, or nothing is known of it.
 #[allow(clippy::too_many_arguments)]
-fn judged<'a>(
+pub(super) fn judged<'a>(
     (candidate, targets): (&Value, Option<&Vec<String>>),
     ctx: &Context<'a>,
     report: &mut Report,
@@ -896,11 +896,11 @@ fn choose_extent_candidate(
 }
 
 /// One candidate mapped on a copy of the mapping state, with the history it would end.
-struct Trial<'a> {
+pub(super) struct Trial<'a> {
     ctx: Context<'a>,
     notes: Report,
     preceding: Vec<Value>,
-    mapped: Value,
+    pub(super) mapped: Value,
     prefix: History,
 }
 
@@ -2328,97 +2328,6 @@ mod tests {
             "feature \"Other\" failed: no solid"
         ));
         assert!(!super::step_refused(&step, "the volume differs"));
-    }
-
-    /// SolidCraft that refuses the fillet while its chain is on, and the step on trial always
-    /// when `.0`; without the chain it gives the body the record has when `.1`.
-    struct Chained(bool, bool);
-    impl super::Host for Chained {
-        fn fit(
-            &mut self,
-            prefix: &super::History,
-            _: Option<&[crate::verify::StoredBody]>,
-            _: bool,
-            _: bool,
-        ) -> Fit {
-            let refused = |name: &str| Fit::Differs(format!("feature \"{name}\" failed: no room"));
-            if prefix.features[0].get("tangent_chain").is_none() {
-                return refused("Rim");
-            }
-            match prefix
-                .features
-                .last()
-                .and_then(|step| step["name"].as_str())
-            {
-                Some("Rim") if !self.1 => Fit::Differs("another body".to_owned()),
-                Some(name) if self.0 && name != "Rim" => refused(name),
-                _ => extent_match(),
-            }
-        }
-    }
-
-    #[test]
-    fn a_trial_counts_against_its_step_only_where_that_step_itself_fails() {
-        use crate::history::{extrude, Context, History};
-        use dutchman_core::Report;
-        use serde_json::json;
-        let model = json!({"features": [], "feature_result_topologies": [
-            {"id": "r", "output_of": "f:block", "members": [{"kind": "body", "id": "1"}]}]});
-        let mut ctx = Context::testing(&model);
-        let block = json!({"id": "f:block", "name": "Block", "outputs": []});
-        extrude::body_names(&block, &mut ctx, "new_body").unwrap();
-        let step = json!({"id": "f:step", "ordinal": 2, "name": "Step", "suppressed": false,
-            "definition": {"kind": "operation", "value": {"kind": "delete_body", "value": {
-                "bodies": {"kind": "generated", "value": {
-                    "bodies": [{"feature": "f:block", "local_id": "1"}], "native": "n"}},
-                "mode": "delete_selected"}}},
-            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []});
-        let body = crate::verify::StoredBody {
-            lengths: None,
-            center: [0.0; 3],
-            exact: true,
-            volume: Some(5.0),
-            volume_bound: 0.0,
-            faces: Some(8),
-            merged: None,
-            complete: false,
-        };
-        let run = |mut host: Chained| {
-            let mut history = History {
-                features: vec![json!({"id": 1, "type": "fillet", "name": "Rim"})],
-                sources: [(1, 0)].into(),
-                stored_bodies: [(1, vec![body])].into(),
-                ..History::default()
-            };
-            let mut report = Report::default();
-            let (trial, fit) = super::judged(
-                (&step, None),
-                &ctx,
-                &mut report,
-                &mut history,
-                &[],
-                &mut None,
-                &mut host,
-                |prefix, check| check.fit(prefix, None, false, false),
-            )
-            .unwrap();
-            assert_eq!(trial.mapped["name"], "Step");
-            let chained = history.features[0].get("tangent_chain").is_none();
-            (fit, chained, report.losses().len())
-        };
-        // The fillet before it is refused: it is settled, and the step tried again.
-        let (fit, chained, notes) = run(Chained(false, true));
-        assert!(matches!(fit, Fit::Matches(_)));
-        assert_eq!((chained, notes), (false, 1));
-        // The step itself is refused, once the fillet is settled.
-        let (fit, chained, _) = run(Chained(true, true));
-        assert!(matches!(fit, Fit::Differs(why) if why.starts_with("feature \"Step\" failed")));
-        assert!(!chained);
-        // The record does not confirm the fillet without its chain: it stays as the source has
-        // it, and nothing is known of the step.
-        let (fit, chained, notes) = run(Chained(false, false));
-        assert!(matches!(fit, Fit::Unknown));
-        assert_eq!((chained, notes), (true, 0));
     }
 
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
