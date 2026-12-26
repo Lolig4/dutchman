@@ -1092,6 +1092,8 @@ fn map_and_check(
             progress,
             stored,
             known: BTreeMap::new(),
+            volumes: BTreeMap::new(),
+            refusal: None,
         },
         progress,
         &own_losses(&part.name, source_losses),

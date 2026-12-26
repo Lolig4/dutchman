@@ -736,6 +736,28 @@ pub(super) fn attach_recorded_result(
     }
 }
 
+/// Gives the one body `stored` after `feature` the volume SolidCraft measures of it where the
+/// record's own cannot be read, so that the step is held to it like any other. True when it did.
+fn measure_unread(
+    feature: &Value,
+    stored: &mut [crate::verify::StoredBody],
+    check: &mut infer::Check<'_>,
+) -> bool {
+    let [body] = stored else {
+        return false;
+    };
+    if body.volume.is_some() || body.faces.is_none() {
+        return false;
+    }
+    let id = feature.get("id").and_then(Value::as_str);
+    let Some(volume) = id.and_then(|id| check.recorded_volume(id)) else {
+        return false;
+    };
+    body.volume = Some(volume);
+    body.volume_bound = 0.0;
+    true
+}
+
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
 fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
@@ -880,36 +902,6 @@ impl History {
                 _ => None,
             }
         })
-    }
-
-    /// The steps recorded with one result body whose volume Dutchman cannot work out from the
-    /// record: each id with its source row. An import is the source's own geometry.
-    pub(crate) fn unmeasured_steps(&self) -> Vec<(u64, usize)> {
-        self.features
-            .iter()
-            .filter(|feature| {
-                !matches!(
-                    feature.get("type").and_then(Value::as_str),
-                    Some("sketch" | "import")
-                )
-            })
-            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
-            .filter(|id| {
-                self.stored_bodies.get(id).is_some_and(|stored| {
-                    matches!(stored.as_slice(), [body] if body.volume.is_none() && body.faces.is_some())
-                })
-            })
-            .filter_map(|id| Some((id, *self.sources.get(&id)?)))
-            .collect()
-    }
-
-    /// Sets the volume of the one body recorded after the feature `id`.
-    pub(crate) fn set_recorded_volume(&mut self, id: u64, volume: f64) {
-        if let Some([body]) = self.stored_bodies.get_mut(&id).map(Vec::as_mut_slice) {
-            body.volume = Some(volume);
-            body.volume_bound = 0.0;
-            self.measured_alone.extend(self.sources.get(&id));
-        }
     }
 
     /// The features whose profile was recovered from the recorded bodies, in order: each id
@@ -3225,6 +3217,15 @@ fn map_into(
         } else {
             infer::name_bodies(feature, &mut ctx, &history, &params, check);
             ctx.replayed_targets = infer::replayed_targets(feature, &ctx, &history, &params, check);
+            // An earlier fillet SolidCraft refuses hid the bodies: that one is settled first.
+            while let Some(why) = check.refused() {
+                if !infer::settle(&why, &ctx, report, &mut history, &params, check) {
+                    break;
+                }
+                infer::name_bodies(feature, &mut ctx, &history, &params, check);
+                ctx.replayed_targets =
+                    infer::replayed_targets(feature, &ctx, &history, &params, check);
+            }
             infer::map(
                 feature,
                 &mut ctx,
@@ -3672,6 +3673,9 @@ fn map_into(
                         attach_recorded_result(feature, &ctx, &mut centers);
                         if pieces {
                             delete_face::count_pieces_as_one(feature, &ctx, &mut centers);
+                        }
+                        if !imported_body && measure_unread(feature, &mut centers, check) {
+                            history.measured_alone.insert(out.len().saturating_sub(1));
                         }
                         if changed_volumes_recorded(feature, &ctx) {
                             history.changed_volumes.insert(id);
@@ -8361,7 +8365,23 @@ mod tests {
     }
 
     #[test]
-    fn a_step_of_any_kind_whose_recorded_volume_cannot_be_read_is_measured() {
+    fn a_recorded_body_whose_volume_cannot_be_read_is_measured() {
+        struct Measures(usize);
+        impl infer::Host for Measures {
+            fn fit(
+                &mut self,
+                _: &History,
+                _: Option<&[crate::verify::StoredBody]>,
+                _: bool,
+                _: bool,
+            ) -> infer::Fit {
+                infer::Fit::Unknown
+            }
+            fn recorded_volume(&mut self, _: &str) -> Option<f64> {
+                self.0 += 1;
+                Some(5.0)
+            }
+        }
         let body = |volume| crate::verify::StoredBody {
             lengths: None,
             center: [0.0; 3],
@@ -8372,45 +8392,35 @@ mod tests {
             merged: Some(7),
             complete: false,
         };
-        let mut history = History {
-            features: vec![
-                json!({"id": 1, "type": "import"}),
-                json!({"id": 2, "type": "fillet"}),
-                json!({"id": 3, "type": "extrude"}),
-                json!({"id": 4, "type": "extrude"}),
-                json!({"id": 5, "type": "extrude"}),
-            ],
-            sources: (1..=5).zip(10..).collect(),
-            ..History::default()
-        };
-        for id in 1..=3 {
-            history.stored_bodies.insert(id, vec![body(None)]);
-        }
-        // One with a volume, and one of several bodies, which a single number can't speak for.
-        history.stored_bodies.insert(4, vec![body(Some(5.0))]);
-        history
-            .stored_bodies
-            .insert(5, vec![body(None), body(None)]);
-        assert_eq!(history.unmeasured_steps(), [(2, 11), (3, 12)]);
+        let step = json!({"id": "step"});
+        let mut host = Measures(0);
+        // One with a volume, and one of several, which a single number can't speak for.
+        assert!(!measure_unread(&step, &mut [body(Some(4.0))], &mut host));
+        assert!(!measure_unread(
+            &step,
+            &mut [body(None), body(None)],
+            &mut host
+        ));
+        assert_eq!(host.0, 0);
         // Its joined faces alone prove no body; with the volume measured they do.
-        let replayed = [crate::verify::Placed {
-            lengths: None,
-            center: Some([0.0; 3]),
-            size: Some(10.0),
-            volume: Some(5.0),
-            faces: Some(7),
-            kernel_faces: Some(9),
-        }];
-        let differs = |history: &History| {
-            let stored = history.stored_bodies.get(&3).map(Vec::as_slice);
-            crate::verify::profile_bodies_differ(stored, Some(&replayed)).is_some()
+        let replayed = |volume| {
+            [crate::verify::Placed {
+                lengths: None,
+                center: Some([0.0; 3]),
+                size: Some(10.0),
+                volume: Some(volume),
+                faces: Some(7),
+                kernel_faces: Some(9),
+            }]
         };
-        assert!(differs(&history));
-        history.set_recorded_volume(3, 5.0);
-        assert!(!differs(&history));
-        assert_eq!(history.measured_alone, [12].into());
-        history.set_recorded_volume(3, 6.0);
-        assert!(differs(&history));
+        let differs = |stored: &[crate::verify::StoredBody], volume| {
+            crate::verify::profile_bodies_differ(Some(stored), Some(&replayed(volume))).is_some()
+        };
+        let mut stored = [body(None)];
+        assert!(differs(&stored, 5.0));
+        assert!(measure_unread(&step, &mut stored, &mut host));
+        assert!(!differs(&stored, 5.0));
+        assert!(differs(&stored, 6.0));
     }
 
     #[test]

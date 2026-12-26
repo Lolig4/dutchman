@@ -141,6 +141,8 @@ impl SolidCraftWriter {
                 progress,
                 stored,
                 known: Default::default(),
+                volumes: Default::default(),
+                refusal: None,
             }),
             progress,
             losses,
@@ -186,6 +188,8 @@ impl SolidCraftWriter {
             progress,
             stored,
             known: Default::default(),
+            volumes: Default::default(),
+            refusal: None,
         };
         let version = self.resolved_version();
         let mut mapping = if step.is_empty() {

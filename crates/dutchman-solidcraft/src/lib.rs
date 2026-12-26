@@ -1252,7 +1252,6 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> bool {
-        self.measure_recorded(model, mapping);
         let Ok(history) = &mapping.result else {
             return false;
         };
@@ -1321,46 +1320,24 @@ impl SolidCraftWriter {
         true
     }
 
-    /// Gives each step whose recorded body's volume cannot be worked out from the record the
-    /// volume SolidCraft measures of that body, imported alone, so that the step is checked like
-    /// any other.
-    fn measure_recorded(&self, model: &Model, mapping: &mut history::Mapping) {
-        let Ok(history) = &mapping.result else {
-            return;
-        };
-        let unmeasured = history.unmeasured_steps();
-        if unmeasured.is_empty() {
-            return;
-        }
-        let Ok(cli) = self.selected_evaluator(&self.verification) else {
-            return;
-        };
+    /// The volume SolidCraft measures of the one body recorded after the source feature
+    /// `feature`, imported alone, for a record its volume cannot be worked out from.
+    fn recorded_volume(&self, model: &Model, feature: &str) -> Option<f64> {
+        let cli = self.selected_evaluator(&self.verification).ok()?;
         let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
-        let volumes: Vec<(u64, f64)> = unmeasured
-            .into_iter()
-            .filter_map(|(id, source)| {
-                let feature = mapping.features.get(source)?.source_id.as_deref()?;
-                let mut nests = states.recorded(feature)?.after.into_iter();
-                let (nest, None) = (nests.next()?, nests.next()) else {
-                    return None;
-                };
-                let text = history::base::recorded_step(
-                    "recorded body",
-                    "recorded",
-                    model,
-                    &nest.id,
-                    nest.records,
-                )
-                .ok()?;
-                let body = self.measure_alone(model, cli.as_ref(), &text)?;
-                Some((id, body.volume?))
-            })
-            .collect();
-        if let Ok(history) = &mut mapping.result {
-            for (id, volume) in volumes {
-                history.set_recorded_volume(id, volume);
-            }
-        }
+        let mut nests = states.recorded(feature)?.after.into_iter();
+        let (nest, None) = (nests.next()?, nests.next()) else {
+            return None;
+        };
+        let text = history::base::recorded_step(
+            "recorded body",
+            "recorded",
+            model,
+            &nest.id,
+            nest.records,
+        )
+        .ok()?;
+        self.measure_alone(model, cli.as_ref(), &text)?.volume
     }
 
     /// Takes the source's own state after each step as what the replay has to match. A body
@@ -3465,6 +3442,8 @@ impl SolidCraftWriter {
                 progress,
                 stored,
                 known: BTreeMap::new(),
+                volumes: BTreeMap::new(),
+                refusal: None,
             },
             progress,
             source_losses,
@@ -3647,6 +3626,10 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) stored: &'a DesignStates<'a>,
     /// The stored shapes SolidCraft measured for this inference.
     pub(crate) known: BTreeMap<String, Option<verify::states::Replayed>>,
+    /// The volumes SolidCraft measured of recorded bodies, by source feature.
+    pub(crate) volumes: BTreeMap<String, Option<f64>>,
+    /// The last refusal of a replay asked for its bodies.
+    pub(crate) refusal: Option<String>,
 }
 
 /// [`Measuring`] for a part with no geometry of its own: an inferred selection is measured
@@ -3679,8 +3662,16 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.unchains(id)
     }
 
-    fn refuses(&mut self, prefix: &history::History) -> bool {
+    fn refuses(&mut self, prefix: &history::History) -> Option<String> {
         self.0.refuses(prefix)
+    }
+
+    fn refused(&mut self) -> Option<String> {
+        self.0.refused()
+    }
+
+    fn recorded_volume(&mut self, feature: &str) -> Option<f64> {
+        self.0.recorded_volume(feature)
     }
 
     fn bodies(
@@ -3759,18 +3750,32 @@ impl history::infer::Host for Measuring<'_, '_> {
         self.writer.unchained.contains(id)
     }
 
-    fn refuses(&mut self, prefix: &history::History) -> bool {
-        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
-            return false;
-        };
-        let Ok(design) =
-            self.writer
-                .history_design(self.model, prefix, self.step, Live::History, false)
-        else {
-            return false;
-        };
-        let (outcome, _) = verify::replay(cli.as_ref(), self.writer.timeout, &design);
-        matches!(outcome, verify::Outcome::Differs(_))
+    fn refuses(&mut self, prefix: &history::History) -> Option<String> {
+        let cli = self
+            .writer
+            .selected_evaluator(&self.writer.verification)
+            .ok()?;
+        let design = self
+            .writer
+            .history_design(self.model, prefix, self.step, Live::History, false)
+            .ok()?;
+        match verify::replay(cli.as_ref(), self.writer.timeout, &design).0 {
+            verify::Outcome::Differs(why) => Some(why),
+            _ => None,
+        }
+    }
+
+    fn refused(&mut self) -> Option<String> {
+        self.refusal.take()
+    }
+
+    fn recorded_volume(&mut self, feature: &str) -> Option<f64> {
+        if let Some(known) = self.volumes.get(feature) {
+            return *known;
+        }
+        let volume = self.writer.recorded_volume(self.model, feature);
+        self.volumes.insert(feature.to_owned(), volume);
+        volume
     }
 
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
@@ -3870,6 +3875,10 @@ impl history::infer::Host for Measuring<'_, '_> {
                 let (cli, timeout) = (cli.as_ref(), writer.timeout);
                 verify::joined::recount_each(cli, timeout, &design, stored, &mut placed)
                     .then(|| names.into_iter().zip(placed).collect())
+            }
+            (verify::Outcome::Differs(why), ..) => {
+                self.refusal = Some(why);
+                None
             }
             _ => None,
         }
@@ -4695,6 +4704,8 @@ impl SolidCraftWriter {
                 progress,
                 stored,
                 known: BTreeMap::new(),
+                volumes: BTreeMap::new(),
+                refusal: None,
             },
             progress,
             losses,

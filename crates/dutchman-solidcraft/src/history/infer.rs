@@ -87,9 +87,21 @@ pub(crate) trait Host {
         OperandShapes::default()
     }
 
-    /// Whether SolidCraft refuses a step of `prefix`. False where it cannot be asked.
-    fn refuses(&mut self, _prefix: &History) -> bool {
-        false
+    /// SolidCraft's refusal of a step of `prefix`. `None` where it builds them all or cannot be
+    /// asked.
+    fn refuses(&mut self, _prefix: &History) -> Option<String> {
+        None
+    }
+
+    /// The refusal that kept [`Host::bodies`] from answering since this was last asked.
+    fn refused(&mut self) -> Option<String> {
+        None
+    }
+
+    /// The volume SolidCraft measures of the one body recorded after the source feature with
+    /// this id, imported alone.
+    fn recorded_volume(&mut self, _feature: &str) -> Option<f64> {
+        None
     }
 
     /// Whether an earlier replay showed that the profile given for the source feature `id` does
@@ -325,6 +337,7 @@ pub(super) fn map(
             // topology's measures here too, before the first fit can accept it.
             super::stored_body_faces(feature, ctx, centers);
             super::attach_recorded_result(feature, ctx, centers);
+            super::measure_unread(feature, centers, check);
         }
     }
     // A Fusion design stores whole states: a candidate is confirmed by the volume and the faces
@@ -343,11 +356,20 @@ pub(super) fn map(
             let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) else {
                 continue;
             };
-            if check.refuses(&trial.prefix) {
+            let mut refusal = check.refuses(&trial.prefix);
+            let mut trial = trial;
+            while let Some(why) = refusal.take_if(|why| refused_earlier(history, why)) {
+                if !settle(&why, ctx, report, history, params, check) {
+                    break;
+                }
+                trial = Trial::map(candidate, None, ctx, history, params, &mut None)?;
+                refusal = check.refuses(&trial.prefix);
+            }
+            if refusal.is_some() {
                 let linked = (candidate == feature)
                     .then(|| trial.linked(&trial.target()?, history, params))
                     .flatten()
-                    .filter(|linked| !check.refuses(&linked.prefix));
+                    .filter(|linked| check.refuses(&linked.prefix).is_none());
                 if let Some(linked) = linked {
                     *ctx = linked.ctx;
                     history.features = linked.preceding;
@@ -411,18 +433,20 @@ pub(super) fn map(
             }
             break;
         };
-        let Some(mut trial) = Trial::map(
-            candidate,
-            targets.as_ref(),
+        let judged = judged(
+            (candidate, targets.as_ref()),
             ctx,
+            report,
             history,
             params,
             &mut mapping_failure,
-        ) else {
+            check,
+            |prefix, check| check.fit(prefix, stored.as_deref(), final_state, false),
+        );
+        let Some((mut trial, mut fit_)) = judged else {
             continue;
         };
         tried += 1;
-        let mut fit_ = check.fit(&trial.prefix, stored.as_deref(), final_state, false);
         // A face SolidCraft doesn't take as drawn is still there on the body.
         let refusal = match &fit_ {
             Fit::Differs(why) => faced && candidate == feature && step_refused(&trial.mapped, why),
@@ -639,6 +663,72 @@ fn step_refused(mapped: &Value, why: &str) -> bool {
         .get("name")
         .and_then(Value::as_str)
         .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed:")))
+}
+
+/// Whether `why` is SolidCraft's refusal of a step already in `history`: a trial of a later one
+/// then says nothing about that one.
+fn refused_earlier(history: &History, why: &str) -> bool {
+    history.features.iter().any(|step| step_refused(step, why))
+}
+
+/// Writes the earlier fillet that SolidCraft refuses with `why` without its tangent chain, where
+/// the body recorded after it confirms it so. False when nothing was changed.
+pub(super) fn settle(
+    why: &str,
+    ctx: &Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> bool {
+    let mut confirm = |history: &mut History, id: u64, _: bool, _: bool| {
+        let last = history
+            .features
+            .iter()
+            .position(|step| step.get("id").and_then(Value::as_u64) == Some(id));
+        let steps = last.and_then(|last| history.features.get(..=last));
+        let (Some(steps), Some(stored)) = (steps, history.stored_bodies.get(&id)) else {
+            return Ok(Fit::Unknown);
+        };
+        let prefix = replay_prefix(steps.to_vec(), ctx, history, params);
+        Ok(check.fit(&prefix, Some(stored), false, false))
+    };
+    if super::unchain_refused(history, why, &mut confirm).is_none() {
+        return false;
+    }
+    let fillet = history.features.iter().find(|step| step_refused(step, why));
+    let name = fillet.and_then(|step| step.get("name")?.as_str());
+    let subject = format!("feature \"{}\"", name.unwrap_or("fillet"));
+    report.push(Severity::Degraded, subject, super::UNCHAINED);
+    true
+}
+
+/// A trial of `candidate` on the given targets, and what `ask` finds of it. A replay that fails
+/// at an earlier step is no verdict on this one: that step is settled first and the trial made
+/// again, or nothing is known of it.
+#[allow(clippy::too_many_arguments)]
+fn judged<'a>(
+    (candidate, targets): (&Value, Option<&Vec<String>>),
+    ctx: &Context<'a>,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    mapping_failure: &mut Option<String>,
+    check: &mut Check<'_>,
+    mut ask: impl FnMut(&History, &mut Check<'_>) -> Fit,
+) -> Option<(Trial<'a>, Fit)> {
+    // Each round takes the chain off a fillet, so there are no more rounds than those.
+    loop {
+        let trial = Trial::map(candidate, targets, ctx, history, params, mapping_failure)?;
+        match ask(&trial.prefix, check) {
+            Fit::Differs(why) if refused_earlier(history, &why) => {
+                if !settle(&why, ctx, report, history, params, check) {
+                    return Some((trial, Fit::Unknown));
+                }
+            }
+            fit => return Some((trial, fit)),
+        }
+    }
 }
 
 /// Whether the volume a cut or join changed by is that of the material of its regions alone.
@@ -995,13 +1085,22 @@ fn measured(
         if let Err(why) = work.charge() {
             return Some(Err(why));
         }
-        let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut mapping_failure)
-        else {
+        let judged = judged(
+            (candidate, None),
+            ctx,
+            report,
+            history,
+            params,
+            &mut mapping_failure,
+            check,
+            |prefix, check| {
+                check.fit_bounded(prefix, stored.as_deref(), final_state, MEASURE_BUDGET)
+            },
+        );
+        let Some((trial, fit)) = judged else {
             continue;
         };
-        let remaining = MEASURE_BUDGET;
         measured += 1;
-        let fit = check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining);
         match fit {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
@@ -1154,12 +1253,22 @@ fn recorded(
             if let Err(why) = work.charge() {
                 return Some(Err(why));
             }
-            let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut failure)
-            else {
+            let judged = judged(
+                (candidate, None),
+                ctx,
+                report,
+                history,
+                params,
+                &mut failure,
+                check,
+                |prefix, check| {
+                    check.fit_bounded(prefix, Some(&stored), final_state, MEASURE_BUDGET)
+                },
+            );
+            let Some((trial, fit)) = judged else {
                 continue;
             };
             measured += 1;
-            let fit = check.fit_bounded(&trial.prefix, Some(&stored), final_state, MEASURE_BUDGET);
             answers.note(&trial.mapped, &fit);
             match fit {
                 Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
@@ -2219,6 +2328,97 @@ mod tests {
             "feature \"Other\" failed: no solid"
         ));
         assert!(!super::step_refused(&step, "the volume differs"));
+    }
+
+    /// SolidCraft that refuses the fillet while its chain is on, and the step on trial always
+    /// when `.0`; without the chain it gives the body the record has when `.1`.
+    struct Chained(bool, bool);
+    impl super::Host for Chained {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            let refused = |name: &str| Fit::Differs(format!("feature \"{name}\" failed: no room"));
+            if prefix.features[0].get("tangent_chain").is_none() {
+                return refused("Rim");
+            }
+            match prefix
+                .features
+                .last()
+                .and_then(|step| step["name"].as_str())
+            {
+                Some("Rim") if !self.1 => Fit::Differs("another body".to_owned()),
+                Some(name) if self.0 && name != "Rim" => refused(name),
+                _ => extent_match(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_trial_counts_against_its_step_only_where_that_step_itself_fails() {
+        use crate::history::{extrude, Context, History};
+        use dutchman_core::Report;
+        use serde_json::json;
+        let model = json!({"features": [], "feature_result_topologies": [
+            {"id": "r", "output_of": "f:block", "members": [{"kind": "body", "id": "1"}]}]});
+        let mut ctx = Context::testing(&model);
+        let block = json!({"id": "f:block", "name": "Block", "outputs": []});
+        extrude::body_names(&block, &mut ctx, "new_body").unwrap();
+        let step = json!({"id": "f:step", "ordinal": 2, "name": "Step", "suppressed": false,
+            "definition": {"kind": "operation", "value": {"kind": "delete_body", "value": {
+                "bodies": {"kind": "generated", "value": {
+                    "bodies": [{"feature": "f:block", "local_id": "1"}], "native": "n"}},
+                "mode": "delete_selected"}}},
+            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []});
+        let body = crate::verify::StoredBody {
+            lengths: None,
+            center: [0.0; 3],
+            exact: true,
+            volume: Some(5.0),
+            volume_bound: 0.0,
+            faces: Some(8),
+            merged: None,
+            complete: false,
+        };
+        let run = |mut host: Chained| {
+            let mut history = History {
+                features: vec![json!({"id": 1, "type": "fillet", "name": "Rim"})],
+                sources: [(1, 0)].into(),
+                stored_bodies: [(1, vec![body])].into(),
+                ..History::default()
+            };
+            let mut report = Report::default();
+            let (trial, fit) = super::judged(
+                (&step, None),
+                &ctx,
+                &mut report,
+                &mut history,
+                &[],
+                &mut None,
+                &mut host,
+                |prefix, check| check.fit(prefix, None, false, false),
+            )
+            .unwrap();
+            assert_eq!(trial.mapped["name"], "Step");
+            let chained = history.features[0].get("tangent_chain").is_none();
+            (fit, chained, report.losses().len())
+        };
+        // The fillet before it is refused: it is settled, and the step tried again.
+        let (fit, chained, notes) = run(Chained(false, true));
+        assert!(matches!(fit, Fit::Matches(_)));
+        assert_eq!((chained, notes), (false, 1));
+        // The step itself is refused, once the fillet is settled.
+        let (fit, chained, _) = run(Chained(true, true));
+        assert!(matches!(fit, Fit::Differs(why) if why.starts_with("feature \"Step\" failed")));
+        assert!(!chained);
+        // The record does not confirm the fillet without its chain: it stays as the source has
+        // it, and nothing is known of the step.
+        let (fit, chained, notes) = run(Chained(false, false));
+        assert!(matches!(fit, Fit::Unknown));
+        assert_eq!((chained, notes), (true, 0));
     }
 
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
