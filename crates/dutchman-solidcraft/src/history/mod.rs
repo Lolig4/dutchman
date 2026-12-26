@@ -4287,8 +4287,8 @@ fn link_face(sketch: &mut Value, extrude: &mut Value, projected: &Value) {
 
 /// Whether two replays hold bodies of the same faces, by their areas and the planes they lie in.
 fn same_shapes(a: &crate::verify::Replay, b: &crate::verify::Replay) -> bool {
-    let measured = |replay: &crate::verify::Replay| {
-        let mut faces: Vec<(f64, f64)> = replay
+    let measured = |replay: &crate::verify::Replay| -> Vec<(f64, f64)> {
+        replay
             .faces
             .iter()
             .flatten()
@@ -4298,17 +4298,19 @@ fn same_shapes(a: &crate::verify::Replay, b: &crate::verify::Replay) -> bool {
                     .map_or(0.0, |normal| sketch::dot(normal, face.point));
                 (face.area, offset)
             })
-            .collect();
-        faces.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        faces
+            .collect()
     };
-    let (first, second) = (measured(a), measured(b));
+    let (first, mut second) = (measured(a), measured(b));
+    // Faces of equal areas differ in the last digits, so each is looked up, not paired by order.
     a.bodies.len() == b.bodies.len()
         && !first.is_empty()
         && first.len() == second.len()
-        && first.iter().zip(&second).all(|(a, b)| {
-            (a.0 - b.0).abs() <= crate::tolerances::FACE_AREA_STRAIGHT * a.0.max(1.0)
-                && (a.1 - b.1).abs() <= crate::tolerances::FACE_PLANE_MM
+        && first.iter().all(|a| {
+            let twin = second.iter().position(|b| {
+                (a.0 - b.0).abs() <= crate::tolerances::FACE_AREA_STRAIGHT * a.0.max(1.0)
+                    && (a.1 - b.1).abs() <= crate::tolerances::FACE_PLANE_MM
+            });
+            twin.map(|twin| second.swap_remove(twin)).is_some()
         })
 }
 
@@ -8490,6 +8492,30 @@ mod tests {
         );
         let body = &history.features[1]["sketch"]["links"][0]["source"]["body"];
         assert_eq!(body, "Part (Second)");
+    }
+
+    #[test]
+    fn faces_of_equal_area_are_the_same_whatever_their_last_digits() {
+        let replay = |faces: &[(f64, f64)]| crate::verify::Replay {
+            bodies: vec![("B".to_owned(), Vec::new())],
+            faces: vec![faces
+                .iter()
+                .map(|&(area, height)| crate::verify::ReplayedFace {
+                    name: "f".to_owned(),
+                    area,
+                    normal: Some([0.0, 0.0, 1.0]),
+                    cylinder: None,
+                    point: [0.0, 0.0, height],
+                })
+                .collect()],
+        };
+        let one = replay(&[(5.0, 1.0), (5.000_000_000_000_1, 2.0)]);
+        assert!(same_shapes(
+            &one,
+            &replay(&[(5.0, 2.0), (5.000_000_000_000_1, 1.0)])
+        ));
+        assert!(!same_shapes(&one, &replay(&[(5.0, 1.0), (5.0, 1.0)])));
+        assert!(!same_shapes(&one, &replay(&[(5.0, 1.0), (6.0, 2.0)])));
     }
 
     #[test]
