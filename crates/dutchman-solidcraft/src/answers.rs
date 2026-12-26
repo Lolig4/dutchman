@@ -116,14 +116,44 @@ pub(crate) fn tell(when: &str) {
     );
 }
 
-/// Whether an answer is a result through and through. A refused step may be a matter of time or
-/// memory, also where the replay went on after it and names it in the timeline.
+/// Whether an answer is a result through and through. A step SolidCraft refuses is one too,
+/// where it gives a reason of the design's own: want of time or memory is none, and an answer
+/// that does not say why may be that.
 fn keeps(answer: &Value) -> bool {
     match answer {
         Value::Array(rows) => rows.iter().all(keeps),
-        Value::Object(fields) => !crate::evaluator::failed(answer) && fields.values().all(keeps),
+        Value::Object(fields) => {
+            let refusal = match fields.get("error") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(why)) => Some(why.as_str()),
+                Some(_) => return false,
+            };
+            let refused = refusal.is_some_and(|why| !why.is_empty() && !unsure(why));
+            let whole = refused && fields.get("evaluation_failed").is_none_or(Value::is_null);
+            (whole || !crate::evaluator::failed(answer)) && fields.values().all(keeps)
+        }
+        Value::String(text) => !unsure(text),
         _ => true,
     }
+}
+
+/// Whether `why` may be a matter of time, memory or the machine.
+fn unsure(why: &str) -> bool {
+    let text = why.to_ascii_lowercase();
+    crate::evaluator::transport_stop(why)
+        || [
+            "deadline",
+            "budget",
+            "memory",
+            "allocat",
+            "cancel",
+            "interrupt",
+            "signal",
+            "panick",
+            "crash",
+        ]
+        .iter()
+        .any(|word| text.contains(word))
 }
 
 /// The digest of the file at `path`, read once for each state of the file.
@@ -240,18 +270,36 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_not_kept() {
+    fn a_failure_without_a_reason_of_the_design_is_not_kept() {
         let bench = bench();
         for failure in [
             json!({"evaluation_failed": "exited"}),
             json!([{"ok": true}, {"ok": false}]),
-            json!([{"error": "refused"}]),
-            json!([{"ok": true, "timeline": [{"name": "Cut", "error": "no solid"}]}]),
+            json!([{"error": ""}]),
+            json!([{"error": {"kind": "refused"}}]),
+            json!([{"ok": true, "timeline": [{"name": "Cut", "error": "the step timed out"}]}]),
+            json!([{"error": "out of memory"}]),
+            json!([{"error": "stopped at its deadline"}]),
+            json!([{"error": "the kernel ended by signal 9"}]),
+            json!([{"error": "no solid", "evaluation_failed": "exited"}]),
+            json!([{"ok": true, "warnings": ["a check was left out: time limit"]}]),
         ] {
             let _ = bench.answers().answer("run", b"design", || Ok(failure));
             assert!(bench.answers().answer("run", b"design", unasked).is_err());
         }
         assert!(bench.answers().answer("run", b"design", unasked).is_err());
+    }
+
+    #[test]
+    fn a_step_the_design_itself_fails_at_is_kept() {
+        let bench = bench();
+        let refused = json!([{"ok": true, "failing": ["Cut"],
+            "timeline": [{"name": "Cut", "error": "the result is no closed solid"}]}]);
+        let _ = bench
+            .answers()
+            .answer("run", b"design", || Ok(refused.clone()));
+        let again = bench.answers().answer("run", b"design", unasked);
+        assert_eq!(again, Ok(refused));
     }
 
     #[test]
