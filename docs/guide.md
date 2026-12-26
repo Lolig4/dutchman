@@ -2181,8 +2181,11 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing.
 
-A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
-code. The result line then starts with "incomplete" and names the part.
+A part file that an assembly refers to, but that wasn't supplied, also returns exit code 3
+when output is written. The result line starts with "incomplete" and names the part.
+This includes missing linked or inserted Fusion designs. The JSON fields stay unchanged:
+missing linked parts alone keep `ok: true` and the existing verification status. Read
+`missing_linked_components` and `completeness.left_out` for the omissions.
 
 ### SolidCraft discovery on Linux
 

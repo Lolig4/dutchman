@@ -1119,7 +1119,7 @@ pub fn incomplete_message(report: &Value) -> Option<String> {
 }
 
 /// Names the parts an assembly was written without, when nothing else makes it incomplete: a
-/// part file that was not supplied. The exit code stays 0, so the text has to say it.
+/// part file that was not supplied. The CLI returns exit code 3 and preserves the JSON fields.
 pub fn missing_parts_message(report: &Value) -> Option<String> {
     const NAMED: usize = 5;
     if incomplete_message(report).is_some() || missing_links_message(report).is_some() {

@@ -193,7 +193,7 @@ along with the project search locations. Copy the parts beside the assembly with
 referenced names, or zip the project with its parts and convert the ZIP. Available parts
 still convert when other references are missing.
 
-When output is produced and only referenced part files are missing, the exit code stays 0:
+When output is produced and only referenced part files are missing, the exit code is 3, but `ok` stays `true`:
 you can supply those files and convert again. A placement with no file path is different.
 Parts saved inside the assembly itself (virtual components) are not supported yet, and
 there is no separate file to supply for them. The conversion writes the available parts,

@@ -155,7 +155,7 @@ CAD extension selects conversion.
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |
 | `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
-| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
+| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). Part N alone returns exit code 0 even when other parts of the assembly are missing. See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra
@@ -389,14 +389,18 @@ read-only folder or volume fails with exit code `1`; the message names the folde
 you to choose a writable folder or enable write access. For a new folder, the check uses
 its nearest existing parent. Write access can still change after this check.
 
-- **Exit code:** `0` when the design was written; `3` when it was written but some parts
-  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+- **Exit code:** `0` when the design was written; `3` when it was written but linked parts
+  are missing, parts couldn't be placed, or geometry is missing (the report says which);
+  `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
-- **What came across:** `ok` is `true` whenever the design was written, including a design
-  written as geometry only. To tell an editable part from a geometry-only import, read
+- **What came across:** `ok` is `true` when the design was written without unplaced parts,
+  parts without separate files, or missing geometry, including a design written as geometry
+  only. Missing linked parts alone keep `ok: true`, but return exit code `3`;
+  read `missing_linked_components` and `completeness.left_out` for the omissions.
+  To tell an editable part from a geometry-only import, read
   `mode` (`history`, `partial_history` or `import`) and `history.rebuilt` out of
   `history.needing`; each `history.features[]` row names a feature that did not come across
   and gives its `reason`.
@@ -784,7 +788,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced, but parts are unplaced or geometry is missing (`verification.status` is `partial`). The message says which. |
+| 3 | Partial conversion: an output was produced, but linked parts are missing, parts are unplaced, or geometry is missing. Missing linked parts alone keep the existing JSON values, including `ok: true`; read `missing_linked_components` and `completeness.left_out`. Unplaced parts and missing geometry set `verification.status` to `partial`. The message says which. |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |

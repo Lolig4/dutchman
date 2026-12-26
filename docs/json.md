@@ -462,7 +462,7 @@ Explicit output paths keep their given extension. The container format stays `so
 
 | Field | Meaning |
 |---|---|
-| `ok` | `true` when the design was written with no unplaced parts, no parts without separate files, and no missing geometry. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit code 3. See `completeness`. |
+| `ok` | `true` when the design was written with no unplaced parts, no parts without separate files, and no missing geometry. Missing linked parts alone keep `ok: true` and the existing verification status, but the conversion CLI returns exit code 3; read `missing_linked_components` and `completeness.left_out`. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI also returns exit code 3. See `completeness`. |
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `history_memory_uncertain` is `true` when history is kept and its memory is not measured well for the format (SolidWorks parts and assemblies): the peak can then be far above `peak_bytes` and `memory_band`. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
@@ -899,8 +899,9 @@ rest, and also names missing referenced files when both cases occur. Repeated pl
 of a part share one entry and its placement count. Suppressed components do not count.
 The corresponding `completeness.left_out` groups carry `part_without_file`, the part's
 name, instead of treating it as an unnamed missing file. These are additive fields in
-schema version 1. A conversion that only lacks referenced files keeps exit 0 when it
-produces output; supplying those files can complete it.
+schema version 1. A conversion that only lacks referenced files returns exit 3 when it
+produces output; supplying those files can complete it. Its JSON fields stay unchanged,
+including `ok: true` when nothing else makes the result partial.
 
 A failed file always names what stopped it: `error.message`, `error.stage`, `error.kind`, and a
 reason code in `error.code`. A converter that stopped without a report says how: for example

@@ -1069,7 +1069,9 @@ The summary is also the `completeness.left_out` reason, the status line of the c
 app, the batch line, and the plugin's `missing_parts` reason; the JSON report counts the missing
 components in `missing_linked_components`. A design whose own bodies make no assembly, with every
 component inserted or linked, is still marked incomplete with the same sentence, on the card, in the
-report and in the batch summary. The design is never marked verified. Convert the
+report, and in the batch summary. The design is never marked verified. When output is written,
+`dutchman convert` returns exit code 3 even if missing links are the only omission; the
+JSON fields, including `ok`, stay unchanged. Convert the
 export folder (or its zip) as below, or in Fusion use File > Export > Fusion Archive (`.f3z`), which
 carries the inserted designs inside it.
 
