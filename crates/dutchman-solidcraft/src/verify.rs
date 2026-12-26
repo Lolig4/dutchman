@@ -5,6 +5,7 @@
 
 use crate::SolidCraftEvaluator;
 
+mod balls;
 pub(crate) mod checkpoints;
 mod evidence;
 pub(crate) mod joined;
@@ -1647,6 +1648,13 @@ fn compare_measurements(
     };
     if let Some(evidence) = evidence {
         *evidence = evidence::measurements(&expected, &replayed);
+        balls::confirm(
+            cli,
+            timeout,
+            (original, &expected),
+            (history, &replayed),
+            evidence,
+        );
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
     if !unsound.is_empty() {

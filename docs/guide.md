@@ -718,7 +718,9 @@ free-form or mesh surfaces skip merged totals, since equivalent pieces can have 
 surface records. Available analytic surface-kind counts (`analytic_faces`) must still
 match for planes, cylinders, cones, and spheres. For sources with free-form faces,
 explicit analytic counts are minimums, allowing source B-splines to replay as analytic
-surfaces. Mesh bodies skip that check too. A mismatch
+surfaces. SolidCraft can measure the ball where round edges meet as a free-form face: such a
+corner counts where a replayed face of its own has the centroid, area and boundary of the
+source's spherical one. Mesh bodies skip that check too. A mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
 informational.
 

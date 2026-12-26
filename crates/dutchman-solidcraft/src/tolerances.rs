@@ -121,7 +121,7 @@ pub fn report() -> Value {
             "parameter_scale_floor": 1.0,
             "centroid_min_mm": POSITION_MIN_MM,
             "centroid_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
-            "counts": "raw kernel counts are informational; available merged analytic face counts must match; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces",
+            "counts": "raw kernel counts are informational; available merged analytic face counts must match; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces; a spherical source face counts as present where the replay has a free-form one with its centroid, area and boundary",
             "manifold": "not checked: no explicit evaluator result",
         },
         "stored_bodies": {
