@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::{projection, History};
 
@@ -39,37 +40,59 @@ pub(crate) type Run<'a> = dyn FnMut(&Value, &[Value]) -> Result<Vec<Value>, Stri
 /// Links what it can of `unlinked` in `doc`; gives the sketches that stay unlinked.
 pub(crate) fn link(doc: &mut Value, unlinked: Vec<Unlinked>, run: &mut Run<'_>) -> Vec<Unlinked> {
     let mut left = Vec::new();
+    // Looking for a source and linking to it ask the same about the same design.
+    let mut known: BTreeMap<[u8; 32], Vec<Value>> = BTreeMap::new();
+    let mut remembering = |doc: &Value, script: &[Value]| {
+        let question = Sha256::new()
+            .chain_update(Sha256::digest(doc.to_string()))
+            .chain_update(json!(script).to_string());
+        let question: [u8; 32] = question.finalize().into();
+        if let Some(answer) = known.get(&question) {
+            return Ok(answer.clone());
+        }
+        let answer = run(doc, script)?;
+        known.insert(question, answer.clone());
+        Ok(answer)
+    };
+    let run: &mut Run<'_> = &mut remembering;
     for mut sketch in unlinked {
         // Its source may come before it already.
-        let mut done = link_one(doc, doc.clone(), &sketch, run);
+        let mut done = link_one(doc.clone(), &sketch, run);
         if let Err(why) = &done {
             if !why.contains(projection::NOWHERE) {
                 sketch.why = why.clone();
             }
             if let Some(later) = moved(doc, sketch.pending.sketch) {
-                if same_bodies(doc, &later, run) {
-                    done = link_one(doc, later, &sketch, run);
-                }
+                // Most moves find no source. Comparing all bodies takes a replay of the whole
+                // design each, so only a move that links is compared, link and all.
+                done = link_one(later, &sketch, run).and_then(|linked| {
+                    if same_bodies(doc, &linked, run) {
+                        Ok(linked)
+                    } else {
+                        Err(
+                            "moving it behind the steps that build its source changes a body"
+                                .to_owned(),
+                        )
+                    }
+                });
             }
         }
-        if let Err(why) = done {
-            // Keep the reason that says most: a try where no source is yet has none.
-            if !why.contains(projection::NOWHERE) {
-                sketch.why = why;
+        match done {
+            Ok(linked) => *doc = linked,
+            Err(why) => {
+                // Keep the reason that says most: a try where no source is yet has none.
+                if !why.contains(projection::NOWHERE) {
+                    sketch.why = why;
+                }
+                left.push(sketch);
             }
-            left.push(sketch);
         }
     }
     left
 }
 
-/// Links `sketch` in `tried`, which then becomes `doc`; else says why it stays unlinked.
-fn link_one(
-    doc: &mut Value,
-    mut tried: Value,
-    sketch: &Unlinked,
-    run: &mut Run<'_>,
-) -> Result<(), String> {
+/// `tried` with `sketch` linked, or why it stays unlinked.
+fn link_one(mut tried: Value, sketch: &Unlinked, run: &mut Run<'_>) -> Result<Value, String> {
     let Some(features) = tried.get("features").and_then(Value::as_array) else {
         return Err(sketch.why.clone());
     };
@@ -80,9 +103,12 @@ fn link_one(
     };
     projection::release(&mut history);
     let shell = tried.clone();
-    let kept = projection::link(&mut history, &mut |history, after, script| {
+    let mut run = |history: &History, after: &[u64], script: &[Value]| {
         run(&prefix(&shell, &history.features, after), script)
-    });
+    };
+    // Proving a link takes several replays, which a sketch without a source needs none of.
+    projection::sourced(&history, &mut run)?;
+    let kept = projection::link(&mut history, &mut run);
     let why = kept
         .into_iter()
         .map(|(_, why)| why)
@@ -95,8 +121,7 @@ fn link_one(
         return Err(sketch.why.clone());
     };
     fields.insert("features".to_owned(), Value::Array(history.features));
-    *doc = tried;
-    Ok(())
+    Ok(tried)
 }
 
 /// `doc` with `features` up to the last of those in `after`.
@@ -366,5 +391,105 @@ mod tests {
         let ids = BTreeSet::from([2]);
         assert!(names(&json!({"faces": ["F2:top"]}), &ids));
         assert!(!names(&json!({"faces": ["F12:top"], "sketch": 3}), &ids));
+    }
+
+    /// A design whose sketch waits for `Base`, and a SolidCraft that has its face only once the
+    /// steps that build it come before the sketch. `spoils`: the link changes a body. Gives the
+    /// design, what stays unlinked and how often all bodies were looked at.
+    fn waiting(spoils: bool, has_face: bool) -> (Value, Vec<Unlinked>, usize) {
+        let mut doc = design();
+        doc["features"][0]["sketch"] = json!({
+            "points": [{"id": "p1", "pos": [0.0, 0.0]}, {"id": "p2", "pos": [1.0, 0.0]}],
+            "curves": [{"id": "l1", "type": "line", "a": 0, "b": 1}], "constraints": []});
+        let pending = projection::Pending {
+            sketch: 1,
+            faces: vec![vec!["l1".to_owned()]],
+            curves: vec!["l1".to_owned()],
+            ..projection::Pending::default()
+        };
+        let unlinked = Unlinked {
+            pending,
+            name: "Outline".to_owned(),
+            why: projection::NOWHERE.to_owned(),
+        };
+        let mut whole = 0;
+        let left = link(
+            &mut doc,
+            vec![unlinked],
+            &mut |doc: &Value, script: &[Value]| {
+                let features = doc["features"].as_array().unwrap();
+                let place = |wanted: u64| features.iter().position(|f| id(f) == Some(wanted));
+                let sketch = &features[place(1).unwrap()]["sketch"];
+                let there = has_face && place(3).is_some_and(|base| base < place(1).unwrap());
+                let linked = sketch.get("links").is_some();
+                let asks = script.iter().any(|c| c["command"] == "sketch.project");
+                if script.len() == 1 {
+                    whole += 1;
+                }
+                let ends = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+                Ok(script
+                .iter()
+                .map(|command| match command["command"].as_str().unwrap() {
+                    "sketch.inspect" => {
+                        let mut shown = json!({"status": "solved", "dof": 0,
+                            "constraints": sketch["constraints"],
+                            "world_plane": {"x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]},
+                            "points": [{"id": "p1", "at": [0.0, 0.0], "world": ends[0]},
+                                {"id": "p2", "at": [1.0, 0.0], "world": ends[1]},
+                                {"id": "q1", "at": [0.0, 0.0], "world": ends[0]},
+                                {"id": "q2", "at": [1.0, 0.0], "world": ends[1]}],
+                            "curves": [{"id": "l1", "type": "line", "start": "p1", "end": "p2"}]});
+                        if asks {
+                            shown["curves"].as_array_mut().unwrap().push(json!({"id": "m1",
+                                "type": "line", "start": "q1", "end": "q2", "link": "j1"}));
+                            shown["links"] = json!([{"id": "j1", "face_name": "F3:top",
+                                "curve_edges": ["F3:top|F3:side"]}]);
+                        }
+                        shown
+                    }
+                    "document.inspect" => json!({"failing": [], "bodies": [{"name": "Base",
+                        "faces": 6,
+                        "volume_mm3": if spoils && linked && script.len() == 1 { 9.0 } else { 8.0 }}]}),
+                    "model.edges" if there => json!({"edges": [{"name": "F3:top|F3:side",
+                        "start": ends[0], "end": ends[1], "mid": [0.5, 0.0, 0.0]}]}),
+                    "model.faces" if there => json!({"faces": [{"name": "F3:top",
+                        "point": [0.5, 0.5, 0.0], "plane_normal": [0.0, 0.0, 1.0]}]}),
+                    "model.edges" => json!({"edges": []}),
+                    "model.faces" => json!({"faces": []}),
+                    _ => json!({}),
+                })
+                .collect())
+            },
+        );
+        (doc, left, whole)
+    }
+
+    #[test]
+    fn a_sketch_is_linked_behind_its_source_where_all_bodies_stay() {
+        let (doc, left, whole) = waiting(false, true);
+        assert!(left.is_empty());
+        assert_eq!(order(&doc), [3, 5, 1, 2, 4, 6]);
+        assert_eq!(
+            doc["features"][2]["sketch"]["links"][0]["face_name"],
+            "F3:top"
+        );
+        // Before and after.
+        assert_eq!(whole, 2);
+    }
+
+    #[test]
+    fn a_link_behind_its_source_that_changes_a_body_is_not_kept() {
+        let (doc, left, _) = waiting(true, true);
+        assert_eq!(order(&doc), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(doc["features"][0]["sketch"].get("links"), None);
+        assert!(left[0].why.contains("changes a body"));
+    }
+
+    #[test]
+    fn a_move_that_finds_no_source_is_not_compared() {
+        let (doc, left, whole) = waiting(false, false);
+        assert_eq!(order(&doc), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(left[0].why, projection::NOWHERE);
+        assert_eq!(whole, 0);
     }
 }

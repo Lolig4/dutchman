@@ -468,3 +468,512 @@ fn a_sketch_waiting_for_the_other_parts_keeps_its_number_in_the_assembly() {
         assert_eq!(history.unlinked[0].pending.sketch, 103);
     }
 }
+
+/// An edge of a mock body: its name, ends, middle and length.
+type Edge = (&'static str, [f64; 3], [f64; 3], [f64; 3], f64);
+
+fn straight(name: &'static str, a: [f64; 3], b: [f64; 3]) -> Edge {
+    (name, a, b, mid(a, b), distance(a, b))
+}
+
+/// A sketch on the XY plane with the points `points`, `curves` and `constraints`, of whose curves
+/// each group in `groups` was projected.
+fn drawing(points: &[[f64; 2]], curves: Value, constraints: Value, groups: &[&[&str]]) -> History {
+    let mut history = History::default();
+    let points: Vec<Value> = (1..)
+        .zip(points)
+        .map(|(i, at)| json!({"id": format!("p{i}"), "pos": at, "fixed": false}))
+        .collect();
+    history.features = vec![
+        json!({"id": 3, "type": "sketch", "name": "Outline", "sketch": {
+            "points": points, "curves": curves, "constraints": constraints}}),
+        json!({"id": 4, "type": "extrude", "sketch": 3}),
+    ];
+    let owned = |group: &&[&str]| group.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let faces: Vec<Vec<String>> = groups.iter().map(owned).collect();
+    history.projections = vec![Pending {
+        sketch: 3,
+        curves: faces.concat(),
+        faces,
+        ..Pending::default()
+    }];
+    history
+}
+
+/// SolidCraft with one body of `edges`, whose faces are given by name and normal. It shows the
+/// sketch as written, with the projections the script asks for.
+fn scene<'a>(
+    faces: &'a [(&'static str, [f64; 3])],
+    edges: &'a [Edge],
+) -> impl FnMut(&History, &[u64], &[Value]) -> Result<Vec<Value>, String> + 'a {
+    move |history, _, script| {
+        let sketch = &history.features[0]["sketch"];
+        let list = |key: &str| sketch[key].as_array().unwrap().clone();
+        let spot = |face: &str| json!([0.25, faces.iter().position(|f| f.0 == face), 0.0]);
+        let mut points: Vec<Value> = list("points")
+            .iter()
+            .map(|p| {
+                json!({"id": p["id"], "at": p["pos"], "world": [p["pos"][0], p["pos"][1], 0.0]})
+            })
+            .collect();
+        let ids: Vec<Value> = points.iter().map(|p| p["id"].clone()).collect();
+        let id = |place: &Value| ids[place.as_u64().unwrap() as usize].clone();
+        let mut curves: Vec<Value> = list("curves")
+            .iter()
+            .map(|c| {
+                if c["type"] == "circle" {
+                    json!({"id": c["id"], "type": "circle", "center": id(&c["c"]), "radius": c["r"]})
+                } else {
+                    let mut row = json!({"id": c["id"], "type": c["type"],
+                        "start": id(&c["a"]), "end": id(&c["b"])});
+                    if c["type"] == "arc" {
+                        row["center"] = id(&c["c"]);
+                    }
+                    row
+                }
+            })
+            .collect();
+        let mut links = Vec::new();
+        let sources = script
+            .iter()
+            .filter(|c| c["command"] == "sketch.project")
+            .flat_map(|c| c["params"]["refs"].as_array().unwrap());
+        for source in sources {
+            let link = format!("j{}", links.len() + 1);
+            let mut place = |at: [f64; 3]| {
+                let id = format!("{link}-p{}", points.len());
+                points.push(json!({"id": id, "link": link, "at": [at[0], at[1]],
+                    "world": [at[0], at[1], 0.0]}));
+                id
+            };
+            if source.get("vertex").is_some() {
+                let at: [f64; 3] = serde_json::from_value(source["vertex"].clone()).unwrap();
+                let meet: Vec<&str> = edges
+                    .iter()
+                    .filter(|e| e.1 == at || e.2 == at)
+                    .map(|e| e.0)
+                    .collect();
+                place(at);
+                links.push(json!({"id": link, "vertex_name": meet.join("&")}));
+                continue;
+            }
+            let face = faces
+                .iter()
+                .find(|f| spot(f.0) == source["face"])
+                .map(|f| f.0);
+            let is_picked = |e: &&Edge| match face {
+                Some(face) => faces_of(e.0).contains(&face),
+                None => json!(e.3) == source["edge"],
+            };
+            let mut names = Vec::new();
+            for (name, a, b, middle, _) in edges.iter().filter(is_picked) {
+                let id = format!("{link}-{}", names.len());
+                curves.push(if a == b {
+                    json!({"id": id, "type": "circle", "link": link,
+                        "center": place(mid(*a, *middle)), "radius": distance(*a, *middle) / 2.0})
+                } else if distance(mid(*a, *b), *middle) > NEAR {
+                    let round = XY.round_through([*a, *b], *middle, None).unwrap();
+                    let from = XY.angle(round.center, *a);
+                    let forth = (from - round.from).abs() < 1e-9;
+                    let (a, b) = if forth { (a, b) } else { (b, a) };
+                    json!({"id": id, "type": "arc", "link": link, "radius": round.radius,
+                        "center": place(round.center), "start": place(*a), "end": place(*b)})
+                } else {
+                    json!({"id": id, "type": "line", "link": link, "start": place(*a), "end": place(*b)})
+                });
+                names.push(*name);
+            }
+            // The edges of a face named so are joined.
+            if face.is_some_and(|face| face.starts_with("joined")) {
+                links.push(json!({"id": link, "face_name": face}));
+                continue;
+            }
+            let mut made = json!({"id": link, "curve_edges": names});
+            match face {
+                Some(face) => made["face_name"] = json!(face),
+                None => made["edge_name"] = json!(names[0]),
+            }
+            links.push(made);
+        }
+        Ok(script
+            .iter()
+            .map(
+                |command| match command["command"].as_str().unwrap_or_default() {
+                    "sketch.inspect" => json!({"status": "solved", "dof": 0,
+                    "constraints": sketch["constraints"], "points": points, "curves": curves,
+                    "links": links,
+                    "world_plane": {"x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}}),
+                    "document.inspect" => {
+                        json!({"bodies": [{"name": "Body1", "faces": 6, "volume_mm3": 8.0}]})
+                    }
+                    "model.edges" => json!({"edges": edges
+                    .iter()
+                    .map(|(name, a, b, middle, length)| {
+                        json!({"name": name, "start": a, "end": b, "mid": middle, "length": length})
+                    })
+                    .collect::<Vec<_>>()}),
+                    "model.faces" => json!({"faces": faces
+                    .iter()
+                    .map(|(name, normal)| {
+                        json!({"name": name, "point": spot(name), "plane_normal": normal})
+                    })
+                    .collect::<Vec<_>>()}),
+                    _ => json!({}),
+                },
+            )
+            .collect())
+    }
+}
+
+const XY: Frame = Frame {
+    x: [1.0, 0.0, 0.0],
+    y: [0.0, 1.0, 0.0],
+    normal: [0.0, 0.0, 1.0],
+};
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+const BACK: [f64; 3] = [0.0, 1.0, 0.0];
+
+fn round(radius: f64, length: f64) -> Edge {
+    (
+        "T|H",
+        [5.0 + radius, 5.0, 2.0],
+        [5.0 + radius, 5.0, 2.0],
+        [5.0 - radius, 5.0, 2.0],
+        length,
+    )
+}
+
+#[test]
+fn a_projected_circle_follows_the_rim_it_was_projected_from_in_place_and_size() {
+    let circle = || {
+        let curves = json!([{"id": "c1", "type": "circle", "c": 0, "r": 3.0}]);
+        drawing(&[[5.0, 5.0]], curves, json!([]), &[&["c1"]])
+    };
+    let faces = [("T", UP)];
+    let around = std::f64::consts::TAU * 3.0;
+    let mut history = circle();
+    assert_eq!(
+        link(&mut history, &mut scene(&faces, &[round(3.0, around)])),
+        []
+    );
+    let sketch = &history.features[0]["sketch"];
+    assert_eq!(sketch["links"][0]["curve_edges"], json!(["T|H"]));
+    assert_eq!(
+        sketch["constraints"],
+        json!([{"id": "k1", "type": "coincident", "p": 0, "q": 1},
+            {"id": "k2", "type": "equal", "a": 0, "b": 1}])
+    );
+    // A rim of another size, and one that is no circle.
+    for edge in [
+        round(2.0, std::f64::consts::TAU * 2.0),
+        round(3.0, around + 0.5),
+    ] {
+        let mut history = circle();
+        assert_eq!(link(&mut history, &mut scene(&faces, &[edge])), []);
+        assert!(history.unlinked[0].why.contains("(not along c1)"));
+        assert_eq!(history.features[0]["sketch"].get("links"), None);
+    }
+}
+
+#[test]
+fn a_projected_circle_follows_a_rim_in_several_pieces() {
+    let at = |turn: f64| {
+        let angle = turn * std::f64::consts::TAU;
+        [5.0 + 3.0 * angle.cos(), 5.0 + 3.0 * angle.sin(), 2.0]
+    };
+    // Named in either direction; the second passes the angle zero.
+    let piece = |name: &'static str, from: f64, to: f64| -> Edge {
+        let length = (to - from).abs() * std::f64::consts::TAU * 3.0;
+        (name, at(from), at(to), at((from + to) / 2.0), length)
+    };
+    let drawn = |kind: &str| {
+        let points = match kind {
+            "circle" => vec![[5.0, 5.0]],
+            _ => {
+                let end = at(0.25);
+                vec![[5.0, 5.0], [at(0.0)[0], at(0.0)[1]], [end[0], end[1]]]
+            }
+        };
+        let curve = json!([{"id": "c1", "type": kind, "c": 0, "r": 3.0, "a": 1, "b": 2}]);
+        drawing(&points, curve, json!([]), &[&["c1"]])
+    };
+    let faces = [("T", UP)];
+    let whole = [piece("T|A", 0.6, 0.1), piece("T|B", 0.6, 1.1)];
+    let mut history = drawn("circle");
+    assert_eq!(link(&mut history, &mut scene(&faces, &whole)), []);
+    let sketch = &history.features[0]["sketch"];
+    let ties = sketch["constraints"].as_array().unwrap();
+    assert_eq!((ties.len(), &ties[1]["type"]), (2, &json!("equal")));
+    // A piece short of all around.
+    let mut history = drawn("circle");
+    link(&mut history, &mut scene(&faces, &whole[..1]));
+    assert!(history.unlinked[0].why.contains("(not along c1)"));
+    // An arc along two pieces, and the rest of the circle, which is not along it.
+    let quarter = [piece("T|A", 0.0, 0.1), piece("T|B", 0.25, 0.1)];
+    let mut history = drawn("arc");
+    assert_eq!(link(&mut history, &mut scene(&faces, &quarter)), []);
+    assert_eq!(
+        history.features[0]["sketch"]["constraints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let mut history = drawn("arc");
+    link(&mut history, &mut scene(&faces, &[piece("T|A", 0.25, 1.0)]));
+    assert_eq!(history.unlinked.len(), 1);
+}
+
+#[test]
+fn two_projected_lines_follow_the_one_edge_they_lie_on() {
+    let drawn = |constraints: Value| {
+        let curves = json!([{"id": "l1", "type": "line", "a": 0, "b": 1},
+            {"id": "l2", "type": "line", "a": 1, "b": 2}]);
+        let points = [[0.0, 0.0], [2.0, 0.0], [5.0, 0.0], [2.0, 3.0]];
+        drawing(&points, curves, constraints, &[&["l1", "l2"]])
+    };
+    let edges = [straight("T|S", [0.0, 0.0, 1.0], [5.0, 0.0, 1.0])];
+    let faces = [("T", UP)];
+    // The point between them can slide, which the scene doesn't count.
+    let sliding = |mut history: History| {
+        let mut plain = scene(&faces, &edges);
+        let found = link(
+            &mut history,
+            &mut |history: &History, steps: &[u64], script: &[Value]| {
+                let sketch = &history.features[0]["sketch"];
+                let slides = sketch["constraints"]
+                    .as_array()
+                    .is_some_and(|ties| ties.iter().any(|tie| tie["type"] == "point_on_curve"));
+                let dof = match sketch["curves"][0]["fixed"] == true {
+                    _ if slides => 1,
+                    true => 0,
+                    false => 6,
+                };
+                let mut shown = plain(history, steps, script)?;
+                for shown in &mut shown {
+                    if shown.get("dof").is_some() {
+                        shown["dof"] = json!(dof);
+                    }
+                }
+                Ok(shown)
+            },
+        );
+        (history, found)
+    };
+    let (history, _) = sliding(drawn(json!([])));
+    let ties = &history.features[0]["sketch"]["constraints"];
+    assert_eq!(history.unlinked.first().map(|u| u.why.clone()), None);
+    assert_eq!(ties.as_array().map(Vec::len), Some(3), "{ties}");
+    assert_eq!(
+        ties[1],
+        json!({"id": "k2", "type": "point_on_curve", "p": 1, "c": 2})
+    );
+    // Something else stands on that point.
+    let held = json!([{"id": "k1", "type": "coincident", "p": 3, "q": 1}]);
+    let (history, found) = sliding(drawn(held));
+    assert_eq!(history.features[0]["sketch"].get("links"), None);
+    assert!(found[0].1.contains("not all of its ends"), "{}", found[0].1);
+}
+
+#[test]
+fn a_corner_where_an_arc_runs_into_a_line_is_the_one_solidcraft_has() {
+    // The arc is around (0, 1); it touches the line at x = 0, the source ends it further on.
+    let on = |angle: f64| [angle.sin(), 1.0 - angle.cos(), 1.0];
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let edges = |past: f64| {
+        let length = quarter - past;
+        [
+            (
+                "T|R",
+                on(past),
+                on(quarter),
+                on(past + length / 2.0),
+                length,
+            ),
+            straight("T|S", [-4.0, 0.0, 1.0], on(past)),
+        ]
+    };
+    let drawn = |past: f64| {
+        let (from, to) = (on(past), on(quarter));
+        let points = [[0.0, 1.0], [from[0], from[1]], [to[0], to[1]], [-4.0, 0.0]];
+        let curves = json!([{"id": "a1", "type": "arc", "c": 0, "a": 1, "b": 2},
+            {"id": "l1", "type": "line", "a": 3, "b": 1}]);
+        drawing(&points, curves, json!([]), &[&["a1", "l1"]])
+    };
+    let faces = [("T", UP)];
+    for past in [0.0009, -0.0009] {
+        let mut history = drawn(past);
+        assert_eq!(link(&mut history, &mut scene(&faces, &edges(0.0))), []);
+        assert!(history.unlinked.is_empty(), "{:?}", history.unlinked);
+        let sketch = &history.features[0]["sketch"];
+        assert_eq!(sketch["constraints"].as_array().unwrap().len(), 4);
+    }
+    // Further along they are apart.
+    let mut history = drawn(0.02);
+    link(&mut history, &mut scene(&faces, &edges(0.0)));
+    assert_eq!(history.unlinked.len(), 1);
+}
+
+#[test]
+fn edges_solidcraft_would_join_are_projected_one_by_one() {
+    let drawn = || {
+        let curves = json!([{"id": "l1", "type": "line", "a": 0, "b": 1},
+            {"id": "l2", "type": "line", "a": 1, "b": 2}]);
+        let points = [[0.0, 0.0], [5.0, 0.0], [5.0, 4.0]];
+        drawing(&points, curves, json!([]), &[&["l1", "l2"]])
+    };
+    let edges = [
+        straight("joined|A", [0.0, 0.0, 1.0], [3.0, 0.0, 1.0]),
+        straight("joined|B", [3.0, 0.0, 1.0], [5.0, 0.0, 1.0]),
+        straight("joined|C", [5.0, 0.0, 1.0], [5.0, 4.0, 1.0]),
+        // Along none of the projected curves.
+        straight("joined|D", [5.0, 4.0, 1.0], [0.0, 0.0, 1.0]),
+    ];
+    let mut history = drawn();
+    assert_eq!(
+        link(&mut history, &mut scene(&[("joined", UP)], &edges)),
+        []
+    );
+    assert!(history.unlinked.is_empty(), "{:?}", history.unlinked);
+    let sketch = &history.features[0]["sketch"];
+    let links = sketch["links"].as_array().unwrap();
+    let names: Vec<&Value> = links.iter().map(|link| &link["edge_name"]).collect();
+    assert_eq!(names, ["joined|A", "joined|B", "joined|C"]);
+    assert_eq!(
+        links[1]["source"],
+        json!({"type": "edge", "body": "Body1", "at": [4.0, 0.0, 1.0]})
+    );
+    assert_eq!(sketch["constraints"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn an_edge_numbered_among_those_of_two_faces_is_beside_both() {
+    let known = BTreeSet::from(["F1:top", "F2:side:l1", "F3:side:l4~2"]);
+    assert_eq!(
+        faces_beside("F1:top|F2:side:l1~12", &known),
+        ["F1:top", "F2:side:l1"]
+    );
+    assert_eq!(
+        faces_beside("F1:top|F3:side:l4~2", &known),
+        ["F1:top", "F3:side:l4~2"]
+    );
+    assert_eq!(
+        faces_beside("F1:top|F9:side:l1~2", &known),
+        ["F1:top", "F9:side:l1~2"]
+    );
+}
+
+/// A wall standing on the sketch along y = 1, from x = 0 to 4, lower from x = 3 on.
+fn wall() -> Vec<Edge> {
+    vec![
+        straight("W|B", [0.0, 1.0, 0.0], [4.0, 1.0, 0.0]),
+        straight("W|L", [0.0, 1.0, 0.0], [0.0, 1.0, 5.0]),
+        straight("W|T", [0.0, 1.0, 5.0], [3.0, 1.0, 5.0]),
+        straight("W|S", [3.0, 1.0, 5.0], [3.0, 1.0, 2.0]),
+        straight("W|Step", [3.0, 1.0, 2.0], [4.0, 1.0, 2.0]),
+        straight("W|R", [4.0, 1.0, 2.0], [4.0, 1.0, 0.0]),
+    ]
+}
+
+/// The wall's lines as the source projects them, all construction, and a drawn line from the
+/// middle corner unless `loose`.
+fn wall_drawing(loose: bool) -> History {
+    let line = |id: &str, a: u64, b: u64, construction: bool| json!({"id": id, "type": "line", "a": a, "b": b, "construction": construction});
+    let curves = vec![
+        line("l1", 0, 1, true),
+        line("l2", 1, 2, true),
+        line("l3", 2, 0, true),
+        // An upright edge has no length here.
+        line("l4", 3, 4, true),
+        line("l5", 5, 6, false),
+    ];
+    let mut constraints = json!([]);
+    if !loose {
+        constraints = json!([{"id": "k1", "type": "coincident", "p": 5, "q": 1}]);
+    }
+    let points = [
+        [0.0, 1.0],
+        [3.0, 1.0],
+        [4.0, 1.0],
+        [2.0, 1.0],
+        [2.0, 1.0],
+        [3.0, 1.0],
+        [3.0, 9.0],
+    ];
+    drawing(
+        &points,
+        json!(curves),
+        constraints,
+        &[&["l1", "l2", "l3", "l4"]],
+    )
+}
+
+#[test]
+fn lines_of_an_upright_face_follow_its_corners() {
+    let mut history = wall_drawing(false);
+    let found = link(&mut history, &mut scene(&[("W", BACK)], &wall()));
+    assert_eq!(found, []);
+    assert!(history.unlinked.is_empty());
+    let sketch = &history.features[0]["sketch"];
+    let links = sketch["links"].as_array().unwrap();
+    assert_eq!(links.len(), 3);
+    for (link, x) in links.iter().zip([0.0, 3.0, 4.0]) {
+        assert_eq!(link["source"]["type"], "vertex");
+        assert_eq!(link["source"]["at"][0], x);
+        assert_ne!(link["vertex_name"], "");
+    }
+    let ties = sketch["constraints"].as_array().unwrap();
+    assert_eq!(ties.len(), 4);
+    assert_eq!((&ties[1]["p"], &ties[1]["q"]), (&json!(0), &json!(7)));
+    assert_eq!(sketch["points"][7]["link"], "j1");
+    // The line nothing refers to stays where it is.
+    assert_eq!(sketch["curves"][3]["fixed"], true);
+    assert_eq!(sketch["points"][3]["fixed"], true);
+    assert_eq!(sketch["points"][0]["fixed"], false);
+}
+
+#[test]
+fn lines_of_an_upright_face_that_nothing_refers_to_stay_fixed_without_a_source() {
+    let mut history = wall_drawing(true);
+    assert_eq!(link(&mut history, &mut scene(&[], &[])), []);
+    assert!(history.unlinked.is_empty());
+    let sketch = &history.features[0]["sketch"];
+    assert_eq!(sketch.get("links"), None);
+    assert!((0..4).all(|k| sketch["curves"][k]["fixed"] == true));
+    assert_eq!(sketch["curves"][4].get("fixed"), None);
+}
+
+#[test]
+fn an_upright_face_is_taken_only_where_it_is_the_one_with_all_corners() {
+    let without = |name: &str| -> Vec<Edge> {
+        let mut edges = wall();
+        edges.retain(|edge| edge.0 != name);
+        edges
+    };
+    // No corner in the middle joined by an upright edge; none at all there.
+    let mut open = without("W|S");
+    for edges in [open.clone(), {
+        open.retain(|edge| edge.0 != "W|Step" && edge.0 != "W|T");
+        open
+    }] {
+        let mut history = wall_drawing(false);
+        link(&mut history, &mut scene(&[("W", BACK)], &edges));
+        assert_eq!(history.unlinked.len(), 1);
+        assert_eq!(history.features[0]["sketch"]["curves"][0]["fixed"], true);
+    }
+    // Two of them.
+    let mut twice = wall();
+    twice.extend(wall().into_iter().map(|edge| {
+        let name: &'static str = Box::leak(edge.0.replace("W|", "V|").into_boxed_str());
+        let off = |p: [f64; 3]| [p[0], p[1], p[2] + 9.0];
+        (name, off(edge.1), off(edge.2), off(edge.3), edge.4)
+    }));
+    let mut history = wall_drawing(false);
+    let faces = [("W", BACK), ("V", BACK)];
+    let found = link(&mut history, &mut scene(&faces, &twice));
+    assert!(
+        found[0].1.contains("several upright faces"),
+        "{}",
+        found[0].1
+    );
+}

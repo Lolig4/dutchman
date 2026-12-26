@@ -15,10 +15,23 @@
 //! linked unless the sketch then solves, is as free as with the curves fixed, and every step
 //! that uses it gives the same bodies.
 //!
+//! Where SolidCraft joins edges of one line or circle into one curve it names none of a face's
+//! edges. Then the edges themselves are projected, each a link of its own.
+//!
+//! The source also projects faces that stand on the sketch plane. All of such a face falls on one
+//! line, where SolidCraft's projection of it keeps no corner. If nothing in the sketch refers to
+//! its curves they stay fixed. Else their ends are tied to projections of the corners of the one
+//! face that has corners at all of them ([`edgewise`]).
+//!
+//! The source may have two lines where SolidCraft has one edge; the point between them then lies on
+//! that edge, free to slide. And it may have the corner where an arc runs smoothly into a line a
+//! little off SolidCraft's; it is tied to that where neither curve leaves its place by it.
+//!
 //! The source's solver never moves a projected curve. So where one can't be linked it is written
 //! fixed, on the same proof; a link must then leave the sketch exactly as free as fixing does.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
@@ -36,7 +49,7 @@ const PARALLEL: f64 = 1e-6;
 const SAME_VOLUME: f64 = 1e-6;
 
 /// A written sketch that holds curves the source projected.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
     /// The written sketch feature.
     pub sketch: u64,
@@ -112,7 +125,7 @@ struct Job {
     before: Observed,
     held_dof: Option<u64>,
     /// The constraints its link added.
-    ties: usize,
+    ties: Ties,
     /// Why it is not linked.
     why: Option<String>,
 }
@@ -156,7 +169,7 @@ pub(crate) fn link(history: &mut History, run: &mut Runner<'_>) -> Vec<(String, 
                 drawn: drawn_feature,
                 before,
                 held_dof: None,
-                ties: 0,
+                ties: Ties::default(),
                 why: None,
             }),
             Err(why) => kept.push((at, why)),
@@ -325,9 +338,9 @@ fn link_all(
 /// Whether the linked sketch of `job`, seen as `after`, leaves every step as it was and is as
 /// free as the fixed one.
 fn proves(job: &Job, mut after: Observed) -> Result<(), String> {
-    after.constraints = after.constraints.saturating_sub(job.ties);
+    after.constraints = after.constraints.saturating_sub(job.ties.count);
     unchanged(&job.before, &after)?;
-    if after.dof == job.held_dof {
+    if after.dof == job.held_dof.map(|dof| dof + job.ties.sliding) {
         Ok(())
     } else {
         Err("the link holds other things than the reference curves".to_owned())
@@ -485,6 +498,172 @@ fn link_sketch(history: &mut History, job: &mut Job, run: &mut Runner<'_>) -> Re
     observe(history, &job.steps, run).and_then(|after| proves(job, after))
 }
 
+/// Whether the pending sketches of `history` have the faces their curves were projected from, or
+/// why one has not.
+pub(super) fn sourced(history: &History, run: &mut Runner<'_>) -> Result<(), String> {
+    for pending in &history.projections {
+        let drawn = history
+            .features
+            .iter()
+            .find(|f| f.get("id").and_then(Value::as_u64) == Some(pending.sketch))
+            .ok_or("it is not in the design")?;
+        let (survey, faces, _) = sources(history, pending, drawn, &[pending.sketch], run)?;
+        covering(&survey, &faces)?;
+    }
+    Ok(())
+}
+
+/// What the sketch `drawn` shows, the faces parallel to it along its projected curves, and what
+/// was projected from upright ones.
+fn sources(
+    history: &History,
+    pending: &Pending,
+    drawn: &Value,
+    steps: &[u64],
+    run: &mut Runner<'_>,
+) -> Result<(Survey, Vec<Face>, Edgewise), String> {
+    let mut survey = survey(history, pending, steps, run)?;
+    let mut faces = faces_along(&survey)?;
+    let mut beside = Edgewise::default();
+    let mut upright = Ok(());
+    if covering(&survey, &faces).is_err_and(|why| why.contains(NOWHERE)) {
+        match edgewise(&mut survey, &faces, pending, drawn) {
+            Ok(found) => beside = found,
+            Err(why) => upright = Err(why),
+        }
+        if !beside.curves.is_empty() {
+            faces = if survey.curves.is_empty() {
+                Vec::new()
+            } else {
+                faces_along(&survey)?
+            };
+        }
+    }
+    if !survey.curves.is_empty()
+        && covering(&survey, &faces).is_err_and(|why| why.contains(NOWHERE))
+    {
+        let along = |i: usize| {
+            let spans = faces.iter().flat_map(|face| &face.spans);
+            spans.filter(|s| s.0 == i).map(|s| s.1).collect()
+        };
+        let loose = survey
+            .curves
+            .iter()
+            .enumerate()
+            .filter(|(i, curve)| !whole(curve, along(*i)))
+            .map(|(_, curve)| curve.id.clone())
+            .collect();
+        survey.loose = loose;
+        faces = faces_along(&survey)?;
+        if covering(&survey, &faces).is_err() {
+            upright?;
+        }
+    }
+    Ok((survey, faces, beside))
+}
+
+impl Survey {
+    /// The stretches of the projected curve `curve` that `edge` runs along.
+    ///
+    /// The source can split an edge SolidCraft has in one piece, and it can put the corner where
+    /// an arc runs smoothly into a line a little further along, since both are next to each
+    /// other there. So an edge may reach past the ends of a loose curve.
+    fn spans(&self, curve: &Curve, edge: &Curve) -> Vec<[f64; 2]> {
+        let exact = span(curve, edge);
+        if !exact.is_empty() || !self.loose.contains(&curve.id) {
+            return exact;
+        }
+        let length = curve.length();
+        let (low, high) = match (&curve.round, &edge.round) {
+            (None, None) if length > NEAR && edge.length() > NEAR => {
+                let toward = minus(curve.ends[1], curve.ends[0]).map(|v| v / length);
+                let along = edge.ends.map(|end| dot(minus(end, curve.ends[0]), toward));
+                let (low, high) = (along[0].min(along[1]), along[0].max(along[1]));
+                (low.max(0.0), high.min(length))
+            }
+            (Some(own), Some(other))
+                if distance(own.center, other.center) <= NEAR
+                    && (own.radius - other.radius).abs() <= NEAR
+                    && own.sweep < TAU =>
+            {
+                let mut low = (other.from - own.from).rem_euclid(TAU);
+                // It starts before the curve does.
+                if low + other.sweep > TAU {
+                    low -= TAU;
+                }
+                let high = low + other.sweep;
+                (low.max(0.0) * own.radius, (high * own.radius).min(length))
+            }
+            _ => return Vec::new(),
+        };
+        let beside = |s: f64| self.at(curve, s).is_some_and(|p| off(edge, p) <= NEAR);
+        if high - low > NEAR && beside(low) && beside(high) {
+            vec![[low, high]]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The place `along` the curve from its start.
+    fn at(&self, curve: &Curve, along: f64) -> Option<Point> {
+        let Some(round) = curve.round else {
+            let part = along / curve.length();
+            return Some(moved(
+                curve.ends[0],
+                part,
+                minus(curve.ends[1], curve.ends[0]),
+            ));
+        };
+        let frame = Frame::of(&self.sketch).ok()?;
+        let (sin, cos) = (round.from + along / round.radius).sin_cos();
+        let out = moved(round.center, round.radius * cos, frame.x);
+        Some(moved(out, round.radius * sin, frame.y))
+    }
+
+    /// Whether `spans` take all of `curve`. Next to a loose curve's end, where it runs smoothly
+    /// into the next curve, they may leave a part that is along that curve just as well.
+    fn whole(&self, curve: &Curve, spans: Vec<[f64; 2]>) -> bool {
+        if whole(curve, spans.clone()) {
+            return true;
+        }
+        if !self.loose.contains(&curve.id) || spans.is_empty() {
+            return false;
+        }
+        let low = spans.iter().map(|s| s[0]).fold(f64::INFINITY, f64::min);
+        let high = spans.iter().map(|s| s[1]).fold(0.0, f64::max);
+        let length = curve.length();
+        covered(spans) >= high - low - NEAR
+            && (low <= NEAR || self.is_smooth(curve, 0, self.at(curve, low)))
+            && (high >= length - NEAR || self.is_smooth(curve, 1, self.at(curve, high)))
+    }
+
+    /// Whether `curve` runs smoothly into another one at its end `end`, so that `reach`, a place
+    /// on `curve`, is along the other one too.
+    fn is_smooth(&self, curve: &Curve, end: usize, reach: Option<Point>) -> bool {
+        let (Some(name), Some(reach)) = (curve.points.get(end), reach) else {
+            return false;
+        };
+        self.curves.iter().any(|other| {
+            other.id != curve.id
+                && other.points.iter().take(2).any(|p| p == name)
+                && (other.round.is_some() || curve.round.is_some())
+                && off(other, reach) <= NEAR
+        })
+    }
+}
+
+/// How far `p` is from the line or circle that `curve` is a part of.
+fn off(curve: &Curve, p: Point) -> f64 {
+    match &curve.round {
+        Some(round) => (distance(round.center, p) - round.radius).abs(),
+        None => {
+            let toward = minus(curve.ends[1], curve.ends[0]);
+            distance(cross(minus(p, curve.ends[0]), toward), [0.0; 3])
+                / distance(toward, [0.0; 3]).max(NEAR)
+        }
+    }
+}
+
 /// Writes the links of the sketch at `at`, whole faces, and gives the number of ties.
 fn make_link(
     history: &mut History,
@@ -492,23 +671,48 @@ fn make_link(
     pending: &Pending,
     steps: &[u64],
     run: &mut Runner<'_>,
-) -> Result<usize, String> {
-    let survey = survey(history, pending, steps, run)?;
-    let mut faces = faces_along(&survey)?;
+) -> Result<Ties, String> {
     let drawn = history.features.get(at).cloned().ok_or(OTHER)?;
+    let (survey, mut faces, beside) = sources(history, pending, &drawn, steps, run)?;
     // The sides SolidCraft could not find again on the faces tried so far.
     let mut unfound = BTreeSet::new();
-    for _ in 0..TRIES {
+    // The faces whose edges are projected one by one.
+    let mut apart: BTreeSet<usize> = BTreeSet::new();
+    let mut tries = 0;
+    while tries < TRIES {
         let chosen =
             covering(&survey, &faces).map_err(|why| unnamed_sides(&unfound).unwrap_or(why))?;
-        let picked: Vec<(String, Value)> = chosen
+        let picked: Vec<Picked> = chosen
             .iter()
-            .filter_map(|&k| faces.get(k).map(|f| (f.body.clone(), f.point.clone())))
+            .enumerate()
+            .filter_map(|(place, k)| Some((place, k, faces.get(*k)?)))
+            .flat_map(|(place, k, face)| {
+                let pick = |at: Value, edge: Option<&str>| Picked {
+                    face: place,
+                    body: face.body.clone(),
+                    at,
+                    edge: edge.map(str::to_owned),
+                };
+                if apart.contains(k) {
+                    let edges = face.edges.iter();
+                    edges
+                        .map(|(name, at)| pick(json!(at), Some(name)))
+                        .collect()
+                } else {
+                    vec![pick(face.point.clone(), None)]
+                }
+            })
             .collect();
-        let lost = match link_faces(history, at, pending, &survey, &picked, run)? {
+        let lost = match link_faces(history, at, &survey, &beside, &picked, run)? {
             Linked::All(ties) => return Ok(ties),
+            Linked::Nameless(places) => {
+                put(history, at, &drawn);
+                apart.extend(places.iter().filter_map(|&place| chosen.get(place)));
+                continue;
+            }
             Linked::Lost(lost) => lost,
         };
+        tries += 1;
         put(history, at, &drawn);
         // Take those stretches from their faces and see whether other faces have them.
         let mut less = false;
@@ -520,7 +724,7 @@ fn make_link(
                 let Some(curve) = survey.curves.get(i) else {
                     return false;
                 };
-                let same = span(curve, &edge).is_some_and(|s| {
+                let same = survey.spans(curve, &edge).iter().any(|s| {
                     (s[0] - stretch[0]).abs() <= NEAR && (s[1] - stretch[1]).abs() <= NEAR
                 });
                 if same {
@@ -545,19 +749,43 @@ fn unnamed_sides(sides: &BTreeSet<String>) -> Option<String> {
     (!sides.is_empty()).then(|| format!("{UNNAMED} (along {})", sides.join(", ")))
 }
 
+/// The constraints a link added, and how many of the points tied can still slide along a line
+/// both their curves lie on.
+#[derive(Clone, Copy, Default)]
+struct Ties {
+    count: usize,
+    sliding: u64,
+}
+
 enum Linked {
-    /// The number of ties.
-    All(usize),
+    All(Ties),
     /// Not every side is along a curve SolidCraft can find again: those it can't, each with its
     /// face's place among the linked ones.
     Lost(Vec<(usize, Curve)>),
+    /// The faces, by their place among the chosen ones, of whose edges SolidCraft names none. It
+    /// does so where it joins edges of one line or circle into one curve.
+    Nameless(Vec<usize>),
+}
+
+/// What is projected of a chosen face: all of it, or one edge.
+struct Picked {
+    /// The face's place among the chosen ones.
+    face: usize,
+    body: String,
+    /// A point on the face or the edge.
+    at: Value,
+    /// The edge's name.
+    edge: Option<String>,
 }
 
 /// A sketch as SolidCraft shows it, and the bodies it can project from.
 struct Survey {
     id: u64,
-    /// The projected curves as drawn.
+    /// The projected curves as drawn, and the points projected by themselves.
     curves: Vec<Curve>,
+    points: Vec<String>,
+    /// The curves that no edges run along exactly, corner to corner ([`Survey::spans`]).
+    loose: BTreeSet<String>,
     sketch: Value,
     bodies: Vec<String>,
     topology: Vec<Value>,
@@ -598,28 +826,51 @@ fn survey(
     Ok(Survey {
         id,
         curves,
+        points: pending.points.clone(),
+        loose: BTreeSet::new(),
         sketch,
         bodies,
         topology,
     })
 }
 
-/// SolidCraft's projection onto the sketch of the faces given by `refs` (body and point), one
-/// link each.
+/// SolidCraft's projection onto the sketch of the faces and edges `picked`, one link each.
+///
+/// The corners `corners` follow the faces.
 fn project(
     history: &History,
     id: u64,
-    refs: &[(String, Value)],
+    picked: &[Picked],
+    corners: &[Corner],
     run: &mut Runner<'_>,
 ) -> Result<Option<Value>, String> {
     let mut script = vec![roll(id)];
-    for (body, point) in refs {
-        let source = json!({"body": body, "face": point});
-        script.push(json!({"command": "sketch.project", "params": {
+    let project = |refs: Vec<Value>| {
+        json!({"command": "sketch.project", "params": {
             "sketch": id,
             "construction": true,
-            "refs": [source],
-        }}));
+            "refs": refs,
+        }})
+    };
+    // The edges of one face go in one command, each of which takes a while.
+    let mut edges: Vec<Value> = Vec::new();
+    for pick in picked {
+        let source = |key: &str| json!({"body": pick.body, (key): pick.at});
+        if pick.edge.is_some() {
+            edges.push(source("edge"));
+            continue;
+        }
+        if !edges.is_empty() {
+            script.push(project(std::mem::take(&mut edges)));
+        }
+        script.push(project(vec![source("face")]));
+    }
+    if !edges.is_empty() {
+        script.push(project(edges));
+    }
+    for corner in corners {
+        let source = json!({"body": corner.body, "vertex": corner.at});
+        script.push(project(vec![source]));
     }
     script.push(inspect_sketch(id));
     let mut projected = run(history, &[id], &script)?;
@@ -634,49 +885,130 @@ const OTHER: &str = "SolidCraft's projection has other curves";
 fn link_faces(
     history: &mut History,
     at: usize,
-    pending: &Pending,
     shown: &Survey,
-    faces: &[(String, Value)],
+    beside: &Edgewise,
+    picked: &[Picked],
     run: &mut Runner<'_>,
 ) -> Result<Linked, String> {
-    let refs: Vec<_> = faces
+    let projected = project(history, shown.id, picked, &beside.corners, run)?.ok_or(OTHER)?;
+    let made = |k: usize| projected.get("links").and_then(|links| links.get(k));
+    let is_nameless = |made: &Value| {
+        ["curve_edges", "curve_sides"].iter().all(|key| {
+            made.get(*key)
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+    };
+    let nameless: Vec<usize> = picked
         .iter()
-        .map(|(body, at)| (body.clone(), at.clone()))
+        .enumerate()
+        .filter(|(k, pick)| pick.edge.is_none() && made(*k).is_some_and(is_nameless))
+        .map(|(_, pick)| pick.face)
         .collect();
-    let projected = project(history, shown.id, &refs, run)?.ok_or(OTHER)?;
+    if !nameless.is_empty() {
+        return Ok(Linked::Nameless(nameless));
+    }
     let feature = history.features.get_mut(at).ok_or(OTHER)?;
     let mut ends = Vec::new();
     let (mut held, mut lost) = (Vec::new(), Vec::new());
-    for (k, (body, point)) in faces.iter().enumerate() {
-        let made = projected
-            .get("links")
-            .and_then(|links| links.get(k))
-            .ok_or("SolidCraft did not link the face")?;
-        let face = made
-            .get("face_name")
+    for (k, pick) in picked.iter().enumerate() {
+        let made = made(k).ok_or("SolidCraft did not link the face")?;
+        let (kind, key) = match pick.edge {
+            Some(_) => ("edge", "edge_name"),
+            None => ("face", "face_name"),
+        };
+        let name = made
+            .get(key)
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
             .ok_or(UNNAMED)?;
-        let link = json!({
+        if pick.edge.as_ref().is_some_and(|edge| edge != name) {
+            return Err(UNNAMED.to_owned());
+        }
+        let mut link = json!({
             "kind": "project",
-            "source": {"at": point, "body": body, "type": "face"},
-            "face_name": face,
+            "source": {"at": pick.at, "body": pick.body, "type": kind},
         });
+        if let Some(link) = link.as_object_mut() {
+            link.insert(key.to_owned(), json!(name));
+        }
         let (points, curves) = add_link(feature, link, made, &projected)?;
         ends.extend(points);
-        for (curve, found) in curves {
+        for (curve, place, found) in curves {
             if found {
-                held.push(curve);
+                held.push((place, curve));
             } else {
-                lost.push((k, curve));
+                lost.push((pick.face, curve));
             }
         }
     }
-    let along = |curve: &Curve| held.iter().filter_map(|h| span(curve, h)).collect();
-    if !shown.curves.iter().all(|c| whole(c, along(c))) {
+    let along = |curve: &Curve| {
+        held.iter()
+            .flat_map(|(_, h)| shown.spans(curve, h))
+            .collect()
+    };
+    if !shown.curves.iter().all(|c| shown.whole(c, along(c))) {
         return Ok(Linked::Lost(lost));
     }
-    tie_ends(feature, pending, shown, &ends).map(Linked::All)
+    let mut ties = tie_ends(feature, shown, beside, &ends, &held)?;
+    // Its centre and ends hold an arc. A circle is held to be as large as a round edge there.
+    for circle in &shown.curves {
+        let Some(own) = circle.round.filter(|round| round.sweep >= TAU) else {
+            continue;
+        };
+        let on = held
+            .iter()
+            .find(|(_, h)| h.round.is_some_and(|h| !round_span(&own, &h).is_empty()))
+            .ok_or(UNNAMED)?;
+        same_size(feature, &circle.id, &on.0)?;
+        ties.count += 1;
+    }
+    for (k, corner) in beside.corners.iter().enumerate() {
+        let made = projected
+            .get("links")
+            .and_then(|links| links.get(picked.len() + k))
+            .ok_or("SolidCraft did not link the corner of a face")?;
+        let name = made
+            .get("vertex_name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .ok_or("SolidCraft cannot find a corner of a face again after an edit")?;
+        let place = projected
+            .get("points")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.iter().find(|row| row.get("link") == made.get("id")))
+            .and_then(|row| places(&projected).get(row.get("id")?.as_str()?).copied())
+            .ok_or(OTHER)?;
+        let point = add_point(feature.get_mut("sketch").ok_or(OTHER)?, place)?;
+        let link = json!({
+            "kind": "project",
+            "source": {"at": corner.at, "body": corner.body, "type": "vertex"},
+            "vertex_name": name,
+        });
+        attach(feature, link, &[], &[point])?;
+        for drawn in &corner.points {
+            tie(feature, drawn, point)?;
+            ties.count += 1;
+        }
+    }
+    let mut unused = beside.unused.clone();
+    hold(feature, &mut unused)?;
+    Ok(Linked::All(ties))
+}
+
+/// Constrains the circle `name` to be as large as the circle `on`.
+fn same_size(feature: &mut Value, name: &str, on: &str) -> Result<(), String> {
+    let place = |name: &str| {
+        feature
+            .pointer("/sketch/curves")?
+            .as_array()?
+            .iter()
+            .position(|row| row.get("id").and_then(Value::as_str) == Some(name))
+    };
+    let (Some(a), Some(b)) = (place(name), place(on)) else {
+        return Err("the written sketch is malformed".to_owned());
+    };
+    constrain(feature, json!({"type": "equal", "a": a, "b": b}))
 }
 
 /// A point of a written link: its place among the sketch's points, where it is on the plane,
@@ -684,12 +1016,13 @@ fn link_faces(
 struct End {
     point: usize,
     at: [f64; 2],
+    world: Point,
     held: bool,
 }
 
-/// What [`add_link`] wrote: its points, and its lines and arcs with whether each can be found
-/// again.
-type Added = (Vec<End>, Vec<(Curve, bool)>);
+/// What [`add_link`] wrote: its points, and its curves with their written ids and whether each can
+/// be found again.
+type Added = (Vec<End>, Vec<(Curve, String, bool)>);
 
 /// Writes `link` with the curves and points SolidCraft's `made` link has in `projected`, as
 /// construction curves.
@@ -702,6 +1035,7 @@ fn add_link(
     const BAD: &str = "the written sketch is malformed";
     let id = made.get("id").ok_or(OTHER)?;
     let world = positions(projected);
+    let frame = Frame::of(projected).ok();
     let flat = places(projected);
     let rows: Vec<&Value> = projected
         .get("curves")
@@ -732,7 +1066,6 @@ fn add_link(
         if !matches!(kind, "line" | "arc" | "circle") {
             return Err("a face beside it has edges that can't be written".to_owned());
         }
-        found.extend(curve(row, &world).map(|c| (c, held)));
         let mut ends = Vec::new();
         for (field, key) in [("a", "start"), ("b", "end"), ("c", "center")] {
             let Some(old) = row.get(key).and_then(Value::as_str) else {
@@ -741,14 +1074,25 @@ fn add_link(
             let at = *flat.get(old).ok_or(OTHER)?;
             if !points.contains_key(old) {
                 let point = add_point(sketch, at)?;
-                points.insert(old, End { point, at, held });
+                let world = *world.get(old).ok_or(OTHER)?;
+                points.insert(
+                    old,
+                    End {
+                        point,
+                        at,
+                        world,
+                        held,
+                    },
+                );
             }
             let end = points.get_mut(old).ok_or(BAD)?;
             end.held &= held;
             ends.push((field, end.point));
         }
         let radius = row.get("radius").filter(|_| kind == "circle");
-        written.push(add_curve(sketch, kind, &ends, radius)?);
+        let id = add_curve(sketch, kind, &ends, radius)?;
+        found.extend(curve(row, &world, frame).map(|c| (c, id.clone(), held)));
+        written.push(id);
     }
     let fields = link.as_object_mut().ok_or(BAD)?;
     fields.insert("curve_edges".to_owned(), json!(names));
@@ -758,36 +1102,145 @@ fn add_link(
     {
         fields.insert("curve_sides".to_owned(), json!(sides));
     }
-    attach(feature, link, &written)?;
+    attach(feature, link, &written, &[])?;
     Ok((points.into_values().collect(), found))
 }
 
 /// Ties every point of the projected curves to a linked point at its place.
 fn tie_ends(
     feature: &mut Value,
-    pending: &Pending,
     shown: &Survey,
+    beside: &Edgewise,
     ends: &[End],
-) -> Result<usize, String> {
+    held: &[(String, Curve)],
+) -> Result<Ties, String> {
     const LOOSE: &str = "not all of its ends are on linked curves";
-    let drawn = written_curves(&shown.sketch, &pending.curves)?;
-    let names: BTreeSet<&str> = drawn
+    let names: BTreeSet<&str> = shown
+        .curves
         .iter()
-        .flat_map(|curve| curve.points.iter().map(String::as_str))
-        .chain(pending.points.iter().map(String::as_str))
+        .flat_map(|curve| curve.points.iter())
+        .chain(shown.points.iter().filter(|p| !beside.points.contains(*p)))
+        .map(String::as_str)
         .collect();
     let places = places(&shown.sketch);
+    let mut sliding = 0;
     for name in &names {
         let here = *places.get(name).ok_or(LOOSE)?;
         let mut there = ends
             .iter()
             .filter(|end| (end.at[0] - here[0]).hypot(end.at[1] - here[1]) <= NEAR)
             .peekable();
-        there.peek().ok_or(LOOSE)?;
+        if there.peek().is_none() {
+            let meeting: Vec<&Curve> = shown
+                .curves
+                .iter()
+                .filter(|curve| curve.points.iter().take(2).any(|p| p == name))
+                .collect();
+            if let Some(on) = smooth_corner(shown, &meeting, name, ends) {
+                tie(feature, name, on)?;
+            } else {
+                let on = passing(shown, &meeting, held).ok_or(LOOSE)?;
+                // It can't be told where along that line an edit moves the point to. That is no
+                // matter to these curves, but to all else.
+                let own: BTreeSet<&str> = meeting.iter().map(|c| c.id.as_str()).collect();
+                if stands_on(feature, name, &own) {
+                    return Err(LOOSE.to_owned());
+                }
+                slide(feature, name, on)?;
+                sliding += 1;
+            }
+            continue;
+        }
         let on = there.find(|end| end.held).ok_or(UNNAMED)?.point;
         tie(feature, name, on)?;
     }
-    Ok(names.len())
+    Ok(Ties {
+        count: names.len(),
+        sliding,
+    })
+}
+
+/// The linked corner for the point `name`, where an arc runs smoothly into a line or another arc
+/// and the source has the corner a little further along: the nearest one on both.
+fn smooth_corner(shown: &Survey, meeting: &[&Curve], name: &str, ends: &[End]) -> Option<usize> {
+    let [a, b] = meeting else {
+        return None;
+    };
+    if a.round.is_none() && b.round.is_none() {
+        return None;
+    }
+    let here = *positions(&shown.sketch).get(name)?;
+    ends.iter()
+        .filter(|end| end.held && off(a, end.world) <= NEAR && off(b, end.world) <= NEAR)
+        .min_by(|a, b| distance(a.world, here).total_cmp(&distance(b.world, here)))
+        // Not where they meet elsewhere.
+        .filter(|end| {
+            let half = halfway(end.world, here);
+            off(a, half) <= NEAR && off(b, half) <= NEAR
+        })
+        .map(|end| end.point)
+}
+
+/// The linked line that both lines of `meeting` run along, where the source has two lines and
+/// SolidCraft one.
+fn passing<'a>(shown: &Survey, meeting: &[&Curve], held: &'a [(String, Curve)]) -> Option<&'a str> {
+    let [a, b] = meeting else {
+        return None;
+    };
+    if a.round.is_some() || b.round.is_some() {
+        return None;
+    }
+    held.iter()
+        .find(|(_, on)| [a, b].iter().all(|c| !shown.spans(c, on).is_empty()))
+        .map(|(id, _)| id.as_str())
+}
+
+/// Whether anything but the curves `own` depends on the point `name`.
+fn stands_on(feature: &Value, name: &str, own: &BTreeSet<&str>) -> bool {
+    let rows = |key: &str| {
+        feature
+            .get("sketch")
+            .and_then(|sketch| sketch.get(key)?.as_array())
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let place = rows("points")
+        .iter()
+        .position(|row| row.get("id").and_then(Value::as_str) == Some(name));
+    let Some(place) = place.map(|place| place as u64) else {
+        return true;
+    };
+    let at = |row: &Value, keys: &[&str]| {
+        keys.iter()
+            .any(|key| row.get(*key).and_then(Value::as_u64) == Some(place))
+    };
+    let is_own = |row: &Value| {
+        row.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| own.contains(id))
+    };
+    rows("constraints").iter().any(|row| at(row, &["p", "q"]))
+        || rows("curves")
+            .iter()
+            .any(|row| !is_own(row) && at(row, &["a", "b", "c"]))
+}
+
+/// Constrains the sketch point `name` to lie on the curve `on`.
+fn slide(feature: &mut Value, name: &str, on: &str) -> Result<(), String> {
+    let place = |key: &str, name: &str| {
+        feature
+            .pointer(key)?
+            .as_array()?
+            .iter()
+            .position(|row| row.get("id").and_then(Value::as_str) == Some(name))
+    };
+    let (Some(point), Some(curve)) = (place("/sketch/points", name), place("/sketch/curves", on))
+    else {
+        return Err("the written sketch is malformed".to_owned());
+    };
+    constrain(
+        feature,
+        json!({"type": "point_on_curve", "p": point, "c": curve}),
+    )
 }
 
 /// A flat face parallel to the sketch plane, and the stretches of the projected curves its
@@ -798,30 +1251,63 @@ struct Face {
     /// Its distance from the sketch plane.
     off: f64,
     spans: Vec<(usize, [f64; 2])>,
+    /// Those edges, by name and a point on each.
+    edges: Vec<(String, Point)>,
 }
 
 fn dot(a: Point, b: Point) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
+/// `p` moved by `by` times `along`.
+fn moved(p: Point, by: f64, along: Point) -> Point {
+    [
+        p[0] + by * along[0],
+        p[1] + by * along[1],
+        p[2] + by * along[2],
+    ]
+}
+
+fn halfway(a: Point, b: Point) -> Point {
+    moved(a, 0.5, minus(b, a))
+}
+
 fn minus(a: Point, b: Point) -> Point {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-/// The stretch of `curve` that `edge` runs along, by the distance from its start. An arc is run
-/// along as a whole or not at all.
-fn span(curve: &Curve, edge: &Curve) -> Option<[f64; 2]> {
-    let length = distance(curve.ends[0], curve.ends[1]);
-    if curve.straight != edge.straight {
-        return None;
+/// The stretches of `curve` that `edge` runs along, by the distance from its start: none, one,
+/// or two where an edge passes the start of a circle.
+fn span(curve: &Curve, edge: &Curve) -> Vec<[f64; 2]> {
+    match (&curve.round, &edge.round) {
+        (Some(curve), Some(edge)) => round_span(curve, edge),
+        (None, None) => straight_span(curve, edge).into_iter().collect(),
+        _ => Vec::new(),
     }
-    if !curve.straight {
-        let centred = match (curve.center, edge.center) {
-            (Some(a), Some(b)) => distance(a, b) <= NEAR,
-            _ => false,
-        };
-        return (centred && same_ends(curve.ends, edge.ends)).then_some([0.0, length]);
+}
+
+fn round_span(curve: &Round, edge: &Round) -> Vec<[f64; 2]> {
+    let radius = curve.radius;
+    if distance(curve.center, edge.center) > NEAR || (radius - edge.radius).abs() > NEAR {
+        return Vec::new();
     }
+    let near = NEAR / radius.max(NEAR);
+    let mut low = (edge.from - curve.from).rem_euclid(TAU);
+    if low > TAU - near {
+        low = 0.0;
+    }
+    let high = low + edge.sweep;
+    if high <= curve.sweep + near {
+        vec![[low * radius, high * radius]]
+    } else if curve.sweep >= TAU {
+        vec![[low * radius, TAU * radius], [0.0, (high - TAU) * radius]]
+    } else {
+        Vec::new()
+    }
+}
+
+fn straight_span(curve: &Curve, edge: &Curve) -> Option<[f64; 2]> {
+    let length = curve.length();
     if length <= NEAR {
         return None;
     }
@@ -851,24 +1337,100 @@ fn covered(mut spans: Vec<[f64; 2]>) -> f64 {
 
 /// Whether `spans` take all of `curve`.
 fn whole(curve: &Curve, spans: Vec<[f64; 2]>) -> bool {
-    covered(spans) >= distance(curve.ends[0], curve.ends[1]) - NEAR
+    covered(spans) >= curve.length() - NEAR
+}
+
+/// The directions of the axes of a sketch plane, and of its normal.
+#[derive(Clone, Copy)]
+struct Frame {
+    x: Point,
+    y: Point,
+    normal: Point,
+}
+
+impl Frame {
+    fn of(sketch: &Value) -> Result<Self, String> {
+        let plane = sketch.get("world_plane");
+        let axis = |key: &str| point(plane.and_then(|p| p.get(key)));
+        match (axis("x_dir"), axis("y_dir")) {
+            (Some(x), Some(y)) => Ok(Self {
+                x,
+                y,
+                normal: cross(x, y),
+            }),
+            _ => Err("SolidCraft gave no sketch plane".to_owned()),
+        }
+    }
+
+    /// The angle of `p` around `center`.
+    fn angle(&self, center: Point, p: Point) -> f64 {
+        let to = minus(p, center);
+        dot(to, self.y).atan2(dot(to, self.x))
+    }
+
+    /// The arc counter-clockwise around `center` from `start` to `end`.
+    fn arc(&self, center: Point, start: Point, end: Point) -> Round {
+        let from = self.angle(center, start);
+        Round {
+            center,
+            radius: distance(center, start),
+            from,
+            sweep: (self.angle(center, end) - from).rem_euclid(TAU),
+        }
+    }
+
+    /// The arc between `ends` through `mid`, or the circle where the ends meet and `mid` is
+    /// across from them; `None` for one that is not as long as `length`.
+    fn round_through(&self, ends: [Point; 2], mid: Point, length: Option<f64>) -> Option<Round> {
+        let [a, b] = ends;
+        let round = if distance(a, b) <= NEAR {
+            let center = halfway(a, mid);
+            Round {
+                center,
+                radius: distance(center, a),
+                from: 0.0,
+                sweep: TAU,
+            }
+        } else {
+            let center = around(a, mid, b)?;
+            let forth = self.arc(center, a, b);
+            if self.arc(center, a, mid).sweep < forth.sweep {
+                forth
+            } else {
+                self.arc(center, b, a)
+            }
+        };
+        let own = round.radius * round.sweep;
+        length
+            .is_none_or(|length| (length - own).abs() <= NEAR * length.max(1.0))
+            .then_some(round)
+    }
+}
+
+/// The centre of the circle through three points.
+fn around(a: Point, b: Point, c: Point) -> Option<Point> {
+    let (u, v) = (minus(b, a), minus(c, a));
+    let w = cross(u, v);
+    let size = 2.0 * dot(w, w);
+    if size <= f64::MIN_POSITIVE {
+        return None;
+    }
+    let (one, two) = (cross(v, w), cross(w, u));
+    let (uu, vv) = (dot(u, u), dot(v, v));
+    Some(moved(moved(a, uu / size, one), vv / size, two))
 }
 
 /// The flat faces parallel to the sketch plane that have edges along the projected curves.
 fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
-    let plane = shown.sketch.get("world_plane");
-    let axis = |key: &str| point(plane.and_then(|p| p.get(key)));
-    let (Some(x), Some(y)) = (axis("x_dir"), axis("y_dir")) else {
-        return Err("SolidCraft gave no sketch plane".to_owned());
-    };
-    let normal = cross(x, y);
+    let frame = Frame::of(&shown.sketch)?;
+    let normal = frame.normal;
     let Some(origin) = shown.curves.first().map(|c| c.ends[0]) else {
         return Err("it has no projected curves".to_owned());
     };
     let height = |p: Point| dot(minus(p, origin), normal);
     let onto = |p: Point| {
         let h = height(p);
-        [0, 1, 2].map(|i| p[i] - h * normal[i])
+        moved(p, -h, normal)
     };
     let mut out = Vec::new();
     for (k, body) in shown.bodies.iter().enumerate() {
@@ -882,8 +1444,13 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
             .get(2 * k + 2)
             .and_then(|r| r.get("faces")?.as_array())
             .ok_or("SolidCraft gave no faces")?;
+        let known: BTreeSet<&str> = faces
+            .iter()
+            .filter_map(|face| face.get("name")?.as_str())
+            .collect();
         // The edges that lie along a projected curve, under the faces they bound.
-        let mut beside: BTreeMap<&str, Vec<(usize, [f64; 2])>> = BTreeMap::new();
+        type Along<'a> = (Vec<(usize, [f64; 2])>, Vec<(&'a str, Point)>);
+        let mut beside: BTreeMap<&str, Along> = BTreeMap::new();
         for edge in edges {
             let Some(name) = edge.get("name").and_then(Value::as_str) else {
                 continue;
@@ -895,23 +1462,37 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
             ) else {
                 continue;
             };
-            let half = [0, 1, 2].map(|i| (start[i] + end[i]) / 2.0);
+            let half = halfway(start, end);
             let straight = distance(mid, half) <= NEAR;
-            for (i, curve) in shown.curves.iter().enumerate() {
-                let projected = Curve {
+            let projected = if straight {
+                Curve {
                     id: String::new(),
                     ends: [onto(start), onto(end)],
                     points: Vec::new(),
-                    straight,
-                    // An arc's middle tells it from the other one between the same ends.
-                    center: curve.center.filter(|&c| {
-                        !straight
-                            && (distance(onto(mid), c) - distance(curve.ends[0], c)).abs() <= NEAR
-                    }),
+                    round: None,
+                }
+            } else {
+                let ends = [onto(start), onto(end)];
+                let length = edge.get("length").and_then(Value::as_f64);
+                let Some(round) = frame.round_through(ends, onto(mid), length) else {
+                    continue;
                 };
-                if let Some(stretch) = span(curve, &projected) {
-                    for face in faces_of(name) {
-                        beside.entry(face).or_default().push((i, stretch));
+                Curve {
+                    id: String::new(),
+                    ends,
+                    points: Vec::new(),
+                    round: Some(round),
+                }
+            };
+            for (i, curve) in shown.curves.iter().enumerate() {
+                let stretches = shown.spans(curve, &projected);
+                if !stretches.is_empty() {
+                    for face in faces_beside(name, &known) {
+                        let (spans, edges) = beside.entry(face).or_default();
+                        spans.extend(stretches.iter().map(|stretch| (i, *stretch)));
+                        if edges.last() != Some(&(name, mid)) {
+                            edges.push((name, mid));
+                        }
                     }
                 }
             }
@@ -923,7 +1504,8 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
                 .and_then(|name| beside.get(name));
             let across = point(face.get("plane_normal"))
                 .is_some_and(|n| distance(cross(n, normal), [0.0; 3]) <= PARALLEL);
-            let (Some(spans), Some(point_on), true) = (spans, face.get("point"), across) else {
+            let (Some((spans, edges)), Some(point_on), true) = (spans, face.get("point"), across)
+            else {
                 continue;
             };
             let Some(at) = point(Some(point_on)) else {
@@ -934,10 +1516,336 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
                 point: point_on.clone(),
                 off: height(at).abs(),
                 spans: spans.clone(),
+                edges: edges
+                    .iter()
+                    .map(|&(name, at)| (name.to_owned(), at))
+                    .collect(),
             });
         }
     }
     Ok(out)
+}
+
+/// Projected faces that stand on the sketch plane, and what became of their curves.
+#[derive(Default)]
+struct Edgewise {
+    /// Their curves and points.
+    curves: BTreeSet<String>,
+    points: BTreeSet<String>,
+    /// The corners the points that matter are tied to.
+    corners: Vec<Corner>,
+    /// The curves and points nothing refers to. They stay fixed.
+    unused: Pending,
+}
+
+/// A corner of a face, and the drawn points above or below it.
+struct Corner {
+    body: String,
+    at: Point,
+    points: Vec<String>,
+}
+
+/// Takes the faces that stand on the sketch plane out of `shown`: the projected groups of lines
+/// that all lie on one line and are not all along edges of `faces`.
+///
+/// Curves of such a group that hang together are left fixed where nothing in the sketch `drawn`
+/// refers to them. Of the others every point needs a corner of the face.
+fn edgewise(
+    shown: &mut Survey,
+    faces: &[Face],
+    pending: &Pending,
+    drawn: &Value,
+) -> Result<Edgewise, String> {
+    let is_along = |i: usize, curve: &Curve| {
+        let spans = faces.iter().flat_map(|face| &face.spans);
+        shown.whole(curve, spans.filter(|s| s.0 == i).map(|s| s.1).collect())
+    };
+    let uncovered: BTreeSet<&str> = shown
+        .curves
+        .iter()
+        .enumerate()
+        .filter(|&(i, curve)| !is_along(i, curve))
+        .map(|(_, curve)| curve.id.as_str())
+        .collect();
+    let mut out = Edgewise::default();
+    let mut needed = Vec::new();
+    for group in &pending.faces {
+        let curves: Vec<&Curve> = shown
+            .curves
+            .iter()
+            .filter(|curve| group.contains(&curve.id))
+            .collect();
+        if !curves.iter().any(|c| uncovered.contains(c.id.as_str())) || !on_one_line(&curves) {
+            continue;
+        }
+        out.curves.extend(curves.iter().map(|c| c.id.clone()));
+        for part in connected(&curves) {
+            let points: BTreeSet<&str> = part
+                .iter()
+                .flat_map(|curve| curve.points.iter().map(String::as_str))
+                .collect();
+            let names: BTreeSet<&str> = part.iter().map(|curve| curve.id.as_str()).collect();
+            if referred(drawn, &names, &points) {
+                needed.push(corners(shown, &part)?);
+            } else {
+                out.unused
+                    .curves
+                    .extend(names.into_iter().map(str::to_owned));
+            }
+            out.points.extend(points.into_iter().map(str::to_owned));
+        }
+    }
+    out.corners = needed.into_iter().flatten().collect();
+    // A point projected by itself among them is one of the face's upright edges.
+    let line: Vec<&Curve> = shown
+        .curves
+        .iter()
+        .filter(|curve| out.curves.contains(&curve.id))
+        .collect();
+    let at = positions(&shown.sketch);
+    let lone: Vec<String> = shown
+        .points
+        .iter()
+        .filter(|name| !out.points.contains(*name))
+        .filter(|name| {
+            at.get(name.as_str())
+                .is_some_and(|&here| line.iter().any(|curve| meets(curve, here)))
+        })
+        .filter(|name| !referred(drawn, &BTreeSet::new(), &BTreeSet::from([name.as_str()])))
+        .cloned()
+        .collect();
+    out.points.extend(lone.iter().cloned());
+    out.unused.points = lone;
+    shown.curves.retain(|curve| !out.curves.contains(&curve.id));
+    Ok(out)
+}
+
+/// Whether `here` is on the line `curve`.
+fn meets(curve: &Curve, here: Point) -> bool {
+    let to = |end: Point| distance(end, here);
+    to(curve.ends[0]) + to(curve.ends[1]) <= curve.length() + NEAR
+}
+
+/// Whether `curves` are lines, of any length, all on one straight line.
+fn on_one_line(curves: &[&Curve]) -> bool {
+    let Some(longest) = curves
+        .iter()
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .filter(|curve| curve.round.is_none() && curve.length() > NEAR)
+    else {
+        return false;
+    };
+    let from = longest.ends[0];
+    let toward = minus(longest.ends[1], from).map(|v| v / longest.length());
+    curves.iter().all(|curve| {
+        curve.round.is_none()
+            && curve
+                .ends
+                .iter()
+                .all(|&end| distance(cross(minus(end, from), toward), [0.0; 3]) <= NEAR)
+    })
+}
+
+/// `curves` by which of them share points, also over others.
+fn connected<'a>(curves: &[&'a Curve]) -> Vec<Vec<&'a Curve>> {
+    let mut parts: Vec<Vec<&Curve>> = Vec::new();
+    for &curve in curves {
+        let touches = |part: &Vec<&Curve>| {
+            part.iter()
+                .any(|other| other.points.iter().any(|p| curve.points.contains(p)))
+        };
+        let (joined, mut apart): (Vec<_>, Vec<_>) = parts.into_iter().partition(touches);
+        let mut part: Vec<&Curve> = joined.into_iter().flatten().collect();
+        part.push(curve);
+        apart.push(part);
+        parts = apart;
+    }
+    parts
+}
+
+/// Whether anything in the written sketch depends on the curves `curves` or the points `points`:
+/// a constraint, another curve on one of the points, or a region, which only curves that are no
+/// construction bound.
+fn referred(drawn: &Value, curves: &BTreeSet<&str>, points: &BTreeSet<&str>) -> bool {
+    let rows = |key: &str| {
+        drawn
+            .get("sketch")
+            .and_then(|sketch| sketch.get(key)?.as_array())
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let places = |key: &str, names: &BTreeSet<&str>| -> BTreeSet<u64> {
+        (0..)
+            .zip(rows(key))
+            .filter(|(_, row)| {
+                row.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| names.contains(id))
+            })
+            .map(|(place, _)| place)
+            .collect()
+    };
+    let (own, ends) = (places("curves", curves), places("points", points));
+    let uses = |row: &Value, keys: &[&str], places: &BTreeSet<u64>| {
+        keys.iter().any(|key| {
+            row.get(*key)
+                .and_then(Value::as_u64)
+                .is_some_and(|place| places.contains(&place))
+        })
+    };
+    let bound = rows("constraints")
+        .iter()
+        .any(|row| uses(row, &["a", "b", "c", "l"], &own) || uses(row, &["p", "q"], &ends));
+    let shared = (0..).zip(rows("curves")).any(|(place, row)| {
+        if own.contains(&place) {
+            row.get("construction").and_then(Value::as_bool) != Some(true)
+        } else {
+            uses(row, &["a", "b", "c"], &ends)
+        }
+    });
+    bound || shared
+}
+
+/// The corners, above or below every end of `part`, of the one upright face that has edges along
+/// all of its lines.
+fn corners(shown: &Survey, part: &[&Curve]) -> Result<Vec<Corner>, String> {
+    const NONE: &str = "no upright face has corners at all ends of its projected curves";
+    let normal = Frame::of(&shown.sketch)?.normal;
+    let places = positions(&shown.sketch);
+    let mut ends: BTreeMap<&str, Point> = BTreeMap::new();
+    for name in part.iter().flat_map(|curve| &curve.points) {
+        ends.insert(name, *places.get(name.as_str()).ok_or(NONE)?);
+    }
+    let origin = *ends.values().next().ok_or(NONE)?;
+    let height = |p: Point| dot(minus(p, origin), normal);
+    let onto = |p: Point| {
+        let h = height(p);
+        moved(p, -h, normal)
+    };
+    let mut found: Option<Vec<Corner>> = None;
+    for (k, body) in shown.bodies.iter().enumerate() {
+        let list = |place: usize, key: &str| -> &[Value] {
+            shown
+                .topology
+                .get(2 * k + place)
+                .and_then(|r| r.get(key)?.as_array())
+                .map_or(&[], Vec::as_slice)
+        };
+        let known: BTreeSet<&str> = list(2, "faces")
+            .iter()
+            .filter_map(|face| face.get("name")?.as_str())
+            .collect();
+        for face in list(2, "faces") {
+            let (Some(name), Some(across)) = (
+                face.get("name").and_then(Value::as_str),
+                point(face.get("plane_normal")),
+            ) else {
+                continue;
+            };
+            if dot(across, normal).abs() > PARALLEL {
+                continue;
+            }
+            // Its straight edges, with their names, which say how plain a corner is named.
+            let edges: Vec<(&str, [Point; 2])> = list(1, "edges")
+                .iter()
+                .filter_map(|edge| {
+                    let own = edge.get("name")?.as_str()?;
+                    let (a, b) = (point(edge.get("start"))?, point(edge.get("end"))?);
+                    let half = halfway(a, b);
+                    let straight = distance(point(edge.get("mid"))?, half) <= NEAR;
+                    (straight && faces_beside(own, &known).contains(&name)).then_some((own, [a, b]))
+                })
+                .collect();
+            if let Some(corners) = corners_of(&edges, body, part, &ends, onto) {
+                if found.replace(corners).is_some() {
+                    return Err(
+                        "several upright faces could be the source of its projected curves"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    // Another part's steps may build it.
+    found.ok_or_else(|| format!("{NOWHERE}, and {NONE}"))
+}
+
+/// The corners of the face with the edges `edges` at all of `ends`, where its edges are along all
+/// of `part`. Where the face has several corners above each other, they have to be the ends of
+/// one upright edge, or of several in a row; the one with the shortest names is taken.
+fn corners_of(
+    edges: &[(&str, [Point; 2])],
+    body: &str,
+    part: &[&Curve],
+    ends: &BTreeMap<&str, Point>,
+    onto: impl Fn(Point) -> Point,
+) -> Option<Vec<Corner>> {
+    let traces: Vec<Curve> = edges
+        .iter()
+        .map(|(_, [a, b])| Curve {
+            id: String::new(),
+            ends: [onto(*a), onto(*b)],
+            points: Vec::new(),
+            round: None,
+        })
+        .collect();
+    let along = |curve: &&Curve| {
+        let spans = traces.iter().flat_map(|trace| span(curve, trace));
+        curve.length() <= NEAR || whole(curve, spans.collect())
+    };
+    if !part.iter().all(along) {
+        return None;
+    }
+    let mut out: Vec<Corner> = Vec::new();
+    for (name, here) in ends {
+        let mut stack: Vec<(Point, usize)> = Vec::new();
+        let mut upright = Vec::new();
+        for (own, [a, b]) in edges {
+            let there = [a, b].map(|p| distance(onto(*p), *here) <= NEAR);
+            if there == [true, true] {
+                upright.push([*a, *b]);
+            }
+            for (p, there) in [a, b].into_iter().zip(there) {
+                if !there {
+                    continue;
+                }
+                match stack.iter_mut().find(|(q, _)| distance(*q, *p) <= NEAR) {
+                    Some((_, length)) => *length += own.len(),
+                    None => stack.push((*p, own.len())),
+                }
+            }
+        }
+        // All corners there are joined by upright edges.
+        let mut joined: Vec<Point> = stack.first().map(|s| vec![s.0])?;
+        while let Some(next) = upright.iter().find_map(|[a, b]| {
+            let has = |p: &Point| joined.iter().any(|q| distance(*q, *p) <= NEAR);
+            match (has(a), has(b)) {
+                (true, false) => Some(*b),
+                (false, true) => Some(*a),
+                _ => None,
+            }
+        }) {
+            joined.push(next);
+        }
+        if joined.len() != stack.len() {
+            return None;
+        }
+        let (at, _) = stack.into_iter().min_by(|a, b| {
+            a.1.cmp(&b.1).then_with(|| {
+                a.0.iter()
+                    .partial_cmp(b.0.iter())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        })?;
+        match out.iter_mut().find(|c| distance(c.at, at) <= NEAR) {
+            Some(corner) => corner.points.push((*name).to_owned()),
+            None => out.push(Corner {
+                body: body.to_owned(),
+                at,
+                points: vec![(*name).to_owned()],
+            }),
+        }
+    }
+    Some(out)
 }
 
 /// The faces to link: the nearest to the sketch plane first, among equals the one that adds
@@ -1000,7 +1908,7 @@ fn covering(shown: &Survey, faces: &[Face]) -> Result<Vec<usize>, String> {
         .curves
         .iter()
         .zip(taken)
-        .filter(|(curve, spans)| !whole(curve, spans.clone()))
+        .filter(|(curve, spans)| !shown.whole(curve, spans.clone()))
         .map(|(curve, _)| curve.id.as_str())
         .collect();
     if missing.is_empty() {
@@ -1076,7 +1984,7 @@ fn add_curve(
 /// Constrains the sketch point `name` to lie on the point at place `on`.
 fn tie(feature: &mut Value, name: &str, on: usize) -> Result<(), String> {
     const BAD: &str = "the written sketch is malformed";
-    let sketch = feature.get_mut("sketch").ok_or(BAD)?;
+    let sketch = feature.get("sketch").ok_or(BAD)?;
     let point = sketch
         .get("points")
         .and_then(Value::as_array)
@@ -1091,14 +1999,20 @@ fn tie(feature: &mut Value, name: &str, on: usize) -> Result<(), String> {
     if held.and_then(Value::as_bool) == Some(true) {
         return Err("a point of its projected curves is fixed already".to_owned());
     }
+    constrain(feature, json!({"type": "coincident", "p": point, "q": on}))
+}
+
+/// Adds `constraint` to the sketch under a new id.
+fn constrain(feature: &mut Value, mut constraint: Value) -> Result<(), String> {
+    const BAD: &str = "the written sketch is malformed";
+    let sketch = feature.get_mut("sketch").ok_or(BAD)?;
     let constraints = sketch
         .get_mut("constraints")
         .and_then(Value::as_array_mut)
         .ok_or(BAD)?;
     let number = highest(constraints, 'k') + 1;
-    constraints.push(json!({
-        "id": format!("k{number}"), "type": "coincident", "p": point, "q": on,
-    }));
+    constraint["id"] = json!(format!("k{number}"));
+    constraints.push(constraint);
     let counters = sketch
         .get_mut("counters")
         .and_then(Value::as_object_mut)
@@ -1249,8 +2163,26 @@ struct Curve {
     ends: [Point; 2],
     /// Its end points, and the centre of an arc.
     points: Vec<String>,
-    straight: bool,
-    center: Option<Point>,
+    /// How an arc or a circle goes around. The ends of a circle are its centre.
+    round: Option<Round>,
+}
+
+/// An arc on the sketch plane, counter-clockwise by `sweep` from the angle `from`, or a circle.
+#[derive(Clone, Copy, Debug)]
+struct Round {
+    center: Point,
+    radius: f64,
+    from: f64,
+    sweep: f64,
+}
+
+impl Curve {
+    fn length(&self) -> f64 {
+        self.round.map_or_else(
+            || distance(self.ends[0], self.ends[1]),
+            |round| round.radius * round.sweep,
+        )
+    }
 }
 
 fn point(value: Option<&Value>) -> Option<Point> {
@@ -1273,28 +2205,41 @@ fn positions(sketch: &Value) -> BTreeMap<&str, Point> {
         .collect()
 }
 
-fn curve(row: &Value, at: &BTreeMap<&str, Point>) -> Option<Curve> {
+fn curve(row: &Value, at: &BTreeMap<&str, Point>, frame: Option<Frame>) -> Option<Curve> {
     let name = |key: &str| row.get(key).and_then(Value::as_str);
     let end = |key: &str| name(key).and_then(|id| at.get(id));
-    let straight = match row.get("type")?.as_str()? {
-        "line" => true,
-        "arc" => false,
+    let kind = row.get("type")?.as_str()?;
+    let (from, to, round) = match kind {
+        "line" => ("start", "end", None),
+        "arc" => {
+            let round = frame?.arc(*end("center")?, *end("start")?, *end("end")?);
+            ("start", "end", Some(round))
+        }
+        "circle" => {
+            let round = Round {
+                center: *end("center")?,
+                radius: row.get("radius")?.as_f64()?,
+                from: 0.0,
+                sweep: TAU,
+            };
+            ("center", "center", Some(round))
+        }
         _ => return None,
     };
     Some(Curve {
         id: row.get("id")?.as_str()?.to_owned(),
-        ends: [*end("start")?, *end("end")?],
+        ends: [*end(from)?, *end(to)?],
         points: ["start", "end", "center"]
             .into_iter()
             .filter_map(|key| name(key).map(str::to_owned))
             .collect(),
-        straight,
-        center: end("center").copied(),
+        round,
     })
 }
 
 fn written_curves(sketch: &Value, ids: &[String]) -> Result<Vec<Curve>, String> {
     let at = positions(sketch);
+    let frame = Frame::of(sketch).ok();
     let rows = sketch
         .get("curves")
         .and_then(Value::as_array)
@@ -1303,8 +2248,8 @@ fn written_curves(sketch: &Value, ids: &[String]) -> Result<Vec<Curve>, String> 
         .map(|id| {
             rows.iter()
                 .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-                .and_then(|row| curve(row, &at))
-                .ok_or_else(|| "only projected lines and arcs can be linked".to_owned())
+                .and_then(|row| curve(row, &at, frame))
+                .ok_or_else(|| "only projected lines, arcs and circles can be linked".to_owned())
         })
         .collect()
 }
@@ -1325,9 +2270,19 @@ fn cross(a: Point, b: Point) -> Point {
     ]
 }
 
-fn same_ends(a: [Point; 2], b: [Point; 2]) -> bool {
-    (distance(a[0], b[0]) <= NEAR && distance(a[1], b[1]) <= NEAR)
-        || (distance(a[0], b[1]) <= NEAR && distance(a[1], b[0]) <= NEAR)
+/// The faces of a body, `known`, an edge named `name` separates. Where two faces meet in several
+/// edges, SolidCraft numbers those behind the second face's name.
+fn faces_beside<'a>(name: &'a str, known: &BTreeSet<&str>) -> Vec<&'a str> {
+    let mut faces = faces_of(name);
+    if let Some(last) = faces.last_mut().filter(|last| !known.contains(**last)) {
+        let whole = last.rsplit_once('~').filter(|(face, number)| {
+            known.contains(face) && number.chars().all(|c| c.is_ascii_digit())
+        });
+        if let Some((face, _)) = whole {
+            *last = face;
+        }
+    }
+    faces
 }
 
 /// The two faces an edge name separates: its parts at the top level.
@@ -1350,8 +2305,13 @@ fn faces_of(name: &str) -> Vec<&str> {
     parts
 }
 
-/// Makes the curves `curves` (and their points) those of `link`.
-fn attach(feature: &mut Value, mut link: Value, curves: &[String]) -> Result<(), String> {
+/// Makes the curves `curves` (and their points) and the points at `points` those of `link`.
+fn attach(
+    feature: &mut Value,
+    mut link: Value,
+    curves: &[String],
+    points: &[usize],
+) -> Result<(), String> {
     const BAD: &str = "the written sketch is malformed";
     let sketch = feature.get_mut("sketch").ok_or(BAD)?;
     let links = sketch
@@ -1359,7 +2319,7 @@ fn attach(feature: &mut Value, mut link: Value, curves: &[String]) -> Result<(),
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     let id = format!("j{}", links + 1);
-    let mut ends = BTreeSet::new();
+    let mut ends: BTreeSet<u64> = points.iter().map(|&point| point as u64).collect();
     for row in sketch
         .get_mut("curves")
         .and_then(Value::as_array_mut)
