@@ -353,18 +353,10 @@ pub(super) fn map(
     // step after it.
     if faced && stored.is_none() && !final_state {
         for candidate in &candidates {
-            let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) else {
+            let Some((trial, refusal)) = built(candidate, ctx, report, history, params, check)
+            else {
                 continue;
             };
-            let mut refusal = check.refuses(&trial.prefix);
-            let mut trial = trial;
-            while let Some(why) = refusal.take_if(|why| refused_earlier(history, why)) {
-                if !settle(&why, ctx, report, history, params, check) {
-                    break;
-                }
-                trial = Trial::map(candidate, None, ctx, history, params, &mut None)?;
-                refusal = check.refuses(&trial.prefix);
-            }
             if refusal.is_some() {
                 let linked = (candidate == feature)
                     .then(|| trial.linked(&trial.target()?, history, params))
@@ -727,6 +719,30 @@ pub(super) fn judged<'a>(
                 }
             }
             fit => return Some((trial, fit)),
+        }
+    }
+}
+
+/// A trial of `candidate`, and SolidCraft's refusal of its replay. A refusal of an earlier step
+/// is settled first and the trial made again; one that can't be settled stays a refusal, since
+/// nothing is known of the step behind it then.
+pub(super) fn built<'a>(
+    candidate: &Value,
+    ctx: &Context<'a>,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<(Trial<'a>, Option<String>)> {
+    // Each round takes the chain off a fillet, so there are no more rounds than those.
+    loop {
+        let trial = Trial::map(candidate, None, ctx, history, params, &mut None)?;
+        let refusal = check.refuses(&trial.prefix);
+        let settled = refusal.as_deref().is_some_and(|why| {
+            refused_earlier(history, why) && settle(why, ctx, report, history, params, check)
+        });
+        if !settled {
+            return Some((trial, refusal));
         }
     }
 }

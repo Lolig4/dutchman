@@ -2688,7 +2688,8 @@ fn off_surface(surface: &Value, point: V3) -> Option<(f64, V3)> {
 /// edge it meets there, each within the tolerance.
 fn slid(input: &Input, edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> bool {
     if input.is_closed()
-        || input.recorded.is_some()
+        // A recorded curve is compared itself; of a straight edge there is no more than its line.
+        || !matches!(input.recorded, None | Some(Recorded::Line { .. }))
         || straight(edge) != input.straight
         || same(input.ends, (edge.start, edge.end))
         // Which circle an arc runs on is measured, not read from its samples.
@@ -7318,6 +7319,17 @@ mod tests {
             let pending = proof(vec![recorded_as(&recorded[at], straight)]);
             let found = super::prove(&pending, &bodies(&rebuilt), &[]).unwrap();
             assert_eq!(found[0].points, vec![rebuilt[at].mid]);
+            // As much so where the record gives the faces of a straight edge.
+            if straight {
+                let plane = json!({"kind": "plane"});
+                let mut with_faces = recorded_as(&recorded[at], straight);
+                with_faces.recorded = Some(super::Recorded::Line {
+                    sides: [plane.clone(), plane],
+                    lines: Vec::new(),
+                });
+                let found = super::prove(&proof(vec![with_faces]), &bodies(&rebuilt), &[]);
+                assert_eq!(found.unwrap()[0].points, vec![rebuilt[at].mid]);
+            }
             // Not without the edge it meets there, which alone says how far the end may slide.
             assert!(super::prove(&pending, &bodies(&rebuilt[at..=at]), &[]).is_err());
             // Not in a second body too.

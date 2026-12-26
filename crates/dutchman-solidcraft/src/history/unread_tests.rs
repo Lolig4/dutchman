@@ -1,7 +1,7 @@
 //! A part as real ones are recorded: several bodies, one of them without a volume that can be
 //! read, a fillet SolidCraft refuses while its tangent chain is on, and a step behind it.
 
-use super::infer::{judged, settle, Check, Fit, Host, Measure};
+use super::infer::{built, judged, settle, Check, Fit, Host, Measure};
 use super::{extrude, measure_unread, Context, History};
 use crate::verify::{profile_bodies_differ, Placed, StoredBody};
 use dutchman_core::{InferredAgainst, Report};
@@ -63,13 +63,19 @@ impl Part {
 }
 
 impl Host for Part {
-    fn fit(&mut self, prefix: &History, stored: Option<&[StoredBody]>, _: bool, _: bool) -> Fit {
-        for step in &prefix.features {
+    fn refuses(&mut self, prefix: &History) -> Option<String> {
+        prefix.features.iter().find_map(|step| {
             let chained = step["type"] == "fillet" && step.get("tangent_chain").is_none();
-            if chained || self.refuses_step && step["name"] == "Step" {
+            (chained || self.refuses_step && step["name"] == "Step").then(|| {
                 let name = step["name"].as_str().unwrap();
-                return Fit::Differs(format!("feature \"{name}\" failed: no room"));
-            }
+                format!("feature \"{name}\" failed: no room")
+            })
+        })
+    }
+
+    fn fit(&mut self, prefix: &History, stored: Option<&[StoredBody]>, _: bool, _: bool) -> Fit {
+        if let Some(why) = self.refuses(prefix) {
+            return Fit::Differs(why);
         }
         let bodies = [(AT[0], 5.0), (AT[1], 1.0), (AT[2], self.unchained)];
         let bodies = bodies.map(|(x, volume)| placed(x, volume));
@@ -107,7 +113,31 @@ fn model() -> Value {
 
 /// What a trial of the step behind the fillet finds, whether the fillet still has its chain
 /// then, and how many losses are told.
-fn trial(mut host: Part) -> (Fit, bool, usize) {
+fn trial(host: Part) -> (Fit, bool, usize) {
+    let after = part(&mut Part::new()).stored_bodies[&1].clone();
+    behind(host, |step, ctx, report, history, host| {
+        let (trial, fit) = judged(
+            (step, None),
+            ctx,
+            report,
+            history,
+            &[],
+            &mut None,
+            host,
+            |prefix, check| check.fit(prefix, Some(&after), false, false),
+        )
+        .unwrap();
+        assert_eq!(trial.mapped["name"], "Step");
+        fit
+    })
+}
+
+/// What `ask` finds of the step behind the fillet, whether the fillet still has its chain then,
+/// and how many losses are told.
+fn behind<T>(
+    mut host: Part,
+    ask: impl FnOnce(&Value, &Context<'_>, &mut Report, &mut History, &mut Part) -> T,
+) -> (T, bool, usize) {
     let model = model();
     let mut ctx = Context::testing(&model);
     let block = json!({"id": "f:block", "name": "Block", "outputs": []});
@@ -119,22 +149,10 @@ fn trial(mut host: Part) -> (Fit, bool, usize) {
             "mode": "delete_selected"}}},
         "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []});
     let mut history = part(&mut host);
-    let after = history.stored_bodies[&1].clone();
     let mut report = Report::default();
-    let (trial, fit) = judged(
-        (&step, None),
-        &ctx,
-        &mut report,
-        &mut history,
-        &[],
-        &mut None,
-        &mut host,
-        |prefix, check| check.fit(prefix, Some(&after), false, false),
-    )
-    .unwrap();
-    assert_eq!(trial.mapped["name"], "Step");
+    let found = ask(&step, &ctx, &mut report, &mut history, &mut host);
     let chained = history.features[0].get("tangent_chain").is_none();
-    (fit, chained, report.losses().len())
+    (found, chained, report.losses().len())
 }
 
 #[test]
@@ -222,4 +240,36 @@ fn a_replay_that_stops_at_the_fillet_settles_it_the_same_way() {
         assert_eq!(history.features[0].get("tangent_chain").is_some(), settled);
         assert_eq!(report.losses().len(), usize::from(settled));
     }
+}
+
+#[test]
+fn a_step_behind_a_fillet_that_stays_refused_is_not_taken_for_built() {
+    let refusal = |host| {
+        behind(host, |step, ctx, report, history, host| {
+            built(step, ctx, report, history, &[], host).unwrap().1
+        })
+    };
+    assert_eq!(refusal(Part::new()), (None, false, 1));
+    // The record doesn't confirm the fillet without its chain, so it stays as it was.
+    let (why, chained, notes) = refusal(Part {
+        unchained: 56.0,
+        ..Part::new()
+    });
+    assert!(why.unwrap().starts_with("feature \"Rim\" failed"));
+    assert_eq!((chained, notes), (true, 0));
+}
+
+#[test]
+fn a_measured_body_is_not_given_to_two_recorded_ones() {
+    // Two shapes near each other, of which only one could be measured: which one is not known.
+    let mut stored = recorded();
+    stored[2].center = [AT[1] + 0.2, 0.0, 0.0];
+    stored[1].faces = Some(8);
+    let mut host = Part {
+        measures: vec![placed(AT[1] + 0.1, 55.0)],
+        ..Part::new()
+    };
+    let feature = json!({"id": "f:rim"});
+    assert!(!measure_unread(&feature, &mut stored, &mut host));
+    assert!(stored[1..].iter().all(|body| body.volume.is_none()));
 }

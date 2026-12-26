@@ -738,7 +738,9 @@ pub(super) fn attach_recorded_result(
 
 /// Gives each body `stored` after `feature` whose own volume cannot be read from the record the
 /// one SolidCraft measures of it, so that the step is held to it like any other. The measured
-/// body is the only one that lies where the record has it. True when one was given.
+/// body is the only one that lies where the record has it, and the record has no other body
+/// there: one that could not be measured must not get its neighbour's volume. True when one was
+/// given.
 fn measure_unread(
     feature: &Value,
     stored: &mut [crate::verify::StoredBody],
@@ -749,7 +751,8 @@ fn measure_unread(
     let Some(id) = id.filter(|_| stored.iter().any(unread)) else {
         return false;
     };
-    let measured = check.recorded_bodies(id);
+    let mut measured = check.recorded_bodies(id);
+    measured.retain(|placed| stored.iter().filter(|body| placed.lies_at(body)).count() == 1);
     let mut given = false;
     for body in stored.iter_mut().filter(|body| unread(body)) {
         let mut there = measured.iter().filter(|placed| placed.lies_at(body));
