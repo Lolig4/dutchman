@@ -40,12 +40,12 @@ pub(crate) type Run<'a> = dyn FnMut(&Value, &[Value]) -> Result<Vec<Value>, Stri
 pub(crate) fn link(doc: &mut Value, unlinked: Vec<Unlinked>, run: &mut Run<'_>) -> Vec<Unlinked> {
     let mut left = Vec::new();
     for sketch in unlinked {
-        let done = match moved(doc, sketch.pending.sketch) {
-            Some(later) => same_bodies(doc, &later, run) && link_one(doc, later, &sketch, run),
-            None => false,
-        };
         // Its source may come before it already.
-        if !done && !link_one(doc, doc.clone(), &sketch, run) {
+        let done = link_one(doc, doc.clone(), &sketch, run)
+            || moved(doc, sketch.pending.sketch).is_some_and(|later| {
+                same_bodies(doc, &later, run) && link_one(doc, later, &sketch, run)
+            });
+        if !done {
             left.push(sketch);
         }
     }
@@ -98,8 +98,10 @@ fn id(feature: &Value) -> Option<u64> {
     feature.get("id").and_then(Value::as_u64)
 }
 
-/// The body names a feature picks, makes or changes.
-fn bodies(feature: &Value) -> impl Iterator<Item = &str> {
+/// A body by its component and name; other components use the same names.
+type Body<'a> = (u64, &'a str);
+
+fn names_of(feature: &Value) -> impl Iterator<Item = &str> {
     ["bodies", "body_names", "body", "target", "targets", "tools"]
         .into_iter()
         .filter_map(|key| feature.get(key))
@@ -107,6 +109,18 @@ fn bodies(feature: &Value) -> impl Iterator<Item = &str> {
             Value::Array(rows) => rows.iter().filter_map(Value::as_str).collect(),
             other => other.as_str().into_iter().collect::<Vec<_>>(),
         })
+}
+
+/// The bodies a feature picks, makes or changes. A transfer's are in both its components.
+fn bodies(feature: &Value) -> impl Iterator<Item = Body<'_>> {
+    let at = |key: &str| feature.get(key).and_then(Value::as_u64);
+    let components = [at("component").or(Some(0)), at("from"), at("to")];
+    names_of(feature).flat_map(move |name| {
+        components
+            .into_iter()
+            .flatten()
+            .map(move |component| (component, name))
+    })
 }
 
 /// Whether `value` names one of the features `ids`.
@@ -138,22 +152,46 @@ fn moved(doc: &Value, sketch: u64) -> Option<Value> {
     let start = features.iter().position(|f| id(f) == Some(sketch))?;
     let mut ids = BTreeSet::from([sketch]);
     // The bodies the moved steps make, and those they need.
-    let mut own: BTreeSet<&str> = BTreeSet::new();
+    let mut own: BTreeSet<Body<'_>> = BTreeSet::new();
     let mut block = vec![features.get(start)?.clone()];
     let mut passed = Vec::new();
-    let mut passed_bodies: BTreeSet<&str> = BTreeSet::new();
+    let mut passed_bodies: BTreeSet<Body<'_>> = BTreeSet::new();
     let mut end = start + 1;
+    let mut next = doc.get("next_id").and_then(Value::as_u64)?;
     for feature in features.iter().skip(start + 1) {
-        let needs = names(feature, &ids) || bodies(feature).any(|b| own.contains(b));
+        let needs = names(feature, &ids) || bodies(feature).any(|b| own.contains(&b));
         if !needs {
             passed_bodies.extend(bodies(feature));
             passed.push(feature.clone());
             end += 1;
             continue;
         }
-        // A step that also takes a body the passed steps built stays behind them.
-        if bodies(feature).any(|b| !own.contains(b) && passed_bodies.contains(b)) {
-            break;
+        // A step that also takes a body the passed steps built stays behind them, unless it
+        // only removes bodies: that splits into one removal on each side.
+        if bodies(feature).any(|b| !own.contains(&b) && passed_bodies.contains(&b)) {
+            if feature.get("type").and_then(Value::as_str) != Some("remove") {
+                break;
+            }
+            let component = feature
+                .get("component")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let (moved, stays): (Vec<&str>, Vec<&str>) =
+                names_of(feature).partition(|&name| own.contains(&(component, name)));
+            let (mut first, mut second) = (feature.clone(), feature.clone());
+            first["bodies"] = json!(stays);
+            second["bodies"] = json!(moved);
+            second["id"] = json!(next);
+            let name = feature
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            second["name"] = json!(format!("{name} of {}", moved.join(", ")));
+            next += 1;
+            passed.push(first);
+            block.push(second);
+            end += 1;
+            continue;
         }
         ids.extend(id(feature));
         own.extend(bodies(feature));
@@ -172,8 +210,9 @@ fn moved(doc: &Value, sketch: u64) -> Option<Value> {
     order.extend_from_slice(features.get(end..)?);
     let mut out = doc.clone();
     regroup(&mut out, &order, before_block, count);
-    out.as_object_mut()?
-        .insert("features".to_owned(), Value::Array(order));
+    let fields = out.as_object_mut()?;
+    fields.insert("features".to_owned(), Value::Array(order));
+    fields.insert("next_id".to_owned(), json!(next));
     Some(out)
 }
 
@@ -257,7 +296,7 @@ mod tests {
 
     fn design() -> Value {
         // A sketch and its steps come before the body (`Base`) they will be linked to.
-        json!({"features": [
+        json!({"next_id": 20, "features": [
             {"id": 1, "type": "sketch"},
             {"id": 2, "type": "extrude", "sketch": 1, "body_names": ["Tool"]},
             {"id": 3, "type": "extrude", "sketch": 9, "body_names": ["Base"]},
@@ -287,6 +326,18 @@ mod tests {
             out["timeline_groups"],
             json!([{"id": 8, "features": [3, 5, 1, 2, 4, 6]}])
         );
+    }
+
+    #[test]
+    fn a_removal_that_also_takes_other_bodies_is_split() {
+        let mut doc = design();
+        doc["features"][4] = json!({"id": 5, "name": "Clear", "type": "remove",
+            "bodies": ["Base", "Tool"]});
+        let out = moved(&doc, 1).unwrap();
+        assert_eq!(order(&out), [3, 5, 1, 2, 4, 20, 6]);
+        assert_eq!(out["features"][1]["bodies"], json!(["Base"]));
+        assert_eq!(out["features"][5]["bodies"], json!(["Tool"]));
+        assert_eq!(out["next_id"], 21);
     }
 
     #[test]

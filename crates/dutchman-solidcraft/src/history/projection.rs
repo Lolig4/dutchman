@@ -14,7 +14,7 @@
 //!
 //! Where no one face has exactly the projected curves as its edges (one side made of several
 //! faces), single edges are linked instead, those SolidCraft also names in a projection of their
-//! face. A curve with no edge of its own follows through its ends.
+//! face, and only where every projected curve has one of its own.
 //!
 //! The source's solver never moves a projected curve. So where one can't be linked it is written
 //! fixed, on the same proof; a link must then leave the sketch exactly as free as fixing does.
@@ -502,7 +502,13 @@ fn make_link(
         .collect::<Result<Vec<_>, _>>();
     match faces {
         Ok(faces) => link_faces(history, at, pending, &survey, &faces, run),
-        Err(why) => link_edges(history, at, pending, &survey, run).map_err(|_| why),
+        Err(why) => link_edges(history, at, pending, &survey, run).map_err(|loose| {
+            if loose == NOWHERE {
+                why
+            } else {
+                loose
+            }
+        }),
     }
 }
 
@@ -835,9 +841,17 @@ fn link_edges(
     shown: &Survey,
     run: &mut Runner<'_>,
 ) -> Result<usize, String> {
-    const LOOSE: &str = "not all of its ends are on edges SolidCraft names";
+    const LOOSE: &str = "not every side of its outline has an edge SolidCraft names";
     let curves = written_curves(&shown.sketch, &pending.curves)?;
     let mut edges = single_edges(&curves, shown)?;
+    if edges.is_empty() {
+        return Err(NOWHERE.to_owned());
+    }
+    // A side with no link of its own would follow only its neighbors, and skews the outline
+    // where an edit cuts a linked edge in pieces.
+    if edges.len() < curves.len() {
+        return Err(LOOSE.to_owned());
+    }
     // SolidCraft projects nothing twice into a sketch, so faces and edges take a run each.
     let faces = faces_beside(&edges, shown);
     let projected = project(history, shown.id, &faces, run)?.ok_or(LOOSE)?;
@@ -852,7 +866,7 @@ fn link_edges(
         .filter(|name| !name.is_empty())
         .collect();
     edges.retain(|edge| proven.contains(edge.name));
-    if edges.is_empty() {
+    if edges.len() < curves.len() {
         return Err(LOOSE.to_owned());
     }
     let refs: Vec<_> = edges
@@ -933,6 +947,12 @@ fn tie(feature: &mut Value, name: &str, on: usize) -> Result<(), String> {
                 .position(|row| row.get("id").and_then(Value::as_str) == Some(name))
         })
         .ok_or(BAD)?;
+    let held = sketch
+        .get("points")
+        .and_then(|rows| rows.get(point)?.get("fixed"));
+    if held.and_then(Value::as_bool) == Some(true) {
+        return Err("a point of its projected curves is fixed already".to_owned());
+    }
     let constraints = sketch
         .get_mut("constraints")
         .and_then(Value::as_array_mut)
