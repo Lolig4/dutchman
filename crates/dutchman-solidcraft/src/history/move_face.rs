@@ -175,8 +175,9 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     Ok(Value::Object(out))
 }
 
-/// The written body that owns every selected face, when the input state holds several bodies.
-/// `None` for a state of one body or none. The state's `face_owners` bind each face to one body;
+/// The written body that owns every selected face, when the input state holds several bodies,
+/// or one body that owns them all and is named. `None` otherwise for a state of one body or
+/// none. The state's `face_owners` bind each face to one body;
 /// faces of two bodies, an unowned face, or a body that is not one named earlier refuse.
 pub(super) fn owner_body(
     feature: &Value,
@@ -195,7 +196,12 @@ pub(super) fn owner_body(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if held.len() < 2 {
+    if let [body] = held {
+        // The history may hold bodies the source no longer has here, so the only body the
+        // input state holds is still worth naming.
+        return Ok(sole_owner(feature, selection, state, body, ctx));
+    }
+    if held.is_empty() {
         return Ok(None);
     }
     let faces = selection
@@ -260,6 +266,38 @@ pub(super) fn owner_body(
     }
 }
 
+/// The name of `body`, the only one `state` holds, when it owns every selected face.
+fn sole_owner(
+    feature: &Value,
+    selection: &Value,
+    state: &Value,
+    body: &Value,
+    ctx: &Context,
+) -> Option<String> {
+    let faces = selection.pointer("/value/faces")?.as_array()?;
+    let owners = state.get("face_owners")?.as_array()?;
+    let owned = !faces.is_empty()
+        && faces.iter().all(|face| {
+            let mut found = owners.iter().filter(|row| row.get("face") == Some(face));
+            matches!((found.next(), found.next()), (Some(row), None) if row.get("body") == Some(body))
+        });
+    if !owned {
+        return None;
+    }
+    let mut known = ctx
+        .named_bodies
+        .iter()
+        .filter(|(id, _)| body.as_str() == Some(id));
+    if let (Some((id, name)), None) = (known.next(), known.next()) {
+        return (!ctx.body_name_shared(id, name)).then(|| name.clone());
+    }
+    let chosen = json!({"value": {"bodies": [body]}});
+    match super::modify::slot_bodies(feature, std::slice::from_ref(body), &chosen, ctx)?.as_slice() {
+        [(_, name)] => Some(name.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +341,26 @@ mod tests {
         // One no feature named is still not guessed.
         ctx.named_bodies.pop();
         assert!(owner_body(&feature, &pick("f2"), &mut ctx).is_err());
+    }
+
+    #[test]
+    fn the_only_body_of_the_input_state_is_the_target_among_several_live_names() {
+        let model = json!({"feature_input_topologies": [{"id": "input",
+            "bodies": ["test:brep:entity#2"],
+            "face_owners": [{"face": "f", "body": "test:brep:entity#2"}]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        // "Lid" is still a body of the history, though the source has it elsewhere by now.
+        ctx.named_bodies = vec![
+            ("test:brep:entity#1".to_owned(), "Lid".to_owned()),
+            ("test:brep:entity#2".to_owned(), "Base".to_owned()),
+        ];
+        let feature = json!({"id": "offset", "ordinal": 5});
+        let pick = |face: &str| json!({"value": {"state": "input", "faces": [face]}});
+        let owner = owner_body(&feature, &pick("f"), &mut ctx).unwrap();
+        assert_eq!(owner.as_deref(), Some("Base"));
+        // A face the state gives no owner is left to the caller, as before.
+        assert_eq!(owner_body(&feature, &pick("g"), &mut ctx), Ok(None));
     }
 
     #[test]
