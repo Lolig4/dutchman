@@ -4827,7 +4827,7 @@ impl SolidCraftWriter {
         };
         let mut document = container::document(&design)?;
         let before = document.clone();
-        let left = history::crosslink::link(&mut document, unlinked, &mut |document, script| {
+        let left = history::crosslink::link(&mut document, unlinked, &|document, script| {
             let tried = container::with_document(&design, document).map_err(|e| e.to_string())?;
             cli.run(&tried, script, self.timeout, "projection")
         });

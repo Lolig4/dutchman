@@ -7,12 +7,16 @@
 //! the same bodies and the link proves out; else the design stays as it was.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{projection, History};
+
+/// What the replay of one design may take.
+const REPLAY_BYTES: u64 = 1 << 30;
 
 /// A sketch its own part could not link for want of a source.
 #[derive(Clone, Debug)]
@@ -35,26 +39,27 @@ pub(crate) fn note(report: &mut Report, sketch: &Unlinked) {
 }
 
 /// Runs a script on a design (a document).
-pub(crate) type Run<'a> = dyn FnMut(&Value, &[Value]) -> Result<Vec<Value>, String> + 'a;
+pub(crate) type Run<'a> = dyn Fn(&Value, &[Value]) -> Result<Vec<Value>, String> + Sync + 'a;
 
 /// Links what it can of `unlinked` in `doc`; gives the sketches that stay unlinked.
-pub(crate) fn link(doc: &mut Value, unlinked: Vec<Unlinked>, run: &mut Run<'_>) -> Vec<Unlinked> {
+pub(crate) fn link(doc: &mut Value, unlinked: Vec<Unlinked>, run: &Run<'_>) -> Vec<Unlinked> {
     let mut left = Vec::new();
     // Looking for a source and linking to it ask the same about the same design.
-    let mut known: BTreeMap<[u8; 32], Vec<Value>> = BTreeMap::new();
-    let mut remembering = |doc: &Value, script: &[Value]| {
+    let known: Mutex<BTreeMap<[u8; 32], Vec<Value>>> = Mutex::default();
+    let remembering = |doc: &Value, script: &[Value]| {
         let question = Sha256::new()
             .chain_update(Sha256::digest(doc.to_string()))
             .chain_update(json!(script).to_string());
         let question: [u8; 32] = question.finalize().into();
-        if let Some(answer) = known.get(&question) {
+        let lock = || known.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(answer) = lock().get(&question) {
             return Ok(answer.clone());
         }
         let answer = run(doc, script)?;
-        known.insert(question, answer.clone());
+        lock().insert(question, answer.clone());
         Ok(answer)
     };
-    let run: &mut Run<'_> = &mut remembering;
+    let run: &Run<'_> = &remembering;
     for mut sketch in unlinked {
         // Its source may come before it already.
         let mut done = link_one(doc.clone(), &sketch, run);
@@ -92,7 +97,7 @@ pub(crate) fn link(doc: &mut Value, unlinked: Vec<Unlinked>, run: &mut Run<'_>) 
 }
 
 /// `tried` with `sketch` linked, or why it stays unlinked.
-fn link_one(mut tried: Value, sketch: &Unlinked, run: &mut Run<'_>) -> Result<Value, String> {
+fn link_one(mut tried: Value, sketch: &Unlinked, run: &Run<'_>) -> Result<Value, String> {
     let Some(features) = tried.get("features").and_then(Value::as_array) else {
         return Err(sketch.why.clone());
     };
@@ -296,9 +301,10 @@ fn regroup(doc: &mut Value, order: &[Value], at: usize, count: usize) {
     });
 }
 
-/// Whether both designs replay to the same bodies, with the same steps failing.
-fn same_bodies(a: &Value, b: &Value, run: &mut Run<'_>) -> bool {
-    let mut seen = |doc: &Value| {
+/// Whether both designs replay to the same bodies, with the same steps failing. Each is a replay
+/// of the whole design, so they go at once.
+fn same_bodies(a: &Value, b: &Value, run: &Run<'_>) -> bool {
+    let seen = |doc: &Value| {
         let shown = run(
             doc,
             &[json!({"command": "document.inspect", "params": {"measure": true}})],
@@ -326,12 +332,24 @@ fn same_bodies(a: &Value, b: &Value, run: &mut Run<'_>) -> bool {
             .map_or(0, Vec::len);
         Some((rows, failing))
     };
-    let (Some((a, failed_a)), Some((b, failed_b))) = (seen(a), seen(b)) else {
+    // A worker is a thread of its own, which has to be told what the caller is doing.
+    let constructing = crate::verify::constructing();
+    let designs = [a, b];
+    let workers = dutchman_core::parallel::workers(designs.len(), designs.len(), REPLAY_BYTES);
+    let found = dutchman_core::parallel::prepare_ordered(&designs, workers, |doc| {
+        if constructing {
+            crate::verify::construction(|| seen(doc))
+        } else {
+            seen(doc)
+        }
+        .ok_or(())
+    });
+    let [Some((a, failed_a)), Some((b, failed_b))] = found.as_slice() else {
         return false;
     };
     failed_a == failed_b
         && a.len() == b.len()
-        && a.iter().zip(&b).all(|(a, b)| {
+        && a.iter().zip(b).all(|(a, b)| {
             a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() <= 1e-6 * a.2.abs().max(1.0)
         })
 }
@@ -412,11 +430,11 @@ mod tests {
             name: "Outline".to_owned(),
             why: projection::NOWHERE.to_owned(),
         };
-        let mut whole = 0;
+        let whole = std::sync::atomic::AtomicUsize::new(0);
         let left = link(
             &mut doc,
             vec![unlinked],
-            &mut |doc: &Value, script: &[Value]| {
+            &|doc: &Value, script: &[Value]| {
                 let features = doc["features"].as_array().unwrap();
                 let place = |wanted: u64| features.iter().position(|f| id(f) == Some(wanted));
                 let sketch = &features[place(1).unwrap()]["sketch"];
@@ -424,7 +442,7 @@ mod tests {
                 let linked = sketch.get("links").is_some();
                 let asks = script.iter().any(|c| c["command"] == "sketch.project");
                 if script.len() == 1 {
-                    whole += 1;
+                    whole.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 let ends = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
                 Ok(script
@@ -461,7 +479,7 @@ mod tests {
                 .collect())
             },
         );
-        (doc, left, whole)
+        (doc, left, whole.into_inner())
     }
 
     #[test]
