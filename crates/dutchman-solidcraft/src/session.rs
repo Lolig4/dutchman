@@ -73,9 +73,8 @@ struct Design {
     rest: Value,
     /// For each file a step imports: its digest and the archive with that step alone.
     imports: Vec<([u8; 32], Vec<u8>)>,
-    /// The archive with only the steps a session has to be opened with, and how many they are.
+    /// The archive with only the steps a session has to be opened with.
     start: Vec<u8>,
-    opened: usize,
     format: Value,
     steps: Vec<Value>,
     name: Value,
@@ -118,11 +117,7 @@ impl Design {
         else {
             return None;
         };
-        let opened = steps
-            .iter()
-            .rposition(|step| step.get("type").and_then(Value::as_str) == Some(OPENED))
-            .map_or(0, |at| at + 1);
-        let first: Vec<Value> = steps.iter().take(opened).cloned().collect();
+        let opened: Vec<Value> = steps.iter().filter(|step| is_opened(step)).cloned().collect();
         let mut imported = Vec::new();
         for step in &steps {
             if let Some(name) = step.get("step_blob").and_then(Value::as_str) {
@@ -140,7 +135,11 @@ impl Design {
         // Only repeated in an answer.
         let name = document.insert("name".to_owned(), json!("design"))?;
         let format = document.get("format")?.clone();
-        let base = Sha256::digest(serde_json::to_vec(&document).ok()?).into();
+        let base = Sha256::new()
+            .chain_update(serde_json::to_vec(&document).ok()?)
+            .chain_update(serde_json::to_vec(&opened).ok()?)
+            .finalize()
+            .into();
         let mut container = Vec::new();
         archive
             .by_name("container.json")
@@ -162,7 +161,7 @@ impl Design {
             whole.extend(next.clone().map(|next| ("next_id".to_owned(), next)));
             packed(&whole, &container, &parts)
         };
-        let start = of(first)?;
+        let start = of(opened)?;
         let mut imports: Vec<([u8; 32], Vec<u8>)> = Vec::new();
         for (digest, mut step) in imported {
             if imports.iter().any(|(known, _)| *known == digest) {
@@ -177,7 +176,6 @@ impl Design {
             rest: Value::Object(document),
             imports,
             start,
-            opened,
             format,
             steps,
             name,
@@ -312,8 +310,6 @@ struct Session {
     input: ChildStdin,
     lines: mpsc::Receiver<String>,
     asked: u64,
-    /// How many of the steps it was opened with; it cannot go back before them.
-    opened: usize,
     steps: Vec<Value>,
     /// Checkpoints, each with the steps the design had, the design as opened first.
     points: Vec<(usize, Value)>,
@@ -368,8 +364,7 @@ impl Session {
             input,
             lines,
             asked: 0,
-            opened: design.opened,
-            steps: design.steps.iter().take(design.opened).cloned().collect(),
+            steps: Vec::new(),
             points: Vec::new(),
             used: Instant::now(),
         };
@@ -386,6 +381,11 @@ impl Session {
         session
             .command("doc.open", &json!({"path": file}))
             .map_err(opened)?;
+        if design.steps.iter().any(is_opened) {
+            session
+                .command("timeline.roll_to", &json!({"position": 0}))
+                .map_err(opened)?;
+        }
         session.point().map_err(opened)?;
         STARTED.fetch_add(1, Ordering::Relaxed);
         Ok(session)
@@ -502,7 +502,7 @@ impl Session {
 
     /// Whether `design` can be reached from the session's design.
     fn reaches(&self, design: &Design) -> bool {
-        self.base == design.base && self.shared(design) >= self.opened.max(design.opened)
+        self.base == design.base
     }
 
     /// Makes the session's design `design`.
@@ -512,6 +512,17 @@ impl Session {
             self.back(kept)?;
         }
         for step in design.steps.iter().skip(self.steps.len()) {
+            if is_opened(step) {
+                let there = self.command("timeline.step_forward", &json!({}))?;
+                let passed = self.steps.len() + 1;
+                if there.get("marker").and_then(Value::as_u64) != u64::try_from(passed).ok() {
+                    return Err(Failure::Broken("a step is not where it was opened".to_owned()));
+                }
+                self.steps.push(step.clone());
+                self.point()?;
+                ADDED.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             let added = self.command(
                 "timeline.add",
                 &json!({"feature": step, "format": design.format}),
@@ -568,6 +579,11 @@ impl Session {
         self.used = Instant::now();
         Ok((results, refused))
     }
+}
+
+/// Whether a session has to be opened with `step`.
+fn is_opened(step: &Value) -> bool {
+    step.get("type").and_then(Value::as_str) == Some(OPENED)
 }
 
 /// Which of the checkpoints at `places` is missed least: near the end they stay close to each
@@ -862,6 +878,7 @@ while read -r line; do
       step=$(printf '%s' "$line" | sed 's/.*"name":"S\([0-9]*\)".*/\1/')
       echo "add $step" >> "$0.log"
       text="{\\\"feature\\\":$step,\\\"name\\\":\\\"S$step\\\"}";;
+    *timeline.step_forward*) echo pass >> "$0.log"; text='{\"marker\":2}';;
     *timeline.suppress*) error=true;;
     *document.inspect*) text='{\"dirty\":true,\"undo\":7,\"name\":\"design\"}';;
   esac
@@ -940,11 +957,16 @@ done
         moved["name"] = json!("moved");
         let inspect = [json!({"command": "document.inspect"})];
         from_session(&cli, &archive(&moved, &[]), &inspect).unwrap();
-        assert_eq!(log(), "add 3\nadd 4\n");
-        // Not reached from there: a design that differs before that step.
+        assert_eq!(log(), "add 1\npass\nadd 3\nadd 4\n");
+        // A design that differs before that step goes past it again.
         moved["features"][0]["suppressed"] = json!(true);
         from_session(&cli, &archive(&moved, &[]), &inspect).unwrap();
-        assert_eq!(log(), "add 3\nadd 4\nadd 3\nadd 4\n");
+        let again = "back\nadd 1\npass\nadd 3\nadd 4\n";
+        assert_eq!(log(), format!("add 1\npass\nadd 3\nadd 4\n{again}"));
+        // One that names another component there is opened anew.
+        moved["features"][1]["to"] = json!(9);
+        from_session(&cli, &archive(&moved, &[]), &inspect).unwrap();
+        assert!(log().ends_with(&format!("{again}add 1\npass\nadd 3\nadd 4\n")));
     }
 
     #[test]
