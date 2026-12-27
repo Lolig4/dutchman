@@ -234,7 +234,7 @@ fn normalize(
 pub(super) fn readable(operation: &Value) -> Result<(), String> {
     // Validate the public normalized contract, including all unknown fields, before
     // reading its resolved values. Bounded before serde traverses constructions.
-    let _: cadmpeg_ir::design::ops::swept::HelicalSweep = serde_json::from_value(operation.clone())
+    super::json::readable_operation::<cadmpeg_ir::design::ops::swept::HelicalSweep>(operation)
         .map_err(|e| format!("the helical construction is not completely readable: {e}"))?;
     // The source's option map is not read: the rebuilt coil is checked against the
     // source geometry afterwards, and a rebuild that differs is not kept. Only an object

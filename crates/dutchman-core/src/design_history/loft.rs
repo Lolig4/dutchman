@@ -10,7 +10,7 @@ pub(super) fn project(
     _sketches: &Sketches<'_>,
     _binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
-    let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone())
+    super::json::readable_operation::<cadmpeg_ir::design::ops::swept::Loft>(operation)
         .map_err(|e| format!("the loft is not completely readable: {e}"))?;
     let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
         .chain(super::json::rows(&plan.design, "spatial_sketches"))

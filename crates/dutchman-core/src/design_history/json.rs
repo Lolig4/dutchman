@@ -156,6 +156,56 @@ pub(super) fn readable<T: serde::de::DeserializeOwned>(value: &Value) -> serde_j
     Ok(())
 }
 
+/// Checks that cadmpeg's typed `T` can read an operation, with the selections anywhere in it read
+/// as [`readable`] reads one. A proven pick holds its topology identity and nothing else, so one
+/// native pick stands for all those of its list.
+pub(super) fn readable_operation<T: serde::de::DeserializeOwned>(
+    value: &Value,
+) -> serde_json::Result<()> {
+    let mut stored = value.clone();
+    state_picks(&mut stored);
+    serde_json::from_value::<T>(stored).map(drop)
+}
+
+fn state_picks(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(picks) = fields
+                .get_mut("picks")
+                .and_then(|picks| picks.get_mut("value"))
+                .and_then(Value::as_array_mut)
+            {
+                let proven = |pick: &Value| {
+                    pick.get("target").is_some_and(|target| {
+                        matches!(kind(target), Some("face" | "edge" | "body"))
+                            && *pick == json!({"target": target, "resolved": [target]})
+                    })
+                };
+                let mut stated = false;
+                picks.retain_mut(|pick| {
+                    if proven(pick) {
+                        if let Some(fields) = pick.as_object_mut() {
+                            fields.insert("target".to_owned(), json!({"kind":"native","value":{}}));
+                        }
+                        return !std::mem::replace(&mut stated, true);
+                    }
+                    if pick.pointer("/resolution/reason").and_then(Value::as_str)
+                        == Some(super::native_picks::DISAGREEMENT)
+                    {
+                        if let Some(fields) = pick.as_object_mut() {
+                            fields.remove("resolution");
+                        }
+                    }
+                    true
+                });
+            }
+            fields.values_mut().for_each(state_picks);
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(state_picks),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod reason_tests {
     use super::*;

@@ -10,7 +10,7 @@ pub(super) fn project(
     _sketches: &Sketches<'_>,
     _binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
-    let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
+    super::json::readable_operation::<cadmpeg_ir::design::ops::swept::Sweep>(operation)
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
     native_options(operation)?;
     let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
@@ -62,7 +62,12 @@ pub(super) fn project(
     let mut dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     // Normalizing a generated edge pick to its resolved historical edge must
     // not discard the sketch producer explicitly named by the source pick.
-    for pick in operation
+    let stated = plan
+        .features
+        .get(feature)
+        .and_then(|row| row.pointer("/definition/operation/value"))
+        .unwrap_or(operation);
+    for pick in stated
         .pointer("/path/picks/value")
         .and_then(Value::as_array)
         .into_iter()
@@ -149,8 +154,9 @@ impl Selections<'_> {
         for pick in picks {
             let target = pick.get("target").unwrap_or(&Value::Null);
             let edge = if kind(target) == Some("edge")
-                && pick.as_object().is_some_and(|p| p.len() == 1)
-            {
+                && pick.as_object().is_some_and(|p| {
+                    p.len() == 1 || (p.len() == 2 && p.get("resolved") == Some(&json!([target])))
+                }) {
                 payload(target)
                     .as_str()
                     .ok_or("its input edge name is missing")?
@@ -647,6 +653,18 @@ mod native_edge_regressions {
             topologies: &states,
         };
         let result = selections.read(&selection, "path").unwrap();
+        // The same picks once they are proven against the input state.
+        let mut operation = json!({"path": selection});
+        operation = super::super::native_picks::normalize(&operation, "consumer", &states);
+        assert_eq!(
+            operation["path"]["picks"]["value"][0]["target"]["kind"],
+            "edge"
+        );
+        super::super::json::readable::<cadmpeg_ir::design::selection::OrderedSelection>(
+            &operation["path"],
+        )
+        .unwrap();
+        assert_eq!(selections.read(&operation["path"], "path").unwrap(), result);
         assert_eq!(
             result["value"]["edges"],
             json!(["test:geometry:edge#1", "test:geometry:edge#2"])
