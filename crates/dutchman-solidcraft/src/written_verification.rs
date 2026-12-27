@@ -1,15 +1,20 @@
 //! Deadline-limited checking of an immutable, already constructed archive.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use dutchman_core::{Check, Report, Severity, StepKind};
 use serde_json::{json, Value};
 
-use crate::{SolidCraftWriter, Verification};
+use crate::{SolidCraftEvaluator, SolidCraftWriter, Verification};
 
 // One launch checks up to 64 source features, preserving completed batches if a
 // later launch reaches a limit. This is the existing rollback batch bound.
 const BATCH: usize = crate::verify::checkpoints::LIMIT;
 const MAX_FEATURES: usize = 100_000;
+// The most runs at once, and the memory to allow each: for every byte of the archive, at least.
+const AT_ONCE: usize = 6;
+const RUN_BYTES: u64 = 600;
+const LEAST_RUN_BYTES: u64 = 512 << 20;
 
 impl SolidCraftWriter {
     pub(crate) fn verify_written(
@@ -70,6 +75,12 @@ impl SolidCraftWriter {
                 return Err(format!("memory limit: {why}"));
             }
             let cli = available.map_err(|why| limit_reason(why.to_string()))?;
+            let mut given = if cli.supports_measured_rollbacks() {
+                at_once(cli.as_ref(), bytes, &features, allowance, started)
+            } else {
+                Vec::new()
+            }
+            .into_iter();
             if cli.supports_measured_rollbacks() && !features.is_empty() {
                 for chunk in features.chunks_mut(BATCH) {
                     step = format!(
@@ -83,21 +94,14 @@ impl SolidCraftWriter {
                     if let Some(why) = verifier.memory_refusal() {
                         return Err(format!("memory limit: {why}"));
                     }
-                    let remaining = remaining(allowance, started)?;
-                    let mut script = Vec::new();
-                    for feature in chunk.iter() {
-                        let id = feature
-                            .get("output_ids")
-                            .and_then(Value::as_array)
-                            .and_then(|ids| ids.last())
-                            .and_then(Value::as_u64)
-                            .ok_or_else(|| "the saved feature has no checkpoint id".to_owned())?;
-                        script.push(json!({"command":"timeline.roll_to","params":{"feature":id}}));
-                        script
-                            .push(json!({"command":"document.inspect","params":{"measure":true}}));
-                    }
-                    let results = cli
-                        .run(bytes, &script, remaining, "saved design checkpoints")
+                    let script = checkpoints(chunk)?;
+                    let results = given
+                        .next()
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            let left = remaining(allowance, started)?;
+                            cli.run(bytes, &script, left, "saved design checkpoints")
+                        })
                         .map_err(limit_reason)?;
                     if results.len() != script.len() {
                         return Err("the evaluator did not return every checkpoint".to_owned());
@@ -121,13 +125,15 @@ impl SolidCraftWriter {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
-            let result = cli
-                .measure(
+            let result = match given.next().flatten() {
+                Some(given) => given.map(|mut results| results.pop().unwrap_or_default()),
+                None => cli.measure(
                     bytes,
                     remaining(allowance, started)?,
                     "saved design opening",
-                )
-                .map_err(limit_reason)?;
+                ),
+            }
+            .map_err(limit_reason)?;
             accepted(&result)?;
             // Hosts without measured rollbacks can confirm the complete replay only.
             for feature in &mut features {
@@ -164,6 +170,57 @@ impl SolidCraftWriter {
             "step":step,"reason":incomplete,"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
         );
     }
+}
+
+/// The commands that measure the design after each of `features`.
+fn checkpoints(features: &[Value]) -> Result<Vec<Value>, String> {
+    let mut script = Vec::new();
+    for feature in features {
+        let id = feature
+            .get("output_ids")
+            .and_then(Value::as_array)
+            .and_then(|ids| ids.last())
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "the saved feature has no checkpoint id".to_owned())?;
+        script.push(json!({"command":"timeline.roll_to","params":{"feature":id}}));
+        script.push(json!({"command":"document.inspect","params":{"measure":true}}));
+    }
+    Ok(script)
+}
+
+/// What the evaluator gives for each batch of `features` and, last, for the opening of the
+/// design. Each is a run of its own on the same bytes, so as many go at once as the free memory
+/// allows. Nothing where that is one, and `None` for each not asked, after one that failed.
+fn at_once(
+    cli: &dyn SolidCraftEvaluator,
+    bytes: &[u8],
+    features: &[Value],
+    allowance: Duration,
+    started: dutchman_core::time::Instant,
+) -> Vec<Option<Result<Vec<Value>, String>>> {
+    let runs: Vec<Option<&[Value]>> = features.chunks(BATCH).map(Some).chain([None]).collect();
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let each = size.saturating_mul(RUN_BYTES).max(LEAST_RUN_BYTES);
+    let workers = dutchman_core::parallel::workers(AT_ONCE, runs.len(), each);
+    if workers < 2 {
+        return Vec::new();
+    }
+    let failed = AtomicBool::new(false);
+    dutchman_core::parallel::prepare_ordered(&runs, workers, |features| {
+        if failed.load(Ordering::Relaxed) {
+            return Err(());
+        }
+        let answer = remaining(allowance, started).and_then(|left| match features {
+            Some(features) => {
+                cli.run(bytes, &checkpoints(features)?, left, "saved design checkpoints")
+            }
+            None => cli
+                .measure(bytes, left, "saved design opening")
+                .map(|result| vec![result]),
+        });
+        failed.fetch_or(answer.is_err(), Ordering::Relaxed);
+        Ok(answer)
+    })
 }
 
 fn remaining(

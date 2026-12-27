@@ -117,7 +117,6 @@ fn verification_timeout_settings_do_not_change_the_built_archive() {
 
 #[derive(Debug)]
 struct DeadlineHost {
-    calls: std::sync::atomic::AtomicUsize,
     slow: bool,
 }
 impl SolidCraftEvaluator for DeadlineHost {
@@ -142,8 +141,8 @@ impl SolidCraftEvaluator for DeadlineHost {
             return Err("no construction scripts expected".to_owned());
         }
         assert_eq!(label, "saved design checkpoints");
-        let index = self.calls.fetch_add(1, Ordering::Relaxed);
-        if self.slow && index == 1 {
+        // The second batch, which has fewer than the most features.
+        if self.slow && commands.len() < 128 {
             std::thread::sleep(timeout + Duration::from_millis(1));
             return Err("SolidCraft timed out during a checkpoint".to_owned());
         }
@@ -187,10 +186,7 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
     model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
     let mut baseline = None;
     for slow in [false, true] {
-        let host = Arc::new(DeadlineHost {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-            slow,
-        });
+        let host = Arc::new(DeadlineHost { slow });
         let writer = SolidCraftWriter::new()
             .evaluator(host)
             .opening_timeout(Duration::from_millis(500));

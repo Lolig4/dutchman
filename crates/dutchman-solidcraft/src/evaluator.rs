@@ -152,11 +152,7 @@ impl SolidCraftEvaluator for CliEvaluator {
         let measured = match self.run(
             design,
             &[command],
-            if timeout == Duration::MAX {
-                timeout
-            } else {
-                timeout.min(Duration::from_secs(30))
-            },
+            timeout,
             label,
         ) {
             Err(why) if transport_stop(&why) => return Err(why),
