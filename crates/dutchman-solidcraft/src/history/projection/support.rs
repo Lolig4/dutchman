@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::super::History;
 use super::{
@@ -72,8 +72,7 @@ pub(in crate::history) fn place(
         match point {
             Ok(point) => {
                 if let Some(plane) = feature.get_mut("plane").and_then(Value::as_object_mut) {
-                    plane.insert("type".to_owned(), json!("face"));
-                    plane.insert("at".to_owned(), point);
+                    crate::face_planes::on_face(plane, point);
                 }
             }
             Err(why) => {
