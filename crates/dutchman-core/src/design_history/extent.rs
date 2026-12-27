@@ -404,7 +404,17 @@ pub(super) fn extrude_selected(
             };
         }
         let body = payload(limit);
-        super::ops::refuse_stated(body, &["target", "offset"], &[])?;
+        super::ops::refuse_stated(body, &["target", "offset", "extend", "far"], &[])?;
+        // The mapper's limit is the target's whole surface, where the profile meets it first.
+        for (option, projected) in [("extend", true), ("far", false)] {
+            if let Some(stated) = body.get(option).filter(|stated| !stated.is_null()) {
+                if super::json::literal(stated).and_then(Value::as_bool) != Some(projected) {
+                    return Err(format!(
+                        "its object limit states another {option} than {projected}, which is not supported yet"
+                    ));
+                }
+            }
+        }
         let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
         // Along the normals of a plane square to the travel is along the travel; only the
         // target's geometry shows that, so the mapper checks it.
@@ -613,6 +623,14 @@ mod object_tests {
         assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .unwrap_err()
             .contains("far"));
+        let with = |option: &str, stated: bool| {
+            let mut span = span.clone();
+            span["end"]["value"] = json!({"target":{}, option: {"kind":"literal","value":stated}});
+            extrude_selected(&span, &binder, |v| Ok(v.clone()))
+        };
+        assert!(with("far", false).is_ok() && with("extend", true).is_ok());
+        assert!(with("far", true).unwrap_err().contains("far"));
+        assert!(with("extend", false).unwrap_err().contains("extend"));
     }
 }
 
