@@ -3823,7 +3823,7 @@ pub(crate) fn run_script(
     design: &Path,
     script: &[Value],
 ) -> Result<Vec<Value>, String> {
-    run_script_until(cli, Some(deadline), dir, name, design, script)
+    run_script_until(cli, Some(deadline), dir, name, design, script, false)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -3834,6 +3834,7 @@ pub(crate) fn run_script_until(
     name: &str,
     design: &Path,
     script: &[Value],
+    to_refusal: bool,
 ) -> Result<Vec<Value>, String> {
     let path = dir.join(format!("{name}.json"));
     let output = dir.join(format!("{name}-out.json"));
@@ -3857,6 +3858,18 @@ pub(crate) fn run_script_until(
     .map_err(|err| launch_failure(cli, err))?;
     let status = wait(&mut child, cli, deadline)?;
     if !status.success() {
+        // A refused step ends the script, and the results before it are kept beside the reason.
+        let kept = to_refusal
+            .then(|| std::fs::read_to_string(&output).ok())
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        if let Some(Value::Array(results)) = kept
+            .as_ref()
+            .filter(|kept| kept.get("error").is_some_and(|why| !why.is_null()))
+            .and_then(|kept| kept.get("results"))
+        {
+            return Ok(results.clone());
+        }
         return Err(
             blocked_failure(cli).unwrap_or_else(|| format!("{CLI_NAME} exited with {status}"))
         );
@@ -5882,6 +5895,29 @@ mod cli_tests {
                 evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
             assert!(value.get("evaluation_failed").is_some(), "{value}");
         }
+    }
+
+    #[test]
+    fn the_results_before_a_refused_step_are_kept_only_where_asked_for() {
+        use crate::evaluator::SolidCraftEvaluator;
+        use serde_json::json;
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solidcraft-cli");
+        let answer = |out: &str| {
+            let text = format!("#!/bin/sh\nfor out; do :; done\necho '{out}' > \"$out\"\nexit 1\n");
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cli = crate::evaluator::CliEvaluator::new(&path);
+            let steps = [json!({}), json!({})];
+            let whole = cli.run(b"design", &steps, DEFAULT_TIMEOUT, "steps");
+            assert!(whole.is_err(), "{whole:?}");
+            cli.run_to_refusal(b"design", &steps, DEFAULT_TIMEOUT, "steps")
+        };
+        let refused = answer(r#"{"results":[{"marker":2}],"error":"step 2: no such face"}"#);
+        assert_eq!(refused, Ok(vec![json!({"marker": 2})]));
+        assert!(answer(r#"{"results":[{"marker":2}]}"#).is_err());
+        assert!(answer("").is_err());
     }
 
     #[test]

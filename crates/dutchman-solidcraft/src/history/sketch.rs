@@ -320,8 +320,9 @@ pub(crate) fn map(
             projected.faces.push(curves);
         }
         if projection.of_support {
+            // Those of other sketches wrote no curve here.
             let written = projected.curves.iter().skip(before).cloned();
-            projected.support = written.collect();
+            projected.support.extend(written);
         }
     }
     if !projected.curves.is_empty() || !projected.points.is_empty() || projected.missing > 0 {

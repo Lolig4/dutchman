@@ -412,6 +412,38 @@ fn only_projected_sketch_records_are_linked() {
 }
 
 #[test]
+fn each_sketch_keeps_the_projection_of_its_own_face() {
+    let sketch = |id: &str| {
+        json!({"id": id, "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
+    };
+    let circle = |sketch: &str, id: &str, u: f64| {
+        json!({"id": id, "sketch": sketch, "construction": false, "geometry":
+            {"kind": "circle", "center": {"u": u, "v": 0.0}, "radius": 1.0}})
+    };
+    let model = json!({"sketches": [sketch("s"), sketch("t")], "sketch_entities": [
+        circle("s", "a", 0.0), circle("s", "b", 4.0), circle("t", "c", 0.0)]});
+    let mut ctx = crate::history::Context::new(&model);
+    ctx.projected = [("a", true), ("b", false), ("c", true)]
+        .map(|(entity, of_support)| Projection {
+            entities: [entity.to_owned()].into(),
+            of_support,
+        })
+        .to_vec();
+    for id in ["s", "t"] {
+        let binding = json!({"sketch": {"kind": "planar", "sketch": id}});
+        let feature = json!({"id": id, "name": id});
+        crate::history::sketch::map(&feature, &binding, &mut ctx, &mut Default::default()).unwrap();
+    }
+    let kept = |at: usize| (&ctx.projections[at].curves, &ctx.projections[at].support);
+    assert_eq!(kept(0).0.len(), 2);
+    assert_eq!(*kept(0).1, kept(0).0[..1]);
+    assert_eq!(kept(1).0.len(), 1);
+    assert_eq!(kept(1).1, kept(1).0);
+}
+
+#[test]
 fn an_edge_name_follows_its_features_into_the_assembly() {
     assert_eq!(
         shift_name("F3:side:l1|F12:top#[F4:side:l2,F5:start@F26.1]", 100),

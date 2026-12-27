@@ -143,10 +143,10 @@ fn ask(
                 ]
             })
             .collect();
-        let Ok(answers) = cli.run(design, &commands, timeout, "sketch faces") else {
+        let Ok(answers) = cli.run_to_refusal(design, &commands, timeout, "sketch faces") else {
             break;
         };
-        for (sketch, answers) in sketches.iter().zip(answers.chunks_exact(3)) {
+        for (sketch, answers) in sketches.iter().zip(answers.as_chunks::<3>().0) {
             if answers.iter().any(failed) {
                 continue;
             }
@@ -261,6 +261,18 @@ mod tests {
         }
 
         fn run(
+            &self,
+            design: &[u8],
+            commands: &[Value],
+            timeout: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            let answers = self.run_to_refusal(design, commands, timeout, label)?;
+            let whole = answers.len() == commands.len();
+            whole.then_some(answers).ok_or("refused".to_owned())
+        }
+
+        fn run_to_refusal(
             &self,
             design: &[u8],
             commands: &[Value],

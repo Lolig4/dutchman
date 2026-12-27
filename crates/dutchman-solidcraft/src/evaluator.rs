@@ -46,6 +46,18 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String>;
+
+    /// [`Self::run`] for commands SolidCraft may refuse: the results up to the first one it
+    /// refuses, where the host has them. `Err` where it does not tell a refusal from no answer.
+    fn run_to_refusal(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.run(design, commands, timeout, label)
+    }
 }
 
 /// The native SolidCraft CLI transport, retaining launch retries, deadlines and memory watch.
@@ -69,6 +81,43 @@ impl CliEvaluator {
                     .parse::<crate::SolidCraftVersion>()
                     .ok()
             })
+    }
+    /// The results of `commands`, also of those before a refused one where `to_refusal` is set.
+    fn script(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+        to_refusal: bool,
+    ) -> Result<Vec<Value>, String> {
+        let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
+        let ask = || {
+            let dir = crate::verify::scratch_folder(&self.path)
+                .map_err(|err| format!("no scratch folder: {err}"))?;
+            let extension = crate::verify::evaluator_extension(design);
+            let input = dir.path().join(format!("history.{extension}"));
+            std::fs::write(&input, design)
+                .map_err(|err| format!("cannot stage the design: {err}"))?;
+            crate::verify::run_script_until(
+                &self.path,
+                deadline,
+                dir.path(),
+                label,
+                &input,
+                commands,
+                to_refusal,
+            )
+        };
+        let Some(answers) = crate::answers::Answers::from_environment(&self.path) else {
+            return ask();
+        };
+        let how = if to_refusal { "run to refusal" } else { "run" };
+        let question = format!("{how} {}", Value::from(commands));
+        match answers.answer(&question, design, || ask().map(Value::Array))? {
+            Value::Array(results) => Ok(results),
+            _ => Err("a kept answer is not a list of results".to_owned()),
+        }
     }
 }
 
@@ -129,31 +178,17 @@ impl SolidCraftEvaluator for CliEvaluator {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
-        let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
-        let ask = || {
-            let dir = crate::verify::scratch_folder(&self.path)
-                .map_err(|err| format!("no scratch folder: {err}"))?;
-            let extension = crate::verify::evaluator_extension(design);
-            let input = dir.path().join(format!("history.{extension}"));
-            std::fs::write(&input, design)
-                .map_err(|err| format!("cannot stage the design: {err}"))?;
-            crate::verify::run_script_until(
-                &self.path,
-                deadline,
-                dir.path(),
-                label,
-                &input,
-                commands,
-            )
-        };
-        let Some(answers) = crate::answers::Answers::from_environment(&self.path) else {
-            return ask();
-        };
-        let question = format!("run {}", Value::from(commands));
-        match answers.answer(&question, design, || ask().map(Value::Array))? {
-            Value::Array(results) => Ok(results),
-            _ => Err("a kept answer is not a list of results".to_owned()),
-        }
+        self.script(design, commands, timeout, label, false)
+    }
+
+    fn run_to_refusal(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.script(design, commands, timeout, label, true)
     }
 }
 
@@ -371,6 +406,17 @@ impl SolidCraftEvaluator for Budgeted {
     ) -> Result<Vec<Value>, String> {
         self.evaluator
             .run(design, commands, self.remaining(timeout)?, label)
+    }
+
+    fn run_to_refusal(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.evaluator
+            .run_to_refusal(design, commands, self.remaining(timeout)?, label)
     }
 }
 
@@ -806,6 +852,18 @@ impl SolidCraftEvaluator for Proof {
     ) -> Result<Vec<Value>, String> {
         self.checked(label, || {
             self.evaluator.run(design, commands, Duration::MAX, label)
+        })
+    }
+    fn run_to_refusal(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        _: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.checked(label, || {
+            self.evaluator
+                .run_to_refusal(design, commands, Duration::MAX, label)
         })
     }
 }
