@@ -156,8 +156,10 @@ fn ask(
     picking: &[Picking],
     timeout: Duration,
 ) -> BTreeMap<usize, Map<String, Value>> {
+    // Later features first: names change what the steps after them are computed from.
     let commands: Vec<Value> = picking
         .iter()
+        .rev()
         .flat_map(|feature| {
             [
                 rolled_to(feature.at),
@@ -172,6 +174,7 @@ fn ask(
     };
     picking
         .iter()
+        .rev()
         .zip(answers.chunks_exact(3))
         .filter_map(|(feature, answers)| {
             if answers.iter().any(failed) {
@@ -409,11 +412,12 @@ mod tests {
         );
         // The face a delete takes away goes whole, also when it is in pieces now.
         assert_eq!(features[2]["face_names"], json!(["F1:top"]));
-        // Each feature was given the picks it has, with the design rolled to it.
+        // Each feature was given the picks it has, with the design rolled to it, the last first.
         let asked = host.asked.lock().unwrap();
-        assert_eq!(asked[0]["params"]["position"], 2);
+        assert_eq!(asked[0]["params"]["position"], 3);
+        assert_eq!(asked[3]["params"]["position"], 2);
         assert_eq!(
-            asked[1]["params"],
+            asked[4]["params"],
             json!({"feature": 2, "set": {"edges": [[0.0, 0.0, 1.0]]}})
         );
     }
