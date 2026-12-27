@@ -26,6 +26,10 @@
 //! its curves they stay fixed. Else their ends are tied to projections of the corners of the one
 //! face that has corners at all of them ([`edgewise`]).
 //!
+//! The source also projects curves of earlier sketches, and says so. Such a curve is linked to the one
+//! curve of an earlier sketch that lies exactly over or under it ([`traced`]); where there is none
+//! or several, nothing is linked.
+//!
 //! The source may have two lines where SolidCraft has one edge; the point between them then lies on
 //! that edge, free to slide. And it may have the corner where an arc runs smoothly into a line a
 //! little off SolidCraft's; it is tied to that where neither curve leaves its place by it.
@@ -70,6 +74,8 @@ pub(crate) struct Pending {
     pub held: Vec<String>,
     /// The written curves of the projection of the face the source says the sketch lies on.
     pub support: Vec<String>,
+    /// The written curves the source says were projected from curves of other sketches.
+    pub traced: Vec<String>,
 }
 
 /// The sketch entities of one projection onto a sketch plane, by their ids.
@@ -78,6 +84,8 @@ pub(crate) struct Projection {
     pub entities: BTreeSet<String>,
     /// Whether it is of the face the sketch lies on.
     pub of_support: bool,
+    /// Whether it is of a curve of another sketch.
+    pub of_sketch: bool,
 }
 
 const SINGLE_EDGES: &str =
@@ -124,6 +132,8 @@ fn grouped(rows: &[Value], entities: &BTreeMap<&str, &str>) -> Vec<Projection> {
                     .filter_map(|r| entities.get(r.as_str()?).map(|id| (*id).to_owned()))
                     .collect(),
                 of_support: row.get("projects_support").and_then(Value::as_bool) == Some(true),
+                of_sketch: row.pointer("/provenance/reason").and_then(Value::as_str)
+                    == Some("sketch_entity"),
             })
         })
         .collect()
@@ -559,6 +569,10 @@ fn sources(
         return Err(SINGLE_EDGES.to_owned());
     }
     let mut survey = survey(history, pending, run)?;
+    trace(history, pending, &mut survey, run)?;
+    if survey.curves.is_empty() && !survey.traced.is_empty() {
+        return Ok((survey, Vec::new(), Edgewise::default()));
+    }
     let mut faces = faces_along(&survey)?;
     let mut beside = Edgewise::default();
     let mut upright = Ok(());
@@ -596,6 +610,108 @@ fn sources(
         }
     }
     Ok((survey, faces, beside))
+}
+
+/// Takes the curves projected from other sketches out of `shown.curves` and finds their sources.
+fn trace(
+    history: &History,
+    pending: &Pending,
+    shown: &mut Survey,
+    run: &mut Runner<'_>,
+) -> Result<(), String> {
+    if pending.traced.is_empty() {
+        return Ok(());
+    }
+    let earlier: Vec<u64> = history
+        .features
+        .iter()
+        .take_while(|f| f.get("id").and_then(Value::as_u64) != Some(pending.sketch))
+        .filter(|f| f.get("type").and_then(Value::as_str) == Some("sketch"))
+        .filter(|f| f.get("suppressed").and_then(Value::as_bool) != Some(true))
+        .filter_map(|f| f.get("id").and_then(Value::as_u64))
+        .collect();
+    let script: Vec<Value> = std::iter::once(roll(pending.sketch))
+        .chain(earlier.iter().map(|&id| inspect_sketch(id)))
+        .collect();
+    let seen = run(history, &[pending.sketch], &script)?;
+    let sketches: Vec<(u64, &Value)> = earlier.into_iter().zip(seen.iter().skip(1)).collect();
+    let (own, rest) = std::mem::take(&mut shown.curves)
+        .into_iter()
+        .partition(|curve: &Curve| pending.traced.contains(&curve.id));
+    shown.curves = rest;
+    let own: Vec<Curve> = own;
+    for drawn in own {
+        let source = traced(&shown.sketch, &drawn, &sketches)?;
+        shown.traced.push(Traced { drawn, source });
+    }
+    Ok(())
+}
+
+/// The one curve of `sketches` that, projected onto the plane of `sketch`, is the curve `drawn`: its
+/// sketch and its id. A curve that is itself a link counts only where no other one fits.
+fn traced(
+    sketch: &Value,
+    drawn: &Curve,
+    sketches: &[(u64, &Value)],
+) -> Result<(u64, String), String> {
+    let frame = Frame::of(sketch)?;
+    let onto = |p: Point| {
+        let off = dot(minus(p, drawn.ends[0]), frame.normal);
+        moved(p, -off, frame.normal)
+    };
+    let mut found: Vec<(bool, u64, String)> = Vec::new();
+    for &(id, other) in sketches {
+        let at = positions(other);
+        let Ok(plane) = Frame::of(other) else {
+            continue;
+        };
+        for row in other
+            .get("curves")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(source) = curve(row, &at, Some(plane)) else {
+                continue;
+            };
+            let ends = source.ends.map(onto);
+            let round = source.round.and_then(|round| {
+                let (sin, cos) = (round.from + round.sweep / 2.0).sin_cos();
+                let mid = moved(round.center, round.radius * cos, plane.x);
+                let mid = moved(mid, round.radius * sin, plane.y);
+                frame.round_through(ends, onto(mid), Some(round.radius * round.sweep))
+            });
+            if source.round.is_some() != round.is_some() {
+                continue;
+            }
+            let projected = Curve {
+                id: String::new(),
+                ends,
+                points: Vec::new(),
+                round,
+            };
+            let fits = span(drawn, &projected).is_some_and(|along| whole(drawn, vec![along]));
+            if fits {
+                let linked = row.get("link").is_some_and(|link| !link.is_null());
+                found.push((linked, id, source.id));
+            }
+        }
+    }
+    let own = found.iter().filter(|(linked, ..)| !linked).count();
+    if own > 0 {
+        found.retain(|(linked, ..)| !linked);
+    }
+    match found.as_slice() {
+        [(_, id, name)] => Ok((*id, name.clone())),
+        [] => Err(format!(
+            "no curve of an earlier sketch lies along its projected curve {}",
+            drawn.id
+        )),
+        _ => Err(format!(
+            "several curves of earlier sketches lie along its projected curve {}",
+            drawn.id
+        )),
+    }
 }
 
 impl Survey {
@@ -785,11 +901,19 @@ struct Survey {
     /// The projected curves as drawn, and the points projected by themselves.
     curves: Vec<Curve>,
     points: Vec<String>,
+    /// The projected curves of other sketches, which are not among `curves`.
+    traced: Vec<Traced>,
     /// The curves that no edges run along exactly, corner to corner ([`Survey::span`]).
     loose: BTreeSet<String>,
     sketch: Value,
     bodies: Vec<String>,
     topology: Vec<Value>,
+}
+
+/// A drawn curve projected from the curve `source` of another sketch, by sketch and id.
+struct Traced {
+    drawn: Curve,
+    source: (u64, String),
 }
 
 fn survey(history: &History, pending: &Pending, run: &mut Runner<'_>) -> Result<Survey, String> {
@@ -831,6 +955,7 @@ fn surveys(history: &History, ids: &[u64], run: &mut Runner<'_>) -> Result<Vec<S
             id,
             curves: Vec::new(),
             points: Vec::new(),
+            traced: Vec::new(),
             loose: BTreeSet::new(),
             sketch: shown.get(1).ok_or("SolidCraft gave no sketch")?.clone(),
             bodies,
@@ -849,12 +974,13 @@ fn surveys(history: &History, ids: &[u64], run: &mut Runner<'_>) -> Result<Vec<S
 
 /// SolidCraft's projection onto the sketch of the faces `picked`, one link each.
 ///
-/// The corners `corners` follow the faces.
+/// The corners `corners` follow the faces, and the sketch curves `traced` those.
 fn project(
     history: &History,
     id: u64,
     picked: &[Picked],
     corners: &[Corner],
+    traced: &[Traced],
     run: &mut Runner<'_>,
 ) -> Result<Option<Value>, String> {
     let mut script = vec![roll(id)];
@@ -871,6 +997,11 @@ fn project(
     for corner in corners {
         let source = json!({"body": corner.body, "vertex": corner.at});
         script.push(project(vec![source]));
+    }
+    for Traced { source, .. } in traced {
+        script.push(project(vec![
+            json!({"sketch": source.0, "curve": source.1}),
+        ]));
     }
     script.push(inspect_sketch(id));
     let mut projected = run(history, &[id], &script)?;
@@ -890,7 +1021,15 @@ fn link_faces(
     picked: &[Picked],
     run: &mut Runner<'_>,
 ) -> Result<Linked, String> {
-    let projected = project(history, shown.id, picked, &beside.corners, run)?.ok_or(OTHER)?;
+    let projected = project(
+        history,
+        shown.id,
+        picked,
+        &beside.corners,
+        &shown.traced,
+        run,
+    )?
+    .ok_or(OTHER)?;
     let made = |k: usize| projected.get("links").and_then(|links| links.get(k));
     let is_nameless = |made: &Value| {
         ["curve_edges", "curve_sides"].iter().all(|key| {
@@ -934,6 +1073,17 @@ fn link_faces(
     };
     if !shown.curves.iter().all(|c| shown.whole(c, along(c))) {
         return Ok(Linked::Lost(lost));
+    }
+    for (k, Traced { source, .. }) in shown.traced.iter().enumerate() {
+        let made = made(picked.len() + beside.corners.len() + k)
+            .ok_or("SolidCraft did not link the curve of another sketch")?;
+        let link = json!({
+            "kind": "project",
+            "source": {"type": "sketch_curve", "sketch": source.0, "curve": source.1},
+        });
+        let (points, _) = add_link(feature, link, made, &projected)?;
+        // The curve has an id of its own, so its ends need no name to be found again.
+        ends.extend(points.into_iter().map(|end| End { held: true, ..end }));
     }
     let mut ties = tie_ends(feature, shown, beside, &ends, &held)?;
     for (k, corner) in beside.corners.iter().enumerate() {
@@ -1053,7 +1203,9 @@ fn add_link(
         written.push(id);
     }
     let fields = link.as_object_mut().ok_or(BAD)?;
-    fields.insert("curve_edges".to_owned(), json!(names));
+    if fields.get("source").and_then(|source| source.get("type")) != Some(&json!("sketch_curve")) {
+        fields.insert("curve_edges".to_owned(), json!(names));
+    }
     if sides
         .iter()
         .any(|s| s.as_array().is_some_and(|a| !a.is_empty()))
@@ -1076,6 +1228,7 @@ fn tie_ends(
     let names: BTreeSet<&str> = shown
         .curves
         .iter()
+        .chain(shown.traced.iter().map(|traced| &traced.drawn))
         .flat_map(|curve| curve.points.iter())
         .chain(shown.points.iter().filter(|p| !beside.points.contains(*p)))
         .map(String::as_str)

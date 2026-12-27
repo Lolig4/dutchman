@@ -399,6 +399,7 @@ fn only_projected_sketch_records_are_linked() {
     ];
     let mut rows = rows.to_vec();
     rows[3]["projects_support"] = json!(true);
+    rows[0]["provenance"] = json!({"status": "unresolved", "reason": "sketch_entity"});
     let entities = ["a", "b", "c", "d"].map(|name| (name, name)).into();
     assert_eq!(
         grouped(&rows, &entities),
@@ -406,6 +407,7 @@ fn only_projected_sketch_records_are_linked() {
             .map(|(name, of_support)| Projection {
                 entities: [name.to_owned()].into(),
                 of_support,
+                of_sketch: name == "a",
             })
             .to_vec()
     );
@@ -429,6 +431,7 @@ fn each_sketch_keeps_the_projection_of_its_own_face() {
         .map(|(entity, of_support)| Projection {
             entities: [entity.to_owned()].into(),
             of_support,
+            of_sketch: false,
         })
         .to_vec();
     for id in ["s", "t"] {
@@ -1026,4 +1029,47 @@ fn an_arc_follows_an_edge_in_two_pieces() {
         &mut scene(&[("T", UP)], &[piece("T|A", 0.25, 1.0)]),
     );
     assert_eq!(history.unlinked.len(), 1);
+}
+
+/// Two parallel sketches 5 apart, the second with the projection of an arc of the first.
+#[test]
+fn a_projected_curve_of_another_sketch_is_the_one_exactly_across() {
+    let arc = |id: &str, radius: f64, link: Value| {
+        json!({"id": id, "type": "arc", "start": format!("{id}a"), "end": format!("{id}b"),
+            "center": "c", "radius": radius, "link": link})
+    };
+    let sketch = |z: f64, curves: Vec<Value>| {
+        let mut points = vec![json!({"id": "c", "world": [0.0, 0.0, z]})];
+        for curve in &curves {
+            let (id, r) = (
+                curve["id"].as_str().unwrap(),
+                curve["radius"].as_f64().unwrap(),
+            );
+            points.push(json!({"id": format!("{id}a"), "world": [r, 0.0, z]}));
+            points.push(json!({"id": format!("{id}b"), "world": [0.0, r, z]}));
+        }
+        json!({"points": points, "curves": curves,
+            "world_plane": {"x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}})
+    };
+    let own = sketch(5.0, vec![arc("a9", 3.0, Value::Null)]);
+    let drawn = written_curves(&own, &["a9".to_owned()]).unwrap().remove(0);
+    let find = |sketches: &[Value]| {
+        let sketches: Vec<(u64, &Value)> = (1..).zip(sketches).collect();
+        traced(&own, &drawn, &sketches)
+    };
+    let free = |id: &str, r: f64| arc(id, r, Value::Null);
+    let source = sketch(0.0, vec![free("a1", 2.0), free("a2", 3.0)]);
+    let copy = sketch(1.0, vec![arc("a1", 3.0, json!("j1"))]);
+    assert_eq!(find(&[source.clone()]), Ok((1, "a2".to_owned())));
+    // Another projection of the same curve is not its source.
+    assert_eq!(
+        find(&[copy.clone(), source.clone()]),
+        Ok((2, "a2".to_owned()))
+    );
+    assert!(find(&[source.clone(), source])
+        .unwrap_err()
+        .contains("several"));
+    assert!(find(&[sketch(0.0, vec![free("a1", 2.0)])])
+        .unwrap_err()
+        .contains("no curve"));
 }

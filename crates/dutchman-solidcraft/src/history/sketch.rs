@@ -282,6 +282,7 @@ pub(crate) fn map(
         points: Vec::new(),
         held: Vec::new(),
         support: Vec::new(),
+        traced: Vec::new(),
     };
     for projection in &ctx.projected {
         let mut curves = Vec::new();
@@ -323,6 +324,10 @@ pub(crate) fn map(
             // Those of other sketches wrote no curve here.
             let written = projected.curves.iter().skip(before).cloned();
             projected.support.extend(written);
+        }
+        if projection.of_sketch {
+            let written = projected.curves.iter().skip(before).cloned();
+            projected.traced.extend(written);
         }
     }
     if !projected.curves.is_empty() || !projected.points.is_empty() || projected.missing > 0 {
