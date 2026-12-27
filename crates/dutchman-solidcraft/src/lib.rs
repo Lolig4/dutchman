@@ -4975,7 +4975,6 @@ impl SolidCraftWriter {
             let bytes =
                 container::Container::empty().finish(&document::parameters_design(model, &[]))?;
             report.set_outcome(empty_outcome());
-            let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
         }
         let final_evaluator = self.final_evaluator();
@@ -5008,7 +5007,6 @@ impl SolidCraftWriter {
             );
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
             let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
-            let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
                 // Keep the root design outstanding through final checks and output writing.
                 p.finish_work((model.ir.design.features.len() as u64).max(1));
@@ -5035,7 +5033,6 @@ impl SolidCraftWriter {
                 features: Vec::new(),
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
-            let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
         }
         if parameters_only(model) {
@@ -5052,7 +5049,6 @@ impl SolidCraftWriter {
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
             let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
-            let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
         }
         if sketches_only(model) {
@@ -5097,7 +5093,6 @@ impl SolidCraftWriter {
             });
             let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
-            let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
         }
         let step = match &model.source_step {
@@ -5375,9 +5370,7 @@ impl SolidCraftWriter {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
         let bytes = self.with_images(model, bytes, report, final_evaluator.as_ref())?;
-        let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
-        let bytes = self.with_thumbnail(bytes, report);
-        Ok(bytes)
+        self.check_opening(bytes, report, final_evaluator.as_ref())
     }
 }
 
@@ -5435,7 +5428,7 @@ impl Writer for SolidCraftWriter {
             }
         };
         let bytes = if self.construction {
-            bytes
+            builder.with_thumbnail(bytes, report)
         } else {
             let cli = builder.selected_evaluator(&builder.replay);
             let named = cli.ok().and_then(|cli| {
@@ -5450,12 +5443,23 @@ impl Writer for SolidCraftWriter {
         };
         #[cfg(not(target_family = "wasm"))]
         answers::tell("while building");
-        if !self.construction {
-            #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(target_family = "wasm"))]
+        let bytes = if self.construction {
+            bytes
+        } else {
             session::finish();
-            self.verify_written(model, &bytes, report, progress);
-            #[cfg(not(target_family = "wasm"))]
+            // The picture belongs to the document as it is written, and changes nothing in it.
+            let picture = std::thread::scope(|scope| {
+                let picture = scope.spawn(|| builder.picture(&bytes));
+                self.verify_written(model, &bytes, report, progress);
+                picture.join().ok().flatten()
+            });
             answers::tell("while checking the written design");
+            thumbnail::pictured(bytes, picture, report)
+        };
+        #[cfg(target_family = "wasm")]
+        if !self.construction {
+            self.verify_written(model, &bytes, report, progress);
         }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))

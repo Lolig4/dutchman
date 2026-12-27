@@ -114,29 +114,29 @@ impl SolidCraftWriter {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            self.with_rendered_thumbnail(bytes, report)
+            let picture = self.picture(&bytes);
+            pictured(bytes, picture, report)
         }
     }
 
+    /// `bytes` with the picture, or why there is none. `None` where none is asked for.
     #[cfg(not(target_family = "wasm"))]
-    fn with_rendered_thumbnail(&self, bytes: Vec<u8>, report: &mut Report) -> Vec<u8> {
+    pub(crate) fn picture(&self, bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
         // A design too large for SolidCraft's check within the memory budget is too large
         // to render as well.
         if !supported(self.resolved_version())
             || matches!(self.verification, Verification::Off)
             || self.history_check_skipped().is_some()
         {
-            return bytes;
+            return None;
         }
-        let Ok(cli) = crate::verify::usable_cli(&self.verification) else {
-            return bytes;
-        };
+        let cli = crate::verify::usable_cli(&self.verification).ok()?;
         let render = || -> Result<Vec<u8>, String> {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let design = dir.path().join("design.sc");
             let picture = dir.path().join("picture.png");
             let log = tempfile::tempfile().map_err(|e| e.to_string())?;
-            std::fs::write(&design, &bytes).map_err(|e| e.to_string())?;
+            std::fs::write(&design, bytes).map_err(|e| e.to_string())?;
             let timeout = self.timeout.min(Duration::from_secs(30));
             let mut child =
                 crate::verify::spawn(&cli, "render a Parts library picture", |command| {
@@ -172,21 +172,32 @@ impl SolidCraftWriter {
             file.take(MAX_PNG as u64 + 1)
                 .read_to_end(&mut png)
                 .map_err(|e| e.to_string())?;
-            add(&bytes, &png)
+            add(bytes, &png)
         };
-        match render() {
-            Ok(pictured) => pictured,
-            Err(why) => {
-                report.push(
-                    Severity::Info,
-                    "Parts library picture",
-                    format!(
-                        "Picture skipped: {}; open and save in SolidCraft to create it",
-                        why.replace(['\n', '\r'], " ")
-                    ),
-                );
-                bytes
-            }
+        Some(render())
+    }
+}
+
+/// `bytes` or, where it was made, the same design with its picture.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn pictured(
+    bytes: Vec<u8>,
+    picture: Option<Result<Vec<u8>, String>>,
+    report: &mut Report,
+) -> Vec<u8> {
+    match picture {
+        None => bytes,
+        Some(Ok(pictured)) => pictured,
+        Some(Err(why)) => {
+            report.push(
+                Severity::Info,
+                "Parts library picture",
+                format!(
+                    "Picture skipped: {}; open and save in SolidCraft to create it",
+                    why.replace(['\n', '\r'], " ")
+                ),
+            );
+            bytes
         }
     }
 }
