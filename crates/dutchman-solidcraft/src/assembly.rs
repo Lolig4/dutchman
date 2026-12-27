@@ -932,6 +932,8 @@ struct PreparedPart {
     report: Report,
     history: Option<PreparedHistory>,
     references: Option<(history::History, Report)>,
+    /// The history of a part that has no geometry of its own.
+    own: Option<crate::bridged::Own>,
 }
 
 struct PreparedHistory {
@@ -1172,6 +1174,51 @@ fn map_and_check(
     })
 }
 
+/// Maps and checks the history of a part that has no geometry of its own, with every retry it
+/// gets.
+fn prepare_own(
+    writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
+    part: &Model,
+    source_losses: &[dutchman_core::Loss],
+    progress: Option<&dutchman_core::Progress<'_>>,
+) -> Result<crate::bridged::Own, Error> {
+    let own;
+    let stored = if part.ir.fragment {
+        design
+    } else {
+        own = DesignStates::new(part, source_losses, false);
+        &own
+    };
+    let (writer, replays) = writer.remembering();
+    let losses = own_losses(&part.name, source_losses);
+    let first = writer.own_attempt(part, &losses, stored, progress)?;
+    let kept = history::bridge::run(
+        &history::bridge::recorded(part, stored),
+        &replays,
+        first,
+        |retries| {
+            writer
+                .retrying(retries)
+                .own_attempt(part, &losses, stored, progress)
+        },
+        |retries| {
+            writer
+                .retrying(retries)
+                .bridge_probe(part, "", &losses, stored, progress)
+        },
+    );
+    kept
+}
+
+/// Whether the history of a part without geometry is mapped and checked by [`prepare_own`]: the
+/// bodies it makes have to be removed again.
+fn prepares_own_history(writer: &SolidCraftWriter, part: &Model) -> bool {
+    !writer.import_only
+        && faceless_history(part)
+        && crate::VersionGate::RemoveBody.supported(writer.resolved_version())
+}
+
 fn prepare_part(
     writer: &SolidCraftWriter,
     design: &DesignStates<'_>,
@@ -1183,7 +1230,8 @@ fn prepare_part(
     #[cfg(all(debug_assertions, not(target_family = "wasm")))]
     crate::slow_part(&part.name);
     let mut report = Report::default();
-    let step = if part.ir.geometry.bodies.is_empty() {
+    // An assembly places the bodies of its parts: only its own history is prepared here.
+    let step = if part.assembly.is_some() || part.ir.geometry.bodies.is_empty() {
         None
     } else {
         Some(step::restate_for_imports(part, &mut report)?)
@@ -1206,11 +1254,17 @@ fn prepare_part(
     } else {
         None
     };
+    let own = if step.is_none() && prepares_own_history(writer, part) {
+        Some(prepare_own(writer, design, part, source_losses, progress)?)
+    } else {
+        None
+    };
     Ok(PreparedPart {
         step,
         report,
         history,
         references,
+        own,
     })
 }
 
@@ -1228,7 +1282,13 @@ fn prepare_parts(
         return Vec::new();
     }
     let mut parts = Vec::new();
-    repeats::leaves(assembly, repeats, &mut Vec::new(), &mut parts);
+    repeats::with_parents(
+        assembly,
+        repeats,
+        &|part| prepares_own_history(writer, part),
+        &mut Vec::new(),
+        &mut parts,
+    );
     // Include geometry density, not just bodies: preparing one detailed body can keep
     // STEP, history and a replay child alive together. Prepared results stay resident
     // until the coordinator writes them, so also budget the whole retained queue.
@@ -1281,19 +1341,35 @@ fn prepare_parts(
         // Initialize version detection on the coordinator; workers only read the cache.
         writer.resolved_version();
     }
-    dutchman_core::parallel::prepare_ordered(&parts, workers, |part| {
+    // The longest history first: one left for the end would be waited for alone.
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|at| {
+        std::cmp::Reverse(
+            parts
+                .get(*at)
+                .map_or(0, |part| part.ir.design.features.len()),
+        )
+    });
+    let results = dutchman_core::parallel::prepare_ordered(&order, workers, |at| {
+        let part = *parts
+            .get(*at)
+            .ok_or_else(|| Error::Encode("no such part".to_owned()))?;
         #[cfg(test)]
         if let Some(hook) = writer.prepare_hook {
             hook(part);
         }
         let result = prepare_part(writer, design, part, source_losses, progress);
-        if result.is_ok() {
+        // An assembly is finished once its parts are written too.
+        if result.is_ok() && part.assembly.is_none() {
             if let Some(p) = progress {
                 p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
             }
         }
         result
-    })
+    });
+    let mut prepared: Vec<_> = order.into_iter().zip(results).collect();
+    prepared.sort_by_key(|(at, _)| *at);
+    prepared.into_iter().map(|(_, result)| result).collect()
 }
 
 /// Where `component` stands in the design, when it and each component it is in are placed
@@ -1828,7 +1904,8 @@ impl Builder<'_> {
                 None,
             )
         });
-        let prepared = if part.assembly.is_none() {
+        // In the order of [`repeats::with_parents`].
+        let prepared = if part.assembly.is_none() || prepares_own_history(self.writer, part) {
             self.prepared.next().flatten()
         } else {
             None
@@ -1839,11 +1916,13 @@ impl Builder<'_> {
         }
         let mut prepared_history = None;
         let mut prepared_references = None;
+        let mut prepared_own = None;
         let step = match prepared {
             Some(prepared) => {
                 self.report.append(prepared.report);
                 prepared_history = prepared.history;
                 prepared_references = prepared.references;
+                prepared_own = prepared.own;
                 prepared.step
             }
             None => match &part.assembly {
@@ -1887,7 +1966,7 @@ impl Builder<'_> {
                 }
                 self.inner.insert(component, occurrences);
                 if self.keeps_own_history(part) {
-                    self.own_history(part, component, &name)?;
+                    self.own_history(part, component, &name, prepared_own)?;
                 }
             }
             (None, Some(step)) => {
@@ -1967,7 +2046,9 @@ impl Builder<'_> {
                 }
             }
             (None, None) => {
-                if !(self.keeps_own_history(part) && self.own_history(part, component, &name)?) {
+                if !(self.keeps_own_history(part)
+                    && self.own_history(part, component, &name, prepared_own)?)
+                {
                     unwritten_appearances(part, self.report);
                 }
             }
@@ -2400,7 +2481,13 @@ impl Builder<'_> {
     /// parameters are written whenever its history maps, also for the features the history
     /// stops before, as for any other part; a parameter another component owns is left to
     /// that component. Says whether it wrote anything.
-    fn own_history(&mut self, part: &Model, component: u64, name: &str) -> Result<bool, Error> {
+    fn own_history(
+        &mut self,
+        part: &Model,
+        component: u64,
+        name: &str,
+        prepared: Option<crate::bridged::Own>,
+    ) -> Result<bool, Error> {
         use crate::VersionGate;
         let version = self.writer.resolved_version();
         if !VersionGate::RemoveBody.supported(version) {
@@ -2414,29 +2501,22 @@ impl Builder<'_> {
             own = DesignStates::new(part, &self.source_losses, false);
             &own
         };
-        let (writer, replays) = self.writer.remembering();
-        let losses = own_losses(&part.name, &self.source_losses);
-        let first = writer.own_attempt(part, &losses, stored, self.progress)?;
+        let prepared = match prepared {
+            Some(prepared) => prepared,
+            None => prepare_own(
+                self.writer,
+                self.design,
+                part,
+                &self.source_losses,
+                self.progress,
+            )?,
+        };
         let crate::bridged::Own {
             mut mapping,
             report: mut part_report,
             check,
             ..
-        } = history::bridge::run(
-            &history::bridge::recorded(part, stored),
-            &replays,
-            first,
-            |retries| {
-                writer
-                    .retrying(retries)
-                    .own_attempt(part, &losses, stored, self.progress)
-            },
-            |retries| {
-                writer
-                    .retrying(retries)
-                    .bridge_probe(part, "", &losses, stored, self.progress)
-            },
-        )?;
+        } = prepared;
         let mut as_written = history::as_written::AsWritten::default();
         let check = if let Some(mut check) = check {
             let bodies = match &mapping.result {

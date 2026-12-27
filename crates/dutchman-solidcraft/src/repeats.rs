@@ -165,14 +165,79 @@ pub(crate) fn leaves<'a>(
     path: &mut PartPath,
     parts: &mut Vec<&'a Model>,
 ) {
+    with_parents(assembly, repeats, &|_| false, path, parts);
+}
+
+/// The parts [`leaves`] gives, and before those of an assembly the assembly itself, where it is
+/// `wanted`.
+pub(crate) fn with_parents<'a>(
+    assembly: &'a Assembly,
+    repeats: &BTreeMap<PartPath, PartPath>,
+    wanted: &dyn Fn(&Model) -> bool,
+    path: &mut PartPath,
+    parts: &mut Vec<&'a Model>,
+) {
     for (index, part) in assembly.parts.iter().enumerate() {
         path.push(index);
         if !repeats.contains_key(path) {
             match &part.assembly {
-                Some(sub) => leaves(sub, repeats, path, parts),
+                Some(sub) => {
+                    if wanted(part) {
+                        parts.push(part);
+                    }
+                    with_parents(sub, repeats, wanted, path, parts);
+                }
                 None => parts.push(part),
             }
         }
         path.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wanted_assembly_comes_before_its_own_parts() {
+        let cube = dutchman_core::read(
+            dutchman_core::Format::InventorPart,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt"),
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
+        let part = |name: &str, parts: Option<Vec<Model>>| {
+            let mut model = cube.clone();
+            model.name = name.to_owned();
+            model.assembly = parts.map(|parts| Assembly {
+                parts,
+                placements: Vec::new(),
+                own_part: None,
+                joints: Vec::new(),
+                links: Vec::new(),
+                left_out: Vec::new(),
+                held: Vec::new(),
+                joint_notes: Vec::new(),
+                stored_placements: Vec::new(),
+                identities: Vec::new(),
+                definitions: Vec::new(),
+            });
+            model
+        };
+        let inner = part("inner", Some(vec![part("a", None)]));
+        let whole = part("whole", Some(vec![inner, part("b", None)]));
+        let names = |wanted: &dyn Fn(&Model) -> bool| {
+            let mut parts = Vec::new();
+            let assembly = whole.assembly.as_ref().unwrap();
+            let path = &mut PartPath::default();
+            with_parents(assembly, &BTreeMap::new(), wanted, path, &mut parts);
+            parts
+                .iter()
+                .map(|part| part.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&|_| true), ["inner", "a", "b"]);
+        assert_eq!(names(&|_| false), ["a", "b"]);
     }
 }
