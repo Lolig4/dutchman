@@ -781,6 +781,9 @@ pub enum VersionGate {
     SplitByPick,
     /// A sketch point held halfway along an arc.
     ArcMidpoint,
+    /// The signed gap between two round curves, by which an offset one keeps its side. SolidCraft
+    /// has it since 0.61.0; like all new work it starts at the newest release named here.
+    SignedCircleGap,
     /// Scoped extrude booleans and identities for consumed body results.
     ScopedBodies,
     /// Blends selected by a proven closed circular path.
@@ -836,7 +839,9 @@ impl VersionGate {
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve | Self::BodyTransfer => SolidCraftVersion::V0_60_0,
-            Self::TwoDistanceFillet | Self::SplitByPick => SolidCraftVersion::V0_68_0,
+            Self::TwoDistanceFillet | Self::SplitByPick | Self::SignedCircleGap => {
+                SolidCraftVersion::V0_68_0
+            }
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,

@@ -929,10 +929,17 @@ impl Mapper<'_, '_> {
                     json!({"type": "point_line_distance", "p": copy.start?, "l": b, "value": value}),
                 )
             } else {
+                // The gap from the far edge of the larger one to the near edge of the smaller one
+                // has a sign, so neither can come to lie on the other side when both grow.
+                let is_signed =
+                    crate::VersionGate::SignedCircleGap.supported(self.ctx.target_version);
+                let circles = if is_signed { "far_a" } else { "nested" };
+                let is_inside = self.curve_radius(copy)? < self.curve_radius(source)?;
+                let (large, small) = if is_inside { (b, a) } else { (a, b) };
                 (
                     json!({"type": "concentric", "a": a, "b": b}),
-                    json!({"type": "circle_circle_distance", "a": a, "b": b, "value": value,
-                        "circles": "nested"}),
+                    json!({"type": "circle_circle_distance", "a": large, "b": small,
+                        "value": value, "circles": circles}),
                 )
             };
             out.push(relation);
@@ -2202,7 +2209,7 @@ mod tests {
                 "start_angle": 0.0, "end_angle": 1.0}),
             )
         };
-        let run = |copy: f64, value: f64, stated: bool| {
+        let run_for = |target: crate::SolidCraftVersion, copy: f64, value: f64, stated: bool| {
             let model = json!({
                 "sketch_entities": [
                     line("a", [0.0, 0.0], [10.0, 0.0]), line("x", [8.0, 2.0], [1.0, 2.0]),
@@ -2215,6 +2222,7 @@ mod tests {
                     "parameter": "d"}}],
             });
             let mut ctx = Context::testing(&model);
+            ctx.target_version = target;
             ctx.params.insert("d".to_owned(), "gap".to_owned());
             let mut builder = Builder::default();
             let mut report = Report::default();
@@ -2223,6 +2231,8 @@ mod tests {
             }
             map(SKETCH, "S", &ctx, &mut builder, &mut report)
         };
+        let newest = crate::SolidCraftVersion::V0_68_0;
+        let run = |copy: f64, value: f64, stated: bool| run_for(newest, copy, value, stated);
         for value in [2.0, -2.0] {
             let out = run(7.0, value, false);
             let kinds: Vec<&str> = out.iter().map(|c| c["type"].as_str().unwrap()).collect();
@@ -2239,8 +2249,14 @@ mod tests {
                 assert!((dimension["value"].as_f64().unwrap() - 2.0).abs() < 1e-9);
                 assert_eq!(dimension["param"], "gap");
             }
-            assert_eq!(out[3]["circles"], "nested");
+            assert_eq!(out[3]["circles"], "far_a");
+            assert_eq!((&out[3]["a"], &out[3]["b"]), (&json!(3), &json!(2)));
         }
+        // The larger one comes first, also where the copy is inside.
+        let out = run(3.0, 2.0, false);
+        assert_eq!((&out[3]["a"], &out[3]["b"]), (&json!(2), &json!(3)));
+        let out = run_for(crate::SolidCraftVersion::V0_60_0, 7.0, 2.0, false);
+        assert_eq!(out[3]["circles"], "nested");
         // One copy at another distance: not this offset.
         assert!(run(8.0, 2.0, false).is_empty());
         assert!(run(7.0, 2.0, true).is_empty());

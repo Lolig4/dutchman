@@ -222,11 +222,21 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
             vec![d[0], d[1]]
         }
         "circle_circle_distance"
-            if constraint.get("circles").and_then(Value::as_str) == Some("nested") =>
+            if matches!(
+                constraint.get("circles").and_then(Value::as_str),
+                Some("nested" | "far_a")
+            ) =>
         {
             let (x, y) = (a()?, b()?);
             let gap = norm(sub(point(v, centre(x)?), point(v, centre(y)?)));
-            vec![(radius(x, v)? - radius(y, v)?).abs() - gap]
+            let step = radius(x, v)? - radius(y, v)?;
+            vec![
+                if constraint.get("circles").and_then(Value::as_str) == Some("nested") {
+                    step.abs() - gap
+                } else {
+                    step + gap
+                },
+            ]
         }
         "midpoint" => {
             let m = point(v, p()?);
