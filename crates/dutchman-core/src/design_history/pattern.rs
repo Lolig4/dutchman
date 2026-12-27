@@ -622,16 +622,21 @@ fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Va
             out
         }
     };
-    if let Some(second) = layout
-        .get("second")
-        .filter(|second| !second.is_null() && !undirected_seed_row(second, binder))
-    {
+    if out.get("kind").and_then(Value::as_str) == Some("linear") {
+        out.extend(run_parameters(layout.pointer("/first/run")));
+    }
+    let second = layout.get("second").filter(|second| !second.is_null());
+    if let Some(seed_row) = second.filter(|second| undirected_seed_row(second, binder)) {
+        if let Some(row) = kept_seed_row(seed_row, &out, binder) {
+            out.insert("second".into(), row);
+        }
+    } else if let Some(source) = second {
         let Run::Regular {
             direction,
             count,
             spacing,
             symmetric,
-        } = linear_run(second, binder)?
+        } = linear_run(source, binder)?
         else {
             return Err("an irregular second run is not projected yet".to_owned());
         };
@@ -645,6 +650,7 @@ fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Va
         if symmetric {
             second.insert("symmetric".into(), json!(true));
         }
+        second.extend(run_parameters(source.get("run")));
         out.insert("second".into(), Value::Object(second));
     }
     if !omitted.is_empty() {
@@ -689,6 +695,70 @@ fn undirected_seed_row(run: &Value, binder: &Binder<'_>) -> bool {
             .pointer("/run/spacing/value/count")
             .and_then(|count| binder.constant(count))
             == Some(1.0)
+}
+
+/// The seed row of [`undirected_seed_row`] with the parameter of its count, where the source
+/// keeps the row's extent at zero: however many instances it gets, they lie on the first run's,
+/// so any direction across that run states the same. `None` when the extent could move them, or
+/// no parameter gives the count.
+fn kept_seed_row(run: &Value, first: &Map<String, Value>, binder: &Binder<'_>) -> Option<Value> {
+    let spacing = run.pointer("/run/spacing")?;
+    let extent = match kind(spacing)? {
+        "pitch" => payload(spacing).get("pitch")?,
+        "span" => payload(spacing).get("span")?,
+        _ => return None,
+    };
+    if binder.constant(extent)? != 0.0 {
+        return None;
+    }
+    let count = parameter_id(payload(spacing).get("count")?)?;
+    let [x, y, z] = vector(first.get("direction")?)?;
+    // Across the axis the run leans on least.
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    let across = if ax <= ay && ax <= az {
+        [0.0, z, -y]
+    } else if ay <= az {
+        [-z, 0.0, x]
+    } else {
+        [y, -x, 0.0]
+    };
+    Some(json!({"direction": xyz(across), "spacing": 0.0, "count": 1, "count_parameter": count}))
+}
+
+/// The parameter a dimension takes its value from.
+fn parameter_id(dimension: &Value) -> Option<&str> {
+    (kind(dimension) == Some("parameter"))
+        .then(|| payload(dimension).as_str())
+        .flatten()
+}
+
+/// The parameters that give a regular run its count and its spacing (`spacing_parameter`) or
+/// the length over all its instances (`span_parameter`), so that the run follows them.
+fn run_parameters(run: Option<&Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(spacing) = run.and_then(|run| run.get("spacing")) else {
+        return out;
+    };
+    let extent = match kind(spacing) {
+        Some("pitch") => ("pitch", "spacing_parameter"),
+        Some("span") => ("span", "span_parameter"),
+        _ => return out,
+    };
+    for (key, name) in [("count", "count_parameter"), extent] {
+        let Some(dimension) = payload(spacing).get(key) else {
+            continue;
+        };
+        let negated = kind(dimension) == Some("negated");
+        let id = if negated {
+            payload(dimension).as_str()
+        } else {
+            parameter_id(dimension)
+        };
+        if let Some(id) = id {
+            out.insert(name.to_owned(), json!(id));
+        }
+    }
+    out
 }
 
 fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
@@ -1103,6 +1173,64 @@ mod tests {
         assert_eq!(row["pattern"]["count"], 3);
         assert!(row["pattern"].get("second").is_none());
         assert!(project_with(2.0).unwrap_err().contains("direction"));
+    }
+
+    #[test]
+    fn a_seed_row_keeps_the_parameter_of_its_count_while_its_extent_is_zero() {
+        let parameter = |id: &str, value: f64| {
+            let (kind, value) = if matches!(id, "rows" | "columns") {
+                (
+                    json!({"kind": "integer"}),
+                    json!({"kind": "integer", "value": value as i64}),
+                )
+            } else {
+                (
+                    json!({"kind": "quantity",
+                        "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}}),
+                    json!({"kind": "number", "value": value}),
+                )
+            };
+            json!({"id": id, "name": id, "kind": kind, "value": value,
+                "definition": {"kind": "expression", "value": {"kind": "neutral",
+                    "value": {"text": "n", "refs": [], "measures": []}}}})
+        };
+        let by = |id: &str| json!({"kind": "parameter", "value": id});
+        let row = |form: &str, key: &str, extent: f64| {
+            let design = json!({"parameters": [parameter("rows", 1.0), parameter("reach", extent),
+                parameter("columns", 3.0), parameter("step", 20.0)]});
+            let spacing = |count: &str, given: &str| {
+                let mut value = json!({"count": by(count)});
+                value[key] = by(given);
+                json!({"kind": form, "value": value})
+            };
+            let mut first = linear_run([1.0, 0.0, 0.0], json!({}));
+            first["run"]["spacing"] = spacing("columns", "step");
+            let mut second = linear_run([0.0, 1.0, 0.0], json!({}));
+            second["run"]["spacing"] = spacing("rows", "reach");
+            second["direction"] = json!({"inputs": [{"reference": {"kind": "picks", "value":
+                {"at": {"kind": "input"}, "picks": {"kind": "unread"}}}}],
+                "after": [], "resolved_in": {}});
+            super::linear(
+                &json!({"first": first, "second": second}),
+                Vec::new(),
+                &super::Binder::new(&design),
+            )
+            .unwrap()
+        };
+        for (form, key, name) in [
+            ("pitch", "pitch", "spacing_parameter"),
+            ("span", "span", "span_parameter"),
+        ] {
+            let kept = row(form, key, 0.0);
+            assert_eq!(kept["count_parameter"], "columns");
+            assert_eq!(kept[name], "step");
+            assert_eq!(kept["second"]["count"], 1);
+            assert_eq!(kept["second"]["count_parameter"], "rows");
+            let [x, y, z] = super::vector(&kept["second"]["direction"]).unwrap();
+            assert!(x == 0.0 && y.hypot(z) > 0.5, "not across the first run");
+            // Its copies would go somewhere, and the source does not say where.
+            assert!(row(form, key, 7.0).get("second").is_none());
+        }
     }
 
     #[test]

@@ -1401,6 +1401,10 @@ impl History {
                 ("extent", "distance"),
                 ("extent", "distance2"),
                 ("", "angle"),
+                ("pattern", "count1"),
+                ("pattern", "spacing1"),
+                ("pattern", "count2"),
+                ("pattern", "spacing2"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)

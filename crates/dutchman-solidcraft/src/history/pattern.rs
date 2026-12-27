@@ -194,7 +194,64 @@ pub(crate) fn map(
             ctx.unnamed_bodies = unnamed_before;
         }
     }
+    if let (Some(pattern), Some(layout)) = (pattern, out.get_mut("pattern")) {
+        follow_parameters(pattern, layout, ctx);
+    }
     Ok(out)
+}
+
+/// Puts the parameters that give a linear pattern its counts and spacings into its mapped
+/// layout, so that the pattern follows them. An amount whose parameter does not hold what the
+/// source placed stays a number.
+fn follow_parameters(pattern: &Value, layout: &mut Value, ctx: &Context) {
+    if pattern.get("kind").and_then(Value::as_str) != Some("linear") {
+        return;
+    }
+    let Some(layout) = layout.as_object_mut() else {
+        return;
+    };
+    let given = |run: &Value, key: &str| -> Option<(String, f64)> {
+        let id = run.get(key)?.as_str()?;
+        let value = number(ctx.row("parameters", id)?.pointer("/value/value"))?;
+        Some((ctx.params.get(id)?.clone(), value))
+    };
+    let agree = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0);
+    for (run, count_key, spacing_key) in [
+        (Some(pattern), "count1", "spacing1"),
+        (pattern.get("second"), "count2", "spacing2"),
+    ] {
+        let Some(run) = run.filter(|run| !run.is_null()) else {
+            continue;
+        };
+        let (Some(count), Some(spacing)) = (number(run.get("count")), number(run.get("spacing")))
+        else {
+            continue;
+        };
+        let count_name = given(run, "count_parameter")
+            .filter(|(_, value)| agree(*value, count))
+            .map(|(name, _)| name);
+        // The run's direction holds the sign, the spacing is what the parameter measures along it.
+        let signed = |(name, value): (String, f64), whole: f64| {
+            if agree(value, whole) {
+                Some(name)
+            } else {
+                agree(-value, whole).then(|| format!("-{name}"))
+            }
+        };
+        let pitch = given(run, "spacing_parameter").and_then(|found| signed(found, spacing));
+        let span = given(run, "span_parameter")
+            .and_then(|found| signed(found, spacing * (count - 1.0)))
+            .map(|span| match &count_name {
+                Some(count) => format!("{span} / ({count} - 1)"),
+                None => format!("{span} / {}", count - 1.0),
+            });
+        if let Some(expression) = pitch.or(span).filter(|_| spacing > 0.0) {
+            layout.insert(spacing_key.to_owned(), json!(expression));
+        }
+        if let Some(name) = count_name {
+            layout.insert(count_key.to_owned(), json!(name));
+        }
+    }
 }
 
 /// The names of the bodies a pattern of one new-body feature makes, written with the pattern
@@ -797,8 +854,10 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
                 let dir2 = v3(second.get("direction"))
                     .and_then(unit)
                     .ok_or("its second direction is malformed")?;
+                // A row of the seed alone may state that its instances would lie on it.
+                let seed_only = instance_count(second.get("count"))? == 1;
                 let spacing2 = number(second.get("spacing"))
-                    .filter(|s| *s > 0.0)
+                    .filter(|s| *s > 0.0 || (seed_only && *s == 0.0))
                     .ok_or("its second spacing is malformed")?;
                 if let Some(fields) = out.as_object_mut() {
                     fields.insert("dir2".to_owned(), json!(dir2));
@@ -979,6 +1038,41 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linear_pattern_follows_the_parameters_that_place_it() {
+        let row =
+            |id: &str, value: f64| json!({"id": id, "value": {"kind": "length", "value": value}});
+        let model = json!({"parameters": [row("n", 3.0), row("m", 1.0), row("step", -20.0),
+            row("reach", 40.0), row("other", 21.0)]});
+        let mut ctx = Context::new(&model);
+        for id in ["n", "m", "step", "reach", "other"] {
+            ctx.params.insert(id.to_owned(), id.to_uppercase());
+        }
+        let x = json!({"x": 1.0, "y": 0.0, "z": 0.0});
+        let written = |key: &str, id: &str| {
+            let mut pattern = json!({"kind": "linear", "direction": x, "spacing": 20.0,
+                "count": 3, "count_parameter": "n",
+                "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 0.0,
+                    "count": 1, "count_parameter": "m"}});
+            pattern[key] = json!(id);
+            let mut layout = layout(Some(&pattern)).unwrap();
+            assert_eq!(layout_instances(&layout), Some(3));
+            follow_parameters(&pattern, &mut layout, &ctx);
+            layout
+        };
+        let by_step = written("spacing_parameter", "step");
+        assert_eq!(by_step["count1"], "N");
+        assert_eq!(by_step["spacing1"], "-STEP");
+        assert_eq!(by_step["count2"], "M");
+        assert_eq!(by_step["spacing2"], "0 mm");
+        assert_eq!(
+            written("span_parameter", "reach")["spacing1"],
+            "REACH / (N - 1)"
+        );
+        // A parameter that does not hold the spacing does not give it.
+        assert_eq!(written("spacing_parameter", "other")["spacing1"], "20 mm");
+    }
 
     #[test]
     fn malformed_or_oversized_chains_do_not_emit_partial_features() {
