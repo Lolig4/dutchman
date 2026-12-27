@@ -50,6 +50,14 @@ unit. These parameters remain readable in editable history. Declared units keep
 the existing display behavior, and composite or unsupported quantities still
 fall back with a named reason.
 
+Fillet and chamfer edge picks can resolve from the names of their adjacent faces
+in the feature's stored input state, including picks with named end faces.
+A unique adjacent-face match is sufficient. When several edges match, end-face
+names narrow the choice; absent end names and a narrowing that removes every
+candidate are ignored. Remaining ambiguity or pick endpoints that lie elsewhere
+keeps the feature from rebuilding and is reported. Stored exact names and
+resolved input-edge identities take precedence.
+
 ## Parts (`.sldprt`)
 
 If a part ends early or its storage header cannot be read, Dutchman says the file

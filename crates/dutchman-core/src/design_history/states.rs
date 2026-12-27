@@ -1203,6 +1203,24 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     if edge_faces.len() > SAMPLED_EDGES {
         return None;
     }
+    // All faces incident to each vertex, including faces reached through other
+    // edges. Build this before sampling so an unread carrier cannot hide adjacency.
+    let mut vertex_faces: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (edge, beside) in &edge_faces {
+        if let Some(ends) = stored_edges
+            .get(edge.as_str())
+            .and_then(|row| row.get("ends"))
+        {
+            for at in ["start", "end"] {
+                if let Some(vertex) = ends.get(at).and_then(Value::as_str) {
+                    vertex_faces
+                        .entry(vertex)
+                        .or_default()
+                        .extend(beside.iter().copied());
+                }
+            }
+        }
+    }
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
     let mut geometry_ir = CadIr::empty();
@@ -1243,6 +1261,19 @@ fn sample_input(state: &StoredState) -> Option<Value> {
                     if let Some(ends) = stored_edges.get(edge.as_str()).and_then(|e| e.get("ends"))
                     {
                         fields.insert("ends_vertices".to_owned(), ends.clone());
+                        let at = |key: &str| {
+                            ends.get(key)
+                                .and_then(Value::as_str)
+                                .and_then(|id| vertex_faces.get(id))
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .collect::<Vec<_>>()
+                        };
+                        fields.insert(
+                            "ends_faces".to_owned(),
+                            json!({"start": at("start"), "end": at("end")}),
+                        );
                     }
                 }
                 sampled.push(sample);

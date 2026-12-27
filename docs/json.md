@@ -3208,6 +3208,11 @@ vertex). Each sampled input edge gains `ends_vertices`, the vertex ids at its `s
 `variable fillets` and carry `history/fillet-construction-unresolved`. No report schema
 version changes.
 
+Sampled input edges also carry `ends_faces`, an object with `start` and `end`
+arrays of face ids incident to each end vertex. These include faces reached
+through other edges at that vertex and support bounded edge names with named
+ends. This is additive projected-history data; report schemas are unchanged.
+
 `history.features[].fillet_order_evidence` is optional for two-offset fillets:
 `schema convention` identifies order established by CADIR's forward-loop or first-face-set
 convention; `none` means it was not established. Absent when that proof was not attempted.

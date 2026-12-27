@@ -157,6 +157,18 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
         sample["ends_vertices"]["start"].is_string()
             && sample["ends_vertices"]["start"] != sample["ends_vertices"]["end"]
     }));
+    // Every cube vertex lies on three faces, including a third face not beside
+    // this particular edge. The two end caps differ.
+    for sample in samples {
+        let start = sample["ends_faces"]["start"].as_array().unwrap();
+        let end = sample["ends_faces"]["end"].as_array().unwrap();
+        assert_eq!(start.len(), 3);
+        assert_eq!(end.len(), 3);
+        assert_ne!(start, end);
+        for face in sample["faces"].as_array().unwrap() {
+            assert!(start.contains(face) && end.contains(face));
+        }
+    }
     let view = crate::ir_wire::to_value(&ir).unwrap();
     assert_eq!(view["model"]["feature_input_topologies"], json!([input]));
     let again = crate::ir_wire::from_value(view).unwrap();

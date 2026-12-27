@@ -345,3 +345,34 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     let unstored = input_bodies(&maker, "consumer", &plan).unwrap_err();
     assert!(unstored.contains("without a stored result"), "{unstored}");
 }
+
+#[test]
+fn bounded_edge_body_targets_keep_input_membership_ambiguity_and_ownership_checks() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let face = json!({"kind":"generated","value":{"kind":"face","feature":"base"}});
+    let end = json!({"kind":"generated","value":{"kind":"face","feature":"cap"}});
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"bounded","value":{"faces":[face],"ends":[end]}}}}]}});
+    let state = json!({"id":"before","input_of":"consumer","bodies":["body"],
+        "edges":["a"],"faces":["side","cap"],"face_owners":[{"face":"side","body":"body"}],
+        "entity_names":[{"entity":{"kind":"face","value":"side"},"name":face},
+            {"entity":{"kind":"face","value":"cap"},"name":end}],
+        "edge_geometry":[{"edge":"a","faces":["side"]},{"edge":"b","faces":["side"]}]});
+    // This shared target path is used by holes, sweeps, and Boolean operands.
+    plan.input_topologies = vec![state.clone()];
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["body"]
+    );
+    assert!(input_bodies(&selection, "later", &plan).is_err());
+    plan.input_topologies[0]["edges"] = json!(["a", "b"]);
+    assert!(input_bodies(&selection, "consumer", &plan).is_err());
+    plan.input_topologies[0] = state.clone();
+    plan.input_topologies[0]["edges"] = json!([]);
+    assert!(input_bodies(&selection, "consumer", &plan).is_err());
+    plan.input_topologies[0] = state;
+    plan.input_topologies[0]["face_owners"][0]["body"] = json!("outside");
+    assert!(input_bodies(&selection, "consumer", &plan).is_err());
+}
