@@ -24,7 +24,61 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         Some("rotate") => Some(ROTATE_REFUSAL),
         _ => None,
     };
+    if refusal.is_none() {
+        if let Some(parts) = by_body(definition, ctx) {
+            return each_body(feature, &parts, ctx);
+        }
+    }
     map_motion(feature, definition, ctx).map_err(|reason| refusal.map_or(reason, str::to_owned))
+}
+
+/// `definition` once for each body that owns some of its faces, with those faces alone. `None`
+/// where one body owns them all or the input state does not give each face one owner.
+fn by_body(definition: &Value, ctx: &Context) -> Option<Vec<Value>> {
+    let selection = definition.pointer("/faces/value")?;
+    let faces = selection.get("faces")?.as_array()?;
+    let owners = ctx
+        .row(
+            "feature_input_topologies",
+            selection.get("state")?.as_str()?,
+        )?
+        .get("face_owners")?
+        .as_array()?;
+    let mut groups: Vec<(&Value, Vec<&Value>)> = Vec::new();
+    for face in faces {
+        let mut rows = owners.iter().filter(|row| row.get("face") == Some(face));
+        let body = rows.next()?.get("body")?;
+        if rows.next().is_some() {
+            return None;
+        }
+        match groups.iter_mut().find(|(known, _)| *known == body) {
+            Some((_, group)) => group.push(face),
+            None => groups.push((body, vec![face])),
+        }
+    }
+    if groups.len() < 2 || !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        return None;
+    }
+    groups
+        .into_iter()
+        .map(|(_, group)| {
+            let mut part = definition.clone();
+            *part.pointer_mut("/faces/value/faces")? = json!(group);
+            Some(part)
+        })
+        .collect()
+}
+
+/// SolidCraft offsets the faces of one body at a time, so an offset over several bodies is one
+/// feature for each. They touch different bodies, so their order does not matter.
+fn each_body(feature: &Value, parts: &[Value], ctx: &mut Context) -> Result<Value, String> {
+    let mut mapped = parts
+        .iter()
+        .map(|part| map_motion(feature, part, ctx))
+        .collect::<Result<Vec<_>, _>>()?;
+    let last = mapped.pop().ok_or("its face selection is empty")?;
+    ctx.extra.extend(mapped);
+    Ok(last)
 }
 
 fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
@@ -301,6 +355,33 @@ fn sole_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faces_of_several_bodies_are_offset_one_body_at_a_time() {
+        let model = json!({"model": {"feature_input_topologies": [{"id": "state", "face_owners": [
+            {"face": "a", "body": "1"}, {"face": "b", "body": "2"}, {"face": "c", "body": "1"}]}]}});
+        let ctx = Context::testing(&model["model"]);
+        let faces = |faces: Value| {
+            let definition = json!({"motion": {"kind": "offset", "distance": 2.0},
+                "faces": {"kind": "historical", "value": {"state": "state", "faces": faces}}});
+            let parts = by_body(&definition, &ctx)?;
+            assert!(parts
+                .iter()
+                .all(|part| part["motion"] == definition["motion"]));
+            Some(
+                parts
+                    .iter()
+                    .map(|part| part["faces"]["value"]["faces"].clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            faces(json!(["a", "b", "c"])),
+            Some(vec![json!(["a", "c"]), json!(["b"])])
+        );
+        assert_eq!(faces(json!(["a", "c"])), None);
+        assert_eq!(faces(json!(["a", "unowned"])), None);
+    }
 
     #[test]
     fn unresolved_face_transforms_keep_their_original_refusal() {

@@ -22368,13 +22368,13 @@ fn offset_faces_move_on_the_one_body_that_owns_them_in_a_several_body_input() {
 }
 
 #[test]
-fn offset_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
+fn offset_faces_refuse_faces_of_an_unnamed_body_or_without_an_owner() {
     let _integration_test = crate::parallel_test();
     for (owners, faces, reason) in [
         (
             vec![("target", "1"), ("side0", "2")],
             vec!["target", "side0"],
-            "its faces belong to several bodies",
+            "its faces' owner body is not one body",
         ),
         (
             vec![("target", "1")],
