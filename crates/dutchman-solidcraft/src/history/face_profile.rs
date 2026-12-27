@@ -40,7 +40,7 @@ const TAU: f64 = std::f64::consts::TAU;
 
 /// One boundary edge of a face, as its samples describe it.
 #[derive(Clone, Debug)]
-enum Edge {
+pub(super) enum Edge {
     Line {
         start: V3,
         end: V3,
@@ -1207,6 +1207,17 @@ fn point_in(face: &Boundary, planar_only: bool, deep: bool) -> Result<V3, String
 /// try interval midpoints on bounded scan lines through the same loops.
 fn planar_point(face: &Boundary, origin: V3, normal: V3) -> Result<V3, String> {
     planar_point_with_clearance(face, origin, normal, false)
+}
+
+/// A point inside the planar face with the boundary `edges`, on the plane through `origin`
+/// square to `normal`.
+pub(super) fn point_within(edges: Vec<Edge>, origin: V3, normal: V3) -> Option<V3> {
+    let face = Boundary {
+        source_id: None,
+        edges,
+        area: 0.0,
+    };
+    planar_point(&face, origin, normal).ok()
 }
 
 /// Offset faces compare scan-line candidates even when a corner triangle fits.

@@ -1319,6 +1319,10 @@ fn consumed_target(
     if !historical && ctx.named_bodies.iter().any(|(known, _)| known == target) {
         return Ok(None);
     }
+    // The history already built the body its input state holds.
+    if historical && input_state_body(source, selection, ctx).is_ok() {
+        return Ok(None);
+    }
     super::base::import_consumed(source, target, ctx)
 }
 
@@ -1442,20 +1446,37 @@ const MAX_TOOL_CURVES: usize = 1000;
 /// Distance (mm) within which two curve ends of a sketch tool meet.
 const TOOL_ENDS_MEET: f64 = 1e-6;
 
-/// The sketch tool a Split Face path names. SolidCraft sweeps every solid curve of the sketch
-/// along its normal, joined end to end: a closed chain cuts along itself, and an open chain
-/// continues straight past its ends along their tangents. So the tool is mapped when its
-/// curves are lines, arcs and circles of one earlier planar sketch, no three of them meet at
-/// a point, and every open end is on a line, whose extension is the source's extended tool.
-/// A tool the source does not extend (`extend` false) is mapped only when it has no open end.
-fn sketch_tool(
+/// One curve of a splitting tool, as the mapped sketch names it.
+struct ToolCurve {
+    id: String,
+    line: bool,
+    /// Its two ends in the sketch plane; a closed curve has none.
+    ends: Option<[[f64; 2]; 2]>,
+}
+
+impl ToolCurve {
+    fn ends_at(&self, point: [f64; 2]) -> bool {
+        self.ends.into_iter().flatten().any(|[x, y]| {
+            let [u, v] = point;
+            (x - u).hypot(y - v) <= TOOL_ENDS_MEET
+        })
+    }
+
+    fn meets(&self, other: &Self) -> bool {
+        self.ends
+            .into_iter()
+            .flatten()
+            .any(|end| other.ends_at(end))
+    }
+}
+
+/// The mapped sketch and the curves of it that `path` names as a splitting tool.
+fn tool_curves<'c>(
     path: Option<&Value>,
-    extend: bool,
-    ctx: &Context,
-    preceding: &[Value],
-) -> Result<SketchTool, String> {
+    ctx: &'c Context,
+    what: &str,
+) -> Result<(&'c super::sketch::Mapped, Vec<ToolCurve>), String> {
     let path = path.unwrap_or(&Value::Null);
-    let what = "split face tool";
     let (sketch, picked) = match path.get("kind").and_then(Value::as_str) {
         Some("sketch") => (
             path.get("value")
@@ -1547,9 +1568,7 @@ fn sketch_tool(
             .and_then(|index| mapped.points.get(index))
             .map(|(_, at)| *at)
     };
-    // Each open curve's two ends, and whether the curve there is a line.
-    let mut ends: Vec<([f64; 2], bool)> = Vec::new();
-    let mut ids = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
     for entity in &picked {
         let curve = mapped
             .curve(entity)
@@ -1559,14 +1578,13 @@ fn sketch_tool(
                 "a {what} of a curve written in pieces is not supported yet"
             ));
         }
-        match curve.kind {
-            "circle" | "ellipse" => {}
+        let ends = match curve.kind {
+            "circle" | "ellipse" => None,
             "line" | "arc" => {
                 let (Some(start), Some(end)) = (at(curve.start), at(curve.end)) else {
                     return Err(format!("its {what} has a curve whose ends are not placed"));
                 };
-                ends.push((start, curve.kind == "line"));
-                ends.push((end, curve.kind == "line"));
+                Some([start, end])
             }
             other => {
                 return Err(format!(
@@ -1574,9 +1592,43 @@ fn sketch_tool(
                     if other.is_empty() { "these" } else { other }
                 ))
             }
-        }
-        ids.insert(curve.id.clone());
+        };
+        out.push(ToolCurve {
+            id: curve.id.clone(),
+            line: curve.kind == "line",
+            ends,
+        });
     }
+    Ok((mapped, out))
+}
+
+/// The sketch tool a Split Face path names. SolidCraft sweeps every solid curve of the sketch
+/// along its normal, joined end to end: a closed chain cuts along itself, and an open chain
+/// continues straight past its ends along their tangents. So the tool is mapped when its
+/// curves are lines, arcs and circles of one earlier planar sketch, no three of them meet at
+/// a point, and every open end is on a line, whose extension is the source's extended tool.
+/// A tool the source does not extend (`extend` false) is mapped only when it has no open end.
+fn sketch_tool(
+    path: Option<&Value>,
+    extend: bool,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Result<SketchTool, String> {
+    let what = "split face tool";
+    let (mapped, found) = tool_curves(path, ctx, what)?;
+    // Each open curve's two ends, and whether the curve there is a line.
+    let ends: Vec<([f64; 2], bool)> = found
+        .iter()
+        .flat_map(|curve| {
+            curve
+                .ends
+                .into_iter()
+                .flatten()
+                .map(|end| (end, curve.line))
+        })
+        .collect();
+    let ids: std::collections::BTreeSet<String> =
+        found.iter().map(|curve| curve.id.clone()).collect();
     for (point, line) in &ends {
         let meeting = ends
             .iter()
@@ -1650,7 +1702,7 @@ fn sketch_tool(
     })
 }
 
-/// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece
+/// Splits one body by a plane, coplanar input faces or sketch curves. By a plane, SolidCraft keeps the body's name for the piece
 /// on the side the plane's normal points to and names the piece on the other side; the
 /// source's two result bodies are matched to them by the side their vertices lie on. When they
 /// cannot be, neither piece keeps a source identity, so a later feature selecting one is
@@ -1738,6 +1790,14 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         _ => return Err("splitting several bodies at once is not supported yet".to_owned()),
     };
     let tool = definition.get("tool").unwrap_or(&Value::Null);
+    let before = definition
+        .pointer("/targets/value/bodies/0")
+        .and_then(Value::as_str)
+        .and_then(|body| recorded(source, body, true, ctx));
+    if tool.get("kind").and_then(Value::as_str) == Some("path") {
+        return split_by_curves(source, definition, target, ctx);
+    }
+    let mut picked = None;
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => {
             let datum = tool
@@ -1752,12 +1812,17 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
                 .ok_or("its splitting plane is not placed")?;
             (origin, normal)
         }
-        Some("faces") => face_tool(
-            source,
-            tool.get("value").unwrap_or(&Value::Null),
-            ctx,
-            "a body",
-        )?,
+        Some("faces") => {
+            let faces = crossing_faces(
+                source,
+                tool.get("value").unwrap_or(&Value::Null),
+                before,
+                ctx,
+            );
+            let (origin, normal) = face_tool(source, &faces, ctx, "a body")?;
+            picked = picked_face(source, &faces, ctx);
+            (origin, normal)
+        }
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
     let plane = plane(origin, normal)?;
@@ -1781,8 +1846,19 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .iter()
         .zip(&sides)
         .find(|(_, side)| **side == Some(false));
-    let base = cut
-        .and_then(|(body, _)| ctx.row("bodies", body))
+    let mut fields = json!({"body": target, "plane": plane});
+    if let (Some(face), Some(fields)) = (picked, fields.as_object_mut()) {
+        fields.insert("tool".to_owned(), face);
+        fields.insert("tool_plane".to_owned(), json!(true));
+    }
+    // Another number of pieces, or pieces that do not show their sides, get SolidCraft's names;
+    // which is which is told by where they stand.
+    let (2, Some((kept, _)), Some((cut, _))) = (outputs.len(), kept, cut) else {
+        unname(&target, ctx);
+        return Ok(feature(source, ctx, "split", fields));
+    };
+    let base = ctx
+        .row("bodies", cut)
         .and_then(|row| row.get("name"))
         .and_then(Value::as_str)
         .filter(|name| !name.trim().is_empty() && *name != target)
@@ -1795,21 +1871,244 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
     }
     ctx.named_bodies.retain(|(_, name)| *name != target);
     ctx.generated_bodies.retain(|(_, name)| *name != target);
-    if let (2, Some((kept, _)), Some((cut, _))) = (outputs.len(), kept, cut) {
-        ctx.named_bodies.push((kept.clone(), target.clone()));
-        ctx.named_bodies.push((cut.clone(), piece.clone()));
+    ctx.named_bodies.push((kept.clone(), target.clone()));
+    ctx.named_bodies.push((cut.clone(), piece.clone()));
+    if let Some(fields) = fields.as_object_mut() {
+        fields.insert("body_names".to_owned(), json!([piece]));
     }
-    Ok(feature(
-        source,
+    Ok(feature(source, ctx, "split", fields))
+}
+
+/// Takes the source identity off the body `name`, which a split leaves on one of its pieces.
+fn unname(name: &str, ctx: &mut Context) {
+    ctx.generated_bodies.retain(|(_, held)| held != name);
+    for (known, held) in &mut ctx.named_bodies {
+        if held == name {
+            known.clear();
+        }
+    }
+}
+
+/// The body `id` as the source recorded it before the feature (`consumed`) or after it.
+fn recorded<'c>(source: &Value, id: &str, consumed: bool, ctx: &Context<'c>) -> Option<&'c Value> {
+    let feature = source.get("id").and_then(Value::as_str)?;
+    super::recovered_pool::bodies(ctx, feature, consumed)
+        .into_iter()
+        .find(|body| body.pointer("/topology/body/id").and_then(Value::as_str) == Some(id))
+}
+
+/// The tool faces whose planes cut the body `before` the split. The source names a face with
+/// every other face that has its name, as the copies of a pattern do; a plane the whole body
+/// lies on one side of cuts nothing, whichever face it is of. Faces that are not flat, and all
+/// of them when the body is not recorded, stay.
+fn crossing_faces(source: &Value, value: &Value, before: Option<&Value>, ctx: &Context) -> Value {
+    let mut out = value.clone();
+    let faces = out
+        .pointer_mut("/value/faces")
+        .and_then(Value::as_array_mut)
+        .filter(|faces| faces.len() > 1);
+    if let (Some(faces), Some(before)) = (faces, before) {
+        let state = value.pointer("/value/state");
+        let mut left = faces.clone();
+        left.retain(|face| {
+            let one = json!({"state": state, "faces": [face]});
+            super::face_profile::planar_face(source, &one, ctx)
+                .ok()
+                .and_then(|(origin, normal)| Some((origin, unit(normal)?)))
+                .is_none_or(|(origin, normal)| {
+                    !super::recovered_profile::beside(before, origin, normal)
+                })
+        });
+        if !left.is_empty() {
+            *faces = left;
+        }
+    }
+    out
+}
+
+/// The first of the tool faces as SolidCraft picks it, by its body and a point on it, so the
+/// split follows the face. `None` where its body has no name, and the plane alone is written.
+fn picked_face(source: &Value, value: &Value, ctx: &Context) -> Option<Value> {
+    if !crate::VersionGate::SplitByPick.supported(ctx.target_version) {
+        return None;
+    }
+    let state = value.pointer("/value/state")?;
+    let face = value.pointer("/value/faces/0")?;
+    let one = json!({"state": state, "faces": [face]});
+    let (point, _) = super::face_profile::planar_face(source, &one, ctx).ok()?;
+    let owner = ctx
+        .row("feature_input_topologies", state.as_str()?)?
+        .get("face_owners")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("face") == Some(face))?
+        .get("body")?;
+    let selection = json!({"kind": "historical", "value": {"state": state, "bodies": [owner]}});
+    let found = input_state_body(source, &selection, ctx).ok()?;
+    let [(_, body)] = found.as_slice() else {
+        return None;
+    };
+    Some(json!({"body": body, "point": point}))
+}
+
+/// Splits one body by curves of an earlier sketch, swept along its normal. SolidCraft takes one
+/// chain of curves joined end to end, so each chain is a split of its own: the first ones are
+/// written before the last, all of the piece that keeps the body's name, which has to be the
+/// piece every chain cuts from.
+///
+/// The source runs a curve on past its ends, a line straight and an arc around its circle.
+/// SolidCraft runs both on along their tangents, so a chain with an open end on an arc is
+/// written as drawn: SolidCraft refuses it where the drawn curve does not cut the body through.
+fn split_by_curves(
+    source: &Value,
+    definition: &Value,
+    target: String,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    if !crate::VersionGate::SplitByPick.supported(ctx.target_version) {
+        return Err(format!(
+            "splitting a body by sketch curves needs SolidCraft 0.68 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let extend = definition
+        .get("extend")
+        .and_then(Value::as_bool)
+        .ok_or("whether its splitting curves are extended is not given")?;
+    let (mapped, curves) = tool_curves(
+        definition.pointer("/tool/value"),
         ctx,
-        "split",
-        json!({"body": target, "plane": plane, "body_names": [piece]}),
-    ))
+        "body splitting tool",
+    )?;
+    let (sketch, origin, normal) = (mapped.feature, mapped.origin, mapped.normal);
+    let chains = joined(curves);
+    let mut keep = None;
+    if chains.len() > 1 {
+        let kept = definition
+            .pointer("/targets/value/bodies/0")
+            .and_then(Value::as_str)
+            .and_then(|body| recorded(source, body, false, ctx))
+            .and_then(|body| super::recovered_profile::point_square_to(body, normal))
+            .ok_or("its splitting curves do not join, and which piece they all cut from is not recorded")?;
+        keep = Some(kept);
+    }
+    let plane = plane(origin, normal)?;
+    unname(&target, ctx);
+    let mut steps = Vec::new();
+    for chain in chains {
+        let open_arc = open_ends(&chain).any(|curve| !curve.line);
+        let ids: Vec<&str> = chain.iter().map(|curve| curve.id.as_str()).collect();
+        let (first, more) = ids
+            .split_first()
+            .ok_or("its splitting curves are malformed")?;
+        let mut fields = json!({"body": target, "plane": plane, "sketch": sketch, "line": first,
+            "whole_curves": true});
+        if let Some(fields) = fields.as_object_mut() {
+            if !more.is_empty() {
+                fields.insert("curves".to_owned(), json!(more));
+            }
+            if !extend || open_arc {
+                fields.insert("extend".to_owned(), json!(false));
+            }
+            if let Some(point) = keep {
+                fields.insert("keep_name_at".to_owned(), json!(point));
+            }
+        }
+        steps.push(feature(source, ctx, "split", fields));
+    }
+    let last = steps.pop().ok_or("its splitting curves are missing")?;
+    ctx.extra.extend(steps);
+    Ok(last)
+}
+
+/// `curves` in chains whose curves meet end to end.
+fn joined(curves: Vec<ToolCurve>) -> Vec<Vec<ToolCurve>> {
+    let mut chains: Vec<Vec<ToolCurve>> = Vec::new();
+    for curve in curves {
+        let (meeting, apart): (Vec<_>, Vec<_>) = std::mem::take(&mut chains)
+            .into_iter()
+            .partition(|chain| chain.iter().any(|other| curve.meets(other)));
+        chains = apart;
+        let mut chain: Vec<ToolCurve> = meeting.into_iter().flatten().collect();
+        chain.push(curve);
+        chains.push(chain);
+    }
+    chains
+}
+
+/// The curves of `chain` that have an end no other curve of it meets.
+fn open_ends(chain: &[ToolCurve]) -> impl Iterator<Item = &ToolCurve> {
+    chain.iter().enumerate().filter_map(|(at, curve)| {
+        let free = |end: &[f64; 2]| {
+            chain
+                .iter()
+                .enumerate()
+                .all(|(other, curve)| other == at || !curve.ends_at(*end))
+        };
+        curve.ends?.iter().any(free).then_some(curve)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sketch_curves_that_do_not_join_split_the_body_one_after_the_other() {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "sketch": "s", "construction": false, "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let entities = [
+            line("a", [2.0, 1.0], [2.0, 3.0]),
+            line("b", [2.0, 3.0], [1.0, 3.0]),
+            line("c", [7.0, 1.0], [7.0, 5.0]),
+        ];
+        let mut kept = super::super::recovered_profile::tests::block("split", 10.0, 6.0, 4.0);
+        let body = "kept";
+        kept["topology"]["body"]["id"] = json!(body);
+        let model = json!({"sketch_entities": entities, "history_bodies": [kept]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_68_0;
+        let mapped = super::super::sketch::synthesized(
+            7,
+            "S",
+            ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            &entities,
+        )
+        .unwrap()
+        .1;
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let definition = json!({"extend": true,
+            "targets": {"kind": "historical", "value": {"bodies": [body]}},
+            "tool": {"kind": "path", "value": {"kind": "sketch_curves", "value":
+                {"sketch": "s", "curves": ["a", "b", "c"]}}}});
+        let source = json!({"id": "split", "name": "Split"});
+        let last = split_by_curves(&source, &definition, "Body".to_owned(), &mut ctx).unwrap();
+        let [first] = ctx.extra.as_slice() else {
+            panic!("{:?}", ctx.extra);
+        };
+        // The two lines that meet are one chain, and both chains cut the piece named "Body".
+        assert_eq!(first["curves"].as_array().map(Vec::len), Some(1));
+        assert!(last.get("curves").is_none());
+        for split in [first, &last] {
+            assert_eq!(
+                (&split["body"], &split["sketch"]),
+                (&json!("Body"), &json!(7))
+            );
+            let x = split["keep_name_at"][0].as_f64().unwrap();
+            assert!((2.0..7.0).contains(&x), "{split}");
+        }
+        // Without the record of that piece it is not known which one the second chain cuts.
+        let model = json!({"sketch_entities": entities});
+        ctx.model = &model;
+        ctx.geometry = &model;
+        assert!(
+            split_by_curves(&source, &definition, "Body".to_owned(), &mut ctx)
+                .unwrap_err()
+                .contains("which piece they all cut from")
+        );
+    }
 
     #[test]
     fn a_several_body_state_resolves_a_body_by_its_history_slot() {

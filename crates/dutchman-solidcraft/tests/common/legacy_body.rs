@@ -106,9 +106,19 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 "sketch" => pick("sketch", &[tool.get("value")?.clone()]),
                 _ => return None,
             };
+            let extend = ["/method/extend", "/extend"]
+                .iter()
+                .find_map(|path| v.pointer(path).and_then(Value::as_bool))
+                .unwrap_or(false);
+            // The source sweeps the curves that split a body along their sketch's normal.
+            let method = if kind == "split_body" && tool.get("kind")?.as_str()? == "path" {
+                json!({"kind":"project","value":{"kind":"sketch_normal"}})
+            } else {
+                json!({"kind":"intersect"})
+            };
             (
                 "split",
-                json!({"mode":{"kind":"by_tools","targets":selection(v.get("targets")?, if kind == "split_body" {"body"} else {"face"})?,"tools":{"kind":"geometry","tools":tools,"extend":{"kind":if v.pointer("/method/extend").and_then(Value::as_bool).unwrap_or(false) {"extended"} else {"off"}}},"method":{"kind":"intersect"}}}),
+                json!({"mode":{"kind":"by_tools","targets":selection(v.get("targets")?, if kind == "split_body" {"body"} else {"face"})?,"tools":{"kind":"geometry","tools":tools,"extend":{"kind":if extend {"extended"} else {"off"}}},"method":method}}),
             )
         }
         "move_body" => {

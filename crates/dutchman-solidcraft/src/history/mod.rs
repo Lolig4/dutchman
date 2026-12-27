@@ -1094,7 +1094,7 @@ impl History {
 fn edits_a_recorded_body(kind: Option<&str>) -> bool {
     matches!(
         kind,
-        Some("delete_face" | "move_face" | "move_body" | "fillet")
+        Some("delete_face" | "move_face" | "move_body" | "fillet" | "split_body")
     )
 }
 

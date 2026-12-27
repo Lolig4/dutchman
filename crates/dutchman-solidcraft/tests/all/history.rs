@@ -31154,6 +31154,117 @@ fn split_face_history_keeps_only_the_picked_sketch_curves_solid() {
     assert!(at(&sketch["id"]) < at(&split["id"]));
 }
 
+/// The cube split as a body by the `curves` of a sketch on its top face, run on past their ends.
+fn sketch_split_body(curves: Vec<Value>) -> Model {
+    let ids: Vec<Value> = curves.iter().map(|curve| curve["id"].clone()).collect();
+    let tool = json!({"kind": "sketch_curves", "value": {"sketch": TOOL_SKETCH, "curves": ids}});
+    let model = sketch_split_face(curves, Some(tool));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let split = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "split_face")
+        .unwrap();
+    let value = &mut split["definition"]["value"];
+    value["kind"] = json!("split_body");
+    let fields = value["value"].as_object_mut().unwrap();
+    fields.remove("method");
+    fields.insert("targets".to_owned(), cube_body());
+    fields.insert("extend".to_owned(), json!(true));
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+fn body_split_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_68_0))
+}
+
+/// The volumes of the bodies a written split leaves, smallest first, where SolidCraft is there.
+fn split_volumes(model: &Model) -> Option<Vec<f64>> {
+    let cli = solidcraft()?;
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_68_0
+    {
+        eprintln!("skipped: body splits by sketch curves need SolidCraft 0.68 or newer");
+        return None;
+    }
+    let evaluated = evaluated(&cli, &written_with(model, &body_split_writer()).0);
+    let mut volumes: Vec<f64> = evaluated["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| body["volume_mm3"].as_f64().unwrap())
+        .collect();
+    volumes.sort_by(f64::total_cmp);
+    Some(volumes)
+}
+
+fn assert_volumes(model: &Model, expected: &[f64]) {
+    let Some(got) = split_volumes(model) else {
+        return;
+    };
+    assert_eq!(got.len(), expected.len(), "{got:?}");
+    for (got, expected) in got.iter().zip(expected) {
+        assert!((got - expected).abs() < 1e-3, "{got} is not {expected}");
+    }
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_follows_their_chain() {
+    let _integration_test = crate::parallel_test();
+    // An angle whose legs stop short of the sides.
+    let model = sketch_split_body(vec![
+        tool_line(91, [4.0, 2.0], [4.0, 6.0]),
+        tool_line(92, [4.0, 6.0], [8.0, 6.0]),
+    ]);
+    let (document, report) = convert(&model, &body_split_writer());
+    let splits: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "split")
+        .collect();
+    let [split] = splits.as_slice() else {
+        panic!("{}", history_line(&report));
+    };
+    assert_eq!(split["curves"].as_array().unwrap().len(), 1, "{split}");
+    assert!(split["sketch"].is_u64() && split["line"].is_string());
+    assert!(split.get("keep_name_at").is_none() && split.get("extend").is_none());
+    assert_volumes(&model, &[360.0, 640.0]);
+}
+
+#[test]
+fn a_body_split_by_separate_sketch_curves_needs_the_piece_they_all_cut_from() {
+    let model = sketch_split_body(vec![
+        tool_line(91, [2.0, 2.0], [2.0, 8.0]),
+        tool_line(92, [7.0, 2.0], [7.0, 8.0]),
+    ]);
+    let (_, report) = convert(&model, &body_split_writer());
+    let line = history_line(&report);
+    assert!(line.contains("which piece they all cut from"), "{line}");
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_is_refused_for_older_targets() {
+    let _integration_test = crate::parallel_test();
+    let model = sketch_split_body(vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])]);
+    let (document, report) = convert(&model, &split_face_writer());
+    let features = document["features"].as_array().unwrap();
+    assert!(!features.iter().any(|f| f["type"] == "split"));
+    let losses = report.losses();
+    assert!(
+        losses
+            .iter()
+            .any(|loss| loss.detail.contains("SolidCraft 0.68")),
+        "{losses:?}"
+    );
+}
+
 /// The model with its Split Face tool not extended past its own boundary.
 fn unextended(model: Model) -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();

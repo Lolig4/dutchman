@@ -3469,6 +3469,108 @@ fn off_plane(edge: &Edge, normal: V3, origin: V3) -> f64 {
     }
 }
 
+/// Whether the recorded `body` lies wholly on one side of the plane through `origin` square to
+/// the unit `normal`, or touches it: such a plane cuts nothing off it. Flat, cylindrical and
+/// conical faces reach no farther than their edges, a sphere or torus no farther than the ball
+/// around it; a body with any other face is not decided.
+pub(super) fn beside(body: &Value, origin: V3, normal: V3) -> bool {
+    let reach = || -> Option<(f64, f64)> {
+        let tables = Tables::new(body, WHY).ok()?;
+        let height = |p: V3| dot(sub(p, origin), normal);
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut take = |middle: f64, reach: f64| {
+            low = low.min(middle - reach);
+            high = high.max(middle + reach);
+        };
+        for face in tables.faces(WHY).ok()? {
+            let ruled = face.plane.is_some() || face.cylinder.is_some() || face.conical;
+            if !ruled {
+                let (center, radius) = face.round?;
+                take(height(center), radius);
+                continue;
+            }
+            for edge in tables.boundary(face.row).ok()? {
+                match edge {
+                    Edge::Line { start, end } => {
+                        take(height(start), 0.0);
+                        take(height(end), 0.0);
+                    }
+                    Edge::Circle {
+                        center,
+                        radius,
+                        axis,
+                        ..
+                    }
+                    | Edge::Arc {
+                        center,
+                        radius,
+                        axis,
+                        ..
+                    } => take(height(center), radius * norm(cross(normal, axis))),
+                    Edge::Ellipse {
+                        center,
+                        major,
+                        minor,
+                        ..
+                    } => take(height(center), ellipse_reach(major, minor, normal)),
+                }
+            }
+        }
+        low.is_finite().then_some((low, high))
+    };
+    reach().is_some_and(|(low, high)| low >= -NEAR || high <= NEAR)
+}
+
+/// A point of the recorded `body` inside one of its flat faces square to `axis`.
+pub(super) fn point_square_to(body: &Value, axis: V3) -> Option<V3> {
+    use super::face_profile::{point_within, Edge as Side};
+    let tables = Tables::new(body, WHY).ok()?;
+    let faces = tables.faces(WHY).ok()?;
+    faces.iter().find_map(|face| {
+        let (normal, origin) = face.plane?;
+        if norm(cross(normal, axis)) > ANGLE {
+            return None;
+        }
+        let edges = tables.boundary(face.row).ok()?;
+        let sides = edges
+            .iter()
+            .map(|edge| {
+                let [start, mid, end] = line(edge);
+                Some(match *edge {
+                    Edge::Line { start, end } => Side::Line { start, end },
+                    Edge::Circle {
+                        center,
+                        radius,
+                        axis,
+                        ..
+                    } => Side::Circle {
+                        start,
+                        mid,
+                        center,
+                        radius,
+                        axis,
+                    },
+                    Edge::Arc {
+                        center,
+                        radius,
+                        axis,
+                        ..
+                    } => Side::Arc {
+                        start,
+                        mid,
+                        end,
+                        center,
+                        radius,
+                        axis,
+                    },
+                    Edge::Ellipse { .. } => return None,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        point_within(sides, origin, normal)
+    })
+}
+
 /// One boundary edge of a cap, with its ends in space.
 #[derive(Clone, Debug)]
 enum Edge {
@@ -4171,6 +4273,22 @@ pub(in crate::history) mod tests {
         // The rest of the ellipse between the same ends is another edge.
         let rest = elliptical(axis, u, 1.4, 0.3 + TAU, (ends.1, ends.0));
         assert!(!same_edge(&edge, &only_edge(&rest).unwrap()));
+    }
+
+    #[test]
+    fn a_plane_past_a_body_or_along_its_side_leaves_it_whole() {
+        let body = block("test:feature#1", 10.0, 6.0, 4.0);
+        let x = [1.0, 0.0, 0.0];
+        for (at, clear) in [(-3.0, true), (0.0, true), (5.0, false), (10.0, true)] {
+            assert_eq!(beside(&body, [at, 0.0, 0.0], x), clear, "{at}");
+        }
+        // What cannot be read is not said to stay whole.
+        assert!(!beside(&json!({}), [-3.0, 0.0, 0.0], x));
+        let z = [0.0, 0.0, 1.0];
+        let point = point_square_to(&body, z).unwrap();
+        assert!((0.1..9.9).contains(&point[0]) && (0.1..5.9).contains(&point[1]));
+        let slant = unit([1.0, 1.0, 0.0]).unwrap();
+        assert!(point_square_to(&body, slant).is_none());
     }
 
     /// The recorded body of a box `x` by `y` by `z` from the origin.

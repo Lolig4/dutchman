@@ -775,6 +775,10 @@ pub enum VersionGate {
     SplitFaces,
     /// Historical face partitions using a datum plane.
     SplitFaceHistory,
+    /// Split Body by a picked face, which the split follows, or by sketch curves, and the point
+    /// that says which piece keeps the name. New work, so it starts at the newest release named
+    /// here.
+    SplitByPick,
     /// Scoped extrude booleans and identities for consumed body results.
     ScopedBodies,
     /// Blends selected by a proven closed circular path.
@@ -830,7 +834,7 @@ impl VersionGate {
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve | Self::BodyTransfer => SolidCraftVersion::V0_60_0,
-            Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
+            Self::TwoDistanceFillet | Self::SplitByPick => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
