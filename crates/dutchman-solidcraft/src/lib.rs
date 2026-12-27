@@ -3338,6 +3338,9 @@ impl SolidCraftWriter {
                     GEOMETRY,
                     "the STEP file is passed to SolidCraft as it is",
                 );
+                if let Some(surfaces) = model.source_open_surfaces() {
+                    report.record_open_surfaces(surfaces);
+                }
                 std::borrow::Cow::Borrowed(text.as_str())
             }
             None => std::borrow::Cow::Owned(step::restate_for_imports(model, report)?),

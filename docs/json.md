@@ -1114,6 +1114,14 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `open_surfaces` | array of objects | Source sheet bodies written beside solid geometry, grouped once per part. | Only for parts holding both kinds. |
+| `open_surfaces[]` | object | One part's informational surface note. | For each affected part. |
+| `open_surfaces[].code` | string | Stable code `geometry/source-open-surfaces`. | For each affected part. |
+| `open_surfaces[].part` | string | Part name, with the part-file prefix when available. | For each affected part. |
+| `open_surfaces[].count` | unsigned integer | Number of source sheet bodies, independent of placement count. | For each affected part. |
+| `open_surfaces[].names` | array of strings | Source surface body names, or stable body identities when unnamed. | For each affected part. |
+| `open_surfaces[].classification` | string | `source_body_kind`: classification uses the effective source model's `BodyKind::Sheet`. | For each affected part. |
+| `open_surfaces[].message` | string | Same named, counted explanation as the text report's Info note. | For each affected part. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
@@ -3295,6 +3303,28 @@ the CLI option for byte, time, feature count, and decoder resource budget stops.
 Byte and feature observations can be lower bounds after an early stop. Decoder
 resource diagnostics are retained, including fixed limits that CLI options
 cannot raise. No fields or reason codes change.
+
+### Open surfaces beside solids
+
+`open_surfaces` lists sheet bodies written beside a part's solid geometry. The matching
+`Info` note in `losses` uses code `geometry/source-open-surfaces` and stage `write`.
+The text report names the part, the surface count, and every surface body. Repeated
+placements name the part once. This is a note about retained geometry: it does not change
+`ok`, verification, or the exit code, and it does not remove or reposition any body.
+Parts containing only sheets keep their existing wording and do not gain this note.
+
+`classification: "source_body_kind"` means the effective source model, after existing
+source-marked hidden/suppressed filtering, identifies the surfaces as `BodyKind::Sheet`.
+Bodies without faces are not counted. Names fall back to stable body identities when the
+source supplies none. Generic bodies whose kind is undecided keep today's reporting;
+Dutchman does not infer a sheet from its size, appearance, or lack of volume, or claim that
+it was intentional.
+
+A source `Solid` that is written or opens as an open surface is a separate fault. It keeps
+`geometry/solid-written-open` and/or `missing_geometry.parts[].open_solids`; it is never
+counted here. SolidCraft's opened-body measurements still decide whether solids survived
+intact, as described below. The new field is additive within `dutchman.convert/1` and each
+successful `dutchman.convert-all/1` result.
 
 ### Missing geometry
 

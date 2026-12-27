@@ -559,6 +559,9 @@ fn restate_with_limit(
         // Refuse a body that is too large on its own before any further work is done.
         imports(model, &text, limit)?;
     }
+    if let Some(surfaces) = model.source_open_surfaces() {
+        report.record_open_surfaces(surfaces);
+    }
     Ok(text)
 }
 

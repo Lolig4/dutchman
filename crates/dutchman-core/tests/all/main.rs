@@ -13,3 +13,5 @@ mod atomic_replacement;
 mod freecad_input_errors;
 
 mod freecad_omissions;
+
+mod source_shape;

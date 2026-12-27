@@ -2240,3 +2240,10 @@ When STEP writes a solid as an open sheet, the conversion report names the affec
 and records `geometry/solid-written-open`. The part can still come out complete, for example
 when its steps are rebuilt. If it opens incomplete in SolidCraft, export STEP from the source
 application and convert that instead.
+
+When a part contains solid geometry and separate open surfaces, the report names each
+surface and its count once per part, even when an assembly places that part repeatedly.
+These surfaces stay in the design, and the note does not change the exit code or placement.
+The source identifies them as sheet bodies; the note does not judge whether they were
+intentional. A solid that opens as a surface is reported separately as a geometry fault.
+A part containing only surfaces keeps its existing report wording.

@@ -323,6 +323,9 @@ pub fn developer_detail(loss: &Value) -> bool {
 
 /// Stable priority for missing and open bodies; reasons remain attached to each note.
 pub fn body_priority(loss: &Value) -> u8 {
+    if loss.get("code").and_then(Value::as_str) == Some(dutchman_core::OpenSurfaces::CODE) {
+        return 0;
+    }
     let subject = loss
         .get("subject")
         .and_then(Value::as_str)
@@ -381,7 +384,7 @@ pub fn loss_line(loss: &Value, verbose: bool) -> (String, bool) {
             return (format!("{}: {}", field("level"), view.summary), true);
         }
     }
-    let (message, cut) = if verbose {
+    let (message, cut) = if verbose || field("code") == dutchman_core::OpenSurfaces::CODE {
         (field("message").to_owned(), false)
     } else {
         first_sentence(field("message"))
@@ -970,6 +973,23 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
         out.insert(
             "missing_linked_components".to_owned(),
             json!({"count": count, "message": message, "names": report.missing_link_names(), "designs": report.missing_link_designs().iter().map(|(name, copies)| json!({"name": name, "copies": copies})).collect::<Vec<_>>(), "design_count": report.missing_link_design_count()}),
+        );
+    }
+    if !report.open_surfaces().is_empty() {
+        out.insert(
+            "open_surfaces".to_owned(),
+            json!(report
+                .open_surfaces()
+                .iter()
+                .map(|part| json!({
+                    "code": dutchman_core::OpenSurfaces::CODE,
+                    "part": part.part,
+                    "count": part.names.len(),
+                    "names": part.names,
+                    "classification": "source_body_kind",
+                    "message": part.message(),
+                }))
+                .collect::<Vec<_>>()),
         );
     }
     if let Some(message) = report.missing_geometry_message() {
@@ -2195,6 +2215,23 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
 #[allow(clippy::indexing_slicing)]
 mod tests {
     #[test]
+    fn source_surface_names_stay_visible_in_compact_reports_even_with_periods() {
+        let mut report = Report::default();
+        report.record_open_surfaces(dutchman_core::OpenSurfaces {
+            part: "Box and sheets".into(),
+            names: vec!["Sheet A. B".into(), "Sheet C".into()],
+        });
+        let report = Value::Object(success(CONVERT, input(Path::new("part.step")), &report));
+        let lines = loss_lines(&listed_losses(&report, false), false);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].0.contains("Sheet A. B"));
+        assert!(lines[0].0.contains("Sheet C"));
+        assert!(grouped_lines(&report)
+            .iter()
+            .any(|line| line.contains("Sheet C")));
+    }
+
+    #[test]
     fn full_conversion_report_fields_match_documentation() {
         use dutchman_core::*;
         use std::collections::BTreeSet;
@@ -2203,6 +2240,10 @@ mod tests {
         // file, installed evaluator, network, or machine-dependent discovery.
         let mut report = Report::default();
         report.set_result_note("Synthetic conversion");
+        report.record_open_surfaces(OpenSurfaces {
+            part: "Test".into(),
+            names: vec!["Layout surface".into()],
+        });
         report.board_bodies = Some("file".into());
         report.board_summary = Some("One synthetic component".into());
         report.board_mask = Some("flat".into());

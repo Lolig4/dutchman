@@ -4545,3 +4545,203 @@ fn assembly_display_meshes_do_not_duplicate_placed_solids() {
         .iter()
         .any(|f| f["type"] == "mesh_import"));
 }
+
+#[path = "../../../dutchman-core/tests/support/open_surfaces.rs"]
+mod surface_geometry;
+
+/// A synthetic part with optional separate sheets, placed translated and turned.
+fn box_and_sheet_assembly(sheets: usize, placements: usize) -> Model {
+    let part = surface_geometry::part(true, sheets);
+    let placed = (0..placements)
+        .map(|index| Placement {
+            unproven: false,
+            hidden: false,
+            name: Some(format!("Box placement {}", index + 1)),
+            part: 0,
+            transform: if index == 0 {
+                [[1., 0., 0., 100.], [0., 1., 0., 20.], [0., 0., 1., 0.]]
+            } else {
+                [
+                    [0., -1., 0., 200.],
+                    [1., 0., 0., 30. * index as f64],
+                    [0., 0., 1., 0.],
+                ]
+            },
+        })
+        .collect();
+    Model {
+        name: "Surface assembly".into(),
+        source_file: Some("surface-assembly.step".into()),
+        assembly: Some(Assembly {
+            own_part: None,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+            parts: vec![part.clone()],
+            placements: placed,
+        }),
+        ..part
+    }
+}
+
+#[test]
+fn a_sheet_beside_a_box_is_named_without_shifting_translated_or_turned_placements() {
+    let _integration_test = crate::parallel_test();
+    let (box_bytes, box_report) = written(&box_and_sheet_assembly(0, 2));
+    let (mixed_bytes, mixed_report) = written(&box_and_sheet_assembly(1, 2));
+    let box_doc = document(&box_bytes);
+    let mixed_doc = document(&mixed_bytes);
+    assert_eq!(box_doc["occurrences"], mixed_doc["occurrences"]);
+    assert_eq!(box_doc["components"], mixed_doc["components"]);
+    let occurrences = mixed_doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert_eq!(
+        occurrences[0]["transform"],
+        json!([
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [100., 20., 0., 1.]
+        ])
+    );
+    assert_eq!(
+        occurrences[1]["transform"],
+        json!([
+            [0., 1., 0., 0.],
+            [-1., 0., 0., 0.],
+            [0., 0., 1., 0.],
+            [200., 30., 0., 1.]
+        ])
+    );
+    assert!(box_report.open_surfaces().is_empty());
+    assert_eq!(mixed_report.open_surfaces().len(), 1);
+    assert_eq!(mixed_report.open_surfaces()[0].names, ["Sheet 1"]);
+    assert!(mixed_report.incomplete_message().is_none());
+    // Both bodies really reach the written import, rather than merely being mentioned.
+    let mut archive = ZipArchive::new(Cursor::new(&mixed_bytes)).unwrap();
+    let steps: Vec<_> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|name| name.ends_with(".step"))
+        .map(|name| name.into_owned())
+        .collect();
+    let mut solids = 0;
+    let mut sheets = 0;
+    for name in steps {
+        let mut bytes = Vec::new();
+        archive
+            .by_name(&name)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let model = dutchman_core::read_bytes(
+            Format::Step,
+            Path::new(&name),
+            &bytes,
+            &mut Report::default(),
+        )
+        .unwrap();
+        for body in &model.ir.geometry.bodies {
+            match body.kind {
+                cadmpeg_ir::topology::BodyKind::Solid => solids += 1,
+                cadmpeg_ir::topology::BodyKind::Sheet => sheets += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!((solids, sheets), (1, 1));
+    if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+        // The kernel also opens both solids in exactly the same world positions.
+        let mut before: Vec<_> = evaluate(&cli, &box_bytes)
+            .into_iter()
+            .filter(|body| body["volume_mm3"].as_f64().is_some_and(|v| v > 0.))
+            .map(|body| body["bbox"].clone())
+            .collect();
+        let mut after: Vec<_> = evaluate(&cli, &mixed_bytes)
+            .into_iter()
+            .filter(|body| body["volume_mm3"].as_f64().is_some_and(|v| v > 0.))
+            .map(|body| body["bbox"].clone())
+            .collect();
+        before.sort_by_key(ToString::to_string);
+        after.sort_by_key(ToString::to_string);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before, after);
+    }
+}
+
+#[test]
+fn seven_placements_name_the_parts_two_open_surfaces_once() {
+    let _integration_test = crate::parallel_test();
+    let (bytes, report) = written(&box_and_sheet_assembly(2, 7));
+    assert_eq!(document(&bytes)["occurrences"].as_array().unwrap().len(), 7);
+    assert_eq!(report.open_surfaces().len(), 1);
+    assert_eq!(report.open_surfaces()[0].names, ["Sheet 1", "Sheet 2"]);
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(dutchman_core::OpenSurfaces::CODE))
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0]
+        .detail
+        .contains("2 open surfaces are written beside"));
+}
+
+#[test]
+fn a_failed_solid_is_never_counted_as_a_source_sheet() {
+    let _integration_test = crate::parallel_test();
+    for sheets in [0, 1] {
+        let mut model = surface_geometry::part(true, sheets);
+        // Remove one of the box's faces, leaving its source kind Solid.
+        model.source_step = None;
+        model.fidelity = None;
+        let solid = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .find(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+            .unwrap()
+            .id
+            .clone();
+        let shell = model
+            .ir
+            .geometry
+            .shells
+            .iter()
+            .find(|shell| {
+                model
+                    .ir
+                    .geometry
+                    .regions
+                    .iter()
+                    .any(|region| region.body == solid && region.id == shell.region)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let face = model
+            .ir
+            .geometry
+            .faces
+            .iter()
+            .position(|face| face.shell == shell)
+            .unwrap();
+        model.ir.geometry.faces.remove(face);
+        let (_, report) = written(&model);
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("geometry/solid-written-open")
+                && loss.severity == dutchman_core::Severity::Degraded
+        }));
+        if sheets == 0 {
+            assert!(report.open_surfaces().is_empty());
+        } else {
+            assert_eq!(report.open_surfaces().len(), 1);
+            assert_eq!(report.open_surfaces()[0].names, ["Sheet 1"]);
+        }
+    }
+}
