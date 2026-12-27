@@ -1632,24 +1632,8 @@ fn rectangular_pattern(design: &Value, pattern: &Value) -> Option<Value> {
 /// in drawing order and then along the chain; the second list is the one kept here. Where every
 /// source has a copy they are in the same order, but a source added later stands last, and a copy
 /// that closed up is missing, so only the curves themselves say which belong together.
-/// A relation that already states several pairs lists each source with its copy.
-fn offset_group(relation: &Value) -> Option<Vec<&str>> {
+fn listed_offset_group(relation: &Value) -> Option<Vec<&str>> {
     let v = payload(relation);
-    if kind(relation) == Some("offset") {
-        let pairs = v.get("pairs")?.as_array()?;
-        if !(2..=5_000).contains(&pairs.len()) {
-            return None;
-        }
-        let side = |index: usize| {
-            pairs
-                .iter()
-                .map(move |pair| match pair.as_array()?.as_slice() {
-                    pair @ [_, _] => pair.get(index)?.as_str(),
-                    _ => None,
-                })
-        };
-        return side(0).chain(side(1)).collect();
-    }
     if kind(relation) != Some("native") || text(v, "kind") != Some("f3d:offset") {
         return None;
     }
@@ -1673,6 +1657,45 @@ fn offset_group(relation: &Value) -> Option<Vec<&str>> {
         half.iter().map(|id| (*id).to_owned()).collect()
     };
     (all(drawn) == all(chain) && all(chain).len() == count).then(|| chain.to_vec())
+}
+
+/// The end of the id of the row that holds the pairs of an offset whose copies lie on the other
+/// side of their sources, seen along the curves. The rest of the id is the row of the other pairs.
+const OPPOSITE: &str = "/opposite-offset";
+
+/// The row an offset row was split from by the side its copies lie on, or itself.
+fn offset_base(row: &Value) -> Option<&str> {
+    let id = text(row, "id")?;
+    Some(id.strip_suffix(OPPOSITE).unwrap_or(id))
+}
+
+/// The curves of the offset group `row` states ([`listed_offset_group`]), or whose sources it pairs
+/// with their copies, together with the pairs of the same offset on the other side.
+fn offset_group<'a>(design: &'a Value, row: &'a Value) -> Option<Vec<&'a str>> {
+    let relation = row.get("relation")?;
+    if kind(relation) != Some("offset") {
+        return listed_offset_group(relation);
+    }
+    let base = offset_base(row)?;
+    let mut sources = Vec::new();
+    let mut copies = Vec::new();
+    for part in rows(design, "sketch_constraints").filter(|part| offset_base(part) == Some(base)) {
+        let relation = part.get("relation")?;
+        if kind(relation) != Some("offset") || text(part, "sketch") != text(row, "sketch") {
+            return None;
+        }
+        for pair in payload(relation).get("pairs")?.as_array()? {
+            let [source, copy] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            sources.push(source.as_str()?);
+            copies.push(copy.as_str()?);
+        }
+    }
+    (2..=5_000).contains(&sources.len()).then(|| {
+        sources.append(&mut copies);
+        sources
+    })
 }
 
 /// The curve an offset relation names, and its copy.
@@ -1703,24 +1726,28 @@ fn offset_parameter(relation: &Value) -> Option<&str> {
 fn offset(design: &Value, row: &Value) -> Option<Value> {
     let relation = row.get("relation")?;
     let others = || {
-        rows(design, "sketch_constraints")
-            .filter(|other| {
-                text(other, "sketch") == text(row, "sketch")
-                    && other.get("active").is_none_or(|active| {
-                        kind(active) == Some("literal") && payload(active).as_bool() == Some(true)
-                    })
-            })
-            .filter_map(|other| other.get("relation"))
+        rows(design, "sketch_constraints").filter(|other| {
+            text(other, "sketch") == text(row, "sketch")
+                && other.get("active").is_none_or(|active| {
+                    kind(active) == Some("literal") && payload(active).as_bool() == Some(true)
+                })
+        })
     };
     let within = |pair: &[&str; 2], group: &[&str]| pair.iter().all(|curve| group.contains(curve));
     let dimensioned = || {
         others()
+            .filter_map(|other| other.get("relation"))
             .filter(|other| offset_parameter(other).is_some())
             .filter_map(offset_pair)
     };
-    if let Some(group) = offset_group(relation) {
-        let stated = dimensioned().any(|pair| within(&pair, &group));
-        if let (Some(parameter), false) = (offset_parameter(relation), stated) {
+    let is_split_off = |row: &Value| {
+        offset_base(row) != text(row, "id")
+            && others().any(|other| text(other, "id") == offset_base(row))
+    };
+    let own = offset_parameter(relation);
+    if let Some(group) = offset_group(design, row) {
+        let stated = is_split_off(row) || dimensioned().any(|pair| within(&pair, &group));
+        if let (Some(parameter), false) = (own, stated) {
             let pair = [group.first()?, group.get(group.len() / 2)?];
             return Some(
                 json!({"kind":"offset", "pair":pair, "groups":[group], "stated":false,
@@ -1730,10 +1757,11 @@ fn offset(design: &Value, row: &Value) -> Option<Value> {
         return Some(json!({"kind":"offset", "groups":[group], "stated":stated}));
     }
     let pair = offset_pair(relation)?;
-    Some(match offset_parameter(relation) {
+    Some(match own {
         Some(parameter) => {
             let groups: Vec<Vec<&str>> = others()
-                .filter_map(offset_group)
+                .filter(|other| !is_split_off(other))
+                .filter_map(|other| offset_group(design, other))
                 .filter(|group| within(&pair, group))
                 .collect();
             json!({"kind":"offset", "pair":pair, "groups":groups, "stated":false,
@@ -2025,7 +2053,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             }
             "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
             "offset" | "native"
-                if offset_pair(relation).is_some() || offset_group(relation).is_some() =>
+                if offset_pair(relation).is_some() || offset_group(design, row).is_some() =>
             {
                 offset(design, row)?
             }
@@ -2456,6 +2484,41 @@ mod curve_tests {
         let projected = project(vec![dimension, unlike]);
         assert_eq!(projected[0]["groups"], json!([]));
         assert_eq!(projected[1]["kind"], "native");
+    }
+
+    /// A reader that signs an offset by its side splits a group with copies on both sides.
+    #[test]
+    fn the_two_sides_of_an_offset_are_one_group() {
+        let row = |id: &str, pairs: Value, distance: Value| {
+            json!({"id":id, "sketch":"s", "relation":{"kind":"offset",
+                "value":{"pairs":pairs, "distance":distance}}})
+        };
+        let literal = |value: f64| json!({"kind":"literal", "value":value});
+        let near = row("o", json!([["a", "x"], ["b", "y"]]), literal(2.0));
+        let far = row("o/opposite-offset", json!([["c", "z"]]), literal(-2.0));
+        let dimension = row(
+            "d",
+            json!([["b", "y"]]),
+            json!({"kind":"parameter", "value":"p"}),
+        );
+        let project = |rows: Vec<Value>| -> Vec<Value> {
+            constraints(&json!({"sketch_constraints":rows}), &[json!({"id":"s"})])
+                .iter()
+                .map(|row| row["definition"].clone())
+                .collect()
+        };
+        let group = json!([["a", "b", "c", "x", "y", "z"]]);
+        let stated = |stated: bool| json!({"kind":"offset", "groups":group, "stated":stated});
+        assert_eq!(
+            project(vec![near.clone(), far.clone(), dimension]),
+            vec![
+                stated(true),
+                stated(true),
+                json!({"kind":"offset", "pair":["b", "y"], "groups":group, "stated":false,
+                    "parameter":"p"}),
+            ]
+        );
+        assert_eq!(project(vec![near, far]), vec![stated(false), stated(true)]);
     }
 
     #[test]
