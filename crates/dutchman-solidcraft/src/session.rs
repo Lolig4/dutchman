@@ -13,7 +13,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dutchman_core::activity::Process;
@@ -55,6 +55,10 @@ const MEMBERS: [&str; 11] = [
 /// A design takes the process that shares most steps with it, however few: two readings of an early
 /// step are asked about in turn, and the process has the results of both.
 static OPEN: Mutex<Vec<Session>> = Mutex::new(Vec::new());
+/// What the processes now answering hold. Locked before [`OPEN`] where both are.
+static BUSY: Mutex<Vec<Arc<Held>>> = Mutex::new(Vec::new());
+/// A process is free again.
+static FREED: Condvar = Condvar::new();
 /// The digests of the imported files a run has read.
 static READ: Mutex<Vec<(PathBuf, [u8; 32])>> = Mutex::new(Vec::new());
 /// The most imports read at once, and the memory to allow each run.
@@ -76,7 +80,7 @@ struct Design {
     /// The archive with only the steps a session has to be opened with.
     start: Vec<u8>,
     format: Value,
-    steps: Vec<Value>,
+    steps: Vec<Arc<Value>>,
     name: Value,
     hidden_sketches: Vec<u64>,
 }
@@ -180,7 +184,7 @@ impl Design {
             imports,
             start,
             format,
-            steps,
+            steps: steps.into_iter().map(Arc::new).collect(),
             name,
             hidden_sketches,
         })
@@ -313,7 +317,7 @@ struct Session {
     input: ChildStdin,
     lines: mpsc::Receiver<String>,
     asked: u64,
-    steps: Vec<Value>,
+    steps: Vec<Arc<Value>>,
     /// Checkpoints, each with the steps the design had, the design as opened first.
     points: Vec<(usize, Value)>,
     used: Instant,
@@ -390,7 +394,7 @@ impl Session {
         session
             .command("doc.open", &json!({"path": file}))
             .map_err(opened)?;
-        if design.steps.iter().any(is_opened) {
+        if design.steps.iter().any(|step| is_opened(step)) {
             session
                 .command("timeline.roll_to", &json!({"position": 0}))
                 .map_err(opened)?;
@@ -502,11 +506,7 @@ impl Session {
 
     /// How many of its first steps the session's design shares with `design`.
     fn shared(&self, design: &Design) -> usize {
-        self.steps
-            .iter()
-            .zip(&design.steps)
-            .take_while(|(ours, theirs)| ours == theirs)
-            .count()
+        in_common(&self.steps, &design.steps)
     }
 
     /// Whether `design` can be reached from the session's design.
@@ -534,7 +534,7 @@ impl Session {
             }
             let added = self.command(
                 "timeline.add",
-                &json!({"feature": step, "format": design.format}),
+                &json!({"feature": step.as_ref(), "format": design.format}),
             )?;
             if added.get("feature") != step.get("id") || added.get("name") != step.get("name") {
                 return Err(Failure::Broken("a step was taken as another one".to_owned()));
@@ -590,6 +590,74 @@ impl Session {
         }
         self.used = Instant::now();
         Ok((results, refused))
+    }
+}
+
+/// How many first steps two designs share.
+fn in_common(ours: &[Arc<Value>], theirs: &[Arc<Value>]) -> usize {
+    let pairs = ours.iter().zip(theirs);
+    pairs.take_while(|(ours, theirs)| ours == theirs).count()
+}
+
+/// What a process that is answering holds: the design it had and the one it is asked about.
+struct Held {
+    cli: PathBuf,
+    base: [u8; 32],
+    designs: [Vec<Arc<Value>>; 2],
+}
+
+impl Held {
+    /// Whether waiting for this process saves `design` more than half of its steps.
+    fn is_worth_waiting(&self, cli: &Path, design: &Design, free: usize) -> bool {
+        let shared = self.designs.iter().map(|held| in_common(held, &design.steps));
+        let shared = shared.max().unwrap_or(0);
+        self.cli == cli
+            && self.base == design.base
+            && shared > free
+            && shared.saturating_mul(2) > design.steps.len()
+    }
+}
+
+/// Keeps a process among the busy ones until it is dropped.
+struct Turn(Arc<Held>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = BUSY.lock() {
+            busy.retain(|held| !Arc::ptr_eq(held, &self.0));
+        }
+        FREED.notify_all();
+    }
+}
+
+/// The free process that shares most steps with `design`, if there is one, after waiting for a
+/// busy one that shares more. A second process would compute those steps again, and each would
+/// then hold only half of the results the next questions build on.
+fn take_turn(cli: &Path, design: &Design) -> Option<(Option<Session>, Turn)> {
+    let mut busy = BUSY.lock().ok()?;
+    loop {
+        let mut open = OPEN.lock().ok()?;
+        let best = open
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| session.cli == cli && session.reaches(design))
+            .map(|(at, session)| (session.shared(design), at))
+            .max();
+        let free = best.map_or(0, |(shared, _)| shared);
+        if busy.iter().any(|held| held.is_worth_waiting(cli, design, free)) {
+            drop(open);
+            busy = FREED.wait(busy).ok()?;
+            continue;
+        }
+        let session = best.map(|(_, at)| open.swap_remove(at));
+        let had = session.as_ref().map(|session| session.steps.clone());
+        let held = Arc::new(Held {
+            cli: cli.to_owned(),
+            base: design.base,
+            designs: [had.unwrap_or_default(), design.steps.clone()],
+        });
+        busy.push(Arc::clone(&held));
+        return Some((session, Turn(held)));
     }
 }
 
@@ -676,14 +744,8 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
         }
         return None;
     };
-    let taken = OPEN.lock().ok().and_then(|mut open| {
-        let (at, _) = open
-            .iter()
-            .enumerate()
-            .filter(|(_, session)| session.cli == cli && session.reaches(&design))
-            .max_by_key(|(_, session)| session.shared(&design))?;
-        Some(open.swap_remove(at))
-    });
+    // Ends when this answer is there and the process free again.
+    let (taken, _turn) = take_turn(cli, &design)?;
     if taken.is_none() && switch().is_some() {
         if let Ok(open) = OPEN.lock() {
             for session in open.iter().filter(|session| session.steps.len() > 1) {
@@ -877,6 +939,8 @@ mod tests {
 
     /// Speaks the protocol and logs every command; `timeline.suppress` is refused.
     fn server(dir: &Path) -> PathBuf {
+        // None another test left: beyond the most kept, one of this test would end.
+        OPEN.lock().unwrap().clear();
         let path = dir.join("solidcraft-cli");
         let script = r#"#!/bin/sh
 [ "$1" = eval ] && { echo read >> "$0.log"; exit 0; }
@@ -942,6 +1006,28 @@ done
         assert_eq!((results.len(), refused), (2, true));
         assert_eq!(results[1], json!({"dirty": true, "undo": 1, "name": "d"}));
         assert_eq!(log(), "back");
+    }
+
+    #[test]
+    fn a_design_waits_for_the_busy_process_that_has_most_of_its_steps() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = server(dir.path());
+        let read = |steps: &[u64]| Design::read(&archive(&design(steps), &[])).unwrap();
+        let (_, busy) = take_turn(&cli, &read(&[1, 2, 3])).unwrap();
+        let answered = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                ask(&cli, &[1, 2, 3, 4], &[json!({"command": "document.inspect"})]).unwrap();
+                answered.store(1, Ordering::SeqCst);
+            });
+            // Half of the steps or fewer are computed at once.
+            assert!(take_turn(&cli, &read(&[1, 2, 5, 6])).is_some());
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(answered.load(Ordering::SeqCst), 0);
+            drop(busy);
+        });
+        assert_eq!(answered.load(Ordering::SeqCst), 1);
     }
 
     #[test]
