@@ -1128,6 +1128,14 @@ fn side(
         Some("to_face" | "to_shape") => {
             let shape = termination.get("kind").and_then(Value::as_str) == Some("to_shape");
             let selection = termination.get(if shape { "target" } else { "face" });
+            if termination.get("offset_along").and_then(Value::as_str) == Some("face_normals")
+                && super::faces::square_end(ctx, feature, selection, normal).is_none()
+            {
+                return Err(
+                    "an offset along the normals of an end face that is not a plane square to the extrude is not supported yet"
+                        .to_owned(),
+                );
+            }
             if shape {
                 let faces = selection.and_then(|selection| {
                     match selection.get("kind").and_then(Value::as_str) {

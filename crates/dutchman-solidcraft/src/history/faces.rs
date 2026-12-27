@@ -173,6 +173,18 @@ pub(super) fn pick(
         .ok_or_else(|| "its face has no resolved planar interior point".to_owned())
 }
 
+/// A point on the plane face that `selection` names, where it is square to `normal`.
+pub(super) fn square_end(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+    normal: V3,
+) -> Option<V3> {
+    pick(ctx, feature, selection, normal, false)
+        .ok()
+        .map(|(point, _)| point)
+}
+
 /// To Object can terminate on analytic curved surfaces in SolidCraft 0.52.
 /// Unlike a start, an end needs no single flat start height. Never substitute
 /// the vertex-only appearance fallback for an unresolved curved trim.

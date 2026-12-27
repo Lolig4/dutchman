@@ -406,13 +406,23 @@ pub(super) fn extrude_selected(
         let body = payload(limit);
         super::ops::refuse_stated(body, &["target", "offset"], &[])?;
         let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
+        // Along the normals of a plane square to the travel is along the travel; only the
+        // target's geometry shows that, so the mapper checks it.
+        let along_normals = body.get("offset").and_then(kind) == Some("distance");
         let offset = match body.get("offset") {
             None => 0.0,
-            Some(offset) if kind(offset) == Some("translated") => binder.number(payload(offset))?,
+            Some(offset) if along_normals || kind(offset) == Some("translated") => {
+                binder.number(payload(offset))?
+            }
             Some(_) => return Err("its object offset is not supported yet".into()),
         };
         if body.get("offset").is_none() {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
+        } else if along_normals {
+            Ok(
+                json!({"termination":{"kind":"to_face","face":face,"offset":offset,
+                "offset_along":"face_normals"}}),
+            )
         } else {
             Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
         }
@@ -681,6 +691,25 @@ mod constructed_limit_tests {
         configured["end"]["value"]["resolved_in"] =
             json!({"test:design:configuration#1":construction["resolved"]});
         assert!(extrude_selected(&configured, &binder, |_| Ok(Value::Null)).is_err());
+    }
+
+    #[test]
+    fn an_offset_along_the_normals_of_its_target_is_left_to_the_mapper() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (kind, along) in [
+            ("distance", json!("face_normals")),
+            ("translated", Value::Null),
+        ] {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{
+                "kind":"to_geometry","value":{"target":{},"offset":{"kind":kind,
+                    "value":{"kind":"literal","value":-2.0}}}}});
+            let (row, _) = extrude_selected(&span, &binder, |_| Ok(json!("face"))).unwrap();
+            let end = &row["side"]["termination"];
+            assert_eq!(end["kind"], "to_face");
+            assert_eq!(end["offset"], -2.0);
+            assert_eq!(end["offset_along"], along);
+        }
     }
 
     #[test]
