@@ -91,11 +91,13 @@ pub(super) struct Demoted {
     pub crossing: BTreeSet<String>,
     /// Curves that bound no region a feature selects ([`stray_curves`]).
     pub stray: BTreeSet<String>,
+    /// Curves that only divide the regions a feature selects from each other ([`inner_curves`]).
+    pub inner: BTreeSet<String>,
 }
 
 /// Which of the sketch's solid curves are written as construction. A trimmed region is
 /// bounded by pieces of its curves: SolidCraft finds it only when they stay solid and split
-/// the sketch there, so those never are.
+/// the sketch there, so those never are, except where both sides are selected (`inner`).
 /// `pinch`: whether a trimmed region's outer boundary may be pinched (see [`ring_under_at`]).
 pub(super) fn demoted(
     sketch: &Value,
@@ -109,7 +111,16 @@ pub(super) fn demoted(
     let trimmed = trimmed_region_curves(sketch, features);
     crossing.retain(|id| !trimmed.contains(id));
     stray.retain(|id| !trimmed.contains(id));
-    Demoted { crossing, stray }
+    let inner = if trimmed.is_empty() {
+        BTreeSet::new()
+    } else {
+        inner_curves(sketch, entities, features, pinch)
+    };
+    Demoted {
+        crossing,
+        stray,
+        inner,
+    }
 }
 
 /// Whether a line of `members` (a profile loop) runs along part of another solid line of the
@@ -167,9 +178,9 @@ pub(super) fn shares_an_edge(
         })
 }
 
-/// The source curves that bound a trimmed profile region some feature selects from `sketch`.
-pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTreeSet<String> {
-    fn walk(value: &Value, sketch: &str, found: &mut BTreeSet<String>, depth: usize) {
+/// The regions each selection in `features` takes from the sketch `sketch`.
+fn selections<'a>(sketch: &str, features: &'a [Value]) -> Vec<&'a [Value]> {
+    fn walk<'a>(value: &'a Value, sketch: &str, found: &mut Vec<&'a [Value]>, depth: usize) {
         if depth > 32 {
             return;
         }
@@ -178,34 +189,8 @@ pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTree
                 if fields.get("kind").and_then(Value::as_str) == Some("sketch_regions")
                     && value.pointer("/value/sketch").and_then(Value::as_str) == Some(sketch)
                 {
-                    for region in value
-                        .pointer("/value/regions")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter(|region| {
-                            region.get("kind").and_then(Value::as_str) == Some("trimmed")
-                        })
-                    {
-                        let rings = region
-                            .get("outer_boundary")
-                            .into_iter()
-                            .chain(
-                                region
-                                    .get("hole_boundaries")
-                                    .and_then(Value::as_array)
-                                    .into_iter()
-                                    .flatten(),
-                            )
-                            .filter_map(Value::as_array);
-                        for ring in rings {
-                            found.extend(
-                                ring.iter()
-                                    .filter_map(|use_| use_.get("entity")?.as_str())
-                                    .map(str::to_owned),
-                            );
-                        }
-                    }
+                    let regions = value.pointer("/value/regions").and_then(Value::as_array);
+                    found.extend(regions.map(Vec::as_slice));
                     return;
                 }
                 for child in fields.values() {
@@ -220,13 +205,172 @@ pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTree
             _ => {}
         }
     }
-    let mut found = BTreeSet::new();
-    if let Some(id) = sketch.get("id").and_then(Value::as_str) {
-        for feature in features {
-            walk(super::operation(feature), id, &mut found, 0);
-        }
+    let mut found = Vec::new();
+    for feature in features {
+        walk(super::operation(feature), sketch, &mut found, 0);
     }
     found
+}
+
+/// The boundaries of a trimmed region, outer first; none for a region of whole loops.
+fn trimmed_rings(region: &Value) -> impl Iterator<Item = &Vec<Value>> {
+    let is_trimmed = region.get("kind").and_then(Value::as_str) == Some("trimmed");
+    let holes = region.get("hole_boundaries").and_then(Value::as_array);
+    region
+        .get("outer_boundary")
+        .into_iter()
+        .chain(holes.into_iter().flatten())
+        .filter(move |_| is_trimmed)
+        .filter_map(Value::as_array)
+}
+
+/// The source curves that bound a trimmed profile region some feature selects from `sketch`.
+pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTreeSet<String> {
+    let id = sketch.get("id").and_then(Value::as_str);
+    id.map(|id| selections(id, features))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(trimmed_rings)
+        .flatten()
+        .filter_map(|use_| use_.get("entity")?.as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The pieces of the curves bounding a trimmed region, each with its curve. `None` where a
+/// boundary doesn't resolve.
+fn bounding_pieces<'a>(region: &'a Value, entities: &[&Value]) -> Option<Vec<(&'a str, Piece)>> {
+    let mut found = Vec::new();
+    for ring in trimmed_rings(region) {
+        let pieces = boundary_pieces(ring, entities)?;
+        let names = ring.iter().map(|use_| use_.get("entity")?.as_str());
+        for (name, piece) in names.zip(pieces) {
+            found.push((name?, piece));
+        }
+    }
+    Some(found)
+}
+
+/// Whether two pieces of one curve are the same piece.
+fn same_piece(a: &Piece, b: &Piece) -> bool {
+    let near = |p: P2, q: P2| super::sketch::distance(p, q) <= RING_CLOSES;
+    let ([a0, a1], [b0, b1]) = (a.ends(), b.ends());
+    (near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0))
+}
+
+/// Curves that run across the selected regions and only divide them from each other: every
+/// piece of theirs that bounds a selected region bounds two, in every selection. The material is
+/// the same without them. An edit can move such a curve out of the regions altogether, and the
+/// source then takes what it divided as one; written solid, its regions would be gone.
+/// A curve taken in one piece ends at the regions' corners and moves with them, so it stays.
+fn inner_curves(
+    sketch: &Value,
+    entities: &[&Value],
+    features: &[Value],
+    pinch: bool,
+) -> BTreeSet<String> {
+    let Some(id) = sketch.get("id").and_then(Value::as_str) else {
+        return BTreeSet::new();
+    };
+    let selections = selections(id, features);
+    // Regions of whole loops name their curves by loop, and a selection beside the regions
+    // needs the sketch's curves as they are.
+    if selections.iter().any(|regions| {
+        regions
+            .iter()
+            .any(|region| region.get("kind").and_then(Value::as_str) != Some("trimmed"))
+    }) || whole_loop_uses(sketch, entities, features, pinch).is_none()
+    {
+        return BTreeSet::new();
+    }
+    let curves: Option<Vec<Piece>> = entities
+        .iter()
+        .filter(|entity| entity.get("construction").and_then(Value::as_bool) != Some(true))
+        .filter(|entity| entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("point"))
+        .map(|entity| Piece::of(entity))
+        .collect();
+    let Some(curves) = curves else {
+        return BTreeSet::new();
+    };
+    let mut inner: BTreeSet<&str> = BTreeSet::new();
+    let mut outer: BTreeSet<&str> = BTreeSet::new();
+    for regions in selections {
+        let Some(bounds) = regions
+            .iter()
+            .map(|region| bounding_pieces(region, entities))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return BTreeSet::new();
+        };
+        let mut pieces: BTreeMap<&str, Vec<(usize, Piece)>> = BTreeMap::new();
+        for (region, bounds) in bounds.iter().enumerate() {
+            for (name, piece) in bounds {
+                pieces.entry(name).or_default().push((region, *piece));
+            }
+        }
+        for (name, pieces) in pieces {
+            let is_across = entity_named(entities, name)
+                .and_then(Piece::of)
+                .is_some_and(|whole| pieces.iter().all(|(_, piece)| !same_piece(&whole, piece)));
+            let is_shared = pieces.iter().all(|(region, piece)| {
+                let same = pieces.iter().filter(|(_, other)| same_piece(piece, other));
+                let others: Vec<usize> = same.map(|(other, _)| *other).collect();
+                matches!(others[..], [a, b] if a != b && (a == *region || b == *region))
+            });
+            // A region that other curves divide too is named by several points.
+            let is_plain = || {
+                pieces.iter().all(|(region, _)| {
+                    let outline = bounds.get(*region).into_iter().flatten();
+                    let outline: Vec<Piece> = outline.map(|(_, piece)| *piece).collect();
+                    super::region_points::divided(&outline, &curves)
+                        .is_some_and(|points| points.len() == 1)
+                })
+            };
+            if is_across && is_shared && is_plain() {
+                inner.insert(name);
+            } else {
+                outer.insert(name);
+            }
+        }
+    }
+    inner
+        .difference(&outer)
+        .map(|id| (*id).to_owned())
+        .collect()
+}
+
+/// For each of `regions`, the first of them that it is one region with when `inner` divide none.
+pub(super) fn merged_with(
+    regions: &[Value],
+    entities: &[&Value],
+    inner: &BTreeSet<String>,
+) -> Option<Vec<usize>> {
+    let bounds = regions
+        .iter()
+        .map(|region| bounding_pieces(region, entities))
+        .collect::<Option<Vec<_>>>()?;
+    let mut first: Vec<usize> = (0..regions.len()).collect();
+    for (i, a) in bounds.iter().enumerate() {
+        for (j, b) in bounds.iter().enumerate().skip(i + 1) {
+            let is_shared =
+                a.iter()
+                    .filter(|(name, _)| inner.contains(*name))
+                    .any(|(name, piece)| {
+                        b.iter()
+                            .any(|(other, same)| name == other && same_piece(piece, same))
+                    });
+            if is_shared {
+                let (from, to) = (*first.get(j)?, *first.get(i)?);
+                let (from, to) = (from.max(to), from.min(to));
+                first
+                    .iter_mut()
+                    .filter(|group| **group == from)
+                    .for_each(|group| *group = to);
+            }
+        }
+    }
+    Some(first)
 }
 
 /// The curves that the sketch's consumers (every feature naming it) select whole-loop regions
@@ -3365,6 +3509,53 @@ mod tests {
             ];
             assert!(strays(&sketch, &entities, &features).is_empty());
         }
+    }
+
+    /// Two posts crossed by three level lines: the strip between them is a lower and an upper
+    /// region, which the middle line parts.
+    #[test]
+    fn a_line_across_regions_taken_together_is_construction() {
+        let level = |id: &str, y: f64| line(id, [-5.0, y], [15.0, y]);
+        let post = |id: &str, x: f64| line(id, [x, 0.0], [x, 20.0]);
+        let entities = [
+            level("low", 4.0),
+            level("middle", 6.0),
+            level("high", 8.0),
+            post("left", 0.0),
+            post("right", 10.0),
+        ];
+        let refs: Vec<&Value> = entities.iter().collect();
+        let sketch = json!({"id": "s", "profiles": []});
+        let region = |low: &str, high: &str, from: f64, to: f64| {
+            json!({"kind": "trimmed", "outer_boundary": [
+                {"entity": low, "parameter_range": [0.25, 0.75], "reversed": false},
+                {"entity": "right", "parameter_range": [from, to], "reversed": false},
+                {"entity": high, "parameter_range": [0.25, 0.75], "reversed": true},
+                {"entity": "left", "parameter_range": [from, to], "reversed": true},
+            ], "hole_boundaries": []})
+        };
+        let (lower, upper) = (
+            region("low", "middle", 0.2, 0.3),
+            region("middle", "high", 0.3, 0.4),
+        );
+        let inner = |features: &[Value]| {
+            let found = demoted(&sketch, &refs, features, false);
+            assert!(found.crossing.is_empty() && found.stray.is_empty());
+            found.inner.into_iter().collect::<Vec<_>>()
+        };
+        let both = extrude(json!([lower, upper]));
+        assert_eq!(inner(std::slice::from_ref(&both)), ["middle"]);
+        // It bounds what another feature takes alone.
+        assert!(inner(&[both, extrude(json!([upper]))]).is_empty());
+        assert!(inner(&[extrude(json!([lower])), extrude(json!([upper]))]).is_empty());
+
+        let regions = [lower, upper];
+        let middle = BTreeSet::from(["middle".to_owned()]);
+        assert_eq!(merged_with(&regions, &refs, &middle), Some(vec![0, 0]));
+        assert_eq!(
+            merged_with(&regions, &refs, &BTreeSet::new()),
+            Some(vec![0, 1])
+        );
     }
 
     #[test]

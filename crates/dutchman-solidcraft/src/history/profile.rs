@@ -1623,8 +1623,23 @@ fn region_points(
                 .unwrap_or_default()
         })
         .collect();
+    // Regions that only a curve written as construction divides are one, named once.
+    let inner = ctx.row("sketches", sketch).map(|row| {
+        let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+        super::crossing::demoted(row, &entities, ctx.arena("features"), pinch).inner
+    });
+    let merged = inner
+        .filter(|inner| !inner.is_empty())
+        .and_then(|inner| super::crossing::merged_with(regions, &entities, &inner));
     let mut all = Vec::with_capacity(points.len());
     for (index, (point, parts)) in points.iter().zip(&parts).enumerate() {
+        if merged
+            .as_ref()
+            .and_then(|merged| merged.get(index))
+            .is_some_and(|first| *first != index)
+        {
+            continue;
+        }
         // Where regions overlap, a part of both would be named twice.
         let others = || {
             let rest = outlines.iter().enumerate();

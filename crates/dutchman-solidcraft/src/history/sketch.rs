@@ -146,6 +146,7 @@ pub(crate) fn map(
     let super::crossing::Demoted {
         mut crossing,
         stray,
+        inner,
     } = super::crossing::demoted(
         sketch,
         &entities,
@@ -155,6 +156,8 @@ pub(crate) fn map(
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
+    let inner_count = inner.len();
+    crossing.extend(inner);
     let mut builder = Builder::default();
     for source in &entities {
         let moved = turn.and_then(|turn| turned(source, turn));
@@ -217,6 +220,17 @@ pub(crate) fn map(
                     format!("{crossing_count} lines")
                 },
                 if crossing_count == 1 { "it" } else { "they" },
+            ),
+        );
+    }
+    if inner_count > 0 {
+        report.push(
+            Severity::Info,
+            format!("sketch \"{name}\""),
+            format!(
+                "{inner_count} sketch curve{} dividing only profiles the features take together \
+                 written as construction",
+                if inner_count == 1 { "" } else { "s" },
             ),
         );
     }
