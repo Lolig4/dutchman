@@ -406,7 +406,7 @@ fn a_side_without_a_part_or_a_stored_frame_is_not_taken_for_the_root() {
 }
 
 #[test]
-fn a_fusion_slider_measures_its_limits_from_its_offset() {
+fn a_sliders_limits_are_not_moved_by_its_offset() {
     let mut slider = joint(json!({"kind":"slider","value":{"axis":"z"}}));
     slider["kind"]["value"]["offset"]["z"] = json!({"kind":"literal","value":-2.0});
     slider["kind"]["value"]["limits"] = json!([{"kind":"translation","axis":"z",
@@ -415,8 +415,7 @@ fn a_fusion_slider_measures_its_limits_from_its_offset() {
         let row = export_joint(id, None, false, &slider, "assembly", &BTreeMap::new()).unwrap();
         row["operands"]["value"]["kind"]["linear_limits"].clone()
     };
-    assert_eq!(limits("f3d:a"), json!({"minimum":-2.0,"maximum":7.0}));
-    // Other sources state them from where the frames meet.
+    assert_eq!(limits("f3d:a"), json!({"minimum":0.0,"maximum":9.0}));
     assert_eq!(limits("test:a"), json!({"minimum":0.0,"maximum":9.0}));
 }
 

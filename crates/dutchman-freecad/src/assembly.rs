@@ -443,7 +443,10 @@ fn raw_joint(
     }
     let number = |key: &str| definition.get(key).and_then(Value::as_f64).unwrap_or(0.0);
     let mut offset = IDENTITY;
-    if matches!(family, "fixed" | "revolute" | "cylindrical") {
+    if matches!(
+        family,
+        "fixed" | "revolute" | "slider" | "cylindrical" | "planar"
+    ) {
         let (sin, cos) = number("angle").sin_cos();
         offset = [
             [cos, -sin, 0.0, 0.0],
@@ -465,11 +468,28 @@ fn raw_joint(
         *z = -number("offset");
     }
     frame_a = compose(&frame_a, &offset);
+    // The limits are coordinates from where the connectors' frames coincide, and the first
+    // frame is turned by the offset angle: count them from there.
+    let turned = if matches!(family, "revolute" | "cylindrical") {
+        number("angle")
+    } else {
+        0.0
+    };
+    let mut angular = definition.get("angular_limits").cloned();
+    if let Some(range) = angular.as_mut().and_then(Value::as_object_mut) {
+        for key in ["minimum", "maximum"] {
+            if let Some(limit) = range.get_mut(key) {
+                if let Some(value) = limit.as_f64() {
+                    *limit = json!(value - turned);
+                }
+            }
+        }
+    }
     Ok((
         Some(json!({
             "name": row.get("id"), "kind": kind, "a": path_a, "b": path_b,
             "frame_a": frame_a, "frame_b": frame_b, "suppressed": suppressed,
-            "angular": bounds(definition.get("angular_limits"), true),
+            "angular": bounds(angular.as_ref(), true),
             "linear": bounds(definition.get("linear_limits"), false),
             "angle": if family == "angle" { number("angle").to_degrees() } else { 0.0 },
             "distance": number("distance"),
