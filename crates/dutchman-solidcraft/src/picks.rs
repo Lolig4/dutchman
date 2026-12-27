@@ -65,10 +65,11 @@ pub(crate) fn named(
     if names.is_empty() {
         return None;
     }
-    let before = bodies(cli, design, &picking, timeout)?;
+    let places: Vec<usize> = picking.iter().map(|feature| feature.at).collect();
+    let before = bodies(cli, design, &places, timeout)?;
     for _ in 0..ROUNDS {
         let written = write(design, &document, &names)?;
-        let after = bodies(cli, &written, &picking, timeout)?;
+        let after = bodies(cli, &written, &places, timeout)?;
         let changed = picking
             .iter()
             .zip(before.iter().zip(&after))
@@ -90,10 +91,14 @@ pub(crate) fn named(
     None
 }
 
-fn document(design: &[u8]) -> Option<Value> {
+pub(crate) fn document(design: &[u8]) -> Option<Value> {
     let mut archive = zip::ZipArchive::new(Cursor::new(design)).ok()?;
     let entry = archive.by_name("document.json").ok()?;
     serde_json::from_reader(entry).ok()
+}
+
+pub(crate) fn id(feature: &Value) -> Option<u64> {
+    feature.get("id")?.as_u64()
 }
 
 fn point(value: &Value) -> bool {
@@ -246,24 +251,20 @@ fn ball(face: &str, beside: &str) -> bool {
         })
 }
 
-fn rolled_to(at: usize) -> Value {
+pub(crate) fn rolled_to(at: usize) -> Value {
     json!({"command": "timeline.rollback", "params": {"position": at.saturating_add(1)}})
 }
 
-/// The bodies after each feature with picks, and those the design ends with.
-fn bodies(
+/// The bodies after the feature at each of `places`, and those the design ends with.
+pub(crate) fn bodies(
     cli: &dyn SolidCraftEvaluator,
     design: &[u8],
-    picking: &[Picking],
+    places: &[usize],
     timeout: Duration,
 ) -> Option<Vec<Value>> {
     let look = json!({"command": "document.inspect", "params": {"measure": true}});
     let mut commands = vec![look.clone()];
-    commands.extend(
-        picking
-            .iter()
-            .flat_map(|feature| [rolled_to(feature.at), look.clone()]),
-    );
+    commands.extend(places.iter().flat_map(|at| [rolled_to(*at), look.clone()]));
     let answers = cli.run(design, &commands, timeout, "picks").ok()?;
     if answers.len() != commands.len() || answers.iter().any(failed) {
         return None;
@@ -275,7 +276,7 @@ fn bodies(
 }
 
 /// Whether two looks at a design show the same bodies, and the same steps failing.
-fn same(before: &Value, after: &Value) -> bool {
+pub(crate) fn same(before: &Value, after: &Value) -> bool {
     let rows = |look: &Value, key: &str| -> Vec<Value> {
         look.get(key)
             .and_then(Value::as_array)
@@ -300,7 +301,7 @@ fn same(before: &Value, after: &Value) -> bool {
         })
 }
 
-fn write(
+pub(crate) fn write(
     design: &[u8],
     document: &Value,
     names: &BTreeMap<usize, Map<String, Value>>,
@@ -364,11 +365,12 @@ mod tests {
                             "faces": if spoilt { 6 } else { 7 }, "volume_mm3": 10.0}]})
                     }
                     "timeline.inspect" => json!({"error": null, "pick_names":
-                        if command["params"]["feature"] == 2 {
-                            json!({"edge_names": ["F1:top|F1:side#1"], "edge_refs": [{"dir": [0, 0, 1]}]})
-                        } else {
-                            json!({"face_names": ["F1:top#[F1:side#1,F2:blend(F1:top#[F1:a])]"]})
-                        }}),
+                    if command["params"]["feature"] == 2 {
+                        json!({"edge_names": ["F1:top|F1:side#1"], "edge_refs": [{"dir": [0, 0, 1],
+                                "merged": [["F1:top", "F2:top"], []]}]})
+                    } else {
+                        json!({"face_names": ["F1:top#[F1:side#1,F2:blend(F1:top#[F1:a])]"]})
+                    }}),
                     _ => json!({"recomputed": 0}),
                 })
                 .collect())
@@ -400,7 +402,11 @@ mod tests {
         let features = features(&written);
         assert!(NAMES.iter().all(|key| features[0].get(key).is_none()));
         assert_eq!(features[1]["edge_names"], json!(["F1:top|F1:side#1"]));
-        assert_eq!(features[1]["edge_refs"][0]["dir"], json!([0, 0, 1]));
+        // Every field SolidCraft keeps of an edge is taken as it is.
+        assert_eq!(
+            features[1]["edge_refs"],
+            json!([{"dir": [0, 0, 1], "merged": [["F1:top", "F2:top"], []]}])
+        );
         // The face a delete takes away goes whole, also when it is in pieces now.
         assert_eq!(features[2]["face_names"], json!(["F1:top"]));
         // Each feature was given the picks it has, with the design rolled to it.

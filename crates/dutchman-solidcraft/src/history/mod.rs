@@ -1920,7 +1920,7 @@ pub(crate) struct Context<'a> {
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
     /// The sketch entities of each projection, by id.
-    pub(crate) projected: Vec<BTreeSet<String>>,
+    pub(crate) projected: Vec<projection::Projection>,
     pub(crate) projections: Vec<projection::Pending>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
     terminal_faces: Vec<face_profile::Proof>,
@@ -2349,11 +2349,19 @@ pub(crate) fn link_projections(
     let Ok(history) = &mut mapping.result else {
         return;
     };
+    let supports = projection::support::waiting(history);
     for (sketch, why) in projection::link(history, &mut run) {
         mapping.notes.push(
             Severity::Degraded,
             &format!("sketch \"{sketch}\""),
             format!("it doesn't follow the face its curves were projected from, and {why}"),
+        );
+    }
+    for (sketch, why) in projection::support::place(history, &supports, &mut run) {
+        mapping.notes.push(
+            Severity::Degraded,
+            &format!("sketch \"{sketch}\""),
+            format!("it doesn't follow the face it lies on: {why}"),
         );
     }
 }

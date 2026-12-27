@@ -569,10 +569,8 @@ mod tests {
         ctx.projections.push(super::super::projection::Pending {
             sketch,
             faces: vec![vec!["c2".to_owned()]],
-            missing: 0,
             curves: vec!["c2".to_owned()],
-            points: Vec::new(),
-            held: Vec::new(),
+            ..Default::default()
         });
         let candidate = |copy: bool| {
             json!({"name": "Cut", FIELD: {"sketch": "s", "copy": copy, "bounds": ["c1"],

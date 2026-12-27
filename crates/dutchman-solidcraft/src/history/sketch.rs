@@ -281,13 +281,15 @@ pub(crate) fn map(
         curves: Vec::new(),
         points: Vec::new(),
         held: Vec::new(),
+        support: Vec::new(),
     };
-    for records in &ctx.projected {
+    for projection in &ctx.projected {
         let mut curves = Vec::new();
+        let before = projected.curves.len();
         for entity in &entities {
             let source = entity.get("id").and_then(Value::as_str);
             let point = entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("point");
-            if !source.is_some_and(|id| records.contains(id)) {
+            if !source.is_some_and(|id| projection.entities.contains(id)) {
                 continue;
             }
             let shape = source.and_then(|id| builder.shapes.get(id));
@@ -316,6 +318,10 @@ pub(crate) fn map(
         }
         if !curves.is_empty() {
             projected.faces.push(curves);
+        }
+        if projection.of_support {
+            let written = projected.curves.iter().skip(before).cloned();
+            projected.support = written.collect();
         }
     }
     if !projected.curves.is_empty() || !projected.points.is_empty() || projected.missing > 0 {

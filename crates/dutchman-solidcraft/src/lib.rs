@@ -23,6 +23,7 @@ mod document;
 pub mod drawing;
 mod empty_bodies;
 mod evaluator;
+mod face_planes;
 mod linked;
 mod memo;
 mod mesh;
@@ -5424,7 +5425,10 @@ impl Writer for SolidCraftWriter {
             let cli = builder.selected_evaluator(&builder.replay);
             let named = cli.ok().and_then(|cli| {
                 verify::construction(|| {
-                    picks::named(cli.as_ref(), &bytes, builder.opening_budget())
+                    let budget = builder.opening_budget();
+                    let attached = face_planes::attached(cli.as_ref(), &bytes, budget);
+                    let design = attached.as_deref().unwrap_or(&bytes);
+                    picks::named(cli.as_ref(), design, budget).or(attached)
                 })
             });
             named.unwrap_or(bytes)
