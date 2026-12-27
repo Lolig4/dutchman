@@ -3552,42 +3552,19 @@ pub(super) fn beside(body: &Value, origin: V3, normal: V3) -> bool {
         let tables = Tables::new(body, WHY).ok()?;
         let height = |p: V3| dot(sub(p, origin), normal);
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut take = |middle: f64, reach: f64| {
-            low = low.min(middle - reach);
-            high = high.max(middle + reach);
+        let mut take = |(from, to): (f64, f64)| {
+            low = low.min(from);
+            high = high.max(to);
         };
         for face in tables.faces(WHY).ok()? {
             let ruled = face.plane.is_some() || face.cylinder.is_some() || face.conical;
             if !ruled {
                 let (center, radius) = face.round?;
-                take(height(center), radius);
+                take((height(center) - radius, height(center) + radius));
                 continue;
             }
             for edge in tables.boundary(face.row).ok()? {
-                match edge {
-                    Edge::Line { start, end } => {
-                        take(height(start), 0.0);
-                        take(height(end), 0.0);
-                    }
-                    Edge::Circle {
-                        center,
-                        radius,
-                        axis,
-                        ..
-                    }
-                    | Edge::Arc {
-                        center,
-                        radius,
-                        axis,
-                        ..
-                    } => take(height(center), radius * norm(cross(normal, axis))),
-                    Edge::Ellipse {
-                        center,
-                        major,
-                        minor,
-                        ..
-                    } => take(height(center), ellipse_reach(major, minor, normal)),
-                }
+                take(edge.span(origin, normal));
             }
         }
         low.is_finite().then_some((low, high))
@@ -3747,6 +3724,70 @@ impl Edge {
                 sweep,
             },
         }
+    }
+
+    /// The lowest and the highest point of the edge above the plane through `origin` square to
+    /// the unit `way`. An arc is taken for the part of its circle or ellipse it runs over: a
+    /// shallow one belongs to a circle many times the size of the body.
+    fn span(&self, origin: V3, way: V3) -> (f64, f64) {
+        let height = |p: V3| dot(sub(p, origin), way);
+        let (center, cosine, sine, first, sweep) = match self {
+            Edge::Line { start, end } => {
+                let (a, b) = (height(*start), height(*end));
+                return (a.min(b), a.max(b));
+            }
+            Edge::Circle {
+                center,
+                radius,
+                axis,
+                ..
+            } => {
+                let (middle, reach) = (height(*center), radius * norm(cross(way, *axis)));
+                return (middle - reach, middle + reach);
+            }
+            Edge::Arc {
+                center,
+                axis,
+                from,
+                sweep,
+                ..
+            } => {
+                let arm = sub(*from, *center);
+                (
+                    center,
+                    dot(arm, way),
+                    dot(cross(*axis, arm), way),
+                    0.0,
+                    *sweep,
+                )
+            }
+            Edge::Ellipse {
+                center,
+                major,
+                minor,
+                start,
+                sweep,
+                ..
+            } => (center, dot(*major, way), dot(*minor, way), *start, *sweep),
+        };
+        // The height is `middle + reach cos(t - top)`: highest at `top`, lowest half a turn on.
+        let (middle, reach, top) = (height(*center), cosine.hypot(sine), sine.atan2(cosine));
+        let at = |t: f64| middle + reach * (t - top).cos();
+        let (a, b) = (at(first), at(first + sweep));
+        let (from, over) = (first.min(first + sweep), sweep.abs());
+        let passes = |t: f64| (t - from).rem_euclid(TAU) <= over;
+        (
+            if passes(top + std::f64::consts::PI) {
+                middle - reach
+            } else {
+                a.min(b)
+            },
+            if passes(top) {
+                middle + reach
+            } else {
+                a.max(b)
+            },
+        )
     }
 
     /// Points whose box holds the edge: its ends, and for a round one a box around its circle.
@@ -4347,6 +4388,54 @@ pub(in crate::history) mod tests {
         // The rest of the ellipse between the same ends is another edge.
         let rest = elliptical(axis, u, 1.4, 0.3 + TAU, (ends.1, ends.0));
         assert!(!same_edge(&edge, &only_edge(&rest).unwrap()));
+    }
+
+    #[test]
+    fn an_arc_reaches_as_far_as_the_part_of_its_circle_it_runs_over() {
+        let (axis, x, y) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let at = |t: f64| [100.0 * t.cos(), 100.0 * t.sin(), 0.0];
+        let arc = |from: f64, sweep: f64| Edge::Arc {
+            center: [0.0; 3],
+            radius: 100.0,
+            axis,
+            from: at(from),
+            to: at(from + sweep),
+            sweep,
+        };
+        let near = |found: (f64, f64), low: f64, high: f64| {
+            assert!(
+                (found.0 - low).abs() < 1e-9 && (found.1 - high).abs() < 1e-9,
+                "{found:?} is not {low} to {high}"
+            );
+        };
+        // A shallow arc across the x axis: its highest point is between its ends.
+        near(
+            arc(-0.1, 0.3).span([0.0; 3], x),
+            100.0 * 0.2_f64.cos(),
+            100.0,
+        );
+        near(
+            arc(-0.1, 0.3).span([0.0; 3], y),
+            -100.0 * 0.1_f64.sin(),
+            100.0 * 0.2_f64.sin(),
+        );
+        near(
+            arc(3.0, 0.3).span([10.0, 0.0, 0.0], x),
+            -110.0,
+            100.0 * 3.3_f64.cos() - 10.0,
+        );
+        let ellipse = Edge::Ellipse {
+            center: [0.0; 3],
+            major: scale(x, 100.0),
+            minor: scale(y, 50.0),
+            axis,
+            from: [0.0, 50.0, 0.0],
+            to: [-100.0, 0.0, 0.0],
+            start: std::f64::consts::FRAC_PI_2,
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        near(ellipse.span([0.0; 3], x), -100.0, 0.0);
+        near(ellipse.span([0.0; 3], y), 0.0, 50.0);
     }
 
     #[test]
