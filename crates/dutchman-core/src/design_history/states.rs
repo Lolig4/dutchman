@@ -16,7 +16,6 @@ use std::sync::{Arc, OnceLock};
 
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
-use cadmpeg_ir::queries::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateDelta};
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
@@ -24,6 +23,7 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::queries::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -864,6 +864,28 @@ impl<'a> StateIndex<'a> {
     /// The exact stored input evaluation projected to selection topology.
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
+    }
+    /// The one face of the state `feature` starts from that lies on `surface`; none where no
+    /// face does, or several do.
+    pub(super) fn input_face_on(
+        &self,
+        feature: &str,
+        surface: &cadmpeg_ir::geometry::SolvedSurfaceGeometry,
+    ) -> Option<String> {
+        let state = self.resolve(input_evaluation(self, feature, None)?)?;
+        let records = state.state.records();
+        let carriers: BTreeSet<&str> = records
+            .surfaces
+            .iter()
+            .filter(|row| row.geometry.solved() == Some(surface))
+            .map(|row| row.id.as_str())
+            .collect();
+        let mut faces = records
+            .faces
+            .iter()
+            .filter(|face| carriers.contains(face.surface.as_str()));
+        let face = faces.next()?;
+        faces.next().is_none().then(|| face.id.as_str().to_owned())
     }
     /// A pinned selection names an exact position, never a nearest-state fallback.
     pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {

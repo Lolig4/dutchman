@@ -40,6 +40,7 @@ mod dress_up;
 mod edge_names;
 mod extent;
 mod font;
+pub(crate) mod foreign_picks;
 mod helix;
 pub mod hidden;
 mod hole;

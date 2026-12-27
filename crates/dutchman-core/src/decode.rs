@@ -1194,6 +1194,7 @@ fn decode_native(
         planning.check_time()?;
     }
     drop_removed_bodies(&mut ir, report);
+    crate::design_history::foreign_picks::name_faces(&mut ir);
     let configuration_geometry = if format == Format::SolidWorksPart {
         retain_configuration_geometry(&ir)
     } else {
