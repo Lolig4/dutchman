@@ -44,6 +44,7 @@ mod helix;
 pub mod hidden;
 mod hole;
 mod json;
+mod known;
 mod loft;
 mod native_picks;
 mod ops;
@@ -319,7 +320,14 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 ///
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
+///
+/// A conversion projects the same document many times over: what one projection found is kept
+/// for the next of the same contents.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
+    known::projection(ir, report, project_anew)
+}
+
+fn project_anew(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     let mut design = serde_json::to_value(&ir.design).ok()?;
     sketch_text::project(&mut design, &sketch_text::Native::read(ir), report);
     project_design(ir, &design, report)
