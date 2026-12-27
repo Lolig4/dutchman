@@ -1254,6 +1254,12 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
     if !error.is_finite() || error < 0.0 {
         return None;
     }
+    // A ring apart from this one holds none of its points, and lies behind its edges from each.
+    let others: Vec<&[P2]> = others
+        .iter()
+        .copied()
+        .filter(|other| !disjoint(ring, other, 0.0))
+        .collect();
     let edge_count = std::iter::once(ring)
         .chain(others.iter().copied())
         .try_fold(0usize, |count, ring| count.checked_add(ring.len()))?;
@@ -2892,6 +2898,22 @@ mod tests {
         assert!(narrow_interior_point(&square, &[], f64::NAN).is_none());
         let excessive = vec![[0.0, 0.0]; MAX_POINTS + 1];
         assert!(narrow_interior_point(&excessive, &[], 0.0).is_none());
+    }
+
+    #[test]
+    fn many_long_rings_beside_a_narrow_region_leave_it_its_point() {
+        // Strips next to each other, each with so many corners that all of them are too many.
+        let strip = |left: f64| -> Vec<P2> {
+            let side = |u: f64| (0..200).map(move |k| [u, f64::from(k)]);
+            side(left).chain(side(left + 0.01).rev()).collect()
+        };
+        let others: Vec<Vec<P2>> = (1..10).map(|n| strip(f64::from(n))).collect();
+        let others: Vec<&[P2]> = others.iter().map(Vec::as_slice).collect();
+        let ring = strip(0.0);
+        assert!(others.len() * ring.len() > MAX_POINTS);
+        let point = narrow_interior_point(&ring, &others, 1e-4).unwrap();
+        assert_eq!(Some(point), narrow_interior_point(&ring, &[], 1e-4));
+        assert!(inside(point, &ring));
     }
 
     #[test]
