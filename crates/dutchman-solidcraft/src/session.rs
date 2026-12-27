@@ -57,6 +57,9 @@ const MEMBERS: [&str; 11] = [
 static OPEN: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 /// The digests of the imported files a run has read.
 static READ: Mutex<Vec<(PathBuf, [u8; 32])>> = Mutex::new(Vec::new());
+/// The most imports read at once, and the memory to allow each run.
+const IMPORTS: usize = 6;
+const IMPORT_BYTES: u64 = 512 << 20;
 static FAILED: AtomicUsize = AtomicUsize::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 static ADDED: AtomicU64 = AtomicU64::new(0);
@@ -204,36 +207,50 @@ fn packed(
 /// of an import, and heals them: a run waits for that and stores what it made, a kept process
 /// answers before the check has ended unless it finds the import stored.
 fn read_imports(cli: &Path, design: &Design) -> Result<(), String> {
-    for (digest, alone) in &design.imports {
-        let known = |read: &mut Vec<(PathBuf, [u8; 32])>| {
-            read.iter().any(|(by, known)| by == cli && known == digest)
-        };
-        if READ.lock().is_ok_and(|mut read| known(&mut read)) {
-            continue;
-        }
-        let folder = crate::verify::scratch_folder(cli).map_err(|err| err.to_string())?;
-        let file = folder.path().join("import.solidcraft");
-        std::fs::write(&file, alone).map_err(|err| err.to_string())?;
-        let mut process = crate::verify::spawn(cli, "check an import", |command| {
-            command
-                .arg("eval")
-                .arg(&file)
-                .args(["--allow-errors", "--quiet", "--json-out"])
-                .arg(folder.path().join("import.json"))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+    let known = READ.lock().map(|read| read.clone()).unwrap_or_default();
+    let new: Vec<_> = design
+        .imports
+        .iter()
+        .filter(|(digest, _)| {
+            !known
+                .iter()
+                .any(|(by, known)| by == cli && known == digest)
         })
-        .map_err(|err| err.to_string())?;
-        let ended = process.wait().map_err(|err| err.to_string())?;
-        if !ended.success() {
-            return Err(format!("the run of an import ended with {ended}"));
-        }
-        if let Ok(mut read) = READ.lock() {
+        .collect();
+    let workers = dutchman_core::parallel::workers(IMPORTS, new.len(), IMPORT_BYTES);
+    let read = dutchman_core::parallel::prepare_ordered(&new, workers, |(digest, alone)| {
+        let said = read_import(cli, alone);
+        if let (Ok(()), Ok(mut read)) = (&said, READ.lock()) {
             read.push((cli.to_owned(), *digest));
         }
+        Ok::<_, ()>(said)
+    });
+    read.into_iter()
+        .try_for_each(|said| said.unwrap_or_else(|| Err("an import was not read".to_owned())))
+}
+
+/// Has a run read the only step of the design `alone`, an import.
+fn read_import(cli: &Path, alone: &[u8]) -> Result<(), String> {
+    let folder = crate::verify::scratch_folder(cli).map_err(|err| err.to_string())?;
+    let file = folder.path().join("import.solidcraft");
+    std::fs::write(&file, alone).map_err(|err| err.to_string())?;
+    let mut process = crate::verify::spawn(cli, "check an import", |command| {
+        command
+            .arg("eval")
+            .arg(&file)
+            .args(["--allow-errors", "--quiet", "--json-out"])
+            .arg(folder.path().join("import.json"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    })
+    .map_err(|err| err.to_string())?;
+    let ended = process.wait().map_err(|err| err.to_string())?;
+    if ended.success() {
+        Ok(())
+    } else {
+        Err(format!("the run of an import ended with {ended}"))
     }
-    Ok(())
 }
 
 /// Puts the file an import names into the step itself. `None` when it names another kind of part.
@@ -654,6 +671,19 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
         }
     }
     let kept = taken.as_ref().map(|session| session.shared(&design));
+    if switch().as_deref() == Some("say") {
+        if let (Some(session), Some(at)) = (&taken, kept) {
+            if let (Some(ours), Some(theirs)) = (session.steps.get(at), design.steps.get(at)) {
+                let mut differences = Vec::new();
+                differ("", ours, theirs, &mut differences);
+                eprintln!(
+                    "sessions: step {at} of {} differs: {}",
+                    design.steps.len(),
+                    excerpt(&differences.join("; "))
+                );
+            }
+        }
+    }
     let answered = read_imports(cli, &design)
         .and_then(|()| match taken {
             Some(session) => Ok(session),
