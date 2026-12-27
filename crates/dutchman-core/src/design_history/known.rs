@@ -13,6 +13,9 @@ use crate::Report;
 /// The most projections kept.
 const MOST: usize = 24;
 
+/// `0` keeps none; `check` makes each again and says whether the kept one is the same.
+const SWITCH: &str = "DUTCHMAN_PROJECTIONS";
+
 /// What a projection gave, and what it had to say.
 type Found = (Option<(Value, Projected)>, Report);
 
@@ -44,19 +47,26 @@ fn contents(ir: &CadIr) -> Option<[u8; 32]> {
 pub(super) fn projection(
     ir: &CadIr,
     report: &mut Report,
-    project: impl FnOnce(&CadIr, &mut Report) -> Option<(Value, Projected)>,
+    project: impl Fn(&CadIr, &mut Report) -> Option<(Value, Projected)>,
 ) -> Option<(Value, Projected)> {
-    if ir.design.features.is_empty() {
+    let switch = std::env::var(SWITCH).ok();
+    if ir.design.features.is_empty() || switch.as_deref() == Some("0") {
         return project(ir, report);
     }
     let Some(key) = contents(ir) else {
         return project(ir, report);
     };
-    let known = KNOWN.lock().ok().and_then(|known| {
+    let kept = KNOWN.lock().ok().and_then(|known| {
         let (_, found) = known.iter().find(|(of, _)| *of == key)?;
         Some(Arc::clone(found))
     });
-    let found = known.unwrap_or_else(|| {
+    if let (Some(kept), Some("check")) = (&kept, switch.as_deref()) {
+        let mut said = Report::default();
+        let rows = project(ir, &mut said);
+        let same = format!("{rows:?}{said:?}") == format!("{:?}{:?}", kept.0, kept.1);
+        eprintln!("known: a kept projection is {}", if same { "the same" } else { "ANOTHER" });
+    }
+    let found = kept.unwrap_or_else(|| {
         let mut said = Report::default();
         let rows = project(ir, &mut said);
         let found = Arc::new((rows, said));

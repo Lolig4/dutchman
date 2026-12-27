@@ -446,7 +446,9 @@ impl Session {
         self.take(design).map_err(why)?;
         let mut results = Vec::with_capacity(commands.len());
         let mut refused = false;
-        for command in commands {
+        for (at, command) in commands.iter().enumerate() {
+            let before = commands.iter().take(at);
+            let edits = before.filter(|command| !only_reads(command)).count();
             let id = command
                 .get("command")
                 .and_then(Value::as_str)
@@ -455,7 +457,7 @@ impl Session {
             match self.command(id, command.get("params").unwrap_or(&none)) {
                 Ok(mut result) => {
                     match id {
-                        "document.inspect" => as_opened(&mut result, design),
+                        "document.inspect" => as_opened(&mut result, design, edits),
                         "sketch.inspect" => as_stored(&mut result, design),
                         _ => {}
                     }
@@ -508,16 +510,17 @@ fn only_reads(command: &Value) -> bool {
     )
 }
 
-/// States what a design just opened says of itself instead of what the session's edits left.
-fn as_opened(answer: &mut Value, design: &Design) {
+/// States what a design just opened and given `edits` commands says of itself instead of what the
+/// session's edits left.
+fn as_opened(answer: &mut Value, design: &Design, edits: usize) {
     let Some(fields) = answer.as_object_mut() else {
         return;
     };
     for (name, value) in [
-        ("dirty", json!(false)),
-        ("undo", json!(0)),
+        ("dirty", json!(edits > 0)),
+        ("undo", json!(edits)),
         ("redo", json!(0)),
-        ("revision", json!(1)),
+        ("revision", json!(edits + 1)),
         ("name", design.name.clone()),
     ] {
         if let Some(field) = fields.get_mut(name) {
@@ -534,7 +537,9 @@ fn as_opened(answer: &mut Value, design: &Design) {
 fn as_stored(sketch: &mut Value, design: &Design) {
     let id = sketch.get("id").and_then(Value::as_u64);
     if let (Some(id), Some(shown)) = (id, sketch.get_mut("visible")) {
-        *shown = json!(!design.hidden_sketches.contains(&id));
+        if design.hidden_sketches.contains(&id) {
+            *shown = json!(false);
+        }
     }
 }
 
@@ -666,8 +671,10 @@ fn differ(at: &str, ours: &Value, run: &Value, found: &mut Vec<String>) {
         (Value::Object(a), Value::Object(b)) => {
             let names: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
             for name in names {
-                // The time a step took, and where the design was staged.
-                if !matches!(name.as_str(), "ms" | "path") {
+                // The time a step took, where the design was staged, and what counts the edits of the
+                // question itself (a roll to where the design stands is none): nothing reads them.
+                let unread = ["ms", "path", "dirty", "undo", "redo", "revision"];
+                if !unread.contains(&name.as_str()) {
                     let field = |map: &Map<String, Value>| map.get(name).cloned();
                     let of = (field(a), field(b));
                     differ(
@@ -787,12 +794,14 @@ done
         assert_eq!(log(), "back,add 5");
         // A command that edits is undone; a refused one ends the answer.
         let edits = [
+            json!({"command": "timeline.roll_to"}),
             inspect[0].clone(),
             json!({"command": "timeline.suppress"}),
             inspect[0].clone(),
         ];
         let (results, refused) = ask(&cli, &[1, 2, 5], &edits).unwrap();
-        assert_eq!((results.len(), refused), (1, true));
+        assert_eq!((results.len(), refused), (2, true));
+        assert_eq!(results[1], json!({"dirty": true, "undo": 1, "name": "d"}));
         assert_eq!(log(), "back");
     }
 
