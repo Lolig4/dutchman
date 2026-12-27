@@ -734,7 +734,7 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let place = self.outputs.places.get(feature)?;
-        let (_, before, input) = bodies(self, place.scope, &place.before)?;
+        let (_, before, input) = bodies_before(self, place)?;
         let (_, after, output) = bodies(self, place.scope, &place.after)?;
         if before.is_empty() || !before.keys().eq(after.keys()) {
             return None;
@@ -791,7 +791,7 @@ impl<'a> StateIndex<'a> {
     pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
         let place = self.outputs.places.get(feature)?;
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
-        let before = bodies(self, place.scope, &place.before)
+        let before = bodies_before(self, place)
             .map(|(_, bodies, _)| bodies)
             .unwrap_or_default();
         Some(
@@ -805,7 +805,7 @@ impl<'a> StateIndex<'a> {
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
-        let (_, before, _) = bodies(self, place.scope, &place.before)?;
+        let (_, before, _) = bodies_before(self, place)?;
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         Some((before.len(), after.len()))
     }
@@ -813,7 +813,7 @@ impl<'a> StateIndex<'a> {
     /// mapper can report the ambiguity rather than falling back to final identities.
     pub(super) fn input_bodies(&self, feature: &str) -> Option<Value> {
         let place = self.outputs.places.get(feature)?;
-        let (id, held, _) = bodies(self, place.scope, &place.before)?;
+        let (id, held, _) = bodies_before(self, place)?;
         Some(
             json!({"id":id,"input_of":feature,"bodies":held.into_keys().collect::<Vec<_>>(),
             "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}),
@@ -899,6 +899,16 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
     Some((evaluation.id.as_str().to_owned(), named, state))
 }
 
+/// The bodies the model holds before the feature at `place`. The steps between it and the last
+/// feature that can change a body, such as a sketch, store no state of their own.
+fn bodies_before(index: &StateIndex<'_>, place: &Place<'_>) -> Option<StateBodies> {
+    if index.evaluations.at(place.scope, &place.before).is_some() {
+        return bodies(index, place.scope, &place.before);
+    }
+    let last = Position::After(Member::Feature(place.input_after.clone()?));
+    bodies(index, place.scope, &last)
+}
+
 /// The ids of the faces of `body` in `topology`.
 fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
     let regions: BTreeSet<&str> = topology
@@ -936,7 +946,7 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let Some((evaluation, after, records)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
-    let before = bodies(index, place.scope, &place.before)
+    let before = bodies_before(index, place)
         .map(|(_, mut bodies, records)| {
             // An emptied body is absent: a later step that fills it makes it.
             bodies.retain(|id, _| !records.faces(id).is_empty());
@@ -990,7 +1000,7 @@ fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<St
     let Some((_, after, records)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
-    let before = bodies(index, place.scope, &place.before)
+    let before = bodies_before(index, place)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     after
@@ -1046,7 +1056,7 @@ fn consumed_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let Some((_, after, _)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
-    let Some((evaluation, before, _)) = bodies(index, place.scope, &place.before) else {
+    let Some((evaluation, before, _)) = bodies_before(index, place) else {
         return Vec::new();
     };
     before

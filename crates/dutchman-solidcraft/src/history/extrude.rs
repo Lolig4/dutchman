@@ -1493,7 +1493,7 @@ pub(super) fn mm(length: f64) -> String {
 mod piece_name_tests {
     use super::*;
 
-    /// The extrude of the unit cube with a recorded result of two bodies, one of them its output.
+    /// A step whose recorded result is two bodies, one of them its output.
     #[test]
     fn an_extrude_with_one_body_left_at_the_end_names_every_body_it_made() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1505,16 +1505,24 @@ mod piece_name_tests {
         )
         .unwrap();
         let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-        let id = wire["design"]["features"]
-            .as_array()
+        let (id, scope) = ("test:design:feature#1", "test:design:part#1");
+        wire["model"]["product_definitions"]
+            .as_array_mut()
             .unwrap()
-            .iter()
-            .find(|row| row.pointer("/definition/operation/kind") == Some(&json!("extrude")))
-            .unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let scope = wire["design"]["scopes"][0]["definition"].clone();
+            .push(
+                json!({"id": scope, "storage": {"kind": "embedded"}, "bom_properties": {},
+                "bodies": [], "occurrences": [], "instance_bodies": []}),
+            );
+        wire["design"]["scopes"] = json!([{"definition": scope, "roots": ["test:design:timeline#1"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+        wire["design"]["containers"] = json!([{"kind": "ordered", "value": {
+            "id": "test:design:timeline#1", "kind": "timeline", "folders": [],
+            "members": [{"kind": "feature", "value": id}], "rollback": {"kind": "end"}}}]);
+        // Which operation made the bodies does not matter to the record of them.
+        wire["design"]["features"] = json!([{"id": id, "name": "Step", "definition": {
+            "operation": {"kind": "delete_bodies", "value": {"retain": "delete_selected",
+                "bodies": {"at": {"kind": "input"}, "picks": {"kind": "unread"}},
+                "native_options": {}, "source_settings": {}}}}}]);
         // The bodies the state after the extrude holds: the cube under each of `marks`.
         let state = |marks: &[&str], wire: &Value| {
             let geometry = wire["geometry"].to_string();
@@ -1538,14 +1546,14 @@ mod piece_name_tests {
         let plain = wire.clone();
         for (marks, named) in [
             (&["test:one:", "test:two:"][..], vec!["Body 1", "Body 2"]),
-            (&["test:one:"][..], vec!["Body 1"]),
+            (&["test:one:"][..], vec!["unit cube"]),
         ] {
             wire["design"]["evaluations"] = state(marks, &plain);
             source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
             let model = json!({});
             let mut ctx = Context::testing(&model);
             ctx.set_source(&source);
-            let made = ctx.states().unwrap().made_by(&id);
+            let made = ctx.states().unwrap().made_by(id);
             assert_eq!(made.len(), marks.len());
             let feature = json!({"id": id, "outputs": [made[0].id]});
             assert_eq!(body_names(&feature, &mut ctx, "new_body").unwrap(), named);

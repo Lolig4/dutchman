@@ -854,6 +854,43 @@ fn input_after_skips_a_sketch_between_the_feature_and_the_consumer() {
     );
 }
 
+/// A sketch stores no state: the bodies before the feature after it are those the feature
+/// before it leaves, and not none.
+#[test]
+fn a_feature_after_a_sketch_makes_and_consumes_only_what_differs_from_before_the_sketch() {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            sketch_feature(2),
+            feature(3, "Boss", extrude(2, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let text = earlier.to_string();
+    let second: Value =
+        serde_json::from_str(&text.replace("synthetic:earlier:", "synthetic:second:")).unwrap();
+    let mut both = earlier.clone();
+    for (arena, rows) in both.as_object_mut().unwrap() {
+        let rows = rows.as_array_mut().unwrap();
+        rows.extend(second[arena].as_array().unwrap().iter().cloned());
+    }
+    for (before, after, made, consumed) in [
+        (&earlier, &both, vec!["synthetic:second:body#0"], vec![]),
+        (&both, &earlier, vec![], vec!["synthetic:second:body#0"]),
+    ] {
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["evaluations"] = json!([state(1, 1, before), state(2, 3, after)]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let ids = |bodies: Vec<super::StateBody>| -> Vec<String> {
+            bodies.into_iter().map(|body| body.id).collect()
+        };
+        assert_eq!(ids(made_by(&ir, &feature_id(3))), made);
+        assert_eq!(ids(consumed_by(&ir, &feature_id(3))), consumed);
+    }
+}
+
 #[test]
 fn input_after_skips_planes_and_sketches_between_the_feature_and_the_consumer() {
     assert_eq!(
