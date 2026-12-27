@@ -159,20 +159,22 @@ impl<'a> Names<'a> {
                 .entries
                 .get(id)
                 .is_some_and(|entry| entry.meaning == meaning.meaning);
-            let adjacent = samples.iter().any(|sample| {
-                sample.get("edge").and_then(Value::as_str) == Some(id)
-                    && sample
-                        .get("faces")
-                        .and_then(Value::as_array)
-                        .is_some_and(|beside| {
-                            sides.iter().all(|side| {
-                                beside
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .any(|face| side.contains(face))
+            // A name that states no face says nothing about what lies beside its edge.
+            let adjacent = !sides.is_empty()
+                && samples.iter().any(|sample| {
+                    sample.get("edge").and_then(Value::as_str) == Some(id)
+                        && sample
+                            .get("faces")
+                            .and_then(Value::as_array)
+                            .is_some_and(|beside| {
+                                sides.iter().all(|side| {
+                                    beside
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .any(|face| side.contains(face))
+                                })
                             })
-                        })
-            });
+                });
             if stored || adjacent {
                 candidates.insert(id);
             }
@@ -260,6 +262,22 @@ mod tests {
             Names::new(&state).unwrap().matched(&target).unwrap(),
             BTreeSet::from(["a"])
         );
+    }
+
+    #[test]
+    fn a_bounded_name_without_faces_finds_no_edge_by_what_lies_beside_it() {
+        let face = json!({"kind":"generated","value":{"kind":"face","feature":"base"}});
+        let state = json!({
+            "entity_names":[{"entity":{"kind":"face","value":"top"},"name":face}],
+            "edge_geometry":[{"edge":"rim","faces":["top","side"]}]});
+        let members = [json!("rim")];
+        let find = |faces: Value| {
+            let name = json!({"kind":"bounded","value":{"faces":faces,"ends":[]}});
+            let found = Names::new(&state).unwrap().bounded(&name, &state, &members);
+            found.unwrap().len()
+        };
+        assert_eq!(find(json!([face])), 1);
+        assert_eq!(find(json!([])), 0);
     }
 
     #[test]
