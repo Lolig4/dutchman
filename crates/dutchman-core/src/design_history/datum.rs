@@ -68,15 +68,14 @@ fn row(feature: &Value) -> Result<Datum, String> {
             return Err(format!("datum native option {key} is not supported yet"));
         }
     }
-    let typed: cadmpeg_ir::design::ops::datum::Datum =
-        serde_json::from_value(payload(operation).clone()).map_err(|error| {
+    super::json::readable_operation::<cadmpeg_ir::design::ops::datum::Datum>(payload(operation))
+        .map_err(|error| {
             if datum.get("link").is_some() {
                 "datum link is not supported yet".to_owned()
             } else {
                 format!("the datum is not completely readable: {error}")
             }
         })?;
-    let _ = typed;
     let element = datum.get("element").ok_or("a datum element is missing")?;
     let name = kind(element).ok_or("a datum kind is missing")?;
     let constructions: Vec<&Value> = if name == "points" {
@@ -217,11 +216,10 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
     let Some(link) = feature.pointer("/definition/operation/value/link") else {
         return project(feature);
     };
-    let _: cadmpeg_ir::design::ops::datum::Datum = serde_json::from_value(
+    super::json::readable_operation::<cadmpeg_ir::design::ops::datum::Datum>(
         feature
             .pointer("/definition/operation/value")
-            .cloned()
-            .unwrap_or(Value::Null),
+            .unwrap_or(&Value::Null),
     )
     .map_err(|error| format!("the linked datum is not completely readable: {error}"))?;
     if feature
@@ -542,6 +540,24 @@ pub(super) mod tests {
         assert_eq!(datum.resolved[0]["origin"]["z"], 4.0);
         let projected = project(&wire).unwrap();
         assert_eq!(projected["kind"], "datum_plane");
+    }
+
+    #[test]
+    fn a_plane_on_a_proven_face_keeps_its_resolved_frame() {
+        let mut wire = feature("plane", plane());
+        let mut on_face =
+            principal("xy_plane")["definition"]["operation"]["value"]["element"]["value"].clone();
+        let face = json!({"kind":"face","value":"test:geometry:face#1"});
+        on_face["inputs"][0]["reference"]["value"]["picks"]["value"] =
+            json!([{"target":face,"resolved":[face]}]);
+        wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] =
+            on_face["inputs"].clone();
+        assert_eq!(row(&wire).unwrap().resolved, vec![plane()]);
+        assert_eq!(project(&wire).unwrap()["kind"], "datum_plane");
+        // A proven pick is a face, an edge or a body: anything else stays unreadable.
+        wire["definition"]["operation"]["value"]["element"]["value"]["inputs"][0]["reference"]
+            ["value"]["picks"]["value"][0]["target"]["kind"] = json!("other");
+        assert!(row(&wire).is_err());
     }
 
     #[test]

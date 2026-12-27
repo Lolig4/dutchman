@@ -309,10 +309,12 @@ fn face_surface_input(
         return Ok(false);
     }
     super::ops::refuse_stated(input, &["role", "reference"], &[])?;
-    let _: cadmpeg_ir::design::construction::Construction<
-        cadmpeg_ir::design::construction::kinds::Plane,
-    > = serde_json::from_value(construction.clone())
-        .map_err(|e| format!("its limit construction is not completely readable: {e}"))?;
+    super::json::readable_operation::<
+        cadmpeg_ir::design::construction::Construction<
+            cadmpeg_ir::design::construction::kinds::Plane,
+        >,
+    >(construction)
+    .map_err(|e| format!("its limit construction is not completely readable: {e}"))?;
     let picks = selection.pointer("/picks/value").and_then(Value::as_array);
     let Some([pick]) = picks.map(Vec::as_slice) else {
         return Ok(false);
