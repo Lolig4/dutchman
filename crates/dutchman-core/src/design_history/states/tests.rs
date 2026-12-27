@@ -205,6 +205,27 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
 }
 
 #[test]
+fn a_short_history_samples_states_with_more_edges_than_a_long_one() {
+    assert_eq!(super::most_sampled(5_000), super::SAMPLED_EDGES);
+    assert!(super::most_sampled(0) <= super::MOST_SAMPLED_EDGES);
+    let ir = history(|earlier, _| {
+        let mut many = earlier.clone();
+        let edges = many["edges"].as_array_mut().unwrap();
+        for n in 0..super::SAMPLED_EDGES {
+            let mut edge = edges[n % 12].clone();
+            edge["id"] = json!(format!("synthetic:earlier:more#{n}"));
+            edges.push(edge);
+        }
+        vec![state(1, 1, &many)]
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(
+        input["edges"].as_array().unwrap().len(),
+        super::SAMPLED_EDGES + 12
+    );
+}
+
+#[test]
 fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
     let mut ir = history(|_, _| Vec::new());
     let geometry = serde_json::to_value(&ir.geometry).unwrap();

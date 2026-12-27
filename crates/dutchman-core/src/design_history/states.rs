@@ -467,6 +467,7 @@ impl<'a> StateIndex<'a> {
         if let Some(state) = self.resolved.borrow().get(evaluation.id.as_str()) {
             return state.clone();
         }
+        let most = most_sampled(self.ir.design.features.len());
         let limits = ResourceLimits::default();
         // Check the entire ancestry even for aliases (cycles, missing content and depth).
         let mut chain = Vec::new();
@@ -526,9 +527,9 @@ impl<'a> StateIndex<'a> {
                     shared_records: OnceCell::new(),
                     name_count: state.names().len(),
                     names: state.names().iter().filter(|_| {
-                        state.records().bodies.len() <= SAMPLED_EDGES
-                            && state.records().faces.len() <= SAMPLED_EDGES
-                            && state.names().len() <= SAMPLED_EDGES
+                        state.records().bodies.len() <= most
+                            && state.records().faces.len() <= most
+                            && state.names().len() <= most
                     }).map(|(entity, entry)| json!({"entity": entity, "name": entry.name, "native": entry.native})).collect(),
                     state: Rc::new(state),
                 })
@@ -1065,8 +1066,18 @@ pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
     StateIndex::new(ir).topology(body)
 }
 
-/// The most edges of a stored input state the projection samples.
+/// The most edges of a stored input state the projection samples in a design with a long
+/// history, and in any design.
 const SAMPLED_EDGES: usize = 2_000;
+const MOST_SAMPLED_EDGES: usize = 20_000;
+/// The edges sampled for all steps together, which bounds what a short history may hold more of
+/// in one state.
+const SAMPLED_BY_ALL_STEPS: usize = 1_000_000;
+
+/// The most bodies, faces, edges or names of one state sampled in a design with `steps` features.
+fn most_sampled(steps: usize) -> usize {
+    (SAMPLED_BY_ALL_STEPS / steps.max(1)).clamp(SAMPLED_EDGES, MOST_SAMPLED_EDGES)
+}
 
 /// The input topology of `feature` as the history mappers read it: the faces and edges of the
 /// state stored just before it, with each edge sampled and the faces beside it named. A face
@@ -1120,17 +1131,18 @@ fn input_topology_in(
     let place = index.outputs.places.get(feature)?;
     let evaluation = input_evaluation(index, feature, pinned)?;
     let state = index.resolve(evaluation)?;
+    let most = most_sampled(index.ir.design.features.len());
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
     // whole assembly's geometry for each blend ran a large assembly out of memory.
     if state.state.records().bodies.is_empty()
-        || state.state.records().bodies.len() > SAMPLED_EDGES
-        || state.state.records().faces.len() > SAMPLED_EDGES
-        || state.state.records().edges.len() > SAMPLED_EDGES
+        || state.state.records().bodies.len() > most
+        || state.state.records().faces.len() > most
+        || state.state.records().edges.len() > most
     {
         return None;
     }
-    if state.name_count > SAMPLED_EDGES {
+    if state.name_count > most {
         return None;
     }
     if let Some(position) = pinned {
@@ -1151,7 +1163,7 @@ fn input_topology_in(
     }
     let mut state = state
         .sampled_input
-        .get_or_init(|| sample_input(&state))
+        .get_or_init(|| sample_input(&state, most))
         .clone()?;
     let fields = state.as_object_mut()?;
     fields.insert(
@@ -1174,7 +1186,7 @@ fn input_topology_in(
 }
 
 /// Geometry sampling depends only on the resolved state, not the requesting feature.
-fn sample_input(state: &StoredState) -> Option<Value> {
+fn sample_input(state: &StoredState, most: usize) -> Option<Value> {
     let entity_names = &state.names;
     let records = state.state.records();
     let rows = serde_json::to_value(records).ok()?;
@@ -1201,7 +1213,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         let body = regions.get(region)?.get("body")?.as_str()?;
         bodies.contains_key(body).then_some(body)
     };
-    if faces.len() > SAMPLED_EDGES {
+    if faces.len() > most {
         return None;
     }
     let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -1227,13 +1239,13 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     }
     // Wire edges are input geometry too, even when no face borders them.
     let stored_edges = by_id("edges");
-    if stored_edges.len() > SAMPLED_EDGES {
+    if stored_edges.len() > most {
         return None;
     }
     for edge in stored_edges.keys() {
         edge_faces.entry((*edge).to_owned()).or_default();
     }
-    if edge_faces.len() > SAMPLED_EDGES {
+    if edge_faces.len() > most {
         return None;
     }
     // All faces incident to each vertex, including faces reached through other
