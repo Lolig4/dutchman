@@ -22629,7 +22629,7 @@ fn two_body_face_delete(owners: &[(&str, &str)], faces: &[&str]) -> Model {
             .iter()
             .map(|face| format!("test:face:historical-face#{face}"))
             .collect::<Vec<_>>());
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -22785,7 +22785,7 @@ fn deleted_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
         (
             vec![("target", "1"), ("side0", "2")],
             vec!["target", "side0"],
-            "its faces belong to several bodies",
+            "owner body is not one body",
         ),
         (
             vec![("target", "1")],
@@ -29907,7 +29907,7 @@ fn an_offset_of_a_whole_cylinder_wall_is_a_point_on_it_from_052() {
     wire["model"]["feature_input_topologies"][0]["edge_geometry"] =
         json!([ring(0, 0.0), ring(1, 10.0)]);
     let whole = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     };
     for (target, expected) in [("0.52.0", true), ("0.51.2", false)] {
@@ -29936,6 +29936,63 @@ fn an_offset_of_a_whole_cylinder_wall_is_a_point_on_it_from_052() {
         } else {
             assert!(history_line(&report).contains("a face that is not planar cannot be moved yet"));
         }
+    }
+}
+
+#[test]
+fn an_offset_of_part_of_a_cylinder_and_a_flat_face_picks_a_point_on_each() {
+    let model = face_move(json!({"kind": "offset", "distance": -0.5}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (flat, round) = (
+        "test:face:historical-face#target",
+        "test:face:historical-face#round",
+    );
+    // A quarter of a cylinder of radius 3 about the z axis, from z = 0 to 10.
+    let (h, t) = (3.0 * 0.5_f64.sqrt(), 0.5_f64.sqrt());
+    let arc = |i: usize, z: f64| {
+        json!({"edge":format!("arc{i}"),"faces":[round],"supports":[],
+            "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":0.0,"y":3.0,"z":z},
+            "interior":{"x":h,"y":h,"z":z},"tangent":{"x":-t,"y":t,"z":0.0}})
+    };
+    let side = |i: usize, x: f64, y: f64| {
+        json!({"edge":format!("side{i}"),"faces":[round],"supports":[],
+            "start":{"x":x,"y":y,"z":0.0},"end":{"x":x,"y":y,"z":10.0},
+            "interior":{"x":x,"y":y,"z":5.0},"tangent":{"x":0.0,"y":0.0,"z":1.0}})
+    };
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    for (name, row) in [
+        ("arc0", arc(0, 0.0)),
+        ("arc1", arc(1, 10.0)),
+        ("side0", side(0, 3.0, 0.0)),
+        ("side1", side(1, 0.0, 3.0)),
+    ] {
+        let edges = state["edges"].as_array_mut().unwrap();
+        edges.retain(|edge| *edge != json!(name));
+        edges.push(json!(name));
+        state["edge_geometry"].as_array_mut().unwrap().push(row);
+    }
+    state["faces"].as_array_mut().unwrap().push(json!(round));
+    wire["model"]["features"][2]["definition"]["value"]["value"]["faces"]["value"]["faces"] =
+        json!([flat, round]);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let offset = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "offset_face")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    let picks: Vec<Vec<f64>> = serde_json::from_value(offset["faces"].clone()).unwrap();
+    assert_eq!(picks.len(), 2);
+    assert!((picks[0][2] - 10.0).abs() < 1e-9, "{picks:?}");
+    for (found, expected) in picks[1].iter().zip([h, h, 5.0]) {
+        assert!((found - expected).abs() < 1e-9, "{picks:?}");
     }
 }
 

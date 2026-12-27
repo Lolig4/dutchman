@@ -34,7 +34,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
 
 /// `definition` once for each body that owns some of its faces, with those faces alone. `None`
 /// where one body owns them all or the input state does not give each face one owner.
-fn by_body(definition: &Value, ctx: &Context) -> Option<Vec<Value>> {
+pub(super) fn by_body(definition: &Value, ctx: &Context) -> Option<Vec<Value>> {
     let selection = definition.pointer("/faces/value")?;
     let faces = selection.get("faces")?.as_array()?;
     let owners = ctx
@@ -110,15 +110,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         }
         Some("historical") => {
             let value = selection.get("value").unwrap_or(&Value::Null);
-            // A whole cylinder (a hole wall or a boss) moves along its normals as a change of
-            // its radius; any other curved face, or part of a cylinder, stays refused.
-            match face_profile::planar_points(feature, value, ctx) {
-                Ok(points) => points,
-                Err(refused) if crate::VersionGate::TransformFace.supported(ctx.target_version) => {
-                    face_profile::transform_points(feature, value, ctx).map_err(|_| refused)?
-                }
-                Err(refused) => return Err(refused),
-            }
+            face_profile::offset_points(feature, value, ctx)?
         }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("face", found))

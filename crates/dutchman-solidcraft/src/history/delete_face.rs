@@ -102,6 +102,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         _ => (definition, selection),
     };
+    if let Some(parts) = move_face::by_body(definition, ctx) {
+        return each_body(feature, &parts, ctx);
+    }
     let owner = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
         move_face::owner_body(feature, selection, ctx)?
     } else {
@@ -120,6 +123,23 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
     }
     as_written(feature, definition, owner, same, ctx)
+}
+
+/// SolidCraft deletes faces of one body at a time, so a step that takes faces of several bodies is
+/// one feature for each. They touch different bodies, so their order does not matter.
+fn each_body(feature: &Value, parts: &[Value], ctx: &mut Context) -> Result<Value, String> {
+    let same = stored_unchanged(feature)
+        || recorded(feature, ctx)
+            .is_some_and(|(before, after)| delete_rule::unchanged(&before, &after));
+    let mut mapped = Vec::with_capacity(parts.len());
+    for part in parts {
+        let faces = part.get("faces").ok_or("its faces are not given")?;
+        let owner = move_face::owner_body(feature, faces, ctx)?;
+        mapped.push(as_written(feature, part, owner, same, ctx)?);
+    }
+    let last = mapped.pop().ok_or("its face selection is empty")?;
+    ctx.extra.extend(mapped);
+    Ok(last)
 }
 
 /// Whether the source stores the same bodies before and after `feature`.
@@ -500,6 +520,49 @@ mod tests {
             history.stored_bodies.insert(id, Vec::new());
         }
         history
+    }
+
+    #[test]
+    fn faces_of_several_bodies_are_deleted_one_body_at_a_time() {
+        let side = |face: &str, from: [f64; 2], to: [f64; 2], z: f64| {
+            let at = |p: [f64; 2]| json!({"x": p[0], "y": p[1], "z": z});
+            json!({"edge": format!("{face} {from:?}"), "faces": [face], "supports": [],
+                "start": at(from), "end": at(to),
+                "interior": at([(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0]),
+                "tangent": {"x": (to[0] - from[0]) / 4.0, "y": (to[1] - from[1]) / 4.0, "z": 0.0}})
+        };
+        let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let geometry: Vec<Value> = [("a", 1.0), ("b", 2.0), ("c", 3.0)]
+            .iter()
+            .flat_map(|(face, z)| {
+                (0..4).map(move |i| side(face, corners[i], corners[(i + 1) % 4], *z))
+            })
+            .collect();
+        let model = json!({"model": {"feature_input_topologies": [{
+            "id": "state", "input_of": "step", "bodies": ["1", "2"], "faces": ["a", "b", "c"],
+            "face_owners": [{"face": "a", "body": "1"}, {"face": "b", "body": "2"},
+                {"face": "c", "body": "1"}],
+            "edge_geometry": geometry}]}});
+        let mut ctx = Context::testing(&model["model"]);
+        ctx.named_bodies = vec![
+            ("1".to_owned(), "First".to_owned()),
+            ("2".to_owned(), "Second".to_owned()),
+        ];
+        let definition = json!({"heal": true, "faces": {"kind": "historical",
+            "value": {"state": "state", "faces": ["a", "b", "c"]}}});
+        let last = map(&json!({"id": "step"}), &definition, &mut ctx).unwrap();
+        let [first] = ctx.extra.as_slice() else {
+            panic!("{:?}", ctx.extra)
+        };
+        for (feature, body, heights) in [
+            (first, "First", vec![1.0, 3.0]),
+            (&last, "Second", vec![2.0]),
+        ] {
+            assert_eq!(feature["type"], "delete_face");
+            assert_eq!(feature["body"], body);
+            let picks: Vec<[f64; 3]> = serde_json::from_value(feature["faces"].clone()).unwrap();
+            assert_eq!(picks.iter().map(|p| p[2]).collect::<Vec<_>>(), heights);
+        }
     }
 
     #[test]

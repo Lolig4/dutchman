@@ -553,6 +553,39 @@ pub(super) fn planar_points(
     points_on(feature, value, ctx, true)
 }
 
+/// A point on every selected face for a move along the normals: planar faces, whole cylinders
+/// and any other face whose surface and boundary the input topology states exactly (part of a
+/// cylinder, a cone, a sphere). Replay compares the moved body with the source's.
+pub(super) fn offset_points(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+) -> Result<Vec<V3>, String> {
+    let refused = match planar_points(feature, value, ctx) {
+        Ok(points) => return Ok(points),
+        Err(refused) => refused,
+    };
+    if !crate::VersionGate::TransformFace.supported(ctx.target_version) {
+        return Err(refused);
+    }
+    let state = value.get("state").cloned().unwrap_or(Value::Null);
+    let mut points = Vec::new();
+    for id in value
+        .get("faces")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let one = json!({"state": state, "faces": [id]});
+        points.extend(
+            transform_points(feature, &one, ctx)
+                .or_else(|_| interior_points(feature, &one, ctx))
+                .map_err(|_| refused.clone())?,
+        );
+    }
+    Ok(points)
+}
+
 /// Preserve the planar pick, or pick one whole periodic cylinder. A full cylinder's
 /// two rims prove its carrier without an artificial parameter seam in the source.
 pub(super) fn transform_points(
