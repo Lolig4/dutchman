@@ -92,7 +92,7 @@ impl CliEvaluator {
         to_refusal: bool,
     ) -> Result<Vec<Value>, String> {
         let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
-        let ask = || {
+        let run = || {
             let dir = crate::verify::scratch_folder(&self.path)
                 .map_err(|err| format!("no scratch folder: {err}"))?;
             let extension = crate::verify::evaluator_extension(design);
@@ -109,6 +109,7 @@ impl CliEvaluator {
                 to_refusal,
             )
         };
+        let ask = || crate::session::answer(&self.path, design, commands, to_refusal, run);
         let Some(answers) = crate::answers::Answers::from_environment(&self.path) else {
             return ask();
         };

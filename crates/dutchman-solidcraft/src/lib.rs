@@ -46,6 +46,8 @@ mod onshape_rows;
 mod placements;
 mod repeats;
 mod replay;
+#[cfg(not(target_family = "wasm"))]
+mod session;
 mod source_params;
 mod step;
 mod tolerances;
@@ -5449,6 +5451,8 @@ impl Writer for SolidCraftWriter {
         #[cfg(not(target_family = "wasm"))]
         answers::tell("while building");
         if !self.construction {
+            #[cfg(not(target_family = "wasm"))]
+            session::finish();
             self.verify_written(model, &bytes, report, progress);
             #[cfg(not(target_family = "wasm"))]
             answers::tell("while checking the written design");

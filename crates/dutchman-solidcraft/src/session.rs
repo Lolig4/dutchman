@@ -1,0 +1,815 @@
+//! SolidCraft processes kept open between the questions of a conversion.
+//!
+//! While a history is built, SolidCraft is asked about one design after another, each the last
+//! one with a few steps more. A run of the CLI computes every design from its first step. A
+//! process kept open (`solidcraft-cli mcp`) holds the steps it has computed: the design is taken
+//! back to where the new one differs and given the steps from there on, as the design file holds
+//! them, and SolidCraft computes only those. The answers are the ones a run gives.
+//!
+//! Only questions about a history being built are asked this way. The finished file is opened and
+//! checked by runs of their own. Whatever a kept process does not answer exactly as asked is
+//! asked of a run instead: [`ask`] then returns `None`.
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Stdio};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
+
+use dutchman_core::activity::Process;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+/// `0` asks every question of a run of its own; `check` asks both and says where they differ;
+/// `say` says what each answer cost.
+const SWITCH: &str = "DUTCHMAN_SESSIONS";
+/// The most processes kept open. Each holds the bodies of all steps of its design.
+const MOST: usize = 4;
+/// Failures in a row after which runs are asked for the rest of the conversion.
+const PATIENCE: usize = 4;
+/// The most checkpoints kept in a process; SolidCraft drops the oldest beyond sixteen.
+const POINTS: usize = 15;
+/// The most steps a process gives up for a design; for one further apart another is started.
+const APART: usize = 40;
+/// How long a process may take to say it is there.
+const GREETING: Duration = Duration::from_secs(20);
+/// The largest `document.json` taken.
+const DOCUMENT_LIMIT: u64 = 256 << 20;
+/// The members of a design that `timeline.add` and the empty design together restate. A design
+/// with another one is asked of a run.
+const MEMBERS: [&str; 11] = [
+    "assembly",
+    "components",
+    "occurrences",
+    "features",
+    "format",
+    "name",
+    "next_id",
+    "params",
+    "units",
+    "visibility",
+    "appearances",
+];
+
+static OPEN: Mutex<Vec<Session>> = Mutex::new(Vec::new());
+static FAILED: AtomicUsize = AtomicUsize::new(0);
+static ANSWERED: AtomicU64 = AtomicU64::new(0);
+static ADDED: AtomicU64 = AtomicU64::new(0);
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+/// A design as a session is given it.
+struct Design {
+    /// Everything but the steps, digested: designs that agree in it share a session.
+    base: [u8; 32],
+    /// That everything, for saying what kept a session from being used.
+    rest: Value,
+    /// The archive without steps.
+    empty: Vec<u8>,
+    format: Value,
+    steps: Vec<Value>,
+    name: Value,
+    hidden_sketches: Vec<u64>,
+}
+
+impl Design {
+    /// `None` for anything a session could not be given in full.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+        let mut document = None;
+        let mut blobs = std::collections::BTreeMap::new();
+        for at in 0..archive.len() {
+            let entry = archive.by_index(at).ok()?;
+            let name = entry.name().ok()?.into_owned();
+            let mut content = Vec::new();
+            let read = entry
+                .take(DOCUMENT_LIMIT + 1)
+                .read_to_end(&mut content)
+                .ok()?;
+            if u64::try_from(read).ok()? > DOCUMENT_LIMIT {
+                return None;
+            }
+            match name.as_str() {
+                "document.json" => document = Some(serde_json::from_slice(&content).ok()?),
+                "container.json" => {}
+                _ if name.starts_with("blobs/") => {
+                    blobs.insert(name, content);
+                }
+                _ => return None,
+            }
+        }
+        let Some(Value::Object(mut document)) = document else {
+            return None;
+        };
+        if !document.keys().all(|key| MEMBERS.contains(&key.as_str())) {
+            return None;
+        }
+        let Some(Value::Array(mut steps)) = document.insert("features".to_owned(), json!([]))
+        else {
+            return None;
+        };
+        for step in &mut steps {
+            inline(step.as_object_mut()?, &blobs)?;
+        }
+        let hidden_sketches = hidden(&mut document)?;
+        // Given back by SolidCraft with each step's own id.
+        document.remove("next_id");
+        // No question asks for the colors.
+        document.remove("appearances");
+        // Only repeated in an answer.
+        let name = document.insert("name".to_owned(), json!("design"))?;
+        let format = document.get("format")?.clone();
+        let text = serde_json::to_vec(&document).ok()?;
+        let base = Sha256::digest(&text).into();
+        let mut empty = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in [("document.json", text.as_slice()), ("container.json", &[])] {
+            let mut stated = Vec::new();
+            let content = if name == "container.json" {
+                archive.by_name(name).ok()?.read_to_end(&mut stated).ok()?;
+                &stated
+            } else {
+                content
+            };
+            empty.start_file(name, options).ok()?;
+            empty.write_all(content).ok()?;
+        }
+        Some(Self {
+            base,
+            rest: Value::Object(document),
+            empty: empty.finish().ok()?.into_inner(),
+            format,
+            steps,
+            name,
+            hidden_sketches,
+        })
+    }
+}
+
+/// Puts the file an import names into the step itself. `None` when it names another kind of part.
+fn inline(
+    step: &mut Map<String, Value>,
+    blobs: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Option<()> {
+    if let Some(name) = step.remove("step_blob") {
+        let text = String::from_utf8(blobs.get(name.as_str()?)?.clone()).ok()?;
+        step.insert("step".to_owned(), Value::String(text));
+    }
+    let whole = step.contains_key("id")
+        && step.contains_key("name")
+        && !step.keys().any(|key| key.ends_with("_blob"))
+        && step
+            .get("meshes")
+            .is_none_or(|meshes| meshes.as_array().is_some_and(Vec::is_empty));
+    whole.then_some(())
+}
+
+/// Takes the hidden sketches out of `document`: they change from design to design and only the
+/// `visible` of an answer's sketches. Hidden occurrences stay, being there without any step.
+/// `None` when something else is hidden.
+fn hidden(document: &mut Map<String, Value>) -> Option<Vec<u64>> {
+    let Some(visibility) = document.get_mut("visibility") else {
+        return Some(Vec::new());
+    };
+    let fields = visibility.as_object_mut()?;
+    let sketches = fields.remove("hidden_sketches");
+    if !fields.keys().all(|key| key == "hidden_occurrences") {
+        return None;
+    }
+    if fields.is_empty() {
+        document.remove("visibility");
+    }
+    let Some(sketches) = sketches else {
+        return Some(Vec::new());
+    };
+    sketches.as_array()?.iter().map(Value::as_u64).collect()
+}
+
+/// Why a session gave no answer.
+enum Failure {
+    /// SolidCraft refused the command, and why. The session goes on.
+    Refused(String),
+    /// The process is of no more use.
+    Broken(String),
+}
+
+struct Session {
+    cli: PathBuf,
+    base: [u8; 32],
+    rest: Value,
+    process: Process,
+    input: ChildStdin,
+    lines: mpsc::Receiver<String>,
+    asked: u64,
+    steps: Vec<Value>,
+    /// Checkpoints, each with the steps the design had, the design without steps first.
+    points: Vec<(usize, Value)>,
+    used: Instant,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Session {
+    fn start(cli: &Path, design: &Design) -> Result<Self, String> {
+        let folder =
+            crate::verify::scratch_folder(cli).map_err(|err| format!("no scratch folder: {err}"))?;
+        let file = folder.path().join("empty.solidcraft");
+        std::fs::write(&file, &design.empty).map_err(|err| err.to_string())?;
+        let mut process = crate::verify::spawn(cli, "replay the history being built", |command| {
+            command
+                .args(["mcp", "--headless", "--allow-path"])
+                .arg(folder.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            // They change what an answer looks like.
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("SOLIDCRAFT_MCP_") {
+                    command.env_remove(name);
+                }
+            }
+        })
+        .map_err(|err| err.to_string())?;
+        let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
+            return Err("no pipes".to_owned());
+        };
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(output).lines() {
+                let Ok(line) = line else { break };
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut session = Self {
+            cli: cli.to_owned(),
+            base: design.base,
+            rest: design.rest.clone(),
+            process,
+            input,
+            lines,
+            asked: 0,
+            steps: Vec::new(),
+            points: Vec::new(),
+            used: Instant::now(),
+        };
+        session.request(
+            "initialize",
+            &json!({"protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": {"name": "dutchman", "version": env!("CARGO_PKG_VERSION")}}),
+            Some(Instant::now() + GREETING),
+        )?;
+        session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        let opened = |failure| match failure {
+            Failure::Refused(why) | Failure::Broken(why) => why,
+        };
+        session
+            .command("doc.open", &json!({"path": file}))
+            .map_err(opened)?;
+        session.point().map_err(opened)?;
+        STARTED.fetch_add(1, Ordering::Relaxed);
+        Ok(session)
+    }
+
+    fn send(&mut self, message: &Value) -> Result<(), String> {
+        let mut line = message.to_string();
+        line.push('\n');
+        self.input
+            .write_all(line.as_bytes())
+            .and_then(|()| self.input.flush())
+            .map_err(|err| format!("cannot reach the process: {err}"))
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        params: &Value,
+        until: Option<Instant>,
+    ) -> Result<Value, String> {
+        self.asked += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": self.asked, "method": method, "params": params}))?;
+        loop {
+            let line = match until {
+                None => self.lines.recv().map_err(|err| err.to_string())?,
+                Some(until) => self
+                    .lines
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                    .map_err(|err| err.to_string())?,
+            };
+            let mut reply: Value = serde_json::from_str(&line).map_err(|err| err.to_string())?;
+            if reply.get("id").and_then(Value::as_u64) != Some(self.asked) {
+                continue;
+            }
+            return match reply.get_mut("result") {
+                Some(result) => Ok(result.take()),
+                None => Err(reply.to_string()),
+            };
+        }
+    }
+
+    /// The raw result of one engine command, as a run with `--results` gives it.
+    fn command(&mut self, id: &str, params: &Value) -> Result<Value, Failure> {
+        let call = json!({"name": "call_command", "arguments": {"id": id, "params": params}});
+        let reply = self
+            .request("tools/call", &call, None)
+            .map_err(Failure::Broken)?;
+        let text = reply
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::Broken("a reply without text".to_owned()))?;
+        if reply.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(Failure::Refused(text.to_owned()));
+        }
+        serde_json::from_str(text).map_err(|err| Failure::Broken(err.to_string()))
+    }
+
+    /// Keeps the design as it is now to go back to.
+    fn point(&mut self) -> Result<(), Failure> {
+        let steps = self.steps.len();
+        if self.points.last().is_some_and(|(at, _)| *at == steps) {
+            return Ok(());
+        }
+        let mut made = self.command("edit.checkpoint", &json!({"internal": true}))?;
+        let made = made
+            .get_mut("checkpoint")
+            .map(Value::take)
+            .ok_or_else(|| Failure::Broken("no checkpoint".to_owned()))?;
+        self.points.push((steps, made));
+        if self.points.len() > POINTS {
+            let places: Vec<usize> = self.points.iter().map(|(at, _)| *at).collect();
+            let (_, point) = self.points.remove(spare(&places));
+            self.forget(&point)?;
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self, point: &Value) -> Result<(), Failure> {
+        self.command(
+            "edit.restore_checkpoint",
+            &json!({"checkpoint": point, "forget": true}),
+        )
+        .map(|_| ())
+    }
+
+    /// Goes back to the last design kept with at most `most` steps. The steps from there on are
+    /// given again; SolidCraft has their results still.
+    fn back(&mut self, most: usize) -> Result<(), Failure> {
+        while let Some((_, later)) = self.points.pop_if(|(at, _)| *at > most) {
+            self.forget(&later)?;
+        }
+        let (at, point) = self
+            .points
+            .last()
+            .cloned()
+            .ok_or_else(|| Failure::Broken("no checkpoint".to_owned()))?;
+        self.command(
+            "edit.restore_checkpoint",
+            &json!({"checkpoint": point, "keep": true}),
+        )?;
+        self.steps.truncate(at);
+        Ok(())
+    }
+
+    /// How many of its first steps the session's design shares with `design`.
+    fn shared(&self, design: &Design) -> usize {
+        self.steps
+            .iter()
+            .zip(&design.steps)
+            .take_while(|(ours, theirs)| ours == theirs)
+            .count()
+    }
+
+    /// Makes the session's design `design`.
+    fn take(&mut self, design: &Design) -> Result<(), Failure> {
+        let kept = self.shared(design);
+        if kept < self.steps.len() {
+            self.back(kept)?;
+        }
+        for step in design.steps.iter().skip(self.steps.len()) {
+            let added = self.command(
+                "timeline.add",
+                &json!({"feature": step, "format": design.format}),
+            )?;
+            if added.get("feature") != step.get("id") || added.get("name") != step.get("name") {
+                return Err(Failure::Broken("a step was taken as another one".to_owned()));
+            }
+            self.steps.push(step.clone());
+            self.point()?;
+            ADDED.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// The results of `commands` on `design`; where one is refused, those before it.
+    fn answer(
+        &mut self,
+        design: &Design,
+        commands: &[Value],
+    ) -> Result<(Vec<Value>, bool), String> {
+        let why = |failure| match failure {
+            Failure::Refused(why) | Failure::Broken(why) => why,
+        };
+        self.take(design).map_err(why)?;
+        let mut results = Vec::with_capacity(commands.len());
+        let mut refused = false;
+        for command in commands {
+            let id = command
+                .get("command")
+                .and_then(Value::as_str)
+                .ok_or("a step without a command")?;
+            let none = json!({});
+            match self.command(id, command.get("params").unwrap_or(&none)) {
+                Ok(mut result) => {
+                    if id == "document.inspect" {
+                        as_opened(&mut result, design);
+                    }
+                    results.push(result);
+                }
+                Err(Failure::Refused(_)) => {
+                    refused = true;
+                    break;
+                }
+                Err(Failure::Broken(why)) => return Err(why),
+            }
+        }
+        if !commands.iter().all(only_reads) {
+            self.back(design.steps.len()).map_err(why)?;
+        }
+        self.used = Instant::now();
+        Ok((results, refused))
+    }
+}
+
+/// Which of the checkpoints at `places` is missed least: near the end they stay close to each
+/// other, since the next design mostly differs there.
+fn spare(places: &[usize]) -> usize {
+    let end = places.last().copied().unwrap_or_default();
+    places
+        .windows(3)
+        .enumerate()
+        .filter_map(|(at, three)| match three {
+            [before, place, after] => {
+                let gap = (after - before) as f64 / (end - place + 1) as f64;
+                Some((at + 1, gap))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(at, _)| at)
+}
+
+/// Whether `command` leaves the design as it was.
+fn only_reads(command: &Value) -> bool {
+    matches!(
+        command.get("command").and_then(Value::as_str),
+        Some(
+            "document.inspect"
+                | "inspect.measure"
+                | "model.edges"
+                | "model.faces"
+                | "sketch.inspect"
+        )
+    )
+}
+
+/// States what a design just opened says of itself instead of what the session's edits left.
+fn as_opened(answer: &mut Value, design: &Design) {
+    let Some(fields) = answer.as_object_mut() else {
+        return;
+    };
+    for (name, value) in [
+        ("dirty", json!(false)),
+        ("undo", json!(0)),
+        ("redo", json!(0)),
+        ("revision", json!(1)),
+        ("name", design.name.clone()),
+    ] {
+        if let Some(field) = fields.get_mut(name) {
+            *field = value;
+        }
+    }
+    let sketches = fields.get_mut("sketches").and_then(Value::as_array_mut);
+    for sketch in sketches.into_iter().flatten() {
+        let id = sketch.get("id").and_then(Value::as_u64);
+        if let (Some(id), Some(shown)) = (id, sketch.get_mut("visible")) {
+            *shown = json!(!design.hidden_sketches.contains(&id));
+        }
+    }
+}
+
+/// The results of `commands` on `design`, from a kept process, and whether the last one was
+/// refused. `None` where a run has to be asked.
+fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Value>, bool)> {
+    if FAILED.load(Ordering::Relaxed) >= PATIENCE {
+        return None;
+    }
+    let started = Instant::now();
+    let Some(design) = Design::read(design) else {
+        if switch().is_some() {
+            eprintln!("sessions: a design they cannot be given is asked of a run");
+        }
+        return None;
+    };
+    let taken = OPEN.lock().ok().and_then(|mut open| {
+        let (at, _) = open
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| session.base == design.base && session.cli == cli)
+            .max_by_key(|(_, session)| session.shared(&design))?;
+        // Two readings of an early step are often asked about in turn: each keeps its process.
+        let lost = |session: &Session| session.steps.len() - session.shared(&design);
+        if open.get(at).is_some_and(|session| lost(session) > APART) {
+            return None;
+        }
+        Some(open.swap_remove(at))
+    });
+    if taken.is_none() && switch().is_some() {
+        if let Ok(open) = OPEN.lock() {
+            for session in open.iter().filter(|session| session.shared(&design) > 1) {
+                let mut differences = Vec::new();
+                differ("", &session.rest, &design.rest, &mut differences);
+                let shared = session.shared(&design);
+                let steps = session.steps.len();
+                eprintln!(
+                    "sessions: one with {shared} of {steps} steps not taken: {}",
+                    excerpt(&differences.join("; "))
+                );
+            }
+        }
+    }
+    let kept = taken.as_ref().map(|session| session.shared(&design));
+    let answered = match taken {
+        Some(session) => Ok(session),
+        None => Session::start(cli, &design),
+    }
+    .and_then(|mut session| {
+        let answer = session.answer(&design, commands)?;
+        Ok((session, answer))
+    });
+    match answered {
+        Ok((session, answer)) => {
+            FAILED.store(0, Ordering::Relaxed);
+            ANSWERED.fetch_add(1, Ordering::Relaxed);
+            if switch().as_deref() == Some("say") {
+                let first = commands.first().and_then(|command| command.get("command"));
+                eprintln!(
+                    "sessions: {} ms, {kept:?} of {} steps kept, {} times {first:?}",
+                    started.elapsed().as_millis(),
+                    design.steps.len(),
+                    commands.len()
+                );
+            }
+            if let Ok(mut open) = OPEN.lock() {
+                open.push(session);
+                while open.len() > MOST {
+                    let oldest = open
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, session)| session.used)
+                        .map(|(at, _)| at)?;
+                    drop(open.swap_remove(oldest));
+                }
+            }
+            Some(answer)
+        }
+        Err(why) => {
+            FAILED.fetch_add(1, Ordering::Relaxed);
+            if switch().is_some() {
+                eprintln!("sessions: asked of a run instead: {}", excerpt(&why));
+            }
+            None
+        }
+    }
+}
+
+fn switch() -> Option<String> {
+    std::env::var(SWITCH).ok()
+}
+
+/// What a run of `commands` on `design` gives, from a kept process where one can answer, else
+/// from `run`. Only for a history being built, whose questions have no deadline.
+pub(crate) fn answer(
+    cli: &Path,
+    design: &[u8],
+    commands: &[Value],
+    to_refusal: bool,
+    run: impl Fn() -> Result<Vec<Value>, String>,
+) -> Result<Vec<Value>, String> {
+    let switch = switch();
+    if !crate::verify::constructing() || switch.as_deref() == Some("0") {
+        return run();
+    }
+    match from_session(cli, design, commands) {
+        Some((results, refused)) if to_refusal || !refused => {
+            if switch.as_deref() == Some("check") {
+                compare(&results, &run()?);
+            }
+            Ok(results)
+        }
+        _ => run(),
+    }
+}
+
+/// Says on standard error where a session's answer is not the one a run gave.
+fn compare(ours: &[Value], run: &[Value]) {
+    let mut differences = Vec::new();
+    differ("", &json!(ours), &json!(run), &mut differences);
+    eprintln!(
+        "sessions: {} differences {}",
+        differences.len(),
+        excerpt(&differences.join("; "))
+    );
+}
+
+fn excerpt(text: &str) -> String {
+    text.chars().take(600).collect()
+}
+
+fn differ(at: &str, ours: &Value, run: &Value, found: &mut Vec<String>) {
+    match (ours, run) {
+        (Value::Object(a), Value::Object(b)) => {
+            let names: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
+            for name in names {
+                // The time a step took, and where the design was staged.
+                if !matches!(name.as_str(), "ms" | "path") {
+                    let field = |map: &Map<String, Value>| map.get(name).cloned();
+                    let of = (field(a), field(b));
+                    differ(
+                        &format!("{at}/{name}"),
+                        &json!(of.0),
+                        &json!(of.1),
+                        found,
+                    );
+                }
+            }
+        }
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            for (row, (a, b)) in a.iter().zip(b).enumerate() {
+                differ(&format!("{at}/{row}"), a, b, found);
+            }
+        }
+        _ if ours == run => {}
+        _ => found.push(format!(
+            "{at}: {} | {}",
+            excerpt(&ours.to_string()),
+            excerpt(&run.to_string())
+        )),
+    }
+}
+
+/// Says on standard error what the kept processes did since the last call, where the answers
+/// folder is on, and ends them.
+pub(crate) fn finish() {
+    let take = |count: &AtomicU64| count.swap(0, Ordering::Relaxed);
+    let (answered, added, started) = (take(&ANSWERED), take(&ADDED), take(&STARTED));
+    if std::env::var_os(crate::answers::FOLDER).is_some() || switch().is_some() {
+        eprintln!("sessions: {answered} answers, {added} steps computed, {started} processes");
+    }
+    FAILED.store(0, Ordering::Relaxed);
+    let ended = OPEN.lock().map(|mut open| std::mem::take(&mut *open));
+    drop(ended);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn archive(document: &Value, blobs: &[(&str, &str)]) -> Vec<u8> {
+        let mut file = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        let document = document.to_string();
+        let parts = [("document.json", document.as_str()), ("container.json", "{}")];
+        for (name, content) in parts.iter().chain(blobs) {
+            file.start_file(*name, options).unwrap();
+            file.write_all(content.as_bytes()).unwrap();
+        }
+        file.finish().unwrap().into_inner()
+    }
+
+    fn design(steps: &[u64]) -> Value {
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|id| json!({"id": id, "name": format!("S{id}")}))
+            .collect();
+        json!({"format": "solidcraft/1", "name": "d", "params": [], "features": steps})
+    }
+
+    /// Speaks the protocol and logs every command; `timeline.suppress` is refused.
+    fn server(dir: &Path) -> PathBuf {
+        let path = dir.join("solidcraft-cli");
+        let script = r#"#!/bin/sh
+[ "$1" = mcp ] || exit 3
+n=0
+while read -r line; do
+  case "$line" in *notifications/initialized*) continue;; esac
+  n=$((n+1)); text='{}'; error=false
+  case "$line" in
+    *edit.checkpoint*) text="{\\\"checkpoint\\\":$n}";;
+    *'"forget":true'*) ;;
+    *edit.restore_checkpoint*) echo back >> "$0.log";;
+    *timeline.add*)
+      step=$(printf '%s' "$line" | sed 's/.*"name":"S\([0-9]*\)".*/\1/')
+      echo "add $step" >> "$0.log"
+      text="{\\\"feature\\\":$step,\\\"name\\\":\\\"S$step\\\"}";;
+    *timeline.suppress*) error=true;;
+    *document.inspect*) text='{\"dirty\":true,\"undo\":7,\"name\":\"design\"}';;
+  esac
+  printf '{"id":%s,"result":{"isError":%s,"content":[{"text":"%s"}]}}\n' "$n" "$error" "$text"
+done
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn ask(cli: &Path, steps: &[u64], commands: &[Value]) -> Option<(Vec<Value>, bool)> {
+        from_session(cli, &archive(&design(steps), &[]), commands)
+    }
+
+    #[test]
+    fn a_design_is_given_from_where_it_differs_from_the_last_one() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = server(dir.path());
+        let log = || {
+            let file = dir.path().join("solidcraft-cli.log");
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let _ = std::fs::remove_file(file);
+            text.lines().collect::<Vec<_>>().join(",")
+        };
+        let inspect = [json!({"command": "document.inspect"})];
+        let (results, refused) = ask(&cli, &[1, 2, 3], &inspect).unwrap();
+        assert!(!refused);
+        assert_eq!(results, [json!({"dirty": false, "undo": 0, "name": "d"})]);
+        assert_eq!(log(), "add 1,add 2,add 3");
+        // The same design again computes nothing, a longer one only its new step.
+        ask(&cli, &[1, 2, 3], &inspect).unwrap();
+        ask(&cli, &[1, 2, 3, 4], &inspect).unwrap();
+        assert_eq!(log(), "add 4");
+        ask(&cli, &[1, 2, 5], &inspect).unwrap();
+        assert_eq!(log(), "back,add 5");
+        // A command that edits is undone; a refused one ends the answer.
+        let edits = [
+            inspect[0].clone(),
+            json!({"command": "timeline.suppress"}),
+            inspect[0].clone(),
+        ];
+        let (results, refused) = ask(&cli, &[1, 2, 5], &edits).unwrap();
+        assert_eq!((results.len(), refused), (1, true));
+        assert_eq!(log(), "back");
+    }
+
+    #[test]
+    fn what_a_session_cannot_be_given_in_full_is_asked_of_a_run() {
+        let read = |document: &Value, blobs: &[(&str, &str)]| Design::read(&archive(document, blobs));
+        assert!(read(&design(&[1]), &[]).is_some());
+        assert!(read(&design(&[1]), &[("drawings/1", "")]).is_none());
+        let mut other = design(&[1]);
+        other["occurrences"] = json!([]);
+        assert!(read(&other, &[]).is_some());
+        other["configurations"] = json!([]);
+        assert!(read(&other, &[]).is_none());
+        let mut hidden = design(&[1]);
+        hidden["visibility"] = json!({"hidden_sketches": [1]});
+        assert_eq!(read(&hidden, &[]).unwrap().hidden_sketches, [1]);
+        hidden["visibility"] = json!({"hidden_occurrences": [1]});
+        assert_eq!(read(&hidden, &[]).unwrap().rest["visibility"], hidden["visibility"]);
+        hidden["visibility"] = json!({"hidden_bodies": [1]});
+        assert!(read(&hidden, &[]).is_none());
+        let mut import = design(&[1]);
+        import["features"][0]["step_blob"] = json!("blobs/a");
+        assert!(read(&import, &[]).is_none());
+        let steps = read(&import, &[("blobs/a", "solid")]).unwrap().steps;
+        assert_eq!(steps[0]["step"], "solid");
+        import["features"][0]["mesh_blob"] = json!("blobs/a");
+        assert!(read(&import, &[("blobs/a", "solid")]).is_none());
+    }
+
+    #[test]
+    fn designs_share_a_session_only_where_all_but_the_steps_agree() {
+        let base = |document: &Value| Design::read(&archive(document, &[])).unwrap().base;
+        let mut other = design(&[1]);
+        assert_eq!(base(&other), base(&design(&[1, 2])));
+        other["params"] = json!([{"name": "a", "expression": "1"}]);
+        assert_ne!(base(&other), base(&design(&[1])));
+    }
+
+    #[test]
+    fn checkpoints_stay_at_the_start_and_close_together_near_the_end() {
+        let mut places: Vec<usize> = Vec::new();
+        for at in 0..200 {
+            places.push(at);
+            if places.len() > POINTS {
+                places.remove(spare(&places));
+            }
+        }
+        assert_eq!((places.len(), places[0]), (POINTS, 0));
+        assert!(places.ends_with(&[197, 198, 199]), "{places:?}");
+    }
+}

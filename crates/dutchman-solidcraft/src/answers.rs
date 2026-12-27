@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// The environment variable naming the folder.
-const FOLDER: &str = "DUTCHMAN_ANSWERS";
+pub(crate) const FOLDER: &str = "DUTCHMAN_ANSWERS";
 /// Raised when an entry's key or contents change their meaning.
 const FORMAT: u32 = 1;
 /// The most bytes one entry may hold when it is read back.
