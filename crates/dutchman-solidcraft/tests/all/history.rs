@@ -32440,9 +32440,9 @@ fn drafts_require_selected_faces_on_the_target_body() {
             "{report:?}"
         );
         if other {
-            assert!(
-                history_line(&report).contains("its selected faces are not on the body it drafts")
-            );
+            // The input shows two bodies of the extrude, and nothing says which one is drafted.
+            assert!(history_line(&report)
+                .contains("it selects a body that an earlier feature has not named"));
         }
     }
 }

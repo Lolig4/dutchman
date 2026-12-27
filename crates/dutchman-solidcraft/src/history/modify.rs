@@ -1842,7 +1842,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
     let plane = plane(origin, normal)?;
-    let outputs: Vec<String> = source
+    let mut outputs: Vec<String> = source
         .get("outputs")
         .and_then(Value::as_array)
         .into_iter()
@@ -1850,6 +1850,18 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    // A piece that keeps the identity of the split body need not be listed as an output.
+    if let ([made], Some(kept)) = (
+        outputs.as_slice(),
+        definition
+            .pointer("/targets/value/bodies/0")
+            .and_then(Value::as_str)
+            .filter(|body| ctx.row("bodies", body).is_some()),
+    ) {
+        if made != kept {
+            outputs.push(kept.to_owned());
+        }
+    }
     let sides: Vec<Option<bool>> = outputs
         .iter()
         .map(|body| side(ctx, body, origin, normal))

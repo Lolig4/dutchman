@@ -1400,11 +1400,19 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         return generated_body_name(feature, ctx).or_else(|| piece_names(feature, ctx));
     };
     // The outputs hold only what the final model keeps: the record can show more bodies made.
-    let made = ctx
+    // Bodies of several records may be the same one held twice, so one record has to hold all.
+    let more = ctx
         .states()
         .zip(feature.get("id").and_then(Value::as_str))
-        .map_or(0, |(states, id)| states.made_by(id).len());
-    if made > outputs.len() {
+        .is_some_and(|(states, id)| {
+            let made = states.made_by(id);
+            made.len() > outputs.len()
+                && made
+                    .iter()
+                    .zip(made.iter().skip(1))
+                    .all(|(one, next)| one.evaluation == next.evaluation)
+        });
+    if more {
         if let Some(names) = piece_names(feature, ctx) {
             return Some(names);
         }
