@@ -186,6 +186,15 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
                 cross(d, sub(point(v, w), point(v, x))),
             ]
         }
+        // An instance of a sketch pattern stands at a set displacement from its seed.
+        "pattern_point"
+            if constraint.get("center").is_none_or(Value::is_null)
+                && constraint.get("angle").and_then(Value::as_f64) == Some(0.0) =>
+        {
+            let d = sub(point(v, q()?), point(v, p()?));
+            vec![d[0], d[1]]
+        }
+        "pattern_radius" => vec![radius(a()?, v)? - radius(b()?, v)?],
         "distance_x" => vec![point(v, q()?)[0] - point(v, p()?)[0]],
         "distance_y" => vec![point(v, q()?)[1] - point(v, p()?)[1]],
         "distance" => vec![norm(sub(point(v, q()?), point(v, p()?)))],

@@ -15658,6 +15658,144 @@ fn typed_point_coincidences_are_carried_without_losing_history() {
 }
 
 #[test]
+fn a_rectangular_sketch_pattern_keeps_its_count_and_spacing_parameters() {
+    let _integration_test = crate::parallel_test();
+    let entity = |key: u32| json!(format!("f3d:model:sketch-entity#{key}"));
+    let mut model = sketch_relation_history(json!({"kind": "horizontal", "entity": entity(10)}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // The seed is a circle at (20, 20); its copy stands one step to the left of it.
+    let copy = wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == entity(6))
+        .unwrap();
+    copy["geometry"]["center"] = json!({"u": 11.0, "v": 20.0});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let parameters = wire["design"]["parameters"].as_array_mut().unwrap();
+    for (key, name, kind, unit, text, value) in [
+        (
+            "count",
+            "n",
+            json!({"kind": "integer"}),
+            None,
+            "2",
+            json!({"kind": "integer", "value": 2}),
+        ),
+        (
+            "pitch",
+            "s",
+            json!({"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}}),
+            Some(json!([{"symbol": "mm", "power": 1}])),
+            "-9[mm]",
+            json!({"kind": "number", "value": -9.0}),
+        ),
+    ] {
+        let position = parameters.len();
+        let mut row = json!({"id": format!("test:design:parameter#{key}"), "scope": scope,
+            "position": position, "name": name, "kind": kind, "value": value,
+            "definition": {"kind": "expression", "value": {"kind": "neutral",
+                "value": {"text": text, "refs": [], "measures": []}}},
+            "native_options": {}, "source_settings": {}});
+        if let Some(unit) = unit {
+            row["unit"] = unit;
+        }
+        parameters.push(row);
+    }
+    // The pitch runs against the direction, and is negative itself.
+    let amount = |kind: &str, key: &str| json!({"kind": kind, "value": format!("test:design:parameter#{key}")});
+    let pattern = |instances: Value| {
+        json!({"kind": "pattern", "value": {"seeds": [entity(5)],
+            "layout": {"kind": "linear", "value": {"directions": [{
+                "direction": {"kind": "angle", "value": {"kind": "literal", "value": std::f64::consts::PI}},
+                "spacing": {"kind": "pitch", "value": {
+                    "count": amount("parameter", "count"), "pitch": amount("negated", "pitch")}}}]}},
+            "instances": instances}})
+    };
+    let mut refused = wire.clone();
+    refused["design"]["sketch_constraints"][0]["relation"] = pattern(json!([]));
+    wire["design"]["sketch_constraints"][0]["relation"] =
+        pattern(json!([{"index": [1, 0], "entities": [entity(6)]}]));
+    let mut incomplete = model.clone();
+    incomplete.ir = dutchman_core::ir_wire::from_value(refused).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let not_carried = |report: &Report| {
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried"))
+    };
+    let (document, report) = convert(&incomplete, &writer);
+    assert!(not_carried(&report), "{report:?}");
+    assert!(document["features"][0]["sketch"].get("patterns").is_none());
+    let (document, report) = convert(&model, &writer);
+    assert!(!not_carried(&report), "{report:?}");
+    let sketch = &document["features"][0]["sketch"];
+    let made = &sketch["patterns"][0];
+    assert_eq!(made["expressions"], json!({"count": "n", "spacing": "s"}));
+    assert_eq!(made["kind"]["dir"], json!([1.0, 0.0]));
+    assert_eq!(made["kind"]["spacing"], -9.0);
+    let relations: Vec<&Value> = sketch["constraints"].as_array().unwrap().iter().collect();
+    assert_eq!(relations.len(), 2, "{relations:?}");
+    assert!(relations
+        .iter()
+        .all(|row| row.get("pattern_slot").is_none()));
+    assert_eq!(
+        made["instances"][0]["constraints"],
+        json!([relations[0]["id"], relations[1]["id"]])
+    );
+    let Some(cli) = solidcraft() else { return };
+    let (design, _) = written(&model);
+    assert_eq!(volumes(&cli, &design), [1000.0]);
+    let dir = tempfile::tempdir().unwrap();
+    let (input, steps, output) = (
+        dir.path().join("pattern.solidcraft"),
+        dir.path().join("pattern.json"),
+        dir.path().join("changed.solidcraft"),
+    );
+    std::fs::write(&input, design).unwrap();
+    let change = |name: &str, expression: &str| json!({"command": "parameters.change", "params": {"name": name, "expression": expression}});
+    std::fs::write(
+        &steps,
+        json!([change("n", "3"), change("s", "-7 mm")]).to_string(),
+    )
+    .unwrap();
+    assert!(std::process::Command::new(cli)
+        .arg("run")
+        .arg(&steps)
+        .arg("--in")
+        .arg(&input)
+        .arg("--save")
+        .arg(&output)
+        .status()
+        .unwrap()
+        .success());
+    let changed: Value = serde_json::from_reader(
+        ZipArchive::new(Cursor::new(std::fs::read(output).unwrap()))
+            .unwrap()
+            .by_name("document.json")
+            .unwrap(),
+    )
+    .unwrap();
+    let sketch = &changed["features"][0]["sketch"];
+    let mut centers: Vec<i64> = sketch["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|curve| curve["type"] == "circle" && curve["r"] == 2.0)
+        .map(|curve| {
+            let center = usize::try_from(curve["c"].as_u64().unwrap()).unwrap();
+            sketch["points"][center]["pos"][0].as_f64().unwrap().round() as i64
+        })
+        .collect();
+    centers.sort_unstable();
+    assert_eq!(centers, [6, 13, 20]);
+}
+
+#[test]
 fn additional_sketch_relations_keep_their_intent_and_cube_volume() {
     let _integration_test = crate::parallel_test();
     let id = |key| format!("f3d:model:sketch-entity#{key}");

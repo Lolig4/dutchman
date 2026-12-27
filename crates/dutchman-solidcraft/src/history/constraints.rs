@@ -56,8 +56,12 @@ pub(crate) fn map(
                     if let Some(note) = mapper.parameter_mismatch(&constraint, definition) {
                         report.push(Severity::Info, label, note);
                     }
+                    let id = format!("k{}", out.len() + 1);
                     if let Some(fields) = constraint.as_object_mut() {
-                        fields.insert("id".to_owned(), json!(format!("k{}", out.len() + 1)));
+                        if let Some(slot) = fields.remove(PATTERN_SLOT) {
+                            mapper.builder.pattern_relation(&slot, &id);
+                        }
+                        fields.insert("id".to_owned(), json!(id));
                         if driven {
                             fields.insert("driven".to_owned(), json!(true));
                         }
@@ -150,6 +154,29 @@ fn listed_labels(names: &[String]) -> String {
     match names.len().saturating_sub(LISTED) {
         0 => shown,
         more => format!("{shown} and {more} more"),
+    }
+}
+
+/// The place, among the sketch's patterns and their instances, of a relation that has no id yet.
+const PATTERN_SLOT: &str = "pattern_slot";
+
+/// One direction of a rectangular sketch pattern.
+#[derive(Default)]
+struct PatternStep {
+    direction: P2,
+    spacing: f64,
+    count_expression: Option<String>,
+    spacing_expression: Option<String>,
+}
+
+impl PatternStep {
+    /// How far one step goes along the sketch axis `axis`.
+    fn displacement(&self, axis: usize) -> f64 {
+        self.direction.get(axis).copied().unwrap_or_default() * self.spacing
+    }
+
+    fn driven(&self) -> bool {
+        self.count_expression.is_some() || self.spacing_expression.is_some()
     }
 }
 
@@ -318,7 +345,7 @@ impl Mapper<'_, '_> {
                 "midpoint_coordinate" => "requires two resolved point loci and a matching solved coordinate",
                 "equal_distance" => "requires two resolved point pairs for equal-length construction carriers",
                 "polar_distance" => "requires resolved points and a displacement matching their solved positions",
-                "rectangular_pattern" | "circular_pattern" => "requires resolved matching instances, no driving count or span parameters, and at most 500 instances per direction",
+                "rectangular_pattern" | "circular_pattern" => "requires resolved matching instances of their own, at most 500 of them, and for a circular pattern no driving count or span parameters",
                 "offset" => "source offset pairs are not bound to a SolidCraft offset association",
                 "projected_copy" => "requires matching resolved point or curve carriers; no external projection link can be reconstructed",
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
@@ -556,40 +583,38 @@ impl Mapper<'_, '_> {
         Some(out)
     }
 
-    fn rectangular_pattern(&self, pattern: &Value) -> Option<Vec<Value>> {
-        let directions = pattern.get("directions")?.as_array()?;
-        let displacement = |direction: &Value| {
-            if direction.get("distance").is_some_and(|v| !v.is_null())
-                || direction
-                    .get("count_parameter")
-                    .is_some_and(|v| !v.is_null())
-            {
-                return None;
-            }
-            let dir = direction.get("direction")?.as_array()?;
-            let spacing = number(direction.get("spacing"))?;
-            Some([
-                number(dir.first())? * spacing,
-                number(dir.get(1))? * spacing,
-            ])
+    /// The relations that place each instance of a rectangular pattern, and the pattern itself
+    /// with its counts and spacings, so that both can be changed where it stands.
+    fn rectangular_pattern(&mut self, pattern: &Value) -> Option<Vec<Value>> {
+        let steps = pattern
+            .get("directions")?
+            .as_array()?
+            .iter()
+            .map(|direction| self.pattern_step(direction))
+            .collect::<Option<Vec<_>>>()?;
+        let none = PatternStep::default();
+        let (first, second) = match steps.as_slice() {
+            [first] => (first, &none),
+            [first, second] => (first, second),
+            _ => return None,
         };
-        let first = displacement(directions.first()?)?;
-        let second = displacement(directions.get(1)?)?;
         let rows = pattern.get("rows")?.as_array()?;
+        let columns = rows.first()?.as_array()?.len();
         let seed = rows
             .first()?
             .as_array()?
             .first()?
             .get("entities")?
             .as_array()?;
-        if rows.len() > 500
+        if rows.len().checked_mul(columns)? > 500
             || rows
                 .iter()
-                .any(|row| row.as_array().is_none_or(|row| row.len() > 500))
+                .any(|row| row.as_array().is_none_or(|row| row.len() != columns))
         {
             return None;
         }
         let mut out = Vec::new();
+        let mut instances = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             for (j, instance) in row.as_array()?.iter().enumerate() {
                 if i == 0 && j == 0 {
@@ -599,16 +624,142 @@ impl Mapper<'_, '_> {
                 if entities.len() != seed.len() {
                     return None;
                 }
-                let offset = [
-                    first[0] * i as f64 + second[0] * j as f64,
-                    first[1] * i as f64 + second[1] * j as f64,
-                ];
+                let offset = [0, 1].map(|axis: usize| {
+                    first.displacement(axis) * i as f64 + second.displacement(axis) * j as f64
+                });
+                let mut relations: Vec<Value> = Vec::new();
                 for (a, b) in seed.iter().zip(entities) {
-                    out.extend(self.copy_relation(a, b, None, 0.0, offset)?);
+                    for relation in self.copy_relation(a, b, None, 0.0, offset)? {
+                        // Lines that meet share a point.
+                        if !relations.contains(&relation) {
+                            relations.push(relation);
+                        }
+                    }
                 }
+                instances.push(self.pattern_instance([i, j], entities, &relations));
+                out.push(relations);
             }
         }
-        Some(out)
+        // Every instance is a set of points and curves of its own.
+        let mut copies = std::collections::BTreeSet::new();
+        let instances: Option<Vec<Value>> = instances.into_iter().collect();
+        let own = instances.as_deref().is_some_and(|instances| {
+            instances.iter().all(|instance| {
+                instance
+                    .get("points")
+                    .and_then(Value::as_array)
+                    .is_some_and(|points| {
+                        points.iter().all(|pair| {
+                            copies.insert(pair.get(1).cloned().map(|id| id.to_string()))
+                        })
+                    })
+            })
+        });
+        let entities: Option<Vec<String>> = seed.iter().map(|id| self.pattern_entity(id)).collect();
+        let place = match (instances.filter(|_| own), entities) {
+            (Some(instances), Some(entities)) => {
+                let mut expressions = serde_json::Map::new();
+                for (key, given) in [
+                    ("count", &first.count_expression),
+                    ("spacing", &first.spacing_expression),
+                    ("count2", &second.count_expression),
+                    ("spacing2", &second.spacing_expression),
+                ] {
+                    if let Some(given) = given {
+                        expressions.insert(key.to_owned(), json!(given));
+                    }
+                }
+                Some(
+                    self.builder
+                        .pattern(json!({"entities": entities, "instances": instances,
+                    "expressions": expressions,
+                    "kind": {"type": "rectangular",
+                        "dir": first.direction, "count": rows.len(), "spacing": first.spacing,
+                        "dir2": (steps.len() > 1).then_some(second.direction),
+                        "count2": columns, "spacing2": second.spacing}})),
+                )
+            }
+            // Its counts and spacings would no longer place anything.
+            _ if steps.iter().any(PatternStep::driven) => return None,
+            _ => None,
+        };
+        Some(
+            out.into_iter()
+                .enumerate()
+                .flat_map(|(instance, relations)| {
+                    relations.into_iter().map(move |mut relation| {
+                        if let (Some(place), Some(fields)) = (place, relation.as_object_mut()) {
+                            fields.insert(PATTERN_SLOT.to_owned(), json!([place, instance]));
+                        }
+                        relation
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// One direction of a rectangular pattern; `None` when its amounts are not what the
+    /// parameters it names evaluate to, or it is not given by count and spacing.
+    fn pattern_step(&self, direction: &Value) -> Option<PatternStep> {
+        if direction.get("distance").is_some_and(|v| !v.is_null()) {
+            return None;
+        }
+        let expression = |key: &str, amount: Option<f64>| -> Option<Option<String>> {
+            let Some(id) = direction.get(key).and_then(Value::as_str) else {
+                return Some(None);
+            };
+            let value = number(self.ctx.row("parameters", id)?.pointer("/value/value"))?;
+            if amount.is_none_or(|amount| (amount - value).abs() > 1e-9) {
+                return None;
+            }
+            Some(Some(self.ctx.params.get(id)?.clone()))
+        };
+        let dir = direction.get("direction")?.as_array()?;
+        let spacing = number(direction.get("spacing"))?;
+        Some(PatternStep {
+            direction: [number(dir.first())?, number(dir.get(1))?],
+            spacing,
+            count_expression: expression("count_parameter", number(direction.get("count")))?,
+            spacing_expression: expression("spacing_parameter", Some(spacing))?,
+        })
+    }
+
+    /// The id of the one curve or point a source entity became.
+    fn pattern_entity(&self, entity: &Value) -> Option<String> {
+        match self.shape(entity)? {
+            Shape::Point(at) => self.builder.point_id(*at),
+            Shape::Curve(curve) if curve.pieces.is_empty() => Some(curve.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// An instance of a sketch pattern as SolidCraft keeps it: its curves, and the seed's points
+    /// with their copies.
+    fn pattern_instance(
+        &self,
+        index: [usize; 2],
+        entities: &[Value],
+        relations: &[Value],
+    ) -> Option<Value> {
+        let mut curves = Vec::new();
+        for entity in entities {
+            let id = self.pattern_entity(entity)?;
+            if matches!(self.shape(entity)?, Shape::Curve(_)) {
+                curves.push(id);
+            }
+        }
+        let point = |relation: &Value, key: &str| {
+            self.builder
+                .point_id(usize::try_from(relation.get(key)?.as_u64()?).ok()?)
+        };
+        let points = relations
+            .iter()
+            .filter(|relation| {
+                relation.get("type").and_then(Value::as_str) == Some("pattern_point")
+            })
+            .map(|relation| Some(json!([point(relation, "p")?, point(relation, "q")?])))
+            .collect::<Option<Vec<_>>>()?;
+        Some(json!({"index": index, "curves": curves, "points": points, "constraints": []}))
     }
 
     fn circular_pattern(&self, pattern: &Value) -> Option<Vec<Value>> {

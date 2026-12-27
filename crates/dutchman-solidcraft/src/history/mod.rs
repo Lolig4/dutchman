@@ -1413,6 +1413,19 @@ impl History {
                     }
                 }
             }
+            for expression in fields
+                .get_mut("sketch")
+                .and_then(|sketch| sketch.get_mut("patterns"))
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(|pattern| pattern.get_mut("expressions")?.as_object_mut())
+                .flat_map(|expressions| expressions.values_mut())
+            {
+                if let Some(expr) = expression.as_str() {
+                    *expression = Value::String(params::rename_in(expr, &renamed));
+                }
+            }
             for key in ["constraints", "wire_constraints"] {
                 if let Some(constraints) = fields
                     .get_mut("sketch")

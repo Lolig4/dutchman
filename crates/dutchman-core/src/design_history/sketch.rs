@@ -1523,6 +1523,99 @@ fn more_equal(row: &Value, projected: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// A linear sketch pattern as the mapper's grid of instances: one or two directions with their
+/// counts and pitches, and the entities at each place, the seeds at the first. `None` when a
+/// place of the grid has no instance, or an amount is neither a number nor a parameter's.
+fn rectangular_pattern(design: &Value, pattern: &Value) -> Option<Value> {
+    let layout = pattern.get("layout")?;
+    if kind(layout) != Some("linear") {
+        return None;
+    }
+    // An amount, the parameter that gives it, and whether it is taken the other way round.
+    let amount = |value: &Value| -> Option<(f64, Option<String>, bool)> {
+        if let Some(number) = super::json::literal(value).and_then(Value::as_f64) {
+            return Some((number, None, false));
+        }
+        let negated = kind(value)? == "negated";
+        if !negated && kind(value)? != "parameter" {
+            return None;
+        }
+        let id = payload(value).as_str()?;
+        let mut matches = rows(design, "parameters").filter(|p| text(p, "id") == Some(id));
+        let number = payload(matches.next()?.get("value")?).as_f64()?;
+        matches
+            .next()
+            .is_none()
+            .then(|| (number, Some(id.to_owned()), negated))
+    };
+    let mut directions = Vec::new();
+    let mut counts = Vec::new();
+    for row in payload(layout).get("directions")?.as_array()? {
+        let direction = row.get("direction")?;
+        let spacing = row.get("spacing")?;
+        if kind(direction) != Some("angle")
+            || kind(spacing) != Some("pitch")
+            || row.get("sides").is_some_and(|sides| !sides.is_null())
+        {
+            return None;
+        }
+        let angle = super::json::literal(payload(direction))?.as_f64()?;
+        let (count, count_parameter, _) = amount(payload(spacing).get("count")?)?;
+        if !(1.0..=500.0).contains(&count) || count.fract() != 0.0 {
+            return None;
+        }
+        // A pitch taken the other way round runs against the direction.
+        let (pitch, pitch_parameter, against) = amount(payload(spacing).get("pitch")?)?;
+        let sign = if against { -1.0 } else { 1.0 };
+        let part = |value: f64| {
+            if value.abs() < 1e-12 {
+                0.0
+            } else {
+                sign * value
+            }
+        };
+        counts.push(count as usize);
+        directions.push(json!({"direction": [part(angle.cos()), part(angle.sin())],
+            "count": count as usize, "count_parameter": count_parameter,
+            "spacing": pitch, "spacing_parameter": pitch_parameter}));
+    }
+    let (first, second) = match counts.as_slice() {
+        [first] => (*first, 1),
+        [first, second] => (*first, *second),
+        _ => return None,
+    };
+    if first.checked_mul(second)? > 500 {
+        return None;
+    }
+    let mut placed = std::collections::BTreeMap::new();
+    placed.insert((0, 0), pattern.get("seeds")?.clone());
+    for instance in pattern.get("instances")?.as_array()? {
+        let index = instance.get("index")?.as_array()?;
+        let at = |place: usize| -> Option<usize> {
+            index
+                .get(place)
+                .map_or(Some(0), |at| usize::try_from(at.as_u64()?).ok())
+        };
+        if instance.get("suppressed").and_then(Value::as_bool) == Some(true)
+            || placed
+                .insert((at(0)?, at(1)?), instance.get("entities")?.clone())
+                .is_some()
+        {
+            return None;
+        }
+    }
+    let grid = (0..first)
+        .map(|i| {
+            (0..second)
+                .map(|j| Some(json!({"entities": placed.remove(&(i, j))?})))
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    placed
+        .is_empty()
+        .then(|| json!({"directions": directions, "rows": grid}))
+}
+
 /// Relations whose operands have a direct counterpart in the mapper's planar rows.
 pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
     let roles = loci::Roles::new(design);
@@ -1803,6 +1896,11 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 }
             }
             "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
+            "pattern" => match rectangular_pattern(design, v) {
+                Some(pattern) => json!({"kind":"rectangular_pattern","pattern":pattern}),
+                None => json!({"kind":"native","native_kind":"sketch pattern","entities":[],
+                    "operands":[],"native_properties":{}}),
+            },
             "native" => {
                 // Preserve only a complete list of neutral entity identities. Dropping
                 // an unresolved operand could turn a different relation into a pair.

@@ -355,6 +355,11 @@ pub(crate) fn map(
         "curves": builder.curves,
         "constraints": constraints,
     });
+    if !builder.patterns.is_empty() {
+        if let Some(fields) = sketch.as_object_mut() {
+            fields.insert("patterns".to_owned(), json!(builder.patterns));
+        }
+    }
     if !builder.links.is_empty() {
         // The letters' own ids come after every id written here.
         let counter = |prefix: &str| builder.counters.get(prefix).copied().unwrap_or(0);
@@ -825,6 +830,8 @@ pub(crate) struct Builder {
     joints: Vec<Value>,
     /// Text links: SolidCraft sets the letters as outlines when it opens the sketch.
     links: Vec<Value>,
+    /// Patterns of the sketch, each with the relations that place its instances.
+    patterns: Vec<Value>,
     /// The last number used per point or curve id prefix (conics use `q` to avoid constraint ids).
     counters: BTreeMap<&'static str, u64>,
     /// Largest displacement of a defining point when reusing an emitted point (mm).
@@ -842,6 +849,7 @@ impl Default for Builder {
             curves: Vec::new(),
             joints: Vec::new(),
             links: Vec::new(),
+            patterns: Vec::new(),
             counters: BTreeMap::new(),
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
@@ -850,6 +858,33 @@ impl Default for Builder {
 }
 
 impl Builder {
+    /// Keeps `pattern` under an id of its own; its place among the patterns.
+    pub(crate) fn pattern(&mut self, mut pattern: Value) -> usize {
+        let place = self.patterns.len();
+        if let Some(fields) = pattern.as_object_mut() {
+            fields.insert("id".to_owned(), json!(format!("pat{}", place + 1)));
+        }
+        self.patterns.push(pattern);
+        place
+    }
+
+    /// Records that relation `id` places the instance at `slot`, the places of its pattern and
+    /// of the instance in it.
+    pub(crate) fn pattern_relation(&mut self, slot: &Value, id: &str) {
+        let at = |place: usize| {
+            slot.get(place)
+                .and_then(Value::as_u64)
+                .and_then(|at| usize::try_from(at).ok())
+        };
+        let relations = at(0)
+            .and_then(|pattern| self.patterns.get_mut(pattern))
+            .and_then(|pattern| pattern.get_mut("instances")?.get_mut(at(1)?))
+            .and_then(|instance| instance.get_mut("constraints")?.as_array_mut());
+        if let Some(relations) = relations {
+            relations.push(json!(id));
+        }
+    }
+
     /// The curve at `index`, as written.
     pub(crate) fn curve_json(&self, index: usize) -> Option<&Value> {
         self.curves.get(index)
@@ -1029,7 +1064,7 @@ impl Builder {
     }
 
     /// The id of the point at `index`.
-    fn point_id(&self, index: usize) -> Option<String> {
+    pub(super) fn point_id(&self, index: usize) -> Option<String> {
         Some(self.points.get(index)?.get("id")?.as_str()?.to_owned())
     }
 
