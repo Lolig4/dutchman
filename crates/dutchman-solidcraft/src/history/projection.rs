@@ -573,7 +573,7 @@ fn sources(
     if survey.curves.is_empty() && !survey.traced.is_empty() {
         return Ok((survey, Vec::new(), Edgewise::default()));
     }
-    let mut faces = faces_along(&survey)?;
+    let mut faces = faces_along(&survey, &pending.faces)?;
     let mut beside = Edgewise::default();
     let mut upright = Ok(());
     if covering(&survey, &faces).is_err_and(|why| why.contains(NOWHERE)) {
@@ -585,7 +585,7 @@ fn sources(
             faces = if survey.curves.is_empty() {
                 Vec::new()
             } else {
-                faces_along(&survey)?
+                faces_along(&survey, &pending.faces)?
             };
         }
     }
@@ -604,7 +604,7 @@ fn sources(
             .map(|(_, curve)| curve.id.clone())
             .collect();
         survey.loose = loose;
-        faces = faces_along(&survey)?;
+        faces = faces_along(&survey, &pending.faces)?;
         if covering(&survey, &faces).is_err() {
             upright?;
         }
@@ -1354,7 +1354,7 @@ fn slide(feature: &mut Value, name: &str, on: &str) -> Result<(), String> {
     )
 }
 
-/// A flat face parallel to the sketch plane, and the stretches of the projected curves its
+/// A flat face parallel to the sketch plane or inclined to it, and the stretches of the projected curves its
 /// edges run along.
 struct Face {
     body: String,
@@ -1363,6 +1363,8 @@ struct Face {
     off: f64,
     /// Whether it faces the way the sketch does.
     same_way: bool,
+    /// Whether it isn't parallel to the sketch plane.
+    is_inclined: bool,
     spans: Vec<(usize, [f64; 2])>,
 }
 
@@ -1524,8 +1526,10 @@ fn around(a: Point, b: Point, c: Point) -> Option<Point> {
     Some(moved(moved(a, uu / size, one), vv / size, two))
 }
 
-/// The flat faces parallel to the sketch plane that have edges along the projected curves.
-fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
+/// The flat faces parallel to the sketch plane that have edges along the projected curves, and
+/// the inclined ones whose whole outline is what the source projected from one face (one of
+/// `groups`).
+fn faces_along(shown: &Survey, groups: &[Vec<String>]) -> Result<Vec<Face>, String> {
     let frame = Frame::of(&shown.sketch)?;
     let normal = frame.normal;
     let Some(origin) = shown.curves.first().map(|c| c.ends[0]) else {
@@ -1536,6 +1540,13 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
         let h = height(p);
         moved(p, -h, normal)
     };
+    let groups: Vec<BTreeSet<usize>> = groups
+        .iter()
+        .filter_map(|group| {
+            let place = |id: &String| shown.curves.iter().position(|curve| curve.id == *id);
+            group.iter().map(place).collect()
+        })
+        .collect();
     let mut out = Vec::new();
     for (k, body) in shown.bodies.iter().enumerate() {
         let edges = shown
@@ -1554,10 +1565,16 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
             .collect();
         // The edges that lie along a projected curve, under the faces they bound.
         let mut beside: BTreeMap<&str, Vec<(usize, [f64; 2])>> = BTreeMap::new();
+        // The curves each edge of a face lies along.
+        let mut outlines: BTreeMap<&str, Vec<BTreeSet<usize>>> = BTreeMap::new();
         for edge in edges {
             let Some(name) = edge.get("name").and_then(Value::as_str) else {
                 continue;
             };
+            let sides = faces_beside(name, &known);
+            for side in &sides {
+                outlines.entry(side).or_default().push(BTreeSet::new());
+            }
             let (Some(start), Some(end), Some(mid)) = (
                 point(edge.get("start")),
                 point(edge.get("end")),
@@ -1589,19 +1606,38 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
             };
             for (i, curve) in shown.curves.iter().enumerate() {
                 if let Some(stretch) = shown.span(curve, &projected) {
-                    for face in faces_beside(name, &known) {
+                    for &face in &sides {
                         beside.entry(face).or_default().push((i, stretch));
+                        if let Some(along) =
+                            outlines.get_mut(face).and_then(|edges| edges.last_mut())
+                        {
+                            along.insert(i);
+                        }
                     }
                 }
             }
         }
         for face in faces {
-            let spans = face
-                .get("name")
-                .and_then(Value::as_str)
-                .and_then(|name| beside.get(name));
-            let facing = point(face.get("plane_normal"))
-                .filter(|n| distance(cross(*n, normal), [0.0; 3]) <= PARALLEL);
+            let name = face.get("name").and_then(Value::as_str);
+            let spans = name.and_then(|name| beside.get(name));
+            let facing = point(face.get("plane_normal"));
+            let is_inclined =
+                facing.is_some_and(|n| distance(cross(n, normal), [0.0; 3]) > PARALLEL);
+            let is_outline = |group: &BTreeSet<usize>| {
+                let edges = name.and_then(|name| outlines.get(name));
+                let along = |i: usize| {
+                    let spans = spans.into_iter().flatten();
+                    spans.filter(|s| s.0 == i).map(|s| s.1).collect()
+                };
+                edges.is_some_and(|edges| edges.iter().all(|edge| !edge.is_disjoint(group)))
+                    && group.iter().all(|&i| {
+                        let curve = shown.curves.get(i);
+                        curve.is_some_and(|curve| shown.whole(curve, along(i)))
+                    })
+            };
+            let facing = facing.filter(|n| {
+                !is_inclined || dot(*n, normal).abs() > PARALLEL && groups.iter().any(is_outline)
+            });
             let (Some(spans), Some(point_on), Some(facing)) = (spans, face.get("point"), facing)
             else {
                 continue;
@@ -1614,6 +1650,7 @@ fn faces_along(shown: &Survey) -> Result<Vec<Face>, String> {
                 point: point_on.clone(),
                 off: height(at).abs(),
                 same_way: dot(facing, normal) > 0.0,
+                is_inclined,
                 spans: spans.clone(),
             });
         }
@@ -1943,8 +1980,8 @@ fn corners_of(
     Some(out)
 }
 
-/// The faces to link: the nearest to the sketch plane first, among equals the one that adds
-/// most, until every projected curve has edges along all of it.
+/// The faces to link: the parallel ones first, the nearest to the sketch plane before the
+/// others, among equals the one that adds most, until every projected curve has edges along all of it.
 fn covering(shown: &Survey, faces: &[Face]) -> Result<Vec<usize>, String> {
     let mut left: Vec<usize> = (0..faces.len()).collect();
     let mut taken: Vec<Vec<[f64; 2]>> = vec![Vec::new(); shown.curves.len()];
@@ -1979,6 +2016,7 @@ fn covering(shown: &Survey, faces: &[Face]) -> Result<Vec<usize>, String> {
                 } else {
                     a.off.total_cmp(&b.off)
                 };
+                let off = a.is_inclined.cmp(&b.is_inclined).then(off);
                 off.then_with(|| gain(b, &taken).total_cmp(&gain(a, &taken)))
             });
         let Some((place, k, face)) = best else {
@@ -1988,7 +2026,11 @@ fn covering(shown: &Survey, faces: &[Face]) -> Result<Vec<usize>, String> {
         if left
             .iter()
             .filter_map(|&other| faces.get(other))
-            .any(|other| (other.off - face.off).abs() <= NEAR && same(other, face))
+            .any(|other| {
+                // How far away an inclined face is says nothing about which one was meant.
+                let as_near = (other.off - face.off).abs() <= NEAR || face.is_inclined;
+                other.is_inclined == face.is_inclined && as_near && same(other, face)
+            })
         {
             return Err("several faces could be the source of its projected curves".to_owned());
         }

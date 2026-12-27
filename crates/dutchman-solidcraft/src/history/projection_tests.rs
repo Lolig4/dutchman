@@ -920,6 +920,60 @@ fn an_upright_face_is_taken_only_where_it_is_the_one_with_all_corners() {
     );
 }
 
+/// A roof over the rectangle from (0, 0) to (6, 4), rising along y.
+fn roof(name: &'static str, low: f64) -> Vec<Edge> {
+    let edge = |other: &str, a: [f64; 2], b: [f64; 2]| {
+        let at = |p: [f64; 2]| [p[0], p[1], low + p[1]];
+        let name: &'static str = Box::leak(format!("{name}|{other}").into_boxed_str());
+        straight(name, at(a), at(b))
+    };
+    vec![
+        edge("A", [0.0, 0.0], [6.0, 0.0]),
+        edge("B", [6.0, 0.0], [6.0, 4.0]),
+        edge("C", [6.0, 4.0], [0.0, 4.0]),
+        edge("D", [0.0, 4.0], [0.0, 0.0]),
+    ]
+}
+
+#[test]
+fn lines_projected_from_an_inclined_face_follow_it_where_they_are_its_whole_outline() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let slope = [0.0, -half, half];
+    let lines = [(1, 0, 1), (2, 1, 2), (3, 2, 3), (4, 3, 0)]
+        .map(|(i, a, b)| json!({"id": format!("l{i}"), "type": "line", "a": a, "b": b}));
+    let all = ["l1", "l2", "l3", "l4"];
+    let linked = |groups: &[&[&str]], faces: &[(&'static str, [f64; 3])], edges: &[Edge]| {
+        let mut history = drawing(&PLACES, json!(lines), json!([]), groups);
+        let found = link(&mut history, &mut scene(faces, edges));
+        let sketch = history.features[0]["sketch"].clone();
+        let why = found.into_iter().map(|(_, why)| why);
+        let why: Vec<String> = why
+            .chain(history.unlinked.into_iter().map(|u| u.why))
+            .collect();
+        (sketch, why)
+    };
+    let (sketch, why) = linked(&[&all], &[("R", slope)], &roof("R", 1.0));
+    assert_eq!(why, Vec::<String>::new());
+    assert_eq!(sketch["links"].as_array().map(Vec::len), Some(1));
+    assert_eq!(sketch["links"][0]["face_name"], "R");
+    // The source projected its lines from two faces, so this one is not their source.
+    let halves: [&[&str]; 2] = [&all[..2], &all[2..]];
+    let (sketch, why) = linked(&halves, &[("R", slope)], &roof("R", 1.0));
+    assert_eq!(sketch.get("links"), None);
+    assert!(why[0].contains(NOWHERE), "{}", why[0]);
+    // Another edge of the face lies elsewhere.
+    let mut wider = roof("R", 1.0);
+    wider.push(straight("R|E", [2.0, 1.0, 2.0], [3.0, 1.0, 2.0]));
+    let (sketch, _) = linked(&[&all], &[("R", slope)], &wider);
+    assert_eq!(sketch.get("links"), None);
+    // Two such faces, one above the other.
+    let mut two = roof("R", 1.0);
+    two.extend(roof("Q", 5.0));
+    let (sketch, why) = linked(&[&all], &[("R", slope), ("Q", slope)], &two);
+    assert_eq!(sketch.get("links"), None);
+    assert!(why[0].contains("several faces"), "{}", why[0]);
+}
+
 /// The outline of a face, of which the edges but the last are along the lines.
 fn outline() -> Vec<Edge> {
     vec![

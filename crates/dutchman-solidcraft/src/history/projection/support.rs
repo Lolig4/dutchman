@@ -115,7 +115,7 @@ fn point_on(mut shown: Survey, curves: &[String]) -> Result<Value, String> {
 
 /// The faces in the plane of the sketch whose edges run along all of its curves.
 fn beneath(shown: &Survey) -> Result<Vec<Face>, String> {
-    let mut faces = faces_along(shown)?;
+    let mut faces = faces_along(shown, &[])?;
     faces.retain(|face| {
         let along = |(i, curve): (usize, &Curve)| {
             let spans = face.spans.iter().filter(|span| span.0 == i);
