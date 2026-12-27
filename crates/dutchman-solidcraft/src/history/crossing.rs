@@ -914,7 +914,7 @@ fn ring_under_at(
     refined: bool,
     pinch: bool,
 ) -> Option<(Vec<P2>, f64)> {
-    if uses.is_empty() || uses.len() > MAX_LINES {
+    if uses.is_empty() || uses.len() > MAX_BOUNDARY {
         return None;
     }
     let mut out: Vec<P2> = Vec::new();
@@ -995,7 +995,7 @@ pub(super) fn sampled_trimmed_rings(
         || uses.len() > MAX_LINES
         || uses
             .iter()
-            .any(|ring| ring.is_empty() || ring.len() > MAX_LINES)
+            .any(|ring| ring.is_empty() || ring.len() > MAX_BOUNDARY)
     {
         return None;
     }
@@ -1378,6 +1378,9 @@ fn inside(p: P2, polygon: &[P2]) -> bool {
 /// A line arrangement is deliberately bounded: intersections and directed edges grow
 /// quadratically. Larger arrangements keep the existing refusal.
 pub(super) const MAX_LINES: usize = 128;
+/// The curves of one stated boundary. They come in order, so they are only followed, and each
+/// gives at least two of the [`MAX_POINTS`] of its ring.
+const MAX_BOUNDARY: usize = MAX_POINTS / 2;
 const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
@@ -3031,6 +3034,40 @@ mod tests {
         zero_edge.push(([30.0, 0.0], [30.0, 0.0]));
         assert!(line_ring(&zero_edge).is_none());
         assert!(line_ring(&[lines[0]; MAX_LINES + 1]).is_none());
+    }
+
+    #[test]
+    fn a_comb_of_many_teeth_is_followed_and_has_a_point_inside() {
+        // Sixty teeth 0.3 wide and 3 long on a bar.
+        let mut corners = vec![[0.0, 0.0]];
+        for tooth in 0..60 {
+            let at = f64::from(tooth) * 0.7;
+            corners.extend([[at, 3.0], [at + 0.3, 3.0], [at + 0.3, 1.0], [at + 0.7, 1.0]]);
+        }
+        corners.push([42.0, 0.0]);
+        let point = |p: P2| json!({"u": p[0], "v": p[1]});
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(k, (a, b))| {
+                json!({"id": format!("l{k}"), "geometry":
+                {"kind": "line", "start": point(*a), "end": point(*b)}})
+            })
+            .collect();
+        let uses: Vec<Value> = (0..entities.len())
+            .map(|k| {
+                json!({"entity": format!("l{k}"), "parameter_range": [0.0, 1.0],
+                "reversed": false})
+            })
+            .collect();
+        assert!(uses.len() > MAX_LINES);
+        let entities: Vec<&Value> = entities.iter().collect();
+        let (rings, error) = sampled_trimmed_rings(&[&uses], &entities, true, &[]).unwrap();
+        assert_eq!(rings[0].len(), corners.len());
+        assert!(narrow_interior_point(&rings[0], &[], error).is_some());
+        let many = vec![uses[0].clone(); MAX_BOUNDARY + 1];
+        assert!(sampled_trimmed_rings(&[&many], &entities, true, &[]).is_none());
     }
 
     #[test]
