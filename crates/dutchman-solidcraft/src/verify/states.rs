@@ -329,19 +329,6 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
         }
         _ => false,
     };
-    if !(faces && volume && center) {
-        eprintln!(
-            "HDBG shape faces {faces} shown {:?} joined {:?} {:?} {:?} volume {volume} {:?} {} center {center} {:?} {:?}",
-            want.shown,
-            got.joined,
-            want.faces,
-            got.faces,
-            want.volume,
-            got.volume,
-            want.centroid,
-            got.centroid
-        );
-    }
     faces && volume && center
 }
 

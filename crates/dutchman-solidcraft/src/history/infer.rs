@@ -467,17 +467,6 @@ pub(super) fn map(
                 (trial, fit_) = (linked, fit);
             }
         }
-        eprintln!(
-            "HDBG try {:?} rec {:?} choice {:?} targets {targets:?} -> {}",
-            feature.get("name"),
-            candidate.get(super::new_piece::RECOVER),
-            candidate.get("recovered_choice"),
-            match &fit_ {
-                Fit::Matches(_) => "ok".to_owned(),
-                Fit::Differs(w) | Fit::Exhausted(w) => w.clone(),
-                Fit::Unknown => "unknown".to_owned(),
-            }
-        );
         answers.note(&trial.mapped, &fit_);
         let measure = match fit_ {
             Fit::Matches(measure) => measure,
@@ -551,21 +540,6 @@ pub(super) fn map(
         );
         }
         return Some(Ok(mapped));
-    }
-    if let Some(id) = feature.get("id").and_then(Value::as_str) {
-        for (what, side) in [("before", true), ("after", false)] {
-            for body in super::recovered_pool::bodies(ctx, id, side) {
-                eprintln!(
-                    "HDBG {what} {:?} faces {:?} vol {:?}",
-                    body.pointer("/topology/body/id"),
-                    body.pointer("/topology/faces")
-                        .and_then(Value::as_array)
-                        .map(Vec::len),
-                    super::recovered_profile::volume(body).map(|v| v.volume)
-                );
-            }
-        }
-        eprintln!("HDBG failed {:?} stored {stored:?} tried {tried} mapping {mapping_failure:?} diff {difference:?} choices {} changed {:?} copied {}", feature.get("name"), super::recovered_profile::choices(feature, super::operation(feature), ctx), super::new_piece::changed(feature, ctx), super::new_piece::copied(feature, ctx).is_some());
     }
     // Scope trials cannot replace ordinary mapping without confirmation, and stated faces
     // that no trial confirms are mapped as they are.
@@ -1662,13 +1636,6 @@ pub(super) fn selected_targets(feature: &Value, ctx: &Context) -> Option<Vec<Str
     let emptied = super::new_piece::emptied_before(feature, ctx).unwrap_or_default();
     let selection = left_bodies(&selection, &emptied);
     let names = super::modify::body_names(feature, &selection, ctx);
-    if let Err(why) = &names {
-        eprintln!(
-            "HDBG untargeted {:?} {why} {}",
-            feature.get("name"),
-            selection["value"]
-        );
-    }
     names.ok().filter(|names| !names.is_empty())
 }
 

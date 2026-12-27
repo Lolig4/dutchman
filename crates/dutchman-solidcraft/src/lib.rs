@@ -1219,9 +1219,6 @@ impl SolidCraftWriter {
         let names: Vec<String> = found.iter().flatten().cloned().collect();
         let left = held.len().saturating_sub(names.len());
         let final_bodies = solid_bodies(model).saturating_add(sheet_bodies(model));
-        for (id, one) in moved.iter().zip(&found) {
-            eprintln!("HDBG moved {id:?} {one:?}");
-        }
         if let (Some(why), true) = (open.first(), left > final_bodies) {
             return Err(format!(
                 "the source has {count} bodies of this history in other components, and \
@@ -2541,23 +2538,6 @@ impl SolidCraftWriter {
             &mut agreements,
             &mut replays,
         );
-        for ((id, row), agreement) in steps.iter().zip(&agreements) {
-            let stored = history.stored_states.get(row).map(|s| {
-                (
-                    s.bodies.len(),
-                    s.complete,
-                    s.may_be_short,
-                    s.bodies
-                        .iter()
-                        .map(|b| b.volume.is_some())
-                        .collect::<Vec<_>>(),
-                )
-            });
-            eprintln!(
-                "HDBG walk {} {agreement:?} {stored:?}",
-                step_name(history, *id)
-            );
-        }
         walk.confirmed = steps
             .iter()
             .zip(&agreements)

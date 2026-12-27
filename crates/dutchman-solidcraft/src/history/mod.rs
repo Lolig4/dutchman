@@ -5001,9 +5001,6 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
             && !feature.imported
             && rows.contains(&index)
             && !confirmed.contains(&index);
-        if feature.body_unchecked {
-            eprintln!("HDBG unchecked {:?}", feature.name);
-        }
         count += usize::from(feature.body_unchecked);
     }
     count
