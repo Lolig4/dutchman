@@ -1786,7 +1786,7 @@ fn basic_sketch_constraint_kinds_keep_their_neutral_relations() {
             "coincident_loci",
             "coincident_loci",
             "diameter",
-            "distance",
+            "distance_loci",
             "horizontal",
             "midpoint",
             "vertical"
