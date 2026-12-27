@@ -35,10 +35,12 @@ struct Picking {
 }
 
 /// `design` with the names of its picks, or `None` when it has none or they cannot be had.
+/// `likely` is given each design with names before its bodies are compared.
 pub(crate) fn named(
     cli: &dyn SolidCraftEvaluator,
     design: &[u8],
     timeout: Duration,
+    likely: &mut dyn FnMut(&[u8]),
 ) -> Option<Vec<u8>> {
     let document = document(design)?;
     let mut picking = picking(&document);
@@ -69,6 +71,7 @@ pub(crate) fn named(
     let before = bodies(cli, design, &places, timeout)?;
     for _ in 0..ROUNDS {
         let written = write(design, &document, &names)?;
+        likely(&written);
         let after = bodies(cli, &written, &places, timeout)?;
         let changed = picking
             .iter()
@@ -401,7 +404,7 @@ mod tests {
     #[test]
     fn picks_get_the_names_solidcraft_gives_them() {
         let host = Host::default();
-        let written = named(&host, &design(), Duration::from_secs(1)).unwrap();
+        let written = named(&host, &design(), Duration::from_secs(1), &mut |_| {}).unwrap();
         let features = features(&written);
         assert!(NAMES.iter().all(|key| features[0].get(key).is_none()));
         assert_eq!(features[1]["edge_names"], json!(["F1:top|F1:side#1"]));
@@ -428,7 +431,7 @@ mod tests {
             spoils: true,
             ..Host::default()
         };
-        let written = named(&host, &design(), Duration::from_secs(1)).unwrap();
+        let written = named(&host, &design(), Duration::from_secs(1), &mut |_| {}).unwrap();
         let features = features(&written);
         assert!(features[1].get("edge_names").is_none());
         assert_eq!(features[2]["face_names"], json!(["F1:top"]));

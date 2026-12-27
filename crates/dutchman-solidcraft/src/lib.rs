@@ -4806,7 +4806,72 @@ impl SolidCraftWriter {
     }
 }
 
+/// The picture of a finished design, where one is made.
+#[cfg(not(target_family = "wasm"))]
+type Picture = Option<Result<Vec<u8>, String>>;
+
 impl SolidCraftWriter {
+    /// `bytes` with the faces its sketches lie on and the names of its picks, as far as they
+    /// can be had. `likely` is given each design tried.
+    fn with_names(&self, bytes: Vec<u8>, likely: &mut dyn FnMut(&[u8])) -> Vec<u8> {
+        let Ok(cli) = self.selected_evaluator(&self.replay) else {
+            return bytes;
+        };
+        let named = verify::construction(|| {
+            let budget = self.opening_budget();
+            let attached = face_planes::attached(cli.as_ref(), &bytes, budget);
+            let design = attached.as_deref().unwrap_or(&bytes);
+            picks::named(cli.as_ref(), design, budget, likely).or(attached)
+        });
+        named.unwrap_or(bytes)
+    }
+
+    /// Names the picks of the design `builder` made, checks it as it is written and makes its
+    /// picture. The check of the design with names starts while its bodies are still compared
+    /// with those without, and counts only where that design is the one written.
+    #[cfg(not(target_family = "wasm"))]
+    fn finish_design(
+        &self,
+        builder: &Self,
+        model: &Model,
+        bytes: Vec<u8>,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> (Vec<u8>, Picture) {
+        // The picture belongs to the document as it is written, and changes nothing in it.
+        let check = |bytes: &[u8], report: &mut Report| -> Picture {
+            std::thread::scope(|scope| {
+                let picture = scope.spawn(|| builder.picture(bytes));
+                self.verify_written(model, bytes, report, progress);
+                picture.join().ok().flatten()
+            })
+        };
+        let check = &check;
+        std::thread::scope(|scope| {
+            let mut early = None;
+            let bytes = builder.with_names(bytes, &mut |likely| {
+                if early.is_none() {
+                    let (likely, mut report) = (likely.to_vec(), report.clone());
+                    early = Some(scope.spawn(move || {
+                        let picture = check(&likely, &mut report);
+                        (likely, report, picture)
+                    }));
+                }
+            });
+            answers::tell("while building");
+            session::finish();
+            let checked = early.and_then(|check| check.join().ok());
+            let picture = match checked {
+                Some((checked, own, picture)) if checked == bytes => {
+                    *report = own;
+                    picture
+                }
+                _ => check(&bytes, report),
+            };
+            (bytes, picture)
+        })
+    }
+
     /// Links the sketches an assembly's finished `design` can give a source
     /// ([`history::crosslink`]).
     fn link_across(
@@ -5427,35 +5492,21 @@ impl Writer for SolidCraftWriter {
                     .map_or(error, |why| Error::Encode(why.clone())))
             }
         };
+        #[cfg(not(target_family = "wasm"))]
+        let bytes = if self.construction {
+            let bytes = builder.with_thumbnail(bytes, report);
+            answers::tell("while building");
+            bytes
+        } else {
+            let (bytes, picture) = self.finish_design(&builder, model, bytes, report, progress);
+            answers::tell("while checking the written design");
+            thumbnail::pictured(bytes, picture, report)
+        };
+        #[cfg(target_family = "wasm")]
         let bytes = if self.construction {
             builder.with_thumbnail(bytes, report)
         } else {
-            let cli = builder.selected_evaluator(&builder.replay);
-            let named = cli.ok().and_then(|cli| {
-                verify::construction(|| {
-                    let budget = builder.opening_budget();
-                    let attached = face_planes::attached(cli.as_ref(), &bytes, budget);
-                    let design = attached.as_deref().unwrap_or(&bytes);
-                    picks::named(cli.as_ref(), design, budget).or(attached)
-                })
-            });
-            named.unwrap_or(bytes)
-        };
-        #[cfg(not(target_family = "wasm"))]
-        answers::tell("while building");
-        #[cfg(not(target_family = "wasm"))]
-        let bytes = if self.construction {
-            bytes
-        } else {
-            session::finish();
-            // The picture belongs to the document as it is written, and changes nothing in it.
-            let picture = std::thread::scope(|scope| {
-                let picture = scope.spawn(|| builder.picture(&bytes));
-                self.verify_written(model, &bytes, report, progress);
-                picture.join().ok().flatten()
-            });
-            answers::tell("while checking the written design");
-            thumbnail::pictured(bytes, picture, report)
+            builder.with_names(bytes, &mut |_| {})
         };
         #[cfg(target_family = "wasm")]
         if !self.construction {
