@@ -910,6 +910,43 @@ fn without_taken(
     Some(kept)
 }
 
+/// The parameter that sets the constant radius `radius` (mm) of a fillet's edge set, so that
+/// editing it changes the round. The source doesn't say which of the fillet's parameters belongs
+/// to which set, so only a radius that a single set and a single parameter of it have is bound.
+/// Fusion's reader doesn't name what a parameter sets either: where every set has a constant
+/// radius, a length the fillet owns is one of those.
+fn radius_parameter(feature: &Value, radius: f64, ctx: &Context) -> Option<String> {
+    let sets = super::operation(feature).get("groups")?.as_array()?;
+    let constant =
+        |set: &Value| set.pointer("/radius/kind").and_then(Value::as_str) == Some("constant");
+    if !sets.iter().all(constant) {
+        return None;
+    }
+    let same = |value: Option<&Value>| {
+        number(value).is_some_and(|other| (other - radius).abs() <= 1e-6 * radius.max(1.0))
+    };
+    let mut alike = sets
+        .iter()
+        .filter(|set| same(set.pointer("/radius/radius")));
+    alike.next()?;
+    if alike.next().is_some() {
+        return None;
+    }
+    let owner = feature.get("id")?.as_str()?;
+    let mut rows = ctx.arena("parameters").iter().filter(|row| {
+        let kind = row.pointer("/properties/source_kind");
+        row.get("owner").and_then(Value::as_str) == Some(owner)
+            && row.pointer("/value/kind").and_then(Value::as_str) == Some("length")
+            && kind.is_none_or(|kind| kind.as_str() == Some("Radius"))
+            && same(row.pointer("/value/value"))
+    });
+    let row = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    ctx.params.get(row.get("id")?.as_str()?).cloned()
+}
+
 /// One edge group of a blend as a SolidCraft blend, with the proof its edges wait for.
 fn group(
     feature: &Value,
@@ -947,7 +984,10 @@ fn group(
         let law = group.get("radius").ok_or("its radius is not given")?;
         match law.get("kind").and_then(Value::as_str) {
             Some("constant") => {
-                out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
+                let radius = length(law.get("radius"))?;
+                let bound = number(law.get("radius"))
+                    .and_then(|radius| radius_parameter(feature, radius, ctx));
+                out.insert("radius".to_owned(), json!(bound.unwrap_or(radius)));
                 out.insert(
                     "style".to_owned(),
                     json!({"type": if curvature { "curvature" } else { "constant" }}),
@@ -5830,6 +5870,59 @@ mod tests {
             assert!(ctx.blends.is_empty() && ctx.extra.is_empty());
         }
         mapped.map(|main| (main, ctx.extra.clone()))
+    }
+
+    #[test]
+    fn a_radius_stays_with_the_only_parameter_that_can_set_it() {
+        let radii = |sizes: [f64; 2], values: &[f64], properties: Value| {
+            let mut model = blend_edges();
+            let rows = values.iter().enumerate().map(|(at, value)| {
+                json!({"id": format!("r{at}"), "owner": "f", "name": format!("R{at}"),
+                    "value": {"kind": "length", "value": value},
+                    "properties": properties})
+            });
+            model["parameters"] = rows.collect();
+            let mut ctx = Context::testing(&model);
+            for at in 0..values.len() {
+                ctx.params.insert(format!("r{at}"), format!("R{at}"));
+            }
+            let feature = json!({"id": "f", "name": "Treatment", "definition": {
+                "kind": "operation", "value": {"kind": "fillet", "value": {
+                    "groups": [rounded(&["a"], sizes[0]), rounded(&["p"], sizes[1])]}}},
+                "dependencies": [], "source_properties": {}, "source_content": [],
+                "outputs": [], "ordinal": 0});
+            let main = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            let mut radii: Vec<String> = ctx
+                .extra
+                .iter()
+                .chain([&main])
+                .map(|out| out["radius"].as_str().unwrap().to_owned())
+                .collect();
+            radii.sort();
+            radii
+        };
+        assert_eq!(radii([2.0, 3.0], &[2.0, 3.0], json!({})), ["R0", "R1"]);
+        assert_eq!(radii([2.0, 3.0], &[3.0], json!({})), ["2 mm", "R0"]);
+        assert_eq!(
+            radii([2.0, 3.0], &[2.0], json!({"source_kind": "Radius"})),
+            ["3 mm", "R0"]
+        );
+        // Two parameters, or two sets, of one size: the source doesn't say whose is whose.
+        assert_eq!(
+            radii([2.0, 3.0], &[2.0, 3.0, 3.0], json!({})),
+            ["3 mm", "R0"]
+        );
+        assert_eq!(radii([2.0, 2.0], &[2.0], json!({})), ["2 mm", "2 mm"]);
+        assert_eq!(
+            radii([2.0, 3.0], &[2.0, 3.0], json!({"source_kind": "ChordLen"})),
+            ["2 mm", "3 mm"]
+        );
     }
 
     #[test]
