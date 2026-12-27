@@ -1632,8 +1632,24 @@ fn rectangular_pattern(design: &Value, pattern: &Value) -> Option<Value> {
 /// in drawing order and then along the chain; the second list is the one kept here. Where every
 /// source has a copy they are in the same order, but a source added later stands last, and a copy
 /// that closed up is missing, so only the curves themselves say which belong together.
+/// A relation that already states several pairs lists each source with its copy.
 fn offset_group(relation: &Value) -> Option<Vec<&str>> {
     let v = payload(relation);
+    if kind(relation) == Some("offset") {
+        let pairs = v.get("pairs")?.as_array()?;
+        if !(2..=5_000).contains(&pairs.len()) {
+            return None;
+        }
+        let side = |index: usize| {
+            pairs
+                .iter()
+                .map(move |pair| match pair.as_array()?.as_slice() {
+                    pair @ [_, _] => pair.get(index)?.as_str(),
+                    _ => None,
+                })
+        };
+        return side(0).chain(side(1)).collect();
+    }
     if kind(relation) != Some("native") || text(v, "kind") != Some("f3d:offset") {
         return None;
     }
@@ -1704,6 +1720,13 @@ fn offset(design: &Value, row: &Value) -> Option<Value> {
     };
     if let Some(group) = offset_group(relation) {
         let stated = dimensioned().any(|pair| within(&pair, &group));
+        if let (Some(parameter), false) = (offset_parameter(relation), stated) {
+            let pair = [group.first()?, group.get(group.len() / 2)?];
+            return Some(
+                json!({"kind":"offset", "pair":pair, "groups":[group], "stated":false,
+                "parameter":parameter}),
+            );
+        }
         return Some(json!({"kind":"offset", "groups":[group], "stated":stated}));
     }
     let pair = offset_pair(relation)?;
@@ -2409,6 +2432,25 @@ mod curve_tests {
         );
         // Without a dimension the group states its own offset.
         assert_eq!(project(vec![chain])[0]["stated"], false);
+        // A group read as pairs of a source and its copy says the same.
+        let pairs = |distance: Value| json!({"kind":"offset","value":{"pairs":[["b","y"],["a","x"]],"distance":distance}});
+        let measured = pairs(json!({"kind":"literal","value":2.0}));
+        assert_eq!(
+            project(vec![measured.clone(), dimension.clone()]),
+            vec![
+                json!({"kind":"offset","groups":[["b","a","y","x"]],"stated":true}),
+                json!({"kind":"offset","pair":["b","y"],"groups":[["b","a","y","x"]],
+                    "stated":false,"parameter":"d"}),
+            ]
+        );
+        assert_eq!(project(vec![measured])[0]["stated"], false);
+        assert_eq!(
+            project(vec![pairs(json!({"kind":"negated","value":"d"}))]),
+            vec![
+                json!({"kind":"offset","pair":["b","y"],"groups":[["b","a","y","x"]],
+                "stated":false,"parameter":"d"})
+            ]
+        );
         // Lists that name different curves are no group.
         let unlike = group(&["a", "b", "y", "x", "b", "a", "y", "z"]);
         let projected = project(vec![dimension, unlike]);
