@@ -208,20 +208,29 @@ fn packed(
     Some(archive.finish().ok()?.into_inner())
 }
 
+/// The files `design` imports that are not among the `known` ones a run has read.
+fn unread<'a>(
+    cli: &'a Path,
+    design: &'a Design,
+    known: &'a [(PathBuf, [u8; 32])],
+) -> impl Iterator<Item = &'a ([u8; 32], Vec<u8>)> {
+    let read = move |digest| known.iter().any(|(by, known)| by == cli && known == digest);
+    design.imports.iter().filter(move |(digest, _)| !read(digest))
+}
+
+/// Whether a run answers a question about `design` sooner: there is nothing in it but an import
+/// that a run has to read first.
+fn is_one_new_import(cli: &Path, design: &Design) -> bool {
+    let known = READ.lock().map(|read| read.clone()).unwrap_or_default();
+    design.steps.len() == 1 && unread(cli, design, &known).next().is_some()
+}
+
 /// Has a run read each file `design` imports that none has read yet. SolidCraft checks the bodies
 /// of an import, and heals them: a run waits for that and stores what it made, a kept process
 /// answers before the check has ended unless it finds the import stored.
 fn read_imports(cli: &Path, design: &Design) -> Result<(), String> {
     let known = READ.lock().map(|read| read.clone()).unwrap_or_default();
-    let new: Vec<_> = design
-        .imports
-        .iter()
-        .filter(|(digest, _)| {
-            !known
-                .iter()
-                .any(|(by, known)| by == cli && known == digest)
-        })
-        .collect();
+    let new: Vec<_> = unread(cli, design, &known).collect();
     let workers = dutchman_core::parallel::workers(IMPORTS, new.len(), IMPORT_BYTES);
     let read = dutchman_core::parallel::prepare_ordered(&new, workers, |(digest, alone)| {
         let said = read_import(cli, alone);
@@ -744,6 +753,9 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
         }
         return None;
     };
+    if is_one_new_import(cli, &design) {
+        return None;
+    }
     // Ends when this answer is there and the process free again.
     let (taken, _turn) = take_turn(cli, &design)?;
     if taken.is_none() && switch().is_some() {
@@ -1040,6 +1052,10 @@ done
         import["features"][0]["step_blob"] = json!("blobs/a");
         let blobs = [("blobs/a", "a file read by this test")];
         let inspect = [json!({"command": "document.inspect"})];
+        // Alone, it is asked of a run.
+        let mut alone = import.clone();
+        alone["features"].as_array_mut().unwrap().truncate(1);
+        assert!(from_session(&cli, &archive(&alone, &blobs), &inspect).is_none());
         from_session(&cli, &archive(&import, &blobs), &inspect).unwrap();
         import["features"][1]["suppressed"] = json!(true);
         from_session(&cli, &archive(&import, &blobs), &inspect).unwrap();
