@@ -215,8 +215,14 @@ them when cleared or when the app closes. Converted outputs stay in your output 
 
 ## Ask your assistant about a saved desktop result
 
-A desktop conversion saves `<stem>.report.json` beside its design (`.failed.json` for a
-failure), using the CLI's full per-file JSON schema. These reports contain private local
+A desktop conversion saves `<stem>.report.json` beside its design, including an incomplete
+design. `.failed.json` is used when no output was written. Older `.failed.json` reports still
+open through the design or the report itself. The app says the design was written and names
+what is missing. When items are missing and SolidCraft has not opened the design, the result
+says once: "SolidCraft hasn't opened this design yet, so more can be missing than listed here."
+A complete design without feature history keeps the "Geometry without history" outcome;
+missing history alone does not make a design incomplete.
+The saved report uses the CLI's full per-file JSON schema. These reports contain private local
 paths. A converted card with losses (and a failed card) has **Ask your AI about this file**: it
 copies a short prompt, shown under the button too, naming the original, the design, the saved
 report and the run's log. Paste it into an assistant with local file and command access.
@@ -1408,7 +1414,7 @@ The result is incomplete, with `verification.status` set to `partial`. Output is
 still written; JSON `ok` is `false` and the CLI returns exit code 3
 when parts are unplaced. That report has no `error`; its `reason` object (`stage`, `kind`,
 `code: "unplaced_parts"`, `message`, such as “47 of 49 parts placed: 2 parts couldn't be
-placed …”) says why, in batch results and in `failed.json`. This also covers single designs whose local components
+placed …”) says why, in batch results and in `<stem>.report.json`. This also covers single designs whose local components
 remain flattened because their occurrence positions could not be read. A replay
 against the same flattened source cannot prove their positions. Geometry and
 fallback transforms are unchanged. Decoded bodies without a written component
@@ -1672,6 +1678,8 @@ with no summary rows. Each file has its relative input path, output path,
 outcome (Full history, Partial N of M, Geometry only, or Failed), and first reason. Partial counts use
 rebuilt features and features needing rebuilding, with older mapped/total counts
 as a fallback. These local summaries include names and paths.
+Saved results include both `.report.json` and older `.failed.json` reports. When reports
+name the same input, the newest report wins, regardless of its name or outcome.
 
 The CSV is UTF-8 without a byte order mark (BOM), uses comma delimiters and
 CRLF line endings, and begins with a build identity line before the column header.

@@ -3,7 +3,9 @@
 The desktop app has English and German catalogs. German covers every `Text` key,
 including update, privacy, Onshape, Fusion export, diagnosis, and reporting dialogs.
 The conversion page uses the catalogs for its controls, file dialogs, headings,
-buttons, and tooltips. Product and format names remain unchanged. Numeric values
+buttons, and tooltips. Incomplete result cards say that the design was written, name the
+missing items, and explain once when SolidCraft has not opened it, in both languages.
+Detailed converter messages retain their supplied language. Product and format names remain unchanged. Numeric values
 use decimal commas in German; file names, paths, URLs, and version strings do not.
 Choose German with `DUTCHMAN_LANGUAGE=de` (or `de-DE`).
 

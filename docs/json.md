@@ -155,8 +155,11 @@ MCP input arguments remain local paths. There are no schema or field changes.
 ## Saved desktop and watch reports
 
 The desktop app saves each converted file's full `dutchman.convert/1` report as
-`<stem>.report.json` beside its design. Failed files save `<stem>.failed.json` in the
-output folder. Watch mode uses the same names and schema. These are the same per-file
+`<stem>.report.json` beside its design, including a design that was written but is
+incomplete (`ok: false` with `reason`). Runs without written output save
+`<stem>.failed.json` in the output folder. Readers still accept older incomplete reports
+named `.failed.json`; choosing a design checks `.report.json` first, then `.failed.json`.
+Watch mode uses the same names and schema. These are the same per-file
 reports as CLI `convert --json`, including local paths, names, and detailed losses; keep
 them local. They are not anonymous reports.
 
@@ -1729,7 +1732,7 @@ per completed attempt. There is no enclosing array or final batch report. Each o
 | Field | Meaning |
 |---|---|
 | `schema` | `"dutchman.watch-event/1"` |
-| `event` | `"converted"`, `"failed"` or `"skipped"` |
+| `event` | `"converted"`, `"failed"`, or `"skipped"` |
 | `path` | Input path relative to the inbox, using platform path separators |
 | `elapsed_ms` | Milliseconds spent converting and publishing this result |
 | `message` | Empty on success; the error or skip reason otherwise |
@@ -1743,7 +1746,10 @@ For example:
 
 An existing unrelated destination produces `skipped`; its nested report describes the
 staged conversion, while `event` describes publication. Successful reports name the final
-output path and are also saved as `<stem>.report.json`; failed reports are saved as
+output path and are also saved as `<stem>.report.json`. Incomplete written designs and
+their reports are published under those same names. Plain watch output says `incomplete`;
+for compatibility, its JSON event follows the nested report's `ok` (`converted` or `failed`),
+and that report explains the written output and missing items. Reports without written output are saved as
 `<stem>.failed.json`, always under the output folder. Reports include `elapsed_ms`.
 Ignored files, unsettled uploads, and previously recorded hashes emit no event.
 The private `.dutchman-watch.json` state has schema `dutchman.watch-state/1`, an `inbox`
@@ -1872,9 +1878,11 @@ Live diagnostics are opt-in on CLI `convert`, `convert-all`, and `watch`, MCP `c
 and `convert_all`, and the desktop app. See [locations and sharing](troubleshooting.md#diagnostic-logs-for-unfinished-runs).
 `--diagnostics-default` creates a unique UTC timestamp file in the platform's diagnostic
 folder, retaining 50 logs, including legacy time-only names. Automatic names include the
-Dutchman version and `running`, then change to `converted`, `failed`, or `stopped` after all
+Dutchman version and `running`, then change to `converted`, `incomplete`, `failed`, or `stopped` after all
 writers close. A crash or rename failure leaves `running`; a rename failure never changes
-the conversion result. `--diagnostics PATH` appends to an explicit file without retention
+the conversion result. Written but incomplete designs use `_incomplete.jsonl`; a run
+with any failure without output uses `_failed.jsonl`. Older `_failed.jsonl` logs remain
+available in the app's log review and copy controls. `--diagnostics PATH` appends to an explicit file without retention
 or renaming. Reusing an older version's log gives an advisory version notice.
 MCP uses `diagnostics_default: true` or `diagnostics: "/absolute/path/run.jsonl"`.
 
@@ -1893,6 +1901,11 @@ conversion's start. A batch/watch log interleaves conversions; group by `file` a
 | `member_classified` | `member` (the same salted id as member rows); `ms` (total preparation duration); `nested_scan_ms` (member expansion and nested scanning); `layers_ms` (layer classification and merging); `metadata_ms` (reference metadata extraction). All durations are milliseconds. |
 | `phase` | `phase` (fixed category); `event`: `start` or `finish`; `ms` (0 at start, elapsed duration at finish); `bytes` (source container length, not inflated bytes). |
 | `end` | `error` (anonymous failure facts, or null on success); `ok` (boolean); `stage` last reached; `losses` (code-to-count object); `repeated_losses` (total extra occurrences of identical losses); `member_decodes` (member-id-to-start-count object); `redecoded` (sum of starts after each member's first start). |
+
+For an incomplete written design, `end.error` takes its categories from `reason`, with
+`kind: "incomplete"` and an added `code`: `parts_without_files`, `missing_geometry`,
+`unplaced_parts`, or `missing_linked_components` (unknown codes become `other`). It never
+includes the reason's message or names. Existing failure fields are unchanged.
 
 `end.error` contains `stage` (failure stage, or null if unavailable), `kind` (fixed error
 category, or `other`), `findings` (cadmpeg check-code counts), and `curve_kinds` (counts of
@@ -2725,8 +2738,9 @@ reports. Flattened verification always gives Geometry only.
 First reason uses the failure message, otherwise the first `blocked` or
 `left_out` feature reason, excluding downstream notes (including “after the
 first” and “follows … blocker”), then the verification reason or first loss.
-When both success and failure sidecars name the same input, the newest sidecar
-wins; equal timestamps choose the last report in path order. Other duplicate
+When `.report.json` and `.failed.json` sidecars name the same input, the newest sidecar
+wins, including older incomplete reports saved as `.failed.json`; equal timestamps
+choose the last report in path order. Other duplicate
 input paths follow the same rule. Unreadable or unrecognized reports stop the
 export with an error. Reads skip symbolic links and are bounded to 32 directory
 levels, 100,000 entries, 10,000 reports, 64 MiB per report, and 256 MiB in total.

@@ -75,6 +75,7 @@ pub fn first_reason(report: &Value) -> String {
                 && !(lower.contains("follows") && lower.contains("blocker"))
         });
     text("/error/message")
+        .or_else(|| text("/reason/message"))
         .or(feature_reason)
         .or_else(|| text("/verification/reason"))
         .or_else(|| {

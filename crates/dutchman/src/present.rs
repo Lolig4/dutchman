@@ -336,7 +336,7 @@ impl FileView {
                 .map(PathBuf::from)
         };
         let input = path("/input/path").unwrap_or_default();
-        let progress = if report.get("ok").and_then(Value::as_bool) == Some(true)
+        let progress = if crate::saved_report::output_written(report)
             || (json::incomplete_message(report).is_some() && report.get("error").is_none())
         {
             Progress::Converted
@@ -507,7 +507,9 @@ impl FileView {
             assembly: report
                 .and_then(json::assembly_line)
                 .filter(|_| !assembly_lines.is_empty()),
-            unverified_note: report.and_then(|r| json::unverified_history(r, false)),
+            unverified_note: report
+                .filter(|r| !unchecked_missing(r))
+                .and_then(|r| json::unverified_history(r, false)),
             assembly_causes: assembly_lines
                 .into_iter()
                 .skip(1)
@@ -657,7 +659,10 @@ impl RunView {
 /// Whether an assembly converted with placements left out or placed empty, or with linked
 /// components the file doesn't contain.
 pub fn incomplete(report: &Value) -> bool {
-    if json::incomplete_message(report).is_some() || json::missing_links_message(report).is_some() {
+    if report.pointer("/reason/kind").and_then(Value::as_str) == Some("incomplete")
+        || json::incomplete_message(report).is_some()
+        || json::missing_links_message(report).is_some()
+    {
         return true;
     }
     report
@@ -805,6 +810,58 @@ pub fn is_board_report(report: &Value) -> bool {
     report.pointer("/input/format").and_then(Value::as_str) == Some("module_board")
 }
 
+pub const INCOMPLETE_WRITTEN: &str = "The design was written, but it is incomplete.";
+pub const UNCHECKED_MISSING: &str =
+    "SolidCraft hasn't opened this design yet, so more can be missing than listed here.";
+
+/// Missing items are known from reading alone until SolidCraft opens the design.
+fn unchecked_missing(report: &Value) -> bool {
+    if !incomplete(report) || !crate::saved_report::output_written(report) {
+        return false;
+    }
+    let checked_geometry = report
+        .pointer("/missing_geometry/parts")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| {
+            parts
+                .iter()
+                .any(|part| part.get("checked") == Some(&Value::Bool(true)))
+        });
+    let checked = matches!(
+        report
+            .pointer("/verification/status")
+            .and_then(Value::as_str),
+        Some("verified" | "differs" | "flattened")
+    ) || report
+        .get("verification_checks")
+        .and_then(Value::as_array)
+        .is_some_and(|checks| {
+            checks.iter().any(|check| {
+                check
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| {
+                        matches!(status, "complete" | "checked" | "pass" | "fail")
+                    })
+                    || matches!(
+                        check
+                            .pointer("/geometry/body_count/status")
+                            .and_then(Value::as_str),
+                        Some("pass" | "fail")
+                    )
+                    || check
+                        .pointer("/geometry/bodies")
+                        .and_then(Value::as_array)
+                        .is_some_and(|bodies| !bodies.is_empty())
+            })
+        })
+        || report
+            .pointer("/verification/reason")
+            .and_then(Value::as_str)
+            .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"));
+    !checked_geometry && !checked
+}
+
 /// What was written, in a sentence.
 pub fn outcome(report: &Value) -> String {
     if crate::tool_library::is_report(report) {
@@ -887,6 +944,16 @@ pub fn outcome(report: &Value) -> String {
     if let Some(note) = identity_note(report) {
         text.push(' ');
         text.push_str(&note);
+    }
+    if incomplete(report) && crate::saved_report::output_written(report) {
+        // Keep the result's limits beside the missing items, rather than in later details.
+        text = format!("{INCOMPLETE_WRITTEN} {text}");
+        if unchecked_missing(report) {
+            text = text.replace("; SolidCraft didn't check the result", "");
+            if !text.contains(UNCHECKED_MISSING) {
+                text.push_str(&format!(" {UNCHECKED_MISSING}"));
+            }
+        }
     }
     text
 }
@@ -1513,6 +1580,12 @@ mod tests {
                 "Geometry without history.",
             ),
             (
+                json!({"ok": true, "mode": "import", "output": {"path": "result.sc"},
+                    "completeness": {"placed": 1, "placed_empty": 0, "left_out": []}}),
+                Status::Converted,
+                "Geometry without history.",
+            ),
+            (
                 json!({"ok": true, "losses": [{"level": "Info"}]}),
                 Status::ConvertedWithLosses,
                 "Geometry without history.",
@@ -1550,7 +1623,7 @@ mod tests {
             (
                 json!({"ok": true, "completeness": {"left_out": [{"count": 1}]}}),
                 Status::Incomplete,
-                "Geometry without history.",
+                "The design was written, but it is incomplete. Geometry without history. SolidCraft hasn't opened this design yet, so more can be missing than listed here.",
             ),
             (
                 json!({"ok": false, "error": {"message": "no geometry"}}),
@@ -1932,6 +2005,33 @@ mod plain_note_tests {
             {"level": "Info", "subject": "history", "message": "kept alongside"}]});
         let view = FileView::from_report(&report);
         assert_eq!(view.components[0].lines[0].text, "history: kept alongside");
+    }
+
+    #[test]
+    fn written_incomplete_result_explains_missing_items_and_one_unchecked_notice() {
+        let mut report = json!({"ok":false, "output":{"path":"result.sc"}, "mode":"history",
+            "verify":false, "missing_geometry":{"message":"2 faces are missing; SolidCraft didn't check the result.",
+            "parts":[{"checked":false}]}, "verification":{"status":"partial"},
+            "reason":{"kind":"incomplete","code":"missing_geometry","stage":"write"}});
+        let view = FileView::from_report(&report);
+        assert_eq!(view.status, Status::Incomplete);
+        assert!(view.error.is_none());
+        assert!(view.outcome.starts_with(INCOMPLETE_WRITTEN));
+        assert!(view.outcome.contains("2 faces are missing."));
+        assert_eq!(view.outcome.matches(UNCHECKED_MISSING).count(), 1);
+        assert!(!view.outcome.contains("SolidCraft didn't check"));
+        assert!(view.unverified_note.is_none());
+        report["note"] = json!(UNCHECKED_MISSING);
+        assert_eq!(outcome(&report).matches(UNCHECKED_MISSING).count(), 1);
+        report.as_object_mut().unwrap().remove("note");
+        report["missing_geometry"]["parts"][0]["checked"] = json!(true);
+        assert!(!outcome(&report).contains(UNCHECKED_MISSING));
+        report["missing_geometry"]["parts"][0]["checked"] = json!(false);
+        report["verification_checks"] =
+            json!([{"kind":"saved_design_replay", "status":"complete"}]);
+        assert!(!outcome(&report).contains(UNCHECKED_MISSING));
+        assert!(!outcome(&json!({"ok":true,"mode":"import","verify":false}))
+            .contains(UNCHECKED_MISSING));
     }
 
     #[test]

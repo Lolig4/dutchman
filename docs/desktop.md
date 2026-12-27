@@ -17,8 +17,10 @@ Designs list shows each entry's name, with the full path in its tooltip. On macO
 ## Ask your AI about this file
 
 Each completed conversion saves its full `dutchman.convert/1` JSON report beside the
-design as `<stem>.report.json`, the same schema as CLI `convert --json`. Failed files
-save `<stem>.failed.json` in the output folder instead. Reports include local paths,
+design as `<stem>.report.json`, the same schema as CLI `convert --json`, including a
+design that was written but is incomplete. When no output was written, the report is
+`<stem>.failed.json` in the output folder instead. Older incomplete `.failed.json` reports
+still open from the design or the report itself. Reports include local paths,
 file and feature names, and detailed messages: they stay local and are not anonymous.
 If saving fails, the app shows a notice; the conversion result is still available.
 
@@ -437,7 +439,9 @@ the other cards linked to their original run.
 
 Log names include UTC date and time, Dutchman version, and result, for example
 `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. A live or crashed run keeps `running`;
-completed runs use `converted`, `failed`, or `stopped`. **Open diagnostics folder** opens the
+completed runs use `converted`, `incomplete`, `failed`, or `stopped`. An incomplete result
+means a design was written with items missing; a failure means at least one input produced no
+output. Older `_failed.jsonl` logs can still be shown, copied, and offered in report review. **Open diagnostics folder** opens the
 folder containing the newest 50 logs, including older time-only names.
 
 **Review and send report** names this run's log automatically and lets you show or copy it.

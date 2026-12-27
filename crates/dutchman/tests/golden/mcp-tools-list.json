@@ -15,7 +15,7 @@
         "additionalProperties": false,
         "properties": {
           "input": {
-            "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json), .report.json, or .failed.json. The original and design need not exist.",
+            "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json, or an older <stem>.failed.json when absent), .report.json, or .failed.json. The original and design need not exist.",
             "type": "string"
           }
         },

@@ -157,7 +157,7 @@ pub fn finish_default_log(path: &Path, result: &str) -> PathBuf {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return path.into();
     };
-    if !log_name(name) || !matches!(result, "converted" | "failed" | "stopped") {
+    if !log_name(name) || !matches!(result, "converted" | "incomplete" | "failed" | "stopped") {
         return path.into();
     }
     let Some(prefix) = name.strip_suffix("_running.jsonl") else {
@@ -186,7 +186,10 @@ fn log_name(name: &str) -> bool {
             || !version
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
-            || !matches!(outcome, "running" | "converted" | "failed" | "stopped")
+            || !matches!(
+                outcome,
+                "running" | "converted" | "incomplete" | "failed" | "stopped"
+            )
         {
             return false;
         }
@@ -276,7 +279,7 @@ fn unfinished(path: &Path) -> bool {
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
             name.contains("_dutchman-")
-                && ["_converted", "_failed", "_stopped"]
+                && ["_converted", "_incomplete", "_failed", "_stopped"]
                     .iter()
                     .any(|result| name.ends_with(*result))
         })
@@ -378,7 +381,7 @@ mod tests {
     #[test]
     fn results_rename_only_closed_default_logs_and_keep_crash_names() {
         let dir = tempfile::tempdir().unwrap();
-        for result in ["converted", "failed", "stopped"] {
+        for result in ["converted", "incomplete", "failed", "stopped"] {
             let running = create_log(dir.path(), "2026-11-02_163710").unwrap();
             let writer = std::fs::OpenOptions::new()
                 .append(true)
@@ -423,7 +426,7 @@ mod tests {
         std::fs::write(&legacy, "").unwrap();
         let legacy_counter = dir.path().join("2026-10-29_201500-1.jsonl");
         std::fs::write(&legacy_counter, "").unwrap();
-        for result in ["converted", "failed", "stopped", "running"]
+        for result in ["converted", "incomplete", "failed", "stopped", "running"]
             .into_iter()
             .cycle()
             .take(KEEP_LOGS + 2)

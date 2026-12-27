@@ -8,12 +8,34 @@ use serde_json::Value;
 /// The largest saved report accepted by the MCP reader (64 MiB).
 pub const MAX_BYTES: u64 = 64 << 20;
 
-pub fn path(output: &Path, success: bool) -> PathBuf {
-    output.with_extension(if success {
+pub fn path(output: &Path, written: bool) -> PathBuf {
+    output.with_extension(if written {
         "report.json"
     } else {
         "failed.json"
     })
+}
+
+/// Whether the report describes output that was written, including an incomplete design.
+/// Successful reports from older versions need not carry an output path.
+pub fn output_written(report: &Value) -> bool {
+    report.get("ok") == Some(&Value::Bool(true))
+        || (report.get("error").is_none_or(Value::is_null)
+            && report
+                .pointer("/output/path")
+                .and_then(Value::as_str)
+                .is_some_and(|p| !p.is_empty()))
+}
+
+/// Locate a design's report, including the older name for incomplete results.
+pub fn existing_path(output: &Path) -> PathBuf {
+    let preferred = path(output, true);
+    let legacy = path(output, false);
+    if !preferred.is_file() && legacy.is_file() {
+        legacy
+    } else {
+        preferred
+    }
 }
 
 /// Adds to `report` the entry that names Dutchman and the source the report was made from,
@@ -35,7 +57,7 @@ pub fn mark(report: &mut Value) {
 
 /// Publish a complete report, keeping the previous report if writing fails.
 pub fn save(output: &Path, report: &Value) -> Result<(), String> {
-    let target = path(output, report.get("ok") == Some(&Value::Bool(true)));
+    let target = path(output, output_written(report));
     let write = || -> Result<(), Box<dyn std::error::Error>> {
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -71,7 +93,7 @@ pub fn read(input: &Path) -> Result<Value, String> {
                 .any(|known| ext.eq_ignore_ascii_case(known))
         })
     {
-        path(input, true)
+        existing_path(input)
     } else {
         return Err("Choose a .sc design or its .report.json (or a .failed.json report).".into());
     };
@@ -105,6 +127,43 @@ pub fn read(input: &Path) -> Result<Value, String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    #[test]
+    fn written_incomplete_report_keeps_design_name_and_reads_legacy_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let output = folder.path().join("result.sc");
+        std::fs::write(&output, b"synthetic output").unwrap();
+        let report = serde_json::json!({"schema": "dutchman.convert/1", "ok": false,
+            "output": {"path": output}, "reason": {"kind":"incomplete", "code":"missing_geometry",
+            "stage":"write", "message":"Some geometry is missing."}, "losses": []});
+        super::save(&output, &report).unwrap();
+        let preferred = super::path(&output, true);
+        let legacy = super::path(&output, false);
+        assert!(preferred.is_file());
+        assert!(!legacy.exists());
+        assert_eq!(super::read(&output).unwrap()["reason"], report["reason"]);
+        assert_eq!(
+            crate::batch_report::report_paths(folder.path()).unwrap(),
+            vec![preferred.clone()]
+        );
+        std::fs::rename(&preferred, &legacy).unwrap();
+        assert_eq!(super::existing_path(&output), legacy);
+        assert_eq!(super::read(&output).unwrap()["reason"], report["reason"]);
+        assert_eq!(super::read(&legacy).unwrap()["reason"], report["reason"]);
+        assert_eq!(
+            crate::batch_report::report_paths(folder.path()).unwrap(),
+            vec![legacy]
+        );
+        let failed = serde_json::json!({"schema":"dutchman.convert/1", "ok":false,
+            "error":{"kind":"io", "message":"Could not read the input."}});
+        let mut named = failed.clone();
+        named["output"] = serde_json::json!({"path": output});
+        assert!(!super::output_written(&named));
+        let missing = folder.path().join("unread.sc");
+        super::save(&missing, &failed).unwrap();
+        assert!(super::path(&missing, false).is_file());
+        assert!(!super::path(&missing, true).exists());
+    }
+
     #[test]
     fn reads_version_one_reports_without_output_links() {
         let folder = tempfile::tempdir().unwrap();

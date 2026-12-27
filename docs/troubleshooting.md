@@ -189,7 +189,9 @@ dutchman watch inbox --diagnostics-default --out-dir converted
 
 Each invocation creates one JSON Lines file named by UTC start time, Dutchman version and
 result, such as `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. The name starts with a
-`running` result and changes to `converted`, `failed`, or `stopped` when the run ends.
+`running` result and changes to `converted`, `incomplete`, `failed`, or `stopped` when the run
+ends. `incomplete` means a design was written with items missing; `failed` means at least one
+input produced no output. Older `_failed.jsonl` logs can still be reviewed and copied.
 A crash leaves the `running` name. A counter keeps simultaneous starts unique. Names and
 contents from the design never enter the log or its filename. If renaming is unavailable,
 the log keeps its `running` name and the conversion result is unaffected. The default folder is:

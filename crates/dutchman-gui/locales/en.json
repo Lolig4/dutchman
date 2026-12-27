@@ -1082,5 +1082,11 @@
   "fusion_exporter.step4": "4. In Fusion: Utilities > Add-Ins, select DutchmanExport, and press Run. Tick Run on Startup to keep it.",
   "fusion_exporter.step5": "5. Open the design in Fusion (or open your .f3d file), then Utilities > Add-Ins > Export to SolidCraft...",
   "fusion_exporter.step6": "6. Open the new .sc file in SolidCraft.",
-  "fusion_exporter.step7": "7. Steps missing? Tell us."
+  "fusion_exporter.step7": "7. Steps missing? Tell us.",
+  "result.written_incomplete": "The design was written, but it is incomplete.",
+  "result.unchecked_missing": "SolidCraft hasn't opened this design yet, so more can be missing than listed here.",
+  "result.missing_links": "Linked components are missing.",
+  "result.missing_geometry": "Some geometry is missing.",
+  "result.missing_positions": "Some parts could not be placed.",
+  "result.missing_parts": "Some part files are missing."
 }

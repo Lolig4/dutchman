@@ -324,10 +324,20 @@ mod tests {
 
     #[test]
     fn run_log_is_named_in_review_without_an_unreviewed_upload() {
+        run_log_review("failed");
+    }
+
+    #[test]
+    fn written_incomplete_log_and_legacy_failed_log_are_offered_for_review() {
+        run_log_review("failed");
+        run_log_review("incomplete");
+    }
+
+    fn run_log_review(result: &str) {
         let dir = tempfile::tempdir().unwrap();
         let log = dir
             .path()
-            .join("2026-11-02_163710_dutchman-0.2.5_failed.jsonl");
+            .join(format!("2026-11-02_163710_dutchman-0.2.5_{result}.jsonl"));
         std::fs::write(&log, "{\"dutchman\":\"0.2.5\"}\n").unwrap();
         let prepared =
             Prepared::new("0123456789abcdef", "f3d", "decode", None, dir.path()).unwrap();

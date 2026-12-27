@@ -149,12 +149,15 @@ pub fn run_with_progress(mut command: Command, quiet: bool) -> Result<bool, Stri
         .then(|| command.options.diagnostics.clone())
         .flatten();
     let mut stopped = false;
-    let result = run_prepared(command, quiet, &mut stopped);
+    let mut incomplete = false;
+    let result = run_prepared(command, quiet, &mut stopped, &mut incomplete);
     if let Some(path) = path {
         crate::diagnostics::finish_default_log(
             &path,
             if stopped {
                 "stopped"
+            } else if incomplete {
+                "incomplete"
             } else if result.as_ref().is_ok_and(|ok| *ok) {
                 "converted"
             } else {
@@ -165,7 +168,12 @@ pub fn run_with_progress(mut command: Command, quiet: bool) -> Result<bool, Stri
     result
 }
 
-fn run_prepared(command: Command, quiet: bool, stopped: &mut bool) -> Result<bool, String> {
+fn run_prepared(
+    command: Command,
+    quiet: bool,
+    stopped: &mut bool,
+    incomplete: &mut bool,
+) -> Result<bool, String> {
     let progress = Arc::new(crate::progress::StderrProgress::new(
         quiet,
         command.json,
@@ -213,7 +221,8 @@ fn run_prepared(command: Command, quiet: bool, stopped: &mut bool) -> Result<boo
         Arc::clone(&stop),
         &progress,
     );
-    result.map(|(ok, was_stopped)| {
+    result.map(|(ok, was_stopped, only_incomplete)| {
+        *incomplete = only_incomplete;
         *stopped = was_stopped;
         ok
     })
@@ -241,7 +250,7 @@ fn run_loop(
     state: &mut Value,
     stop: Arc<AtomicBool>,
     progress: &Arc<crate::progress::StderrProgress>,
-) -> Result<(bool, bool), String> {
+) -> Result<(bool, bool, bool), String> {
     let settings = batch::Settings {
         jobs: command.jobs,
         limits: worker::Limits {
@@ -269,6 +278,8 @@ fn run_loop(
     let mut next_scan = Instant::now();
     let mut scanned = false;
     let mut failed = false;
+    let mut incomplete = false;
+    let mut without_output = false;
     loop {
         while let Ok(finished) = receiver.try_recv() {
             let Finished {
@@ -314,13 +325,10 @@ fn run_loop(
             // skipped and reported, never replaced and never written under a numbered name (a
             // changed upload would pile up copies). Its own earlier output is refreshed.
             let output = &pending.job.output;
-            let success = report.get("ok") == Some(&json!(true));
-            let sidecar = output.with_extension(if success {
-                "report.json"
-            } else {
-                "failed.json"
-            });
-            let destinations = if success {
+            let result = crate::diagnostics::result_name(&report);
+            let written = crate::saved_report::output_written(&report);
+            let sidecar = crate::saved_report::path(output, written);
+            let destinations = if written {
                 vec![output.clone(), sidecar.clone()]
             } else {
                 vec![sidecar.clone()]
@@ -331,7 +339,7 @@ fn run_loop(
             let outcome = if blocked {
                 "skipped"
             } else {
-                if success {
+                if written {
                     if let Some(object) = report.get_mut("output").and_then(Value::as_object_mut) {
                         object.insert("path".into(), json!(output.to_string_lossy()));
                     }
@@ -349,7 +357,7 @@ fn run_loop(
                 let staged_report = stage.path().join("report.json");
                 atomic_json(&staged_report, &report)?;
                 publish(&staged_report, &sidecar, state, out, &pending.relative)?;
-                if success && !command.options.no_link_record {
+                if written && !command.options.no_link_record {
                     let record = crate::link::record(
                         &pending.job.input,
                         output,
@@ -368,7 +376,7 @@ fn run_loop(
                     }
                 }
                 // Remove an obsolete sidecar only when its bytes still belong to us.
-                let obsolete = output.with_extension(if success {
+                let obsolete = output.with_extension(if written {
                     "failed.json"
                 } else {
                     "report.json"
@@ -379,12 +387,11 @@ fn run_loop(
                         owned.remove(&key(out, &obsolete)?);
                     }
                 }
-                if success {
-                    "converted"
-                } else {
-                    failed = true;
-                    "failed"
-                }
+                // Only `ok` decides whether a single pass failed, as before.
+                failed |= report.get("ok") != Some(&json!(true));
+                incomplete |= result == "incomplete";
+                without_output |= !written;
+                result
             };
             let relative = pending.relative.to_string_lossy().into_owned();
             if let Some(files) = state.get_mut("files").and_then(Value::as_object_mut) {
@@ -399,6 +406,7 @@ fn run_loop(
             } else {
                 report
                     .pointer("/error/message")
+                    .or_else(|| report.pointer("/reason/message"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
             };
@@ -415,7 +423,11 @@ fn run_loop(
         if (stopping || command.once && scanned) && active.is_empty() {
             atomic_json(state_path, state)?;
             // A service that is told to stop did its job; a single pass still reports failures.
-            return Ok(((stopping && !command.once) || !failed, stopping));
+            return Ok((
+                (stopping && !command.once) || !failed,
+                stopping,
+                incomplete && !without_output,
+            ));
         }
         if !stopping && (!command.once || !scanned) && Instant::now() >= next_scan {
             let mut plan = batch::plan_filtered(&[inbox.to_path_buf()], out, |path| !ignored(path));
@@ -485,6 +497,7 @@ fn run_loop(
                             Some(&report),
                         )?;
                         failed = true;
+                        without_output = true;
                         continue;
                     }
                 };
@@ -658,10 +671,17 @@ fn emit(
     message: &str,
     report: Option<&Value>,
 ) -> Result<(), String> {
+    // Keep the watch event values stable for existing JSON readers: they follow `ok`.
+    let ok = report.and_then(|report| report.get("ok")) == Some(&json!(true));
+    let event = match (outcome, ok) {
+        ("incomplete", true) => "converted",
+        ("incomplete", false) => "failed",
+        _ => outcome,
+    };
     write_event(
         SCHEMA,
         command.json,
-        (outcome, outcome),
+        (event, outcome),
         path,
         started,
         message,

@@ -1236,8 +1236,12 @@ that exceed the fragment byte limit. Offer summary or the private Discord steps.
 ### Finding a run's diagnostic log
 
 Automatic diagnostic filenames include UTC date and time, Dutchman version and result.
-They start as `running` and become `converted`, `failed` or `stopped` once writers close;
-a crash or rename failure leaves `running`. Retention keeps 50 logs, including legacy
+They start as `running` and become `converted`, `incomplete`, `failed`, or `stopped` once writers close.
+A written but incomplete design uses `_incomplete.jsonl`; its final anonymous record takes
+allowlisted kind, code, and stage from the report's `reason`, never its message or file names.
+A run with any failure without output uses `_failed.jsonl`. Older `_failed.jsonl` logs remain
+available in the app's log review and copy controls.
+A crash or rename failure leaves `running`. Retention keeps 50 logs, including legacy
 time-only names. Explicit `--diagnostics PATH` files keep their exact path. A version notice
 when reusing an older log is advisory; conversion proceeds. Desktop result cards offer
 **Show this run's log** and **Copy log to…** for the shared batch log, while retries keep
@@ -1256,7 +1260,7 @@ The rest of this section is for when they agree.
 
 The desktop **Ask your AI about this file** button copies a short prompt naming the original
 file, the converted design, the saved `<stem>.report.json` (`<stem>.failed.json` when the
-file did not convert, with no design) and the log of that run, plus this app's `AGENTS.md`.
+file did not convert, with no design; an incomplete written design keeps `.report.json`) and the log of that run, plus this app's `AGENTS.md`.
 Open the report directly from disk: it is plain `dutchman.convert/1` JSON. Explain the saved
 losses grouped by code and stage, feature outcomes (including history parts), placements and
 verification, and say what the report proves and what stays unverified. The log is JSON
@@ -1280,8 +1284,8 @@ do not upload files or file an issue without the person's permission, and ask be
 sending anything anywhere.
 
 If a local MCP client is already connected, optional `read_report(input)` reads the same
-saved report without decoding; `.sc` resolves to the adjacent `.report.json` and explicit
-`.failed.json` works too. It returns every original field plus `loss_groups` entries with
+saved report without decoding; `.sc` resolves to the adjacent `.report.json`, falling back
+to an older `.failed.json` when absent. Explicit `.failed.json` works too. It returns every original field plus `loss_groups` entries with
 `code`, `stage`, `count`, and original `losses`. Unlike anonymous diagnostic tools, this
 local tool returns private paths, names and messages, like `convert` and `inspect`.
 Keep the report and reply local; do not put them in an issue or remote assistant.

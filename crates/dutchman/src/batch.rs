@@ -349,14 +349,9 @@ pub fn convert_all_with_progress(
         if let Some(path) = &prepared.diagnostics {
             crate::diagnostics::finish_default_log(
                 path,
-                if result
+                result
                     .as_ref()
-                    .is_ok_and(|r| r.get("ok") == Some(&Value::Bool(true)))
-                {
-                    "converted"
-                } else {
-                    "failed"
-                },
+                    .map_or("failed", crate::diagnostics::result_name),
             );
         }
     }

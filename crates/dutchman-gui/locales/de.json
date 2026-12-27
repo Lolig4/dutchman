@@ -4334,5 +4334,29 @@
   "fusion_exporter.step7": {
     "source": "7. Steps missing? Tell us.",
     "text": "7. Fehlen Schritte? Melde es uns."
+  },
+  "result.written_incomplete": {
+    "source": "The design was written, but it is incomplete.",
+    "text": "Die Konstruktion wurde geschrieben, ist aber unvollständig."
+  },
+  "result.unchecked_missing": {
+    "source": "SolidCraft hasn't opened this design yet, so more can be missing than listed here.",
+    "text": "SolidCraft hat diese Konstruktion noch nicht geöffnet. Deshalb kann mehr fehlen, als hier aufgeführt ist."
+  },
+  "result.missing_links": {
+    "source": "Linked components are missing.",
+    "text": "Verknüpfte Komponenten fehlen."
+  },
+  "result.missing_geometry": {
+    "source": "Some geometry is missing.",
+    "text": "Ein Teil der Geometrie fehlt."
+  },
+  "result.missing_positions": {
+    "source": "Some parts could not be placed.",
+    "text": "Einige Teile konnten nicht platziert werden."
+  },
+  "result.missing_parts": {
+    "source": "Some part files are missing.",
+    "text": "Einige Teiledateien fehlen."
   }
 }

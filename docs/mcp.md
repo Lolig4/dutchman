@@ -221,7 +221,8 @@ existing schemas and contain local input paths, never the original share link.
 
 `read_report` takes `input`, the absolute path of a `.sc` design or its adjacent
 `<stem>.report.json`. Legacy `.solidcraft`/`.solvecraft` design paths and explicit
-`.failed.json` reports also work. It reads only the saved JSON; neither the original nor
+`.failed.json` reports also work, including older incomplete reports. A design's
+`.report.json` is preferred, with `.failed.json` as a fallback when it is absent. It reads only the saved JSON; neither the original nor
 the design needs to exist, and nothing is decoded, converted, verified again, or written.
 Desktop conversions and watch mode save these per-file reports. A missing sidecar is
 reported as an error; the tool never falls back to converting.

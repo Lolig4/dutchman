@@ -120,38 +120,74 @@ fn flattened_history_uses_geometry_words_and_older_counts_still_read() {
 #[test]
 fn latest_report_wins_and_cli_can_summarize_saved_results() {
     let _integration_test = crate::parallel_test();
-    let folder = tempfile::tempdir().unwrap();
-    let output = folder.path().join("synthetic.sc");
-    let mut failed = report("synthetic", "import");
-    failed["ok"] = json!(false);
-    failed["error"] = json!({"message": "Earlier failure."});
-    saved_report::save(&output, &failed).unwrap();
-    let failed_path = saved_report::path(&output, false);
-    let times = std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH);
-    std::fs::File::options()
-        .write(true)
-        .open(failed_path)
-        .unwrap()
-        .set_times(times)
-        .unwrap();
-    saved_report::save(&output, &report("synthetic", "history")).unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .arg("batch-report")
-        .arg(folder.path())
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let md = std::fs::read_to_string(folder.path().join("dutchman-batch-report.md")).unwrap();
-    assert!(md.contains("Full history"));
-    assert!(!md.contains("Earlier failure."));
-    // The saved report starts with the build identity line, then the 7 summary lines.
-    assert!(md.lines().next().unwrap().starts_with("Dutchman "), "{md}");
-    assert_eq!(md.lines().count(), 8);
-    assert!(md.contains("1 file: 1 full history, 0 partial, 0 geometry only, 0 failed"));
+    for (incomplete, success_newer) in [(false, true), (false, false), (true, true), (true, false)]
+    {
+        let folder = tempfile::tempdir().unwrap();
+        let output = folder.path().join("synthetic.sc");
+        let mut failed = report("synthetic", "import");
+        failed["ok"] = json!(false);
+        let reason = if incomplete {
+            failed["reason"] = json!({"kind": "incomplete", "code": "missing_geometry",
+                "stage": "write", "message": "Some geometry is missing."});
+            failed["missing_geometry"] = json!({"message": "Some geometry is missing."});
+            "Some geometry is missing."
+        } else {
+            // No design was written; an output path would describe a written result.
+            failed.as_object_mut().unwrap().remove("output");
+            failed["error"] = json!({"message": "Could not read geometry."});
+            "Could not read geometry."
+        };
+        saved_report::save(&output, &failed).unwrap();
+        let failed_path = saved_report::path(&output, false);
+        if incomplete {
+            // Older versions saved written incomplete results under the failed name.
+            std::fs::rename(saved_report::path(&output, true), &failed_path).unwrap();
+        }
+        assert_eq!(saved_report::read(&failed_path).unwrap()["ok"], false);
+        if incomplete {
+            assert_eq!(
+                saved_report::read(&output).unwrap()["reason"],
+                failed["reason"]
+            );
+        }
+        saved_report::save(&output, &report("synthetic", "history")).unwrap();
+        let older_path = if success_newer {
+            failed_path
+        } else {
+            saved_report::path(&output, true)
+        };
+        let times = std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH);
+        std::fs::File::options()
+            .write(true)
+            .open(older_path)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("batch-report")
+            .arg(folder.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let md = std::fs::read_to_string(folder.path().join("dutchman-batch-report.md")).unwrap();
+        assert_eq!(md.contains("| Full history |"), success_newer, "{md}");
+        assert_eq!(md.contains(reason), !success_newer, "{md}");
+        let totals = if success_newer {
+            "1 file: 1 full history, 0 partial, 0 geometry only, 0 failed"
+        } else if incomplete {
+            "1 file: 0 full history, 0 partial, 1 geometry only, 0 failed"
+        } else {
+            "1 file: 0 full history, 0 partial, 0 geometry only, 1 failed"
+        };
+        // The saved report starts with the build identity line, then the 7 summary lines.
+        assert!(md.lines().next().unwrap().starts_with("Dutchman "), "{md}");
+        assert_eq!(md.lines().count(), 8);
+        assert!(md.contains(totals), "{md}");
+    }
 }
 
 #[test]

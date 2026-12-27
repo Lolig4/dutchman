@@ -404,12 +404,19 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
     if report.get("ok") == Some(&Value::Bool(true)) {
         return Value::Null;
     }
-    let error = &report["error"];
-    let stage = error["stage"]
-        .as_str()
+    let reason = report
+        .get("reason")
+        .filter(|_| report.get("error").is_none());
+    let error = reason
+        .or_else(|| report.get("error"))
+        .unwrap_or(&Value::Null);
+    let stage = error
+        .get("stage")
+        .and_then(Value::as_str)
         .and_then(|s| Stage::ALL.into_iter().find(|stage| stage.id() == s));
-    let kind = error["kind"]
-        .as_str()
+    let kind = error
+        .get("kind")
+        .and_then(Value::as_str)
         .filter(|kind| {
             matches!(
                 *kind,
@@ -426,12 +433,14 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
                     | "assembly"
                     | "no_geometry"
                     | "restate"
+                    | "incomplete"
             )
         })
         .unwrap_or("other");
     let counts = |field: &str, accept: &dyn Fn(&str) -> bool| -> BTreeMap<String, u64> {
-        error[field]
-            .as_object()
+        error
+            .get(field)
+            .and_then(Value::as_object)
             .into_iter()
             .flatten()
             .filter_map(|(key, value)| accept(key).then_some((key.clone(), value.as_u64()?)))
@@ -447,7 +456,24 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
             "procedural" | "nurbs" | "analytic" | "other" | "unavailable"
         )
     });
-    json!({"stage": stage.map(|s| s.id()), "kind": kind, "findings": findings, "curve_kinds": curve_kinds})
+    let mut summary = json!({"stage": stage.map(|s| s.id()), "kind": kind, "findings": findings, "curve_kinds": curve_kinds});
+    if let (Some(reason), Some(fields)) = (reason, summary.as_object_mut()) {
+        let code = reason
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|code| {
+                matches!(
+                    *code,
+                    "parts_without_files"
+                        | "missing_geometry"
+                        | "unplaced_parts"
+                        | "missing_linked_components"
+                )
+            })
+            .unwrap_or("other");
+        fields.insert("code".into(), json!(code));
+    }
+    summary
 }
 
 /// The worker's stderr is private input, never a source of arbitrary log labels.
@@ -581,17 +607,42 @@ pub(crate) fn run(
     drop(log); // Windows cannot rename an open log; observers have returned with work.
     if owns_log {
         if let Some(path) = &options.diagnostics {
-            finish_default_log(
-                path,
-                if report.get("ok") == Some(&Value::Bool(true)) {
-                    "converted"
-                } else {
-                    "failed"
-                },
-            );
+            finish_default_log(path, result_name(&report));
         }
     }
     report
+}
+
+/// The final name for a run: a missing output wins over incomplete written outputs.
+pub fn result_name(report: &Value) -> &'static str {
+    if let Some(results) = report.get("results").and_then(Value::as_array) {
+        let mut result = "converted";
+        for report in results {
+            match result_name(report) {
+                "failed" => return "failed",
+                "incomplete" => result = "incomplete",
+                _ => {}
+            }
+        }
+        if result == "converted" && report.get("ok") != Some(&Value::Bool(true)) {
+            return "failed";
+        }
+        return result;
+    }
+    if crate::saved_report::output_written(report) {
+        // The same causes as exit code 3: an empty component alone doesn't make a design incomplete.
+        if report.get("ok") != Some(&Value::Bool(true))
+            || crate::json::incomplete_message(report).is_some()
+            || crate::json::missing_links_message(report).is_some()
+            || crate::json::missing_parts_message(report).is_some()
+        {
+            "incomplete"
+        } else {
+            "converted"
+        }
+    } else {
+        "failed"
+    }
 }
 
 /// Version notice for a selected existing log. Read only the bounded first row.
@@ -789,6 +840,68 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn written_incomplete_log_uses_reason_and_keeps_names_private() {
+        let dir = tempfile::tempdir().unwrap();
+        for (code, stage) in [
+            ("missing_linked_components", "project"),
+            ("unplaced_parts", "project"),
+            ("missing_geometry", "write"),
+            ("parts_without_files", "input"),
+        ] {
+            let path = new_log_in(dir.path()).unwrap();
+            let report = json!({"ok": false, "output": {"path": "private-output.sc"},
+                "reason": {"kind": "incomplete", "code": code, "stage": stage,
+                    "message": "private-part.f3d was not found"}});
+            let result = run(
+                Path::new("private-input.f3d"),
+                &ConvertOptions {
+                    diagnostics: Some(path.clone()),
+                    ..Default::default()
+                },
+                &|_| {},
+                |_, _| report.clone(),
+            );
+            let finished = finish_default_log(&path, result_name(&result));
+            assert!(finished.to_str().unwrap().ends_with("_incomplete.jsonl"));
+            let rows = lines(&finished);
+            let end = rows.last().unwrap();
+            assert_eq!(end["error"]["kind"], "incomplete");
+            assert_eq!(end["error"]["stage"], stage);
+            assert_eq!(end["error"]["code"], code);
+            assert!(!end.to_string().contains("private"));
+            assert!(!end.to_string().contains(".f3d"));
+            assert!(!end.to_string().contains(".sc"));
+            let hostile = anonymous_failure(&json!({"ok": false,
+                "reason": {"kind":"private-kind", "stage":"private-stage", "code":"private-file.f3d",
+                    "message":"private-file.f3d"}}));
+            assert_eq!(hostile["kind"], "other");
+            assert_eq!(hostile["code"], "other");
+            assert_eq!(hostile["stage"], Value::Null);
+            assert!(!hostile.to_string().contains("private"));
+        }
+        assert_eq!(
+            result_name(&json!({"ok":false,"error":{"kind":"io"}})),
+            "failed"
+        );
+        let empty_component = json!({"ok":true, "output":{"path":"result.sc"},
+            "completeness":{"placed":26, "placed_empty":1, "left_out":[]}});
+        assert_eq!(result_name(&empty_component), "converted");
+        let missing_part = json!({"ok":true, "output":{"path":"result.sc"},
+            "completeness":{"placed":1, "placed_empty":0,
+                "left_out":[{"file":"part.sldprt", "count":1}]}});
+        assert_eq!(result_name(&missing_part), "incomplete");
+        let incomplete = json!({"ok":false, "output":{"path":"result.sc"}});
+        assert_eq!(
+            result_name(&json!({"ok":false,"results":[{"ok":true}, incomplete]})),
+            "incomplete"
+        );
+        assert_eq!(
+            result_name(&json!({"ok":false,"results":[incomplete, {"ok":false}]})),
+            "failed"
+        );
     }
 
     #[test]

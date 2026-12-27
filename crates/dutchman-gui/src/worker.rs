@@ -951,6 +951,21 @@ mod tests {
     }
 
     #[test]
+    fn written_incomplete_worker_saves_a_report_beside_the_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("result.sc");
+        let report = serde_json::json!({"schema":"dutchman.convert/1", "ok":false,
+            "output":{"path":output}, "reason":{"kind":"incomplete","code":"missing_geometry"}});
+        let (send, receive) = std::sync::mpsc::channel();
+        save_report(&output, &report, &|message| {
+            send.send(message).unwrap();
+        });
+        assert!(receive.try_recv().is_err());
+        assert!(output.with_extension("report.json").is_file());
+        assert!(!output.with_extension("failed.json").exists());
+    }
+
+    #[test]
     fn iges_in_a_folder_returns_the_shared_refusal_to_the_window() {
         let dir = tempfile::tempdir().unwrap();
         let inputs = dir.path().join("inputs");
