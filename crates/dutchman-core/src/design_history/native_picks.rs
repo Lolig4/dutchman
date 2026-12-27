@@ -17,8 +17,8 @@ fn visit(value: &mut Value, feature: &str, states: &[Value], depth: usize, expec
     visit_operand(value, feature, states, depth, expected, false);
 }
 
-/// A profile the source states as several faces through one record, which lie in one plane
-/// and so bear no witness to tell them apart: each face is then a pick of its own, which
+/// A profile or a splitting tool the source states as several faces through one record, which
+/// bears no witness to tell them apart: each face is then a pick of its own, which
 /// [`resolve`] proves like any other. Anything stated beside the faces keeps the pick whole.
 fn one_pick_per_face(picks: &mut Vec<Value>) {
     let faces = |pick: &Value| -> Option<Vec<Value>> {
@@ -31,18 +31,15 @@ fn one_pick_per_face(picks: &mut Vec<Value>) {
             return None;
         }
         let rows = pick.get("resolved")?.as_array()?;
-        (rows.len() > 1
-            && rows.len() <= 256
-            && rows.iter().all(|row| kind(row) == Some("face")))
-        .then(|| rows.clone())
+        (rows.len() > 1 && rows.len() <= 256 && rows.iter().all(|row| kind(row) == Some("face")))
+            .then(|| rows.clone())
     };
     let split = std::mem::take(picks);
     for pick in split {
         match faces(&pick) {
-            Some(rows) => picks.extend(
-                rows.into_iter()
-                    .map(|face| json!({"target": {"kind": "native", "value": {}}, "resolved": [face]})),
-            ),
+            Some(rows) => picks.extend(rows.into_iter().map(
+                |face| json!({"target": {"kind": "native", "value": {}}, "resolved": [face]}),
+            )),
             None => picks.push(pick),
         }
     }
@@ -54,7 +51,7 @@ fn visit_operand(
     states: &[Value],
     depth: usize,
     expected: Option<&str>,
-    profile: bool,
+    several: bool,
 ) {
     if depth > 64 {
         return;
@@ -76,7 +73,7 @@ fn visit_operand(
                 {
                     if !picks.is_empty() && picks.len() <= 256 {
                         proven = true;
-                        if profile {
+                        if several {
                             one_pick_per_face(picks);
                         }
                         for pick in picks {
@@ -115,6 +112,8 @@ fn visit_operand(
     }
     match value {
         Value::Object(fields) => {
+            // The tool of a split stands beside whether its surfaces are extended.
+            let splits = fields.contains_key("extend");
             for (key, child) in fields.iter_mut() {
                 let operand = match key.as_str() {
                     "faces" | "face" | "start_face" | "end_face" => Some("face"),
@@ -122,7 +121,8 @@ fn visit_operand(
                     "bodies" | "body" => Some("body"),
                     _ => expected,
                 };
-                visit_operand(child, feature, states, depth + 1, operand, key == "profile");
+                let several = key == "profile" || (splits && key == "tools");
+                visit_operand(child, feature, states, depth + 1, operand, several);
             }
         }
         Value::Array(rows) => {
@@ -377,6 +377,23 @@ mod tests {
             out.pointer("/value/profile/picks/value/1/target/kind"),
             Some(&json!("face"))
         );
+    }
+
+    #[test]
+    fn a_splitting_tool_of_several_stated_faces_is_one_pick_per_face() {
+        let faces = json!([{"kind":"face","value":"a"},{"kind":"face","value":"b"}]);
+        let state = json!({"input_of":"f","faces":["a","b"]});
+        let tools = |kind: &str, beside: &str| {
+            let operation = json!({"kind":kind,"value":{beside:{"kind":"off"},"tools":{
+                "at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"native"},"resolved":faces}]}}}});
+            normalize(&operation, "f", std::slice::from_ref(&state))
+                .pointer("/value/tools/picks/value")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        };
+        assert_eq!(tools("split", "extend"), 2);
+        assert_eq!(tools("combine", "op"), 1);
     }
 
     #[test]

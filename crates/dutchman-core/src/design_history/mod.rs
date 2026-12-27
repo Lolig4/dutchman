@@ -1051,6 +1051,7 @@ impl Plan {
                             | "move_faces"
                             | "delete_faces"
                             | "replace_faces"
+                            | "delete_bodies"
                             | "split"
                             | "pattern"
                             | "transform_bodies"

@@ -187,7 +187,7 @@ pub(super) fn project(
         }
         Some(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "extract"
-            | "split" | "combine",
+            | "split" | "combine" | "delete_bodies",
         ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
         Some("unresolved") => Err(super::json::kind_reason(

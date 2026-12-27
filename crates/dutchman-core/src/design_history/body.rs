@@ -118,7 +118,7 @@ pub(super) fn project(
                     Some("sketch") if label == "split_face" => {
                         json!({"kind":"path","value":tool})
                     }
-                    Some("path") if label == "split_face" => {
+                    Some("path") => {
                         let selection = payload(tool);
                         let picks = selection
                             .pointer("/picks/value")
@@ -139,7 +139,7 @@ pub(super) fn project(
                                         let target = pick.get("target")?;
                                         let id = payload(target).as_str()?;
                                         (kind(target) == Some("sketch_entity")
-                                            && pick.as_object().is_some_and(|fields| fields.len() == 1)).then_some(id)
+                                            && pick.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(), "target" | "native")))).then_some(id)
                                     }).collect();
                                     Some(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}}))
                                 }
@@ -296,6 +296,33 @@ pub(super) fn project(
                 read => read?,
             };
             json!({"kind":"delete_face","value":{"faces":faces,"heal":heal}})
+        }
+        "delete_bodies" => {
+            super::ops::refuse_stated(
+                value,
+                &["bodies", "retain", "native_options", "source_settings"],
+                &[],
+            )?;
+            let mode = text(value, "retain")
+                .filter(|mode| matches!(*mode, "delete_selected" | "keep_selected"))
+                .ok_or("which bodies it removes is not given")?;
+            let mut picks = value
+                .get("bodies")
+                .cloned()
+                .ok_or("its removed bodies are not given")?;
+            // A body picked in an earlier state is removed whole as it stands now: its identity,
+            // which has to be among the input bodies, says which one it is.
+            if let Some(at) = picks.get_mut("at").filter(|at| kind(at) == Some("pinned")) {
+                *at = json!({"kind":"input"});
+            }
+            let bodies = input_bodies(&picks, feature, plan)?;
+            let state = plan
+                .input_topologies
+                .iter()
+                .find(|state| text(state, "input_of") == Some(feature))
+                .ok_or("its input topology is missing")?;
+            json!({"kind":"delete_body","value":{"mode":mode,"bodies":
+                {"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(
@@ -745,7 +772,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         );
     }
     let mode = value.get("mode").ok_or("its split mode is missing")?;
-    if kind(mode) != Some("by_tools") || mode.get("kept").is_some() {
+    if kind(mode) != Some("by_tools") {
         return Err("its split mode or kept pieces are not supported yet".into());
     }
     let targets = mode.get("targets").ok_or("its split targets are missing")?;
@@ -763,6 +790,18 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         "face" => "split_face",
         _ => return Err("its split targets are not supported yet".into()),
     };
+    // Every piece stays, as the bodies or the faces the target is cut into.
+    let pieces = if label == "split_face" {
+        "faces"
+    } else {
+        "bodies"
+    };
+    if mode
+        .get("kept")
+        .is_some_and(|kept| *kept != json!({"kind":"all","value":{"form":pieces}}))
+    {
+        return Err("its split mode or kept pieces are not supported yet".into());
+    }
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
     if kind(tools) != Some("geometry") {
         return Err("its splitting tool is not supported yet".into());
@@ -792,9 +831,8 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             }
             json!({"kind":"plane","value":{"plane":planes.first()}})
         }
-        "sketch_entity" | "edge" if label == "split_face" => {
-            json!({"kind":"path","value":selection})
-        }
+        "sketch_entity" => json!({"kind":"path","value":selection}),
+        "edge" if label == "split_face" => json!({"kind":"path","value":selection}),
         "native" if label == "split_face" => json!({"kind":"path","value":selection}),
         "sketch" => {
             let sketches = named(Some(selection), "sketch")?;
@@ -811,7 +849,16 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         Some(v) if v == &json!({"kind":"off"}) => false,
         _ => return Err("its splitting tool extension is not supported yet".into()),
     };
-    if mode.get("method") != Some(&json!({"kind":"intersect"})) {
+    // Sketch curves are swept along the normal of their sketch.
+    let method = if tool_kind == "sketch_entity" && label == "split_body" {
+        json!({"kind":"project","value":{"kind":"sketch_normal"}})
+    } else {
+        json!({"kind":"intersect"})
+    };
+    // A body that faces or planes cut has no other way to be cut, so the source need not say it.
+    let stated = mode.get("method");
+    let implied = label == "split_body" && tool_kind != "sketch_entity" && stated.is_none();
+    if !implied && stated != Some(&method) {
         return Err("its split method is not supported yet".into());
     }
     let mut mapped = json!({"targets":targets,"tool":tool});
@@ -822,8 +869,8 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 json!({"kind":"surface_intersection","extend":extend}),
             );
         }
-    } else if extend {
-        return Err("body split extension is not supported yet".into());
+    } else if let Some(fields) = mapped.as_object_mut() {
+        fields.insert("extend".into(), json!(extend));
     }
     Ok(json!({"kind":label,"value":mapped}))
 }

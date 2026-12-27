@@ -129,6 +129,74 @@ fn split_dispatch_uses_resolved_topology_instead_of_the_producer() {
 }
 
 #[test]
+fn a_body_split_keeps_every_piece_by_faces_or_by_sketch_curves() {
+    let picks = |rows: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows}});
+    let resolved = |kind: &str| {
+        picks(
+            json!([{"target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":kind,"value":"test:model:entity#1"}]}]),
+        )
+    };
+    let split = |tools: Value, method: Option<Value>, form: &str| {
+        let mut mode = json!({"kind":"by_tools","targets":resolved("body"),
+            "tools":{"kind":"geometry","tools":tools,"extend":{"kind":"extended"}},
+            "kept":{"kind":"all","value":{"form":form}}});
+        if let Some(method) = method {
+            mode["method"] = method;
+        }
+        normalize(
+            &json!({"kind":"split","value":{"native_options":{},"source_settings":{},"mode":mode}}),
+        )
+    };
+    let row = split(resolved("face"), None, "bodies").unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(row["value"]["tool"]["kind"], "faces");
+    assert_eq!(row["value"]["extend"], true);
+    // The pieces of a body are bodies.
+    assert!(split(resolved("face"), None, "faces").is_err());
+    let curves =
+        picks(json!([{"target":{"kind":"sketch_entity","value":"test:model:sketch-entity#1"}}]));
+    let swept = json!({"kind":"project","value":{"kind":"sketch_normal"}});
+    let row = split(curves.clone(), Some(swept), "bodies").unwrap();
+    assert_eq!(row["value"]["tool"], json!({"kind":"path","value":curves}));
+    // Curves cut only by being swept, and the source has to say how.
+    assert!(split(curves, None, "bodies").is_err());
+}
+
+#[test]
+fn removed_bodies_are_bodies_of_the_input_state() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"remove","bodies":["test:brep:body#1"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let run_at = |at: Value, body: &str, retain: &str| {
+        let operation = json!({"kind":"delete_bodies","value":{"native_options":{},
+            "source_settings":{},"retain":retain,"bodies":{"at":at,
+            "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},
+                "resolved":[{"kind":"body","value":body}]}]}}}});
+        project(&operation, "remove", &plan, &sketches, &binder)
+    };
+    let run = |body: &str, retain: &str| run_at(json!({"kind":"input"}), body, retain);
+    let (row, _) = run("test:brep:body#1", "delete_selected").unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"delete_body","value":{"mode":"delete_selected","bodies":
+            {"kind":"historical","value":{"state":"input","bodies":["test:brep:body#1"]}}}})
+    );
+    // A pick in an earlier state names a body the input still holds, or none.
+    let earlier = json!({"kind":"pinned","value":{"kind":"after","value":
+        {"kind":"feature","value":"earlier"}}});
+    let (pinned, _) = run_at(earlier.clone(), "test:brep:body#1", "delete_selected").unwrap();
+    assert_eq!(pinned, row);
+    assert!(run_at(earlier, "test:brep:body#2", "delete_selected").is_err());
+    assert!(run("test:brep:body#2", "delete_selected").is_err());
+    assert!(run("test:brep:body#1", "").is_err());
+}
+
+#[test]
 fn boolean_projection_keeps_both_produced_operands() {
     let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
     let mut plan = Plan::new(&d).unwrap();
