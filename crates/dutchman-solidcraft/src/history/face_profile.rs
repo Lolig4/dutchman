@@ -2048,9 +2048,9 @@ fn prove(proof: &Proof, replay: &Replay) -> Result<bool, String> {
 }
 
 /// The sketch of a proven face profile as SolidCraft's own projection of those faces, which
-/// follows them when the design changes, in place of the drawn outline. A link names its face by
-/// a point on it: the names a replay gives faces change once the history is renumbered. `mirrored` is the side
-/// the proof took. None where the profile is no whole face of one body.
+/// follows them when the design changes, in place of the drawn outline. A link holds a point on
+/// its face and the name the replay gives it: after an edit the point may lie beside the face,
+/// and the name still finds it. `mirrored` is the side the proof took. None where the profile is no whole face of one body.
 pub(crate) fn linked(proof: &Proof, replay: &Replay, mirrored: bool) -> Option<Value> {
     if proof.unproven
         || proof.cylindrical_terminal
@@ -2060,12 +2060,15 @@ pub(crate) fn linked(proof: &Proof, replay: &Replay, mirrored: bool) -> Option<V
         return None;
     }
     let (_, identities) = prove_selected(proof, replay, &mut Vec::new()).ok()?;
-    let mut bodies = Vec::new();
+    let mut on_bodies = Vec::new();
     for (body, on) in &identities {
-        replay.faces.get(*body)?.get(*on)?;
-        bodies.push(replay.bodies.get(*body)?.0.as_str());
+        let face = replay.faces.get(*body)?.get(*on)?;
+        on_bodies.push((
+            replay.bodies.get(*body)?.0.as_str(),
+            Some(face.name.as_str()).filter(|name| !name.is_empty()),
+        ));
     }
-    links(proof, &bodies, mirrored)
+    links(proof, &on_bodies, mirrored)
 }
 
 /// The same for faces that all are on the body named `body`, before any replay shows it: only
@@ -2078,18 +2081,23 @@ pub(super) fn linked_on(proof: &Proof, body: &str) -> Option<Value> {
     {
         return None;
     }
-    links(proof, &vec![body; proof.faces.len()], false)
+    links(proof, &vec![(body, None); proof.faces.len()], false)
 }
 
-fn links(proof: &Proof, bodies: &[&str], mirrored: bool) -> Option<Value> {
+/// The sketch of links to the faces of `proof`, each on the body and with the face name given.
+fn links(proof: &Proof, on: &[(&str, Option<&str>)], mirrored: bool) -> Option<Value> {
     let mut links = Vec::new();
-    for (face, body_name) in proof.faces.iter().zip(bodies) {
+    for (face, (body_name, face_name)) in proof.faces.iter().zip(on) {
         let at = point_in(face, true, false).ok()?;
-        links.push(json!({
+        let mut link = json!({
             "id": format!("j{}", links.len() + 1),
             "kind": "project",
             "source": {"at": at, "body": body_name, "type": "face"},
-        }));
+        });
+        if let (Some(name), Some(fields)) = (face_name, link.as_object_mut()) {
+            fields.insert("face_name".to_owned(), json!(name));
+        }
+        links.push(link);
     }
     let at = links.first()?.pointer("/source/at")?.clone();
     let y = if mirrored {
@@ -3655,7 +3663,15 @@ mod tests {
                 sketch.pointer("/sketch/links/0/source/body"),
                 Some(&json!("body"))
             );
+            assert_eq!(
+                sketch.pointer("/sketch/links/0/face_name"),
+                Some(&json!("face"))
+            );
         }
+        // A face without a name is found by its point alone.
+        let nameless = named_replay(&mut edges, vec![flat_face("")]);
+        let sketch = linked(&proof, &nameless, false).unwrap();
+        assert!(sketch.pointer("/sketch/links/0/face_name").is_none());
         // A face the replay does not have is not projected.
         let none = named_replay(&mut edges, Vec::new());
         assert!(linked(&proof, &none, false).is_none());
