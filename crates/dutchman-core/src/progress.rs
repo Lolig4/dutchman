@@ -268,7 +268,23 @@ struct ActiveStep {
     thread: std::thread::ThreadId,
     started: Instant,
     step: RunningStep,
+    /// The consequence of the limit, shown only once a call of this step ran out of time.
+    on_timeout: Option<String>,
+    timeouts_before: u64,
 }
+
+thread_local! {
+    /// Calls that ran out of time on this thread, and the limit of the latest.
+    static TIMED_OUT: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Tells the running step of this thread that a call was stopped at its time limit. A step
+/// may make several calls, so its own elapsed time says nothing about that.
+pub fn note_timeout(limit: Duration) {
+    let limit = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    TIMED_OUT.with(|slot| slot.set((slot.get().0.saturating_add(1), limit)));
+}
+
 fn same_worker(a: &ActiveStep, b: &ActiveStep) -> bool {
     #[cfg(not(target_family = "wasm"))]
     {
@@ -287,16 +303,19 @@ pub struct StepGuard<'p, 'a> {
 }
 impl Drop for StepGuard<'_, '_> {
     fn drop(&mut self) {
-        let passed_limit = self.progress.steps.lock().is_ok_and(|steps| {
-            steps.iter().any(|s| {
-                s.id == self.id
-                    && s.step
-                        .limit_ms
-                        .is_some_and(|limit| s.started.elapsed().as_millis() >= u128::from(limit))
+        let (timeouts, limit) = TIMED_OUT.with(std::cell::Cell::get);
+        let stopped = self.progress.steps.lock().is_ok_and(|mut steps| {
+            steps.iter_mut().any(|s| {
+                if s.id != self.id || s.timeouts_before == timeouts || s.on_timeout.is_none() {
+                    return false;
+                }
+                s.step.limit_ms = Some(limit);
+                s.step.consequence = s.on_timeout.take();
+                true
             })
         });
-        // Preserve a timeout consequence even when the operation ends between heartbeats.
-        if passed_limit {
+        // The consequence of a timeout is shown before the step goes.
+        if stopped {
             self.progress.emit(None, false, false);
         }
         if let Ok(mut steps) = self.progress.steps.lock() {
@@ -471,9 +490,11 @@ impl<'a> Progress<'a> {
                     elapsed_ms: 0,
                     usual_ms,
                     limit_ms: limit.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-                    consequence: consequence.map(str::to_owned),
+                    consequence: None,
                     feature: None,
                 },
+                on_timeout: consequence.map(str::to_owned),
+                timeouts_before: TIMED_OUT.with(std::cell::Cell::get).0,
             });
         }
         self.emit(None, false, false);
@@ -956,6 +977,37 @@ mod running_tests {
         progress.design_read();
         let _member = progress.stage_step(StepKind::Reading, Some("Bracket.ipt"));
         assert_eq!(usual(), 30_000);
+    }
+
+    /// A step older than one call's limit, as a step of two calls can be, after a heartbeat.
+    fn old_step<'p, 'a>(progress: &'p Progress<'a>) -> StepGuard<'p, 'a> {
+        let step = progress.step(
+            StepKind::CheckingBlends,
+            Some("Bracket"),
+            Some(Duration::from_millis(1)),
+            Some("the check stopped, and the built design is kept"),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        progress.heartbeat();
+        step
+    }
+
+    #[test]
+    fn a_step_says_stopped_only_after_a_call_timed_out() {
+        let lines = Mutex::new(Vec::new());
+        let callback = |event: ProgressEvent| lines.lock().unwrap().push(event.running_line());
+        let progress = Progress::new(&callback);
+        drop(old_step(&progress));
+        assert!(lines.lock().unwrap().iter().all(|l| !l.contains("stopped")));
+        lines.lock().unwrap().clear();
+        let running = old_step(&progress);
+        note_timeout(Duration::from_millis(1));
+        drop(running);
+        assert!(lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("limit and stopped; the built design is kept.")));
     }
 
     #[test]

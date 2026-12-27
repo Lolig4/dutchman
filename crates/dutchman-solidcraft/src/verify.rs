@@ -1432,6 +1432,7 @@ fn probe_version_once(cli: &Path, timeout: Duration) -> Result<(VersionProbe, bo
             Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
+                dutchman_core::note_timeout(timeout);
                 return blocked_failure(cli).map_or(Ok((None, true)), Err);
             }
             Ok(None) => std::thread::sleep(POLL),
@@ -3336,6 +3337,7 @@ pub(crate) fn evaluate_json(
             Ok(None) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
+                dutchman_core::note_timeout(timeout);
                 return Err(blocked_failure(cli).unwrap_or_else(|| {
                     format!("{} timed out after {} s", cli.display(), timeout.as_secs())
                 }));
@@ -4033,12 +4035,16 @@ fn wait(
     cli: &Path,
     deadline: Option<Instant>,
 ) -> Result<std::process::ExitStatus, String> {
+    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if deadline.is_some_and(|limit| Instant::now() >= limit) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                dutchman_core::note_timeout(
+                    deadline.map_or_else(Duration::default, |limit| limit - started),
+                );
                 return Err(
                     blocked_failure(cli).unwrap_or_else(|| format!("{} timed out", cli.display()))
                 );
