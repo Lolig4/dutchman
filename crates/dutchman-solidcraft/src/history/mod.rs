@@ -67,6 +67,7 @@ mod thin;
 mod thread;
 mod wire;
 
+pub(crate) use blend::arrangements;
 pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1936,6 +1937,9 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
+    /// Set for the feature being mapped: the arrangement of its edge sets, when it is a fillet
+    /// written otherwise than the source states ([`blend::arranged`]).
+    arrangement: Option<usize>,
     /// Whether SolidCraft refused the step in every way it can be read.
     refused_as_read: bool,
     /// Source ids of later features that re-apply to a base body already holding their result.
@@ -2041,6 +2045,7 @@ impl<'a> Context<'a> {
             profile_unverified: false,
             profile_mismatch: false,
             curved_end: false,
+            arrangement: None,
             refused_as_read: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -3228,6 +3233,10 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        ctx.arrangement = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| check.arrangement(id));
         ctx.refused_as_read = false;
         let bridge = feature
             .get("id")

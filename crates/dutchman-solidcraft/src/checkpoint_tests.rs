@@ -1588,9 +1588,14 @@ fn a_fillet_whose_chain_gives_another_body_is_tried_without_it() {
     assert_eq!(stop(&refused), Some(1));
     let cause = refused.causes.get(&1).copied();
     assert_eq!(cause, Some(Cause::Differs));
-    let next = next_for(&refused.features[1], 1, cause, &Retries::default(), || {
-        false
-    });
+    let next = next_for(
+        &refused.features[1],
+        1,
+        cause,
+        &Retries::default(),
+        || false,
+        || 0,
+    );
     assert_eq!(next, Some(Next::Unchain("f1".to_owned())));
     // Written so, the recorded body confirms it.
     let mut unchained = history.clone();

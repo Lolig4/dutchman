@@ -120,6 +120,10 @@ const SETS_UNREAD: &str = "its source set records cannot be read, so whether it 
 const OVERLAPPING_CHAINS: &str = "overlapping blend groups with different tangent-chain settings are not supported yet: their combined edge selection cannot be proven equivalent";
 const SETS_UNMATCHED: &str = "its source sets do not line up with its edge groups, so which of them run on along tangent edges cannot be told yet";
 
+const ARRANGED: &str = "its edge sets are rounded one after the other, in an order SolidCraft \
+    builds, and keep the edge past a face narrower than the round: only so the step gives the \
+    recorded body";
+
 type Segment = (V3, V3);
 
 /// A blend whose input edges wait for SolidCraft's replay of the history before it.
@@ -399,12 +403,22 @@ pub(super) fn map(
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
     let mut taken: Vec<(Value, BTreeSet<(String, String)>)> = Vec::new();
-    for group in &folded(feature, &groups, ctx) {
+    let mut groups = folded(feature, &groups, ctx);
+    let arrangement = ctx.arrangement.filter(|_| kind == "fillet");
+    if let Some(way) = arrangement {
+        groups = arranged(groups, way);
+        report.push(Severity::Info, describe(feature), ARRANGED);
+    }
+    for group in &groups {
         let Some(group) = without_taken(group, &mut taken) else {
             continue;
         };
         let trimmed = !mapped.is_empty();
-        mapped.push(self::group(feature, kind, &group, ctx, report, trimmed)?);
+        let mut built = self::group(feature, kind, &group, ctx, report, trimmed)?;
+        if let Some(fields) = built.0.as_object_mut().filter(|_| arrangement.is_some()) {
+            fields.insert("overflow".to_owned(), json!("keep_edges"));
+        }
+        mapped.push(built);
     }
     let last = mapped.len().saturating_sub(1);
     let mut main = None;
@@ -614,6 +628,69 @@ fn source_chains(feature: &Value, kind: &str, groups: usize) -> Result<Vec<Optio
     match chains.first() {
         Some(first) if chains.iter().all(|chain| chain == first) => Ok(vec![*first; groups]),
         _ => Err(SETS_UNMATCHED.to_owned()),
+    }
+}
+
+/// The orders in which `count` edge sets are tried one after the other: the stated one first, then
+/// every other one of up to three sets. More sets have too many, so only each start of the stated
+/// order and of its reverse.
+fn orders(count: usize) -> Vec<Vec<usize>> {
+    if count == 3 {
+        return [
+            [0, 1, 2],
+            [2, 1, 0],
+            [1, 2, 0],
+            [2, 0, 1],
+            [0, 2, 1],
+            [1, 0, 2],
+        ]
+        .map(Vec::from)
+        .into();
+    }
+    let turned = |start: usize| (0..count).map(move |n| (start + n) % count);
+    let mut orders: Vec<Vec<usize>> = Vec::new();
+    for start in 0..count.min(3) {
+        for order in [
+            turned(start).collect::<Vec<_>>(),
+            turned(start)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect(),
+        ] {
+            if !orders.contains(&order) {
+                orders.push(order);
+            }
+        }
+    }
+    orders
+}
+
+/// In how many ways the edge sets of the source fillet `id` can be [`arranged`].
+pub(crate) fn arrangements(model: &dutchman_core::Model, id: &str) -> usize {
+    let mut features = model.ir.design.features.iter();
+    features
+        .find(|feature| feature.id.as_str() == id)
+        .and_then(|feature| serde_json::to_value(feature).ok())
+        .and_then(|feature| Some(super::operation(&feature).get("groups")?.as_array()?.len()))
+        .map_or(0, |count| orders(count).len())
+}
+
+/// `groups` in the order of the arrangement `way`, counted from one. The source rounds all its
+/// edge sets at once, while SolidCraft gets a feature for each: a set that uses up a face, or that
+/// ends on one another set still rounds, only builds after that other set. Each is then also
+/// asked to keep the edge past a face narrower than the round, as the source does. Which way is
+/// right only the body recorded after the step tells.
+fn arranged(groups: Vec<Value>, way: usize) -> Vec<Value> {
+    let order = way
+        .checked_sub(1)
+        .and_then(|at| orders(groups.len()).into_iter().nth(at));
+    match order {
+        Some(order) => order
+            .into_iter()
+            .filter_map(|at| groups.get(at).cloned())
+            .collect(),
+        None => groups,
     }
 }
 
@@ -5723,8 +5800,19 @@ mod tests {
         properties: Value,
         target: Option<crate::SolidCraftVersion>,
     ) -> Result<(Value, Vec<Value>), String> {
+        blend_arranged(kind, groups, properties, target, None)
+    }
+
+    fn blend_arranged(
+        kind: &str,
+        groups: Value,
+        properties: Value,
+        target: Option<crate::SolidCraftVersion>,
+        arrangement: Option<usize>,
+    ) -> Result<(Value, Vec<Value>), String> {
         let model = blend_edges();
         let mut ctx = Context::testing(&model);
+        ctx.arrangement = arrangement;
         if let Some(target) = target {
             ctx.target_version = target;
         }
@@ -5741,6 +5829,60 @@ mod tests {
             assert!(ctx.blends.is_empty() && ctx.extra.is_empty());
         }
         mapped.map(|main| (main, ctx.extra.clone()))
+    }
+
+    #[test]
+    fn every_order_of_up_to_three_edge_sets_is_tried_once_the_stated_one_first() {
+        for (count, ways) in [(1, 1), (2, 2), (3, 6), (4, 6), (9, 6)] {
+            let orders = super::orders(count);
+            assert_eq!(orders.len(), ways);
+            assert!(orders[0].iter().copied().eq(0..count));
+            let distinct: std::collections::BTreeSet<_> = orders.iter().collect();
+            assert_eq!(distinct.len(), ways);
+            for order in &orders {
+                let mut sorted = order.clone();
+                sorted.sort_unstable();
+                assert!(sorted.into_iter().eq(0..count));
+            }
+        }
+    }
+
+    #[test]
+    fn an_arranged_fillet_rounds_its_sets_in_that_order_and_keeps_edges() {
+        let radii = |arrangement| {
+            let groups = json!([rounded(&["a"], 2.0), rounded(&["p"], 3.0)]);
+            let (main, extra) =
+                blend_arranged("fillet", groups, json!({}), None, arrangement).unwrap();
+            let written = extra.iter().chain([&main]);
+            written
+                .map(|out| {
+                    (
+                        out["radius"].to_string(),
+                        out["overflow"].as_str().is_some(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let stated = radii(None);
+        assert!(stated.iter().all(|(_, keeps)| !keeps));
+        let same = radii(Some(1));
+        let turned = radii(Some(2));
+        assert!(same.iter().chain(&turned).all(|(_, keeps)| *keeps));
+        assert!(same
+            .iter()
+            .map(|(r, _)| r)
+            .eq(stated.iter().map(|(r, _)| r)));
+        assert!(turned
+            .iter()
+            .rev()
+            .map(|(r, _)| r)
+            .eq(stated.iter().map(|(r, _)| r)));
+        assert_ne!(turned[0].0, turned[1].0);
+        // A chamfer has no such choice.
+        let group = json!({"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 1.0}});
+        let (main, _) =
+            blend_arranged("chamfer", json!([group]), json!({}), None, Some(1)).unwrap();
+        assert!(main.get("overflow").is_none());
     }
 
     /// The loss code a refusal carries in the import report.

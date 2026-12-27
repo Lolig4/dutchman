@@ -79,13 +79,22 @@ pub(crate) struct Retries {
     pub(crate) merge_fillets: bool,
     /// The source fillets to write without tangent chain: only the picked edges are rounded.
     pub(crate) unchained: BTreeSet<String>,
+    /// The arrangement to write a source fillet's edge sets in, by id
+    /// ([`super::blend::arranged`]); [`AS_STATED`] once every one was tried.
+    pub(crate) arranged: BTreeMap<String, usize>,
 }
+
+/// No arrangement: the edge sets as the source states them.
+pub(crate) const AS_STATED: usize = usize::MAX;
 
 impl Retries {
     /// Bridges the step, and forgets the bridges after it: they were chosen behind a step that
     /// did not give the recorded body, and may be rebuildable now.
     fn bridge(&mut self, id: String, bridge: Bridge) {
         self.bridges.retain(|_, later| later.at < bridge.at);
+        if let Some(arranged) = self.arranged.get_mut(&id) {
+            *arranged = AS_STATED;
+        }
         self.bridges.insert(id, bridge);
     }
 }
@@ -99,18 +108,22 @@ pub(crate) enum Next {
     MergeFillets,
     /// Round only the picked edges of this source fillet, not those tangent to them.
     Unchain(String),
+    /// Write this source fillet's edge sets in this arrangement, with its chain.
+    Arrange(String, usize),
     /// Nothing else rebuilds the step.
     Bridge(String, Bridge),
 }
 
 /// What to try for the blocked `row`, at `at`. `merged_goes_further` says whether the history
-/// gets past it with a fillet's edge groups read as one; it is asked only for a fillet.
+/// gets past it with a fillet's edge groups read as one, and `arrangements` in how many ways its
+/// edge sets can be arranged; both are asked only for a fillet.
 pub(crate) fn next_for(
     row: &FeatureOutcome,
     at: usize,
     cause: Option<Cause>,
     tried: &Retries,
     merged_goes_further: impl FnOnce() -> bool,
+    arrangements: impl FnOnce() -> usize,
 ) -> Option<Next> {
     let id = row.source_id.clone()?;
     let reason = row.reason.clone().unwrap_or_default();
@@ -123,6 +136,10 @@ pub(crate) fn next_for(
     let cause = cause.filter(|cause| Cause::bridged(Some(*cause)))?;
     if row.kind == "fillet" && !tried.unchained.contains(&id) {
         return Some(Next::Unchain(id));
+    }
+    let tried = tried.arranged.get(&id).copied().unwrap_or(0);
+    if row.kind == "fillet" && tried != AS_STATED && tried < arrangements() {
+        return Some(Next::Arrange(id, tried.saturating_add(1)));
     }
     Some(Next::Bridge(id, Bridge { at, reason, cause }))
 }
@@ -308,6 +325,9 @@ pub(crate) fn run<T: Attempt, E>(
                 Some(Next::Contradicted(id)) if retries.contradicted.insert(id.clone()) => {}
                 Some(Next::MergeFillets) if !retries.merge_fillets => retries.merge_fillets = true,
                 Some(Next::Unchain(id)) if retries.unchained.insert(id.clone()) => {}
+                Some(Next::Arrange(id, way)) if retries.arranged.get(&id) != Some(&way) => {
+                    retries.arranged.insert(id, way);
+                }
                 Some(Next::Bridge(id, bridge)) if retries.bridges.contains_key(&id) => {
                     // The import of a chosen step did not work: no whole run is needed to
                     // see that.

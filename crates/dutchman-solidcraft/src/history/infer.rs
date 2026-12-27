@@ -120,6 +120,12 @@ pub(crate) trait Host {
         false
     }
 
+    /// The arrangement to write the edge sets of the source fillet `id` in
+    /// ([`super::blend::arranged`]). `None`: as the source states them.
+    fn arrangement(&self, _id: &str) -> Option<usize> {
+        None
+    }
+
     /// Whether the edge groups of one size of a fillet are read as one ([`crate::fillet_merge`]).
     fn merges_fillets(&self) -> bool {
         false

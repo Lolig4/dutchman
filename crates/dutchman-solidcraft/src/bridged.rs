@@ -115,6 +115,7 @@ impl SolidCraftWriter {
             .extend(retries.contradicted.iter().cloned());
         writer.merge_fillets |= retries.merge_fillets;
         writer.unchained.extend(retries.unchained.iter().cloned());
+        writer.arranged.extend(retries.arranged.clone());
         writer
     }
 
@@ -244,6 +245,7 @@ impl SolidCraftWriter {
             contradicted: self.contradicted.clone(),
             merge_fillets: self.merge_fillets,
             unchained: self.unchained.clone(),
+            arranged: self.arranged.clone(),
         };
         if let Some(at) = bridge::stop(&mapping) {
             let Some(row) = mapping.features.get(at) else {
@@ -267,6 +269,18 @@ impl SolidCraftWriter {
                             mapping.result.is_ok()
                                 && bridge::stop(&mapping).is_none_or(|next| next > at)
                         })
+                },
+                || {
+                    // Only the recorded body can tell which arrangement is the source's.
+                    let id = row.source_id.as_deref().unwrap_or_default();
+                    let measured = stored
+                        .after(model, id)
+                        .is_some_and(|step| step.bodies.iter().any(|body| body.volume.is_some()));
+                    if measured {
+                        history::arrangements(model, id)
+                    } else {
+                        0
+                    }
                 },
             ));
         }

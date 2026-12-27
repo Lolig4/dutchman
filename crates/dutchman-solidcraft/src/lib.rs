@@ -161,6 +161,8 @@ pub struct SolidCraftWriter {
     merge_fillets: bool,
     /// The source fillets to write without tangent chain.
     unchained: std::collections::BTreeSet<String>,
+    /// The arrangement of the edge sets of these source fillets.
+    arranged: std::collections::BTreeMap<String, usize>,
     /// The source features whose recorded result is imported in their place.
     bridges: std::sync::Arc<std::collections::BTreeMap<String, history::bridge::Bridge>>,
 }
@@ -198,6 +200,7 @@ impl Default for SolidCraftWriter {
             contradicted: Default::default(),
             merge_fillets: false,
             unchained: Default::default(),
+            arranged: Default::default(),
             bridges: Default::default(),
         }
     }
@@ -3792,6 +3795,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.unchains(id)
     }
 
+    fn arrangement(&self, id: &str) -> Option<usize> {
+        self.0.arrangement(id)
+    }
+
     fn refuses(&mut self, prefix: &history::History) -> Option<String> {
         self.0.refuses(prefix)
     }
@@ -3877,7 +3884,12 @@ impl history::infer::Host for Measuring<'_, '_> {
     }
 
     fn unchains(&self, id: &str) -> bool {
-        self.writer.unchained.contains(id)
+        self.writer.unchained.contains(id) && self.arrangement(id).is_none()
+    }
+
+    fn arrangement(&self, id: &str) -> Option<usize> {
+        let way = self.writer.arranged.get(id).copied();
+        way.filter(|way| *way != history::bridge::AS_STATED)
     }
 
     fn refuses(&mut self, prefix: &history::History) -> Option<String> {
