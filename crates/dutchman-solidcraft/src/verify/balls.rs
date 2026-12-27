@@ -2,10 +2,16 @@
 //!
 //! The corner where round edges meet is a piece of a ball. SolidCraft may build it as a
 //! free-form surface that describes the ball exactly, and then counts one spherical face fewer
-//! than the source has. A cylinder a later rounding runs on to may become such a surface too. A
-//! count can't tell that from a missing face, the faces themselves can: each ball (or cylinder)
-//! face of the source has to be there as a face of its own, in the same place, with the same
-//! area, with its whole boundary on that surface and with the surface's points inside it on it.
+//! than the source has. A count can't tell that from a missing face, the faces themselves can:
+//! each ball face of the source has to be there as a face of its own, in the same place, with the
+//! same area, with its whole boundary on that ball and with the ball's points inside it on it.
+//!
+//! A cylinder that a later rounding runs on to may become such a surface too. Walls are often
+//! split otherwise than in the source, so not every cylinder face finds its own: the free-form
+//! faces proven in the same way to lie on a cylinder face of the source are counted as the
+//! cylinders they are, and then the count has to be the source's. Unlike a ball corner such a
+//! face can be hollowed out by its neighbors, and the way from its middle to an edge leave it:
+//! the source's own face tells which points are inside.
 
 use std::time::Duration;
 
@@ -29,6 +35,23 @@ struct Round {
     center: V3,
     axis: Option<V3>,
     radius: f64,
+}
+
+/// How far, in millimeters, the middle of a cylinder face may lie from the source's, and its
+/// boundary along it. The face's points lie on the cylinder to [`FACE_POSITION_MM`], but the
+/// source trims it along curves fitted to where it crosses other round faces.
+const TRIMMED_MM: f64 = 1e-3;
+
+/// A point that has to lie on a free-form face of the replay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Inside {
+    /// The index of that face.
+    face: u64,
+    /// The index of the source's face, where only that can tell whether the point is inside it.
+    source: Option<u64>,
+    /// The edge of the face the point is on the way to.
+    edge: usize,
+    at: V3,
 }
 
 /// A face of the source that lies on a ball or a cylinder.
@@ -110,13 +133,11 @@ impl Round {
     }
 
     /// Whether SolidCraft may list a face on this surface as `face`: by its own kind, as a
-    /// free-form one, or, for a ball, as a torus whose center line has shrunk to the ball's
+    /// free-form one (a cylinder only so: the others are counted already), or, for a ball, as a torus whose center line has shrunk to the ball's
     /// center.
     fn listed_as(&self, face: &Value) -> bool {
         match (kind(face), self.axis) {
-            (Some("other" | "spline"), _)
-            | (Some("sphere"), None)
-            | (Some("cylinder"), Some(_)) => true,
+            (Some("other" | "spline"), _) | (Some("sphere"), None) => true,
             (Some("torus"), None) => face.get("torus").is_some_and(|torus| {
                 let size = |key: &str| torus.get(key).and_then(Value::as_f64);
                 size("major").is_some_and(|major| major.abs() <= FACE_POSITION_MM)
@@ -140,15 +161,15 @@ impl Ball {
     }
 
     /// Whether `face`, bounded by `edges`, is this one: as large as it to within a shift of
-    /// [`FACE_POSITION_MM`] along the surface's radius, in its place, and with its boundary on
-    /// the surface.
+    /// [`FACE_POSITION_MM`] ([`TRIMMED_MM`] for a cylinder) along the surface's radius, in its
+    /// place, and with its boundary on the surface.
     fn is(&self, face: &Value, edges: &[&ReplayedEdge]) -> bool {
         let on = |p: V3| self.round.holds(p);
-        let shift = 2.0 * FACE_POSITION_MM * self.area / self.round.radius;
+        let slack = self.round.axis.map_or(FACE_POSITION_MM, |_| TRIMMED_MM);
+        let shift = 2.0 * slack * self.area / self.round.radius;
         self.round.listed_as(face)
             && area(face).is_some_and(|area| (area - self.area).abs() <= shift)
-            && vector(face.get("centroid"))
-                .is_some_and(|at| distance(at, self.centroid) <= FACE_POSITION_MM)
+            && vector(face.get("centroid")).is_some_and(|at| distance(at, self.centroid) <= slack)
             && !edges.is_empty()
             && edges
                 .iter()
@@ -156,17 +177,18 @@ impl Ball {
     }
 
     /// Points of the surface inside the face `edges` bound: its middle, and some on the way from
-    /// there to each edge.
-    fn inside(&self, edges: &[&ReplayedEdge]) -> Option<Vec<V3>> {
+    /// there to each edge, each with that edge's place in `edges`.
+    fn inside(&self, edges: &[&ReplayedEdge]) -> Option<Vec<(usize, V3)>> {
         let middle = self.round.toward(self.centroid)?;
-        let mut points = vec![middle];
-        for edge in edges {
+        let mut points = vec![(0, middle)];
+        for (place, edge) in edges.iter().enumerate() {
             for end in [edge.start, edge.mid] {
                 for part in INSIDE {
                     let [x, y, z] = middle;
                     let [ex, ey, ez] = end;
                     let at = |from: f64, to: f64| from + (to - from) * part;
-                    points.push(self.round.toward([at(x, ex), at(y, ey), at(z, ez)])?);
+                    let on = self.round.toward([at(x, ex), at(y, ey), at(z, ez)])?;
+                    points.push((place, on));
                 }
             }
         }
@@ -183,15 +205,15 @@ fn off(answer: &Value) -> Option<f64> {
         .filter(|off| off.is_finite())
 }
 
-/// The points that have to lie on free-form faces, each with the index of its face, where every
-/// face of the `lacking` kinds among the source's `faces` is one of the `written` ones, each
-/// another one. None where one isn't or something is unread.
+/// The points that have to lie on free-form faces, where of each of the `lacking` kinds as many of the source's `faces` as it says are among the `written` ones,
+/// each another one: of balls every one, of cylinders the free-form ones the count lacks. None
+/// where they aren't or something is unread.
 fn all_there(
     faces: &[Value],
     written: &[Value],
     edges: &[ReplayedEdge],
-    lacking: &[&str],
-) -> Option<Vec<(u64, V3)>> {
+    lacking: &[(&str, u64)],
+) -> Option<Vec<Inside>> {
     let names: Vec<&str> = written
         .iter()
         .map(|face| face.get("name")?.as_str())
@@ -212,42 +234,85 @@ fn all_there(
     }
     let mut taken = vec![false; written.len()];
     let mut points = Vec::new();
-    let wanted = |face: &&Value| kind(face).is_some_and(|kind| lacking.contains(&kind));
-    for face in faces.iter().filter(wanted) {
-        let ball = Ball::read(face)?;
-        let found = written
-            .iter()
-            .zip(&around)
-            .zip(&mut taken)
-            .find(|((face, edges), taken)| !**taken && ball.is(face, edges));
-        let ((face, edges), taken) = found?;
-        *taken = true;
-        if !matches!(kind(face), Some("sphere" | "cylinder")) {
-            let index = face.get("index")?.as_u64()?;
-            points.extend(ball.inside(edges)?.into_iter().map(|at| (index, at)));
+    for (lacks, missing) in lacking {
+        let mut found = 0;
+        for source in faces.iter().filter(|face| kind(face) == Some(lacks)) {
+            let ball = Ball::read(source)?;
+            let there = written
+                .iter()
+                .zip(&around)
+                .zip(&mut taken)
+                .find(|((face, edges), taken)| !**taken && ball.is(face, edges));
+            let Some(((face, edges), taken)) = there else {
+                if ball.round.axis.is_some() {
+                    continue;
+                }
+                return None;
+            };
+            *taken = true;
+            found += 1;
+            if kind(face) != Some("sphere") {
+                let index = |face: &Value| face.get("index")?.as_u64();
+                let face = index(face)?;
+                let source = match ball.round.axis {
+                    Some(_) => Some(index(source)?),
+                    None => None,
+                };
+                points.extend(ball.inside(edges)?.into_iter().map(|(edge, at)| Inside {
+                    face,
+                    source,
+                    edge,
+                    at,
+                }));
+            }
+        }
+        if *lacks == "cylinder" && found != *missing {
+            return None;
         }
     }
     Some(points)
 }
 
-/// The kinds of round faces the replay lacks, where it lacks nothing else by their counts:
-/// `check` is a failed comparison of them.
-fn only_rounds_missing(check: &Value) -> Option<Vec<&'static str>> {
-    let count = |side: &str, kind: &str| check.get(side)?.get(kind)?.as_u64();
-    let enough = |kind: &str| {
-        let (source, written) = count("source", kind).zip(count("written", kind))?;
-        Some(written >= source)
-    };
-    if check.get("status").and_then(Value::as_str) != Some("fail") {
-        return None;
+/// The `points` that lie on the source's faces, each with the index of its replayed face: `on`
+/// says so for those the source's face was asked about. None where none is left on the way to one
+/// of a face's edges.
+fn on_source(points: Vec<Inside>, on: &[bool]) -> Option<Vec<(u64, V3)>> {
+    let mut on = on.iter();
+    let mut left = Vec::new();
+    let mut ways: Vec<((u64, usize), bool)> = Vec::new();
+    for point in points {
+        let kept = point.source.is_none() || *on.next()?;
+        let way = (point.face, point.edge);
+        match ways.iter_mut().find(|(known, _)| *known == way) {
+            Some((_, some)) => *some |= kept,
+            None => ways.push((way, kept)),
+        }
+        if kept {
+            left.push((point.face, point.at));
+        }
     }
-    for kind in ["plane", "cone"] {
-        enough(kind).filter(|enough| *enough)?;
+    (on.next().is_none() && ways.iter().all(|(_, some)| *some)).then_some(left)
+}
+
+/// The kinds of round faces the replay lacks and how many of each, where it lacks nothing else
+/// by their counts: `check` is a failed comparison of them.
+fn only_rounds_missing(check: &Value) -> Option<Vec<(&'static str, u64)>> {
+    let count = |side: &str, kind: &str| check.get(side)?.get(kind)?.as_u64();
+    let missing = |kind: &str| {
+        let (source, written) = count("source", kind).zip(count("written", kind))?;
+        Some(source.saturating_sub(written))
+    };
+    if check.get("status").and_then(Value::as_str) != Some("fail")
+        || missing("plane")? > 0
+        || missing("cone")? > 0
+    {
+        return None;
     }
     let mut lacking = Vec::new();
     for kind in ["cylinder", "sphere"] {
-        if !enough(kind)? {
-            lacking.push(kind);
+        let missing = missing(kind)?;
+        if missing > 0 {
+            lacking.push((kind, missing));
         }
     }
     (!lacking.is_empty()).then_some(lacking)
@@ -304,23 +369,38 @@ pub(super) fn confirm(
             // The middle of a display triangle, which SolidCraft lists for such a face, isn't on
             // it. These are points of the round surface, measured to the face itself.
             let points = all_there(&faces, &there, &edges, &lacking)?;
-            let script: Vec<Value> = points
+            let measured = |design: &[u8], body: &str, points: &[(u64, V3)]| {
+                let script: Vec<Value> = points
+                    .iter()
+                    .map(|(face, at)| {
+                        json!({"command": "inspect.measure", "params": {"items": [
+                            {"type": "vertex", "body": body, "point": at},
+                            {"type": "face", "body": body, "index": face}]}})
+                    })
+                    .collect();
+                let answers = cli.run(design, &script, timeout, "face points").ok()?;
+                let on = |answer| off(answer).map(|off| off <= FACE_POSITION_MM);
+                let on: Vec<bool> = answers.iter().map(on).collect::<Option<_>>()?;
+                (on.len() == points.len()).then_some(on)
+            };
+            let asked: Vec<(u64, V3)> = points
                 .iter()
-                .map(|(face, at)| {
-                    json!({"command": "inspect.measure", "params": {"items": [
-                        {"type": "vertex", "body": to, "point": at},
-                        {"type": "face", "body": to, "index": face}]}})
-                })
+                .filter_map(|point| Some((point.source?, point.at)))
                 .collect();
-            let answers = cli.run(history, &script, timeout, "face points").ok()?;
-            let on = |answer| off(answer).is_some_and(|off| off <= FACE_POSITION_MM);
-            Some(!points.is_empty() && answers.len() == points.len() && answers.iter().all(on))
+            let there = if asked.is_empty() {
+                Vec::new()
+            } else {
+                measured(original, &from, &asked)?
+            };
+            let points = on_source(points, &there)?;
+            let on = measured(history, &to, &points)?;
+            Some(!on.is_empty() && on.into_iter().all(|on| on))
         })();
         if let (Some(true), Some(fields)) = (proven, check.as_object_mut()) {
             fields.insert("status".to_owned(), json!("pass"));
             fields.insert(
                 "reason".to_owned(),
-                json!("each round source face of a kind the replay has fewer of has a replayed face of its own with its place, area, boundary and inside; SolidCraft measures some of them as free-form"),
+                json!("each spherical source face, and as many cylindrical ones as the count lacks, has a replayed face of its own with its place, area, boundary and inside; SolidCraft measures some of them as free-form"),
             );
         }
     }
@@ -562,7 +642,7 @@ mod tests {
                 edge([0.0, 2.0, 0.0], [0.0, 2.0, 1.5], [0.0, 2.0, 3.0]),
             ]
         };
-        let there = |written: Value, lean: f64, lacking: &[&str]| {
+        let there = |written: Value, lean: f64, lacking: &[(&str, u64)]| {
             let other = json!({"name": "b", "surface_type": "plane"});
             all_there(
                 &[face("cylinder")],
@@ -571,17 +651,40 @@ mod tests {
                 lacking,
             )
         };
-        let points = there(face("spline"), 0.0, &["cylinder"]).unwrap();
+        let one = &[("cylinder", 1)][..];
+        let points = there(face("spline"), 0.0, one).unwrap();
         assert_eq!(points.len(), 1 + 4 * 2 * INSIDE.len());
-        for (index, [x, y, z]) in points {
-            assert_eq!(index, 7);
+        for point in &points {
+            let [x, y, z] = point.at;
+            assert_eq!((point.face, point.source), (7, Some(7)));
             assert!((x.hypot(y) - 2.0).abs() < 1e-12 && (0.0..=3.0).contains(&z));
         }
-        // One listed as a cylinder needs no points; one whose edge leaves it is not it.
-        assert_eq!(there(face("cylinder"), 0.0, &["cylinder"]), Some(vec![]));
-        assert_eq!(there(face("spline"), 0.001, &["cylinder"]), None);
-        assert_eq!(there(face("torus"), 0.0, &["cylinder"]), None);
-        assert_eq!(there(face("torus"), 0.0, &["sphere"]), Some(vec![]));
+        // Points off the source's face are not inside (the fifth is on the way to the middle of an
+        // edge, where no other is); one has to be left toward each edge.
+        let mut on = vec![true; points.len()];
+        on[5] = false;
+        let left = on_source(points.clone(), &on).unwrap();
+        assert_eq!(left.len(), points.len() - 1);
+        assert!(left.iter().all(|(_, at)| *at != points[5].at));
+        for (on, point) in on.iter_mut().zip(&points) {
+            *on = point.edge != 2;
+        }
+        assert_eq!(on_source(points.clone(), &on), None);
+        assert_eq!(on_source(points, &[true]), None);
+        // The source trims round faces along fitted curves: its middle may lie a little off.
+        let moved = |by: f64| {
+            let mut face = face("spline");
+            face["centroid"][2] = json!(1.5 + by);
+            there(face, 0.0, one).is_some()
+        };
+        assert!(moved(1e-4));
+        assert!(!moved(2e-3));
+        // One listed as a cylinder is counted already; one whose edge leaves the cylinder is not
+        // it; and one found does not stand for two missing.
+        assert_eq!(there(face("cylinder"), 0.0, one), None);
+        assert_eq!(there(face("spline"), 0.0001, one), None);
+        assert_eq!(there(face("torus"), 0.0, one), None);
+        assert_eq!(there(face("spline"), 0.0, &[("cylinder", 2)]), None);
     }
 
     #[test]
