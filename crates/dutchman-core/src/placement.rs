@@ -183,4 +183,45 @@ mod tests {
         }
         assert_eq!(column(&turned, 3), [30.0, 5.0, -2.0]);
     }
+
+    #[test]
+    fn nested_reflections_move_the_inner_origin_and_cancel_handedness() {
+        // Outer: x -> 100 - x. Inner: x -> 20 - x, y -> y + 10.
+        let outer = [
+            [-1.0, 0.0, 0.0, 100.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let inner = [
+            [-1.0, 0.0, 0.0, 20.0],
+            [0.0, 1.0, 0.0, 10.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let world = compose(&outer, &inner);
+        assert_eq!(
+            world,
+            [
+                [1.0, 0.0, 0.0, 80.0],
+                [0.0, 1.0, 0.0, 10.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]
+        );
+        assert_eq!(rigid(&world), Ok((world, false)));
+        let (outer_turn, reflected) = rigid(&outer).unwrap();
+        assert!(reflected);
+        // This is the writer's recursion: reflect the child's placement on the left,
+        // including its translation, before deciding whether its geometry needs mirroring.
+        let child = compose(&MIRROR_X, &inner);
+        assert!(!rigid(&child).unwrap().1);
+        assert_eq!(compose(&outer_turn, &child), world);
+        assert_eq!(
+            compose(&outer, &MIRROR_X),
+            [
+                [1.0, 0.0, 0.0, 100.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]
+        );
+        assert_eq!(compose(&inverse(&outer), &outer), IDENTITY);
+    }
 }

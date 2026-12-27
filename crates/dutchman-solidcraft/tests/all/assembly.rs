@@ -2715,7 +2715,7 @@ fn assert_proper_occurrences(doc: &Value) {
     }
 }
 
-fn definition_points(bytes: &[u8], component: &Value) -> Vec<[f64; 3]> {
+fn definition_model(bytes: &[u8], component: &Value) -> Model {
     let doc = document(bytes);
     let feature = doc["features"]
         .as_array()
@@ -2732,8 +2732,11 @@ fn definition_points(bytes: &[u8], component: &Value) -> Vec<[f64; 3]> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("definition.step");
     std::fs::write(&path, step).unwrap();
-    let model = read(Format::Step, &path, &mut Report::default()).unwrap();
-    model
+    read(Format::Step, &path, &mut Report::default()).unwrap()
+}
+
+fn definition_points(bytes: &[u8], component: &Value) -> Vec<[f64; 3]> {
+    definition_model(bytes, component)
         .ir
         .geometry
         .points
@@ -2820,6 +2823,557 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
                 })
         }));
     }
+}
+
+/// An invented L plate, 40 x 20 plus 10 x 10, from Z = -4 to 0. The 4 x 4
+/// blind square hole has its mouth centered at (30, 10, 0) and stops at Z = -2.
+/// Unequal legs rule out vertical symmetry planes; the blind hole rules out the
+/// mid-thickness plane. All faces are planar, so signed tetrahedra give exact mass
+/// properties without a kernel, tessellation, or a bounding-box approximation.
+fn one_sided_plate() -> Model {
+    use std::collections::BTreeMap;
+    let mut wire =
+        dutchman_core::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+    let outline = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 20.0],
+        [10.0, 20.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let hole = [[28.0, 8.0], [32.0, 8.0], [32.0, 12.0], [28.0, 12.0]];
+    let mut positions = Vec::new();
+    for z in [-4.0, 0.0] {
+        positions.extend(outline.map(|[x, y]| [x, y, z]));
+    }
+    for z in [0.0, -2.0] {
+        positions.extend(hole.map(|[x, y]| [x, y, z]));
+    }
+    // Outward rings, including the clockwise inner boundary of the top face.
+    let mut rings = vec![
+        vec![(0..6).rev().collect::<Vec<_>>()],
+        vec![(6..12).collect(), (12..16).rev().collect()],
+        vec![(16..20).collect()],
+    ];
+    for i in 0..6 {
+        let j = (i + 1) % 6;
+        rings.push(vec![vec![i, j, j + 6, i + 6]]);
+    }
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![vec![12 + i, 12 + j, 16 + j, 16 + i]]);
+    }
+    let id = |kind: &str, n: usize| format!("synthetic:plate:{kind}#{n}");
+    let g = &mut wire["geometry"];
+    let shell = g["shells"][0]["id"].clone();
+    let mut arenas: BTreeMap<&str, Vec<Value>> = [
+        "points", "vertices", "curves", "edges", "coedges", "loops", "surfaces", "faces",
+    ]
+    .into_iter()
+    .map(|key| (key, Vec::new()))
+    .collect();
+    for (i, p) in positions.iter().enumerate() {
+        arenas
+            .get_mut("points")
+            .unwrap()
+            .push(json!({"id":id("point", i), "position":common::xyz(*p)}));
+        arenas
+            .get_mut("vertices")
+            .unwrap()
+            .push(json!({"id":id("vertex", i), "point":id("point", i)}));
+    }
+    let mut edges = BTreeMap::<(usize, usize), usize>::new();
+    let mut uses = BTreeMap::<usize, Vec<usize>>::new();
+    for (f, boundaries) in rings.iter().enumerate() {
+        let ring = &boundaries[0];
+        let [a, b, c] = [positions[ring[0]], positions[ring[1]], positions[ring[2]]];
+        let u = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
+        let v = std::array::from_fn::<_, 3, _>(|i| c[i] - b[i]);
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = normal.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let normal = normal.map(|x| x / length);
+        let length = u.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let axis = u.map(|x| x / length);
+        arenas.get_mut("surfaces").unwrap().push(json!({"id":id("surface", f), "geometry":{"kind":"solved", "value":{
+            "kind":"plane", "origin":common::xyz(a), "normal":common::xyz(normal), "u_axis":common::xyz(axis)}}}));
+        let mut loops = Vec::new();
+        for ring in boundaries {
+            let l = arenas["loops"].len();
+            loops.push(id("loop", l));
+            let mut coedges = Vec::new();
+            for (i, &from) in ring.iter().enumerate() {
+                let to = ring[(i + 1) % ring.len()];
+                let key = (from.min(to), from.max(to));
+                let next = edges.len();
+                let e = *edges.entry(key).or_insert(next);
+                if e == next {
+                    let a = positions[key.0];
+                    let b = positions[key.1];
+                    let d = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
+                    let length = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    arenas.get_mut("curves").unwrap().push(json!({"id":id("curve", e), "geometry":{"kind":"solved", "value":{
+                        "kind":"line", "origin":common::xyz(a), "direction":common::xyz(d.map(|x| x / length))}}}));
+                    arenas
+                        .get_mut("edges")
+                        .unwrap()
+                        .push(json!({"id":id("edge", e),
+                        "carrier":{"curve":id("curve", e), "param_range":[0.0, length]},
+                        "ends":{"start":id("vertex", key.0), "end":id("vertex", key.1)}}));
+                }
+                let coedge = arenas["coedges"].len();
+                uses.entry(e).or_default().push(coedge);
+                coedges.push(id("coedge", coedge));
+                arenas.get_mut("coedges").unwrap().push(json!({"id":id("coedge", coedge),
+                    "owner_loop":id("loop", l), "edge":id("edge", e), "radial_next":id("coedge", coedge),
+                    "sense":if from == key.0 {"forward"} else {"reversed"}, "pcurves":[]}));
+            }
+            arenas
+                .get_mut("loops")
+                .unwrap()
+                .push(json!({"id":id("loop", l), "face":id("face", f),
+                "boundary":{"kind":"ring", "coedges":coedges, "vertex_uses":[]}}));
+        }
+        arenas.get_mut("faces").unwrap().push(json!({"id":id("face", f), "shell":shell,
+            "surface":id("surface", f), "sense":"forward", "loops":{"kind":"classified", "outer":loops[0], "inner":loops[1..]}}));
+    }
+    for pair in uses.values() {
+        assert_eq!(pair.len(), 2, "each edge must close between two faces");
+        arenas.get_mut("coedges").unwrap()[pair[0]]["radial_next"] = json!(id("coedge", pair[1]));
+        arenas.get_mut("coedges").unwrap()[pair[1]]["radial_next"] = json!(id("coedge", pair[0]));
+    }
+    for (arena, rows) in arenas {
+        g[arena] = json!(rows);
+    }
+    g["bodies"][0]["name"] = json!("One-sided plate");
+    let mut ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    ir.finalize();
+    Model {
+        ir,
+        name: "One-sided plate".into(),
+        source_file: None,
+        source_step: None,
+        assembly: None,
+        fidelity: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    }
+}
+
+/// Start at the cadmpeg model boundary, rather than constructing Dutchman's assembly
+/// by hand: definition slicing, pose selection, and the component tree all run too.
+fn plate_assembly(
+    part: Model,
+    placements: &[dutchman_core::placement::Placement3x4],
+    outer: Option<dutchman_core::placement::Placement3x4>,
+) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let plate = "synthetic:plate:product-definition#part";
+    let holder = "synthetic:plate:product-definition#holder";
+    let file = "synthetic:plate:product-definition#file";
+    let occurrence = |i| format!("synthetic:plate:occurrence#{i}");
+    let children: Vec<_> = (0..placements.len()).map(occurrence).collect();
+    let top = occurrence(placements.len());
+    wire["model"]["product_definitions"] = json!([
+        {"id":plate, "kind":"part", "label":"One-sided plate", "bodies":[body],
+            "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[], "sketches":[], "bom_properties":{}},
+        {"id":holder, "kind":"assembly", "label":"Holder", "bodies":[],
+            "storage":{"kind":"embedded"}, "occurrences":if outer.is_some() {json!(children)} else {json!([])},
+            "instance_bodies":[], "sketches":[], "bom_properties":{}},
+        {"id":file, "kind":"assembly", "label":"Plate assembly", "bodies":[],
+            "storage":{"kind":"file", "document":{}}, "occurrences":if outer.is_some() {json!([top])} else {json!(children)},
+            "instance_bodies":[], "sketches":[], "bom_properties":{}}
+    ]);
+    let mut rows: Vec<_> = placements
+        .iter()
+        .enumerate()
+        .map(|(i, transform)| {
+            json!({"id":occurrence(i), "prototype":plate, "overrides":[], "transform":transform})
+        })
+        .collect();
+    if let Some(transform) = outer {
+        rows.push(json!({"id":top, "prototype":holder, "overrides":[], "transform":transform}));
+    }
+    wire["model"]["occurrences"] = json!(rows);
+    let mut model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        name: "Plate assembly".into(),
+        source_file: Some("invented-plate-assembly.sldasm".into()),
+        ..part
+    };
+    let (volume, center) = plate_mass(&model);
+    assert!((volume - 3568.0).abs() < 1e-7);
+    assert_same_points(
+        &[center, plate_hole(&model)],
+        &[PLATE_CENTER, [30.0, 10.0, 0.0]],
+    );
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    assert!(model.assembly.is_some());
+    model
+}
+
+fn boundary_polygon(model: &Model, boundary_index: usize) -> Vec<[f64; 3]> {
+    use cadmpeg_ir::topology::Sense;
+    let g = &model.ir.geometry;
+    g.loops[boundary_index]
+        .coedges()
+        .iter()
+        .map(|id| {
+            let coedge = g.coedges.iter().find(|c| c.id == *id).unwrap();
+            let edge = g.edges.iter().find(|e| e.id == coedge.edge).unwrap();
+            let vertex = if coedge.sense == Sense::Forward {
+                edge.start()
+            } else {
+                edge.end()
+            }
+            .unwrap();
+            let vertex = g.vertices.iter().find(|v| v.id == *vertex).unwrap();
+            let p = g
+                .points
+                .iter()
+                .find(|p| p.id == vertex.point)
+                .unwrap()
+                .position()
+                .get();
+            [p.x, p.y, p.z]
+        })
+        .collect()
+}
+
+/// Integrate the actual written STEP's oriented boundary, including the hole's
+/// negative contribution. Signed tetrahedra also catch an inside-out mirrored shell.
+fn plate_mass(model: &Model) -> (f64, [f64; 3]) {
+    use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+    use dutchman_core::placement::IDENTITY;
+    let g = &model.ir.geometry;
+    for body in &g.bodies {
+        assert_eq!(
+            body.transform.map(|t| t.affine_rows()).unwrap_or(IDENTITY),
+            IDENTITY
+        );
+    }
+    // A vertex-only measurement would miss a reflection that moved the corners
+    // but left their carrier planes behind. Check the written carriers as well.
+    for face in &g.faces {
+        let plane = g
+            .surfaces
+            .iter()
+            .find(|s| s.id == face.surface)
+            .unwrap()
+            .geometry
+            .solved()
+            .and_then(|s| match s {
+                SolvedSurfaceGeometry::Plane(p) => Some(p),
+                _ => None,
+            })
+            .unwrap();
+        let origin = plane.origin().get();
+        let normal = plane.frame().axis().as_raw();
+        for id in face.loops.stated() {
+            let index = g.loops.iter().position(|l| l.id == *id).unwrap();
+            for [x, y, z] in boundary_polygon(model, index) {
+                let distance = (x - origin.x) * normal.x
+                    + (y - origin.y) * normal.y
+                    + (z - origin.z) * normal.z;
+                assert!(
+                    distance.abs() < 1e-7,
+                    "corner off its written plane: {distance}"
+                );
+            }
+        }
+    }
+    let mut volume = 0.0;
+    let mut moment = [0.0; 3];
+    for boundary_index in 0..model.ir.geometry.loops.len() {
+        let polygon = boundary_polygon(model, boundary_index);
+        let a = polygon[0];
+        for triangle in polygon[1..].windows(2) {
+            let [b, c] = [triangle[0], triangle[1]];
+            let v = (a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0;
+            volume += v;
+            for (i, moment) in moment.iter_mut().enumerate() {
+                *moment += v * (a[i] + b[i] + c[i]) / 4.0;
+            }
+        }
+    }
+    (volume, moment.map(|m| m / volume))
+}
+
+fn plate_hole(model: &Model) -> [f64; 3] {
+    // Only the mouth face has two rings. Identify the hole by geometry, not ids
+    // or arena order, which change when STEP is written and read back.
+    let face = model
+        .ir
+        .geometry
+        .faces
+        .iter()
+        .find(|f| f.loops.stated().count() == 2)
+        .unwrap();
+    let rings: Vec<_> = face
+        .loops
+        .stated()
+        .map(|id| {
+            let boundary_index = model
+                .ir
+                .geometry
+                .loops
+                .iter()
+                .position(|l| l.id == *id)
+                .unwrap();
+            boundary_polygon(model, boundary_index)
+        })
+        .collect();
+    let hole = rings.iter().find(|ring| ring.len() == 4).unwrap();
+    std::array::from_fn(|i| hole.iter().map(|p| p[i]).sum::<f64>() / 4.0)
+}
+
+fn move_plate_point(t: &dutchman_core::placement::Placement3x4, p: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| t[i][3] + (0..3).map(|j| t[i][j] * p[j]).sum::<f64>())
+}
+
+/// Follow written occurrences from the root, including every use of a shared
+/// definition. The resulting transforms come only from document.json.
+fn placed_plate_geometry(bytes: &[u8]) -> Vec<([f64; 3], [f64; 3], f64)> {
+    use dutchman_core::placement::{compose, IDENTITY};
+    let doc = document(bytes);
+    let mut pending = vec![(json!(0), IDENTITY)];
+    let mut placed = Vec::new();
+    let mut visits = 0;
+    while let Some((parent, world)) = pending.pop() {
+        visits += 1;
+        assert!(visits <= 100, "written occurrence tree must be finite");
+        for o in doc["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["parent"] == parent)
+        {
+            let component = &o["component"];
+            let t = compose(&world, &occurrence_rows(o));
+            if doc["features"].as_array().unwrap().iter().any(|f| {
+                f["component"] == *component && f["type"] == "import" && f["suppressed"] == false
+            }) {
+                let part = definition_model(bytes, component);
+                assert_eq!(part.ir.geometry.bodies.len(), 1);
+                let (volume, center) = plate_mass(&part);
+                placed.push((
+                    move_plate_point(&t, plate_hole(&part)),
+                    move_plate_point(&t, center),
+                    volume,
+                ));
+            }
+            pending.push((component.clone(), t));
+        }
+    }
+    placed.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    placed
+}
+
+fn assert_plate_geometry(bytes: &[u8], report: &Report, expected: &[([f64; 3], [f64; 3])]) {
+    assert_proper_occurrences(&document(bytes));
+    let placed = placed_plate_geometry(bytes);
+    assert_eq!(placed.len(), expected.len());
+    // The report counts every written occurrence, a holder of parts included.
+    let occurrences = document(bytes)["occurrences"].as_array().unwrap().len();
+    assert_eq!(report.completeness().unwrap().placed, occurrences as u64);
+    for ((hole, center, volume), (want_hole, want_center)) in placed.iter().zip(expected) {
+        assert_same_points(&[*hole, *center], &[*want_hole, *want_center]);
+        assert!((volume - 3568.0).abs() < 1e-7, "signed volume: {volume}");
+    }
+    if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+        let mut bodies = evaluate(&cli, bytes);
+        bodies.sort_by(|a, b| {
+            a["center_of_mass"][0]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["center_of_mass"][0].as_f64().unwrap())
+        });
+        assert_eq!(bodies.len(), expected.len());
+        for (body, (_, want_center)) in bodies.iter().zip(expected) {
+            let center = std::array::from_fn(|i| body["center_of_mass"][i].as_f64().unwrap());
+            assert_same_points(&[center], &[*want_center]);
+            assert!(
+                (body["volume_mm3"].as_f64().unwrap() - 3568.0).abs() < 1e-6,
+                "{body}"
+            );
+        }
+    }
+}
+
+// Hand calculation: V = 4*(40*20 + 10*10) - 4*4*2 = 3568.
+// First moments: (66000, 42000, -7200) - 32*(30, 10, -1).
+const PLATE_CENTER: [f64; 3] = [4065.0 / 223.0, 2605.0 / 223.0, -448.0 / 223.0];
+const SHIFTED_MIRROR: dutchman_core::placement::Placement3x4 = [
+    [-1.0, 0.0, 0.0, 100.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+#[test]
+fn reflected_one_sided_plate_places_its_hole_and_mass() {
+    let _integration_test = crate::parallel_test();
+    let model = plate_assembly(one_sided_plate(), &[SHIFTED_MIRROR], None);
+    let (bytes, report) = written(&model);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(&bytes, &report, &[([70.0, 10.0, 0.0], [100.0 - x, y, z])]);
+}
+
+#[test]
+fn reflected_one_sided_plate_inside_a_turned_holder_places_its_hole_and_mass() {
+    let _integration_test = crate::parallel_test();
+    // Parent: (x,y,z) -> (200-y, 50+x, 10+z).
+    let outer = [
+        [0.0, -1.0, 0.0, 200.0],
+        [1.0, 0.0, 0.0, 50.0],
+        [0.0, 0.0, 1.0, 10.0],
+    ];
+    let model = plate_assembly(one_sided_plate(), &[SHIFTED_MIRROR], Some(outer));
+    let (bytes, report) = written(&model);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(
+        &bytes,
+        &report,
+        &[([190.0, 120.0, 10.0], [200.0 - y, 150.0 - x, 10.0 + z])],
+    );
+}
+
+#[test]
+fn reflected_holder_mirrors_a_plate_and_cancels_an_inner_reflection() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{IDENTITY, MIRROR_X};
+    // The two child holes become 100-30 and 100-(-30), respectively.
+    let model = plate_assembly(
+        one_sided_plate(),
+        &[IDENTITY, MIRROR_X],
+        Some(SHIFTED_MIRROR),
+    );
+    let (bytes, report) = written(&model);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(
+        &bytes,
+        &report,
+        &[
+            ([70.0, 10.0, 0.0], [100.0 - x, y, z]),
+            ([130.0, 10.0, 0.0], [100.0 + x, y, z]),
+        ],
+    );
+}
+
+#[test]
+fn two_reflected_plates_share_one_mirrored_definition_and_keep_their_geometry() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{IDENTITY, MIRROR_X};
+    let model = plate_assembly(
+        one_sided_plate(),
+        &[IDENTITY, MIRROR_X, SHIFTED_MIRROR],
+        None,
+    );
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let occurrences = doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 3);
+    assert_eq!(doc["components"].as_array().unwrap().len(), 2);
+    assert_ne!(occurrences[0]["component"], occurrences[1]["component"]);
+    assert_eq!(occurrences[1]["component"], occurrences[2]["component"]);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(
+        &bytes,
+        &report,
+        &[
+            ([-30.0, 10.0, 0.0], [-x, y, z]),
+            ([30.0, 10.0, 0.0], [x, y, z]),
+            ([70.0, 10.0, 0.0], [100.0 - x, y, z]),
+        ],
+    );
+}
+
+#[test]
+fn a_mirrored_one_sided_plate_reports_geometry_only_instead_of_unmirrored_history() {
+    let _integration_test = crate::parallel_test();
+    // An actual recipe for the source: extrude the L from -4 to 0, then cut a
+    // square from the top down to -2. The mirrored definition must not keep it.
+    let outer = common::sketch_on(
+        1,
+        1,
+        "L outline",
+        [0.0, 0.0, -4.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    );
+    let outline = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 20.0],
+        [10.0, 20.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let lines = |n, ring: &[[f64; 2]]| {
+        ring.iter()
+            .enumerate()
+            .map(|(i, &a)| common::line(n, i as u32 + 1, a, ring[(i + 1) % ring.len()]))
+            .collect::<Vec<_>>()
+    };
+    let hole = [[28.0, -12.0], [32.0, -12.0], [32.0, -8.0], [28.0, -8.0]];
+    let inner = common::sketch_on(
+        2,
+        3,
+        "Blind hole",
+        [0.0; 3],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+    );
+    let outer_lines = lines(1, &outline);
+    let inner_lines = lines(2, &hole);
+    let sketch_feature = |n, sketch| {
+        common::feature(
+            n,
+            "Profile",
+            json!({"kind":"sketch", "value":common::sketch_id(sketch)}),
+        )
+    };
+    let part = common::with_design(
+        one_sided_plate(),
+        vec![
+            sketch_feature(1, 1),
+            common::feature(
+                2,
+                "Plate",
+                common::extrude(1, Some(common::blind(4.0)), common::new_body()),
+            ),
+            sketch_feature(3, 2),
+            common::feature(
+                4,
+                "Blind hole",
+                common::extrude(2, Some(common::blind(2.0)), common::cut()),
+            ),
+        ],
+        vec![(outer, outer_lines), (inner, inner_lines)],
+        vec![],
+    );
+    // Install history on the sliced part; it belongs to this definition only.
+    let mut model = plate_assembly(one_sided_plate(), &[SHIFTED_MIRROR], None);
+    model.assembly.as_mut().unwrap().parts[0] = part;
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let features = doc["features"].as_array().unwrap();
+    assert_eq!(features.len(), 1, "no stray sketches or editable copy");
+    assert_eq!(features[0]["type"], "import");
+    assert_eq!(features[0]["suppressed"], false);
+    assert!(report.losses().iter().any(|n| n.subject == "history"
+        && n.detail
+            .contains("mirrored definition written as imported geometry only")));
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(&bytes, &report, &[([70.0, 10.0, 0.0], [100.0 - x, y, z])]);
 }
 
 #[test]
