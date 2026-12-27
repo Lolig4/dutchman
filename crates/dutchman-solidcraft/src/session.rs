@@ -125,7 +125,10 @@ impl Design {
             }
         }
         for step in &mut steps {
-            inline(step.as_object_mut()?, &blobs)?;
+            let step = step.as_object_mut()?;
+            // The converter's own notes, which SolidCraft does not read.
+            step.retain(|key, _| !key.starts_with('_'));
+            inline(step, &blobs)?;
         }
         let hidden_sketches = hidden(&mut document)?;
         // Given back by SolidCraft with each step's own id.
@@ -314,6 +317,10 @@ struct Session {
     /// Checkpoints, each with the steps the design had, the design as opened first.
     points: Vec<(usize, Value)>,
     used: Instant,
+    /// How long the last design took to be given.
+    took: Duration,
+    /// How long all of them took.
+    worked: Duration,
 }
 
 impl Drop for Session {
@@ -367,6 +374,8 @@ impl Session {
             steps: Vec::new(),
             points: Vec::new(),
             used: Instant::now(),
+            took: Duration::ZERO,
+            worked: Duration::ZERO,
         };
         session.request(
             "initialize",
@@ -546,7 +555,10 @@ impl Session {
         let why = |failure| match failure {
             Failure::Refused(why) | Failure::Broken(why) => why,
         };
+        let started = Instant::now();
         self.take(design).map_err(why)?;
+        self.took = started.elapsed();
+        self.worked += self.took;
         let mut results = Vec::with_capacity(commands.len());
         let mut refused = false;
         for (at, command) in commands.iter().enumerate() {
@@ -674,7 +686,7 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
     });
     if taken.is_none() && switch().is_some() {
         if let Ok(open) = OPEN.lock() {
-            for session in open.iter().filter(|session| session.shared(&design) > 1) {
+            for session in open.iter().filter(|session| session.steps.len() > 1) {
                 let mut differences = Vec::new();
                 differ("", &session.rest, &design.rest, &mut differences);
                 let shared = session.shared(&design);
@@ -716,8 +728,9 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
             if switch().as_deref() == Some("say") {
                 let first = commands.first().and_then(|command| command.get("command"));
                 eprintln!(
-                    "sessions: {} ms, {kept:?} of {} steps kept, {} times {first:?}",
+                    "sessions: {} ms ({} for the steps), {kept:?} of {} steps kept, {} times {first:?}",
                     started.elapsed().as_millis(),
+                    session.took.as_millis(),
                     design.steps.len(),
                     commands.len()
                 );
@@ -725,12 +738,14 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
             if let Ok(mut open) = OPEN.lock() {
                 open.push(session);
                 while open.len() > MOST {
-                    let oldest = open
+                    // The one last used stays; of the others, the one made again soonest goes.
+                    let quickest = open
                         .iter()
                         .enumerate()
-                        .min_by_key(|(_, session)| session.used)
+                        .take(open.len().saturating_sub(1))
+                        .min_by_key(|(_, session)| (session.worked, session.used))
                         .map(|(at, _)| at)?;
-                    drop(open.swap_remove(oldest));
+                    drop(open.swap_remove(quickest));
                 }
             }
             Some(answer)
@@ -991,6 +1006,9 @@ done
         assert_eq!(sketch["visible"], false);
         hidden["visibility"] = json!({"hidden_bodies": [1]});
         assert!(read(&hidden, &[]).is_none());
+        let mut noted = design(&[1]);
+        noted["features"][0]["_note"] = json!(true);
+        assert_eq!(read(&noted, &[]).unwrap().steps, read(&design(&[1]), &[]).unwrap().steps);
         let mut import = design(&[1]);
         import["features"][0]["step_blob"] = json!("blobs/a");
         assert!(read(&import, &[]).is_none());
