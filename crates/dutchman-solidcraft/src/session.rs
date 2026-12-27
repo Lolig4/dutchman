@@ -55,6 +55,8 @@ const MEMBERS: [&str; 11] = [
 /// A design takes the process that shares most steps with it, however few: two readings of an early
 /// step are asked about in turn, and the process has the results of both.
 static OPEN: Mutex<Vec<Session>> = Mutex::new(Vec::new());
+/// The digests of the imported files a run has read.
+static READ: Mutex<Vec<[u8; 32]>> = Mutex::new(Vec::new());
 static FAILED: AtomicUsize = AtomicUsize::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 static ADDED: AtomicU64 = AtomicU64::new(0);
@@ -66,6 +68,8 @@ struct Design {
     base: [u8; 32],
     /// That everything, for saying what kept a session from being used.
     rest: Value,
+    /// For each file a step imports: its digest and the archive with that step alone.
+    imports: Vec<([u8; 32], Vec<u8>)>,
     /// The archive with only the steps a session has to be opened with, and how many they are.
     start: Vec<u8>,
     opened: usize,
@@ -116,6 +120,12 @@ impl Design {
             .rposition(|step| step.get("type").and_then(Value::as_str) == Some(OPENED))
             .map_or(0, |at| at + 1);
         let first: Vec<Value> = steps.iter().take(opened).cloned().collect();
+        let mut imported = Vec::new();
+        for step in &steps {
+            if let Some(name) = step.get("step_blob").and_then(Value::as_str) {
+                imported.push((Sha256::digest(blobs.get(name)?).into(), step.clone()));
+            }
+        }
         for step in &mut steps {
             inline(step.as_object_mut()?, &blobs)?;
         }
@@ -128,31 +138,42 @@ impl Design {
         let name = document.insert("name".to_owned(), json!("design"))?;
         let format = document.get("format")?.clone();
         let base = Sha256::digest(serde_json::to_vec(&document).ok()?).into();
-        let mut whole = document.clone();
-        whole.insert("features".to_owned(), Value::Array(first));
-        whole.extend(next.map(|next| ("next_id".to_owned(), next)));
-        let text = serde_json::to_vec(&whole).ok()?;
-        let mut start = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default();
-        for (name, content) in [("document.json", text.as_slice()), ("container.json", &[])] {
-            let mut stated = Vec::new();
-            let content = if name == "container.json" {
-                archive.by_name(name).ok()?.read_to_end(&mut stated).ok()?;
-                &stated
-            } else {
-                content
-            };
-            start.start_file(name, options).ok()?;
-            start.write_all(content).ok()?;
-        }
-        for (name, content) in blobs.iter().filter(|_| opened > 0) {
-            start.start_file(name.as_str(), options).ok()?;
-            start.write_all(content).ok()?;
+        let mut container = Vec::new();
+        archive
+            .by_name("container.json")
+            .ok()?
+            .read_to_end(&mut container)
+            .ok()?;
+        let of = |steps: Vec<Value>| {
+            let mut whole = document.clone();
+            let named: Vec<&str> = steps
+                .iter()
+                .filter_map(|step| step.get("step_blob").and_then(Value::as_str))
+                .collect();
+            let parts: Vec<_> = blobs
+                .iter()
+                .filter(|(name, _)| named.contains(&name.as_str()))
+                .map(|(name, content)| (name.as_str(), content.as_slice()))
+                .collect();
+            whole.insert("features".to_owned(), json!(steps));
+            whole.extend(next.clone().map(|next| ("next_id".to_owned(), next)));
+            packed(&whole, &container, &parts)
+        };
+        let start = of(first)?;
+        let mut imports: Vec<([u8; 32], Vec<u8>)> = Vec::new();
+        for (digest, mut step) in imported {
+            if imports.iter().any(|(known, _)| *known == digest) {
+                continue;
+            }
+            step.as_object_mut()?
+                .insert("suppressed".to_owned(), json!(false));
+            imports.push((digest, of(vec![step])?));
         }
         Some(Self {
             base,
             rest: Value::Object(document),
-            start: start.finish().ok()?.into_inner(),
+            imports,
+            start,
             opened,
             format,
             steps,
@@ -160,6 +181,57 @@ impl Design {
             hidden_sketches,
         })
     }
+}
+
+/// The design archive of `document`, with `blobs`.
+fn packed(
+    document: &Map<String, Value>,
+    container: &[u8],
+    blobs: &[(&str, &[u8])],
+) -> Option<Vec<u8>> {
+    let text = serde_json::to_vec(document).ok()?;
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let parts = [("document.json", text.as_slice()), ("container.json", container)];
+    for (name, content) in parts.iter().chain(blobs) {
+        archive.start_file(*name, options).ok()?;
+        archive.write_all(content).ok()?;
+    }
+    Some(archive.finish().ok()?.into_inner())
+}
+
+/// Has a run read each file `design` imports that none has read yet. SolidCraft checks the bodies
+/// of an import, and heals them: a run waits for that and stores what it made, a kept process
+/// answers before the check has ended unless it finds the import stored.
+fn read_imports(cli: &Path, design: &Design) -> Result<(), String> {
+    for (digest, alone) in &design.imports {
+        let known = |read: &mut Vec<[u8; 32]>| read.contains(digest);
+        if READ.lock().is_ok_and(|mut read| known(&mut read)) {
+            continue;
+        }
+        let folder = crate::verify::scratch_folder(cli).map_err(|err| err.to_string())?;
+        let file = folder.path().join("import.solidcraft");
+        std::fs::write(&file, alone).map_err(|err| err.to_string())?;
+        let mut process = crate::verify::spawn(cli, "check an import", |command| {
+            command
+                .arg("eval")
+                .arg(&file)
+                .args(["--allow-errors", "--quiet", "--json-out"])
+                .arg(folder.path().join("import.json"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        })
+        .map_err(|err| err.to_string())?;
+        let ended = process.wait().map_err(|err| err.to_string())?;
+        if !ended.success() {
+            return Err(format!("the run of an import ended with {ended}"));
+        }
+        if let Ok(mut read) = READ.lock() {
+            read.push(*digest);
+        }
+    }
+    Ok(())
 }
 
 /// Puts the file an import names into the step itself. `None` when it names another kind of part.
@@ -336,9 +408,10 @@ impl Session {
         }
     }
 
-    /// The raw result of one engine command, as a run with `--results` gives it.
+    /// The raw result of one engine command, as a run with `--results` gives it. The tool
+    /// `call_command` would shorten it: long lists of a sketch's curves become their number.
     fn command(&mut self, id: &str, params: &Value) -> Result<Value, Failure> {
-        let call = json!({"name": "call_command", "arguments": {"id": id, "params": params}});
+        let call = json!({"name": "execute", "arguments": {"command": id, "params": params}});
         let reply = self
             .request("tools/call", &call, None)
             .map_err(Failure::Broken)?;
@@ -579,10 +652,11 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
         }
     }
     let kept = taken.as_ref().map(|session| session.shared(&design));
-    let answered = match taken {
-        Some(session) => Ok(session),
-        None => Session::start(cli, &design),
-    }
+    let answered = read_imports(cli, &design)
+        .and_then(|()| match taken {
+            Some(session) => Ok(session),
+            None => Session::start(cli, &design),
+        })
     .and_then(|mut session| {
         let answer = session.answer(&design, commands)?;
         Ok((session, answer))
@@ -709,6 +783,9 @@ pub(crate) fn finish() {
         eprintln!("sessions: {answered} answers, {added} steps computed, {started} processes");
     }
     FAILED.store(0, Ordering::Relaxed);
+    if let Ok(mut read) = READ.lock() {
+        read.clear();
+    }
     let ended = OPEN.lock().map(|mut open| std::mem::take(&mut *open));
     drop(ended);
 }
@@ -742,6 +819,7 @@ mod tests {
     fn server(dir: &Path) -> PathBuf {
         let path = dir.join("solidcraft-cli");
         let script = r#"#!/bin/sh
+[ "$1" = eval ] && { echo read >> "$0.log"; exit 0; }
 [ "$1" = mcp ] || exit 3
 n=0
 while read -r line; do
@@ -803,6 +881,23 @@ done
         assert_eq!((results.len(), refused), (2, true));
         assert_eq!(results[1], json!({"dirty": true, "undo": 1, "name": "d"}));
         assert_eq!(log(), "back");
+    }
+
+    #[test]
+    fn a_run_reads_an_imported_file_once_before_a_session_is_given_it() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = server(dir.path());
+        let mut import = design(&[1, 2]);
+        import["name"] = json!("import");
+        import["features"][0]["step_blob"] = json!("blobs/a");
+        let blobs = [("blobs/a", "a file read by this test")];
+        let inspect = [json!({"command": "document.inspect"})];
+        from_session(&cli, &archive(&import, &blobs), &inspect).unwrap();
+        import["features"][1]["suppressed"] = json!(true);
+        from_session(&cli, &archive(&import, &blobs), &inspect).unwrap();
+        let log = std::fs::read_to_string(dir.path().join("solidcraft-cli.log")).unwrap();
+        assert_eq!(log, "read\nadd 1\nadd 2\nback\nadd 2\n");
     }
 
     #[test]

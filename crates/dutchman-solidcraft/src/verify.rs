@@ -3427,6 +3427,22 @@ pub(crate) struct ReplayedEdge {
 }
 
 impl ReplayedEdge {
+    /// Whether it is as long as the way between its ends and passes halfway between them: a
+    /// line, which has no circular carrier to measure.
+    fn is_straight(&self) -> bool {
+        let away = |a: [f64; 3], b: [f64; 3]| {
+            let squares = a.iter().zip(b).map(|(a, b)| (a - b).powi(2));
+            squares.sum::<f64>().sqrt()
+        };
+        let mut halfway = self.start;
+        for (at, end) in halfway.iter_mut().zip(self.end) {
+            *at = (*at + end) / 2.0;
+        }
+        let chord = away(self.start, self.end);
+        let slack = 1e-9 * self.length.max(1.0);
+        chord > 0.0 && (self.length - chord).abs() <= slack && away(self.mid, halfway) <= slack
+    }
+
     /// The names of the faces this edge joins. SolidCraft writes them separated by `|`, a
     /// name of its own holding one in parentheses (`F5:blend(A|B)`), and ends the whole with
     /// `~k` where several edges join the same faces. None for unbalanced parentheses.
@@ -3621,6 +3637,7 @@ fn measure_circles(
 ) {
     let mut script = Vec::new();
     let mut locations = Vec::new();
+    let mut seen = 0_usize;
     for (s, (id, step)) in after.iter().zip(steps.iter()).enumerate() {
         let Ok(replay) = step else { continue };
         let [roll, _] = crate::replay::roll_commands(*id);
@@ -3628,8 +3645,12 @@ fn measure_circles(
         for (b, (name, edges)) in replay.bodies.iter().enumerate() {
             for (e, edge) in edges.iter().enumerate() {
                 let Some(index) = edge.index else { continue };
-                if locations.len() >= REPLAY_EDGES {
+                if seen >= REPLAY_EDGES {
                     return;
+                }
+                seen += 1;
+                if edge.is_straight() {
+                    continue;
                 }
                 locations.push((s, b, e, script.len()));
                 script.push(serde_json::json!({"command": "inspect.measure", "params": {
@@ -5879,6 +5900,22 @@ mod cli_tests {
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn only_an_edge_along_its_chord_is_straight() {
+        let edge = |mid, end, length| {
+            edge_fields(&serde_json::json!({"start": [0, 0, 0], "mid": mid, "end": end,
+                "length": length}))
+            .unwrap()
+            .is_straight()
+        };
+        assert!(edge([2, 0, 0], [4, 0, 0], 4.0));
+        // An arc, a closed circle, and a curve that is as long but bent.
+        assert!(!edge([2, 2, 0], [4, 0, 0], 2.0 * std::f64::consts::PI));
+        assert!(!edge([2, 0, 0], [0, 0, 0], 2.0 * std::f64::consts::PI));
+        assert!(!edge([2, 1, 0], [4, 0, 0], 4.0));
+        assert!(!edge([2, 0, 0], [4, 0, 0], 4.001));
     }
 
     #[test]
