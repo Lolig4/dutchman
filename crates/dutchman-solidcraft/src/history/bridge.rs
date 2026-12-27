@@ -729,4 +729,4 @@ pub(super) fn since_import<'a>(features: &'a [Value], bridged: &BTreeSet<u64>) -
 
 #[cfg(test)]
 #[path = "bridge_tests.rs"]
-mod tests;
+pub(crate) mod tests;

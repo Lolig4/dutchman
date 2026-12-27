@@ -1352,13 +1352,13 @@ impl SolidCraftWriter {
         let Ok(history) = &mapping.result else {
             return false;
         };
-        let mut failed = self.unrebuilt_recovery(model, history, step, progress);
-        if let Some((source, _)) = failed {
+        let mut failed = self.unrebuilt_step(model, history, step, progress);
+        if let Some((source, ..)) = failed {
             if self.split_source_fillet(model, mapping, source, step, report, progress) {
                 return self.confirm_recovered(model, mapping, step, report, progress);
             }
         }
-        if let (Some((source, _)), Ok(history)) = (&failed, &mapping.result) {
+        if let (Some((source, ..)), Ok(history)) = (&failed, &mapping.result) {
             if let Some(found) = self.regroup_deletes(model, history, *source, step, progress) {
                 report.push_coded(
                     Severity::Degraded,
@@ -1379,8 +1379,8 @@ impl SolidCraftWriter {
         let Ok(history) = &mapping.result else {
             return false;
         };
-        let (code, source, why) = match failed.take() {
-            Some((source, why)) => ("history/recovered-profile-refused", source, why),
+        let (code, source, why, cause) = match failed.take() {
+            Some((source, why, cause)) => ("history/recovered-profile-refused", source, why, cause),
             None => {
                 let walked = self.unmatched_measures(model, history, step);
                 if let Ok(history) = &mut mapping.result {
@@ -1397,7 +1397,12 @@ impl SolidCraftWriter {
                     return false;
                 };
                 match walked.differs {
-                    Some((source, why)) => ("history/body-mismatch", source, why),
+                    Some((source, why)) => (
+                        "history/body-mismatch",
+                        source,
+                        why,
+                        Some(history::bridge::Cause::Differs),
+                    ),
                     None => {
                         if !history.measures_walked {
                             report_joined_faces(history, report);
@@ -1409,10 +1414,9 @@ impl SolidCraftWriter {
             }
         };
         report.push_coded(Severity::Degraded, model.name.as_str(), code, &why);
-        if code == "history/body-mismatch" {
-            history::shorten_for(mapping, source, why, history::bridge::Cause::Differs);
-        } else {
-            history::shorten(mapping, source, why);
+        match cause {
+            Some(cause) => history::shorten_for(mapping, source, why, cause),
+            None => history::shorten(mapping, source, why),
         }
         true
     }
@@ -1741,6 +1745,20 @@ impl SolidCraftWriter {
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Option<(usize, String)> {
+        self.unrebuilt_step(model, history, step, progress)
+            .map(|(source, why, _)| (source, why))
+    }
+
+    /// As [`Self::unrebuilt_recovery`], also giving the cause that lets the step be tried another
+    /// way: an edit written as the source states it gives another body here. What Dutchman read
+    /// from the recorded bodies itself, and what could not be checked, has none.
+    fn unrebuilt_step(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Option<(usize, String, Option<history::bridge::Cause>)> {
         use history::infer::Fit;
         const WHY: &str =
             "its source sketch is gone, and the profile recovered from the recorded result body";
@@ -1785,6 +1803,7 @@ impl SolidCraftWriter {
                     return Some((
                         source,
                         format!("the removal written for a cut that empties a body {why}"),
+                        None,
                     ));
                 }
                 // The source may record no body beside the one removed.
@@ -1794,6 +1813,8 @@ impl SolidCraftWriter {
             }
             let fit =
                 fit.unwrap_or_else(|| self.recovered_fit(model, prefix, step, &stored, progress));
+            let cause = (edit && !stale && matches!(fit, Fit::Differs(_)))
+                .then_some(history::bridge::Cause::Differs);
             let why = match fit {
                 Fit::Matches(_) => continue,
                 Fit::Differs(why) if edit || wall || removed.is_some() => {
@@ -1803,7 +1824,7 @@ impl SolidCraftWriter {
                 Fit::Exhausted(why) => format!("{why_prefix} could not be checked: {why}"),
                 Fit::Unknown => format!("{why_prefix} could not be checked in SolidCraft"),
             };
-            return Some((source, why));
+            return Some((source, why, cause));
         }
         None
     }
@@ -1935,22 +1956,22 @@ impl SolidCraftWriter {
             return Fit::Unknown;
         };
         let (outcome, mut bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
-        if let (Some(folder), verify::Outcome::Differs(why)) =
-            (std::env::var_os("DUTCHMAN_REFUSED"), &outcome)
-        {
-            if why.contains(" failed: ") {
+        if let Some(bodies) = &mut bodies {
+            if !verify::joined::recount(cli.as_ref(), self.timeout, &design, stored, bodies) {
+                return Fit::Unknown;
+            }
+        }
+        // Keeps the design of a refused step in the folder the environment names.
+        let refused = |why: String| {
+            if let Some(folder) = std::env::var_os("DUTCHMAN_REFUSED") {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::collections::hash_map::DefaultHasher::new();
                 design.hash(&mut hash);
                 let file = format!("{:016x}.sc", hash.finish());
                 let _ = std::fs::write(std::path::Path::new(&folder).join(file), &design);
             }
-        }
-        if let Some(bodies) = &mut bodies {
-            if !verify::joined::recount(cli.as_ref(), self.timeout, &design, stored, bodies) {
-                return Fit::Unknown;
-            }
-        }
+            Fit::Differs(why)
+        };
         match (outcome, bodies) {
             (verify::Outcome::Matches, Some(bodies))
                 if bodies
@@ -1962,10 +1983,10 @@ impl SolidCraftWriter {
                         against: InferredAgainst::StoredBodies,
                         deviation: None,
                     }),
-                    Some(why) => Fit::Differs(why),
+                    Some(why) => refused(why),
                 }
             }
-            (verify::Outcome::Differs(why), _) => Fit::Differs(why),
+            (verify::Outcome::Differs(why), _) => refused(why),
             _ => Fit::Unknown,
         }
     }

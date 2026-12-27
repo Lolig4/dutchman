@@ -33,7 +33,7 @@ fn row(n: usize, state: char) -> FeatureOutcome {
     }
 }
 
-fn mapping(states: &str) -> Mapping {
+pub(crate) fn mapping(states: &str) -> Mapping {
     Mapping {
         causes: Default::default(),
         notes: Report::default(),

@@ -4,7 +4,7 @@
 use super::*;
 use serde_json::json;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug)]
 enum Fault {
@@ -1543,6 +1543,65 @@ fn a_fillet_with_the_wrong_edge_set_is_refused_against_the_body_recorded_after_i
     assert!(why.contains("face count"), "{why}");
     // A fillet SolidCraft refuses is refused too, never accepted unchecked.
     assert!(check(None).unwrap().1.contains("could not be checked"));
+}
+
+/// Rounds more than the recorded body shows while a fillet's tangent chain is on.
+#[derive(Debug)]
+struct Chained;
+
+impl SolidCraftEvaluator for Chained {
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let mut fillets = doc["features"].as_array().unwrap().iter();
+        let chained = fillets.any(|f| f["type"] == "fillet" && f["tangent_chain"] != false);
+        Rebuilt(Some((1000.0, if chained { 15 } else { 14 }))).evaluate(design, timeout, label)
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("Synthetic commands were not requested".into())
+    }
+}
+
+#[test]
+fn a_fillet_whose_chain_gives_another_body_is_tried_without_it() {
+    use history::bridge::{next_for, stop, Cause, Next, Retries};
+    let (model, step, mut history) = fixture();
+    history.features[2]["type"] = json!("fillet");
+    history.measured.insert(3, history::EDIT_KIND);
+    let stored = &mut history.stored_bodies.get_mut(&3).unwrap()[0];
+    stored.volume = Some(1000.0);
+    stored.faces = Some(14);
+    let confirmed = |history: &history::History, evaluator: Arc<dyn SolidCraftEvaluator>| {
+        let writer = SolidCraftWriter::default()
+            .evaluator(evaluator)
+            .target_version(Some(SolidCraftVersion::default()));
+        let mut mapping =
+            history::map(&model, &mut Report::default(), SolidCraftVersion::default());
+        mapping.features = history::bridge::tests::mapping("mmm").features;
+        mapping.features[1].kind = "fillet".to_owned();
+        mapping.result = Ok(history.clone());
+        writer.confirm_recovered(&model, &mut mapping, &step, &mut Report::default(), None);
+        mapping
+    };
+    let refused = confirmed(&history, Arc::new(Chained));
+    assert_eq!(stop(&refused), Some(1));
+    let cause = refused.causes.get(&1).copied();
+    assert_eq!(cause, Some(Cause::Differs));
+    let next = next_for(&refused.features[1], 1, cause, &Retries::default(), || {
+        false
+    });
+    assert_eq!(next, Some(Next::Unchain("f1".to_owned())));
+    // Written so, the recorded body confirms it.
+    let mut unchained = history.clone();
+    assert!(history::unchain_recorded(&mut unchained, 3, 2));
+    assert_eq!(stop(&confirmed(&unchained, Arc::new(Chained))), None);
+    // No answer, or a profile Dutchman read itself: nothing says that the step differs.
+    let unanswered = confirmed(&history, Arc::new(Rebuilt(None)));
+    assert_eq!((stop(&unanswered), unanswered.causes.len()), (Some(1), 0));
+    history.measured.insert(3, history::recovered_profile::KIND);
+    let read = confirmed(&history, Arc::new(Chained));
+    assert_eq!((stop(&read), read.causes.len()), (Some(1), 0));
 }
 
 #[test]
