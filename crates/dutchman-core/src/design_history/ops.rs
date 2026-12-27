@@ -1,5 +1,7 @@
 //! The operations projected: extrusions and revolutions of whole sketches, blends, and (in `hole`) holes and threads.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{json, Map, Value};
 
 use super::json::{kind, literal, payload, text, vector, xyz};
@@ -2465,13 +2467,22 @@ pub(super) fn resolve_blend_edge<'a>(
         }
     }
     let names = state.get("entity_names").and_then(Value::as_array);
+    // Only some of the questions below need every name by its entity.
+    let rows_of = std::cell::OnceCell::new();
+    let by_entity = || {
+        let mut rows_of: HashMap<&str, Vec<&Value>> = HashMap::new();
+        for row in names.into_iter().flatten() {
+            if let Some(id) = row.pointer("/entity/value").and_then(Value::as_str) {
+                rows_of.entry(id).or_default().push(row);
+            }
+        }
+        rows_of
+    };
     let named = |id: &str, name: &Value| {
-        names.is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row.pointer("/entity/value").and_then(Value::as_str) == Some(id)
-                    && row.get("name") == Some(name)
-            })
-        })
+        rows_of
+            .get_or_init(by_entity)
+            .get(id)
+            .is_some_and(|rows| rows.iter().any(|row| row.get("name") == Some(name)))
     };
     if matches!(kind(target), Some("edge" | "entity")) {
         let exact: Vec<_> = members
@@ -2494,18 +2505,19 @@ pub(super) fn resolve_blend_edge<'a>(
     // Exact stored native names take precedence over geometric witnesses.
     if kind(target) == Some("native") {
         if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
+            let bearers: HashSet<&str> = names
+                .into_iter()
+                .flatten()
+                .filter(|row| {
+                    row.get("native") == Some(native)
+                        && row.pointer("/entity/kind").and_then(Value::as_str) == Some("edge")
+                })
+                .filter_map(|row| row.pointer("/entity/value").and_then(Value::as_str))
+                .collect();
             let matches: Vec<_> = members
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|id| {
-                    names.is_some_and(|rows| {
-                        rows.iter().any(|row| {
-                            row.pointer("/entity/kind").and_then(Value::as_str) == Some("edge")
-                                && row.pointer("/entity/value").and_then(Value::as_str) == Some(*id)
-                                && row.get("native") == Some(native)
-                        })
-                    })
-                })
+                .filter(|id| bearers.contains(id))
                 .collect();
             match matches.as_slice() {
                 [id] => return Ok(*id),
@@ -2527,6 +2539,14 @@ pub(super) fn resolve_blend_edge<'a>(
             _ => Err("its historical input topology is ambiguous".into()),
         };
     }
+    let mut sampled: HashMap<&str, Vec<&Value>> = HashMap::new();
+    let geometry = state.get("edge_geometry").and_then(Value::as_array);
+    for sample in geometry.into_iter().flatten() {
+        if let Some(edge) = sample.get("edge").and_then(Value::as_str) {
+            sampled.entry(edge).or_default().push(sample);
+        }
+    }
+    let samples = |id: &str| sampled.get(id).map_or(&[][..], Vec::as_slice);
     let mut candidates = Vec::new();
     for id in members.iter().filter_map(Value::as_str) {
         let matches = match kind(target) {
@@ -2547,16 +2567,12 @@ pub(super) fn resolve_blend_edge<'a>(
                     _ => false,
                 }
             }
-            Some("native") => state
-                .get("edge_geometry")
-                .and_then(Value::as_array)
-                .is_some_and(|samples| {
-                    samples.iter().any(|sample| {
-                        sample.get("edge").and_then(Value::as_str) == Some(id)
-                            && pick
-                                .get("witness")
-                                .is_some_and(|witness| blend_witness_matches(witness, sample))
-                    })
+            Some("native") => pick
+                .get("witness")
+                .is_some_and(|witness| {
+                    samples(id)
+                        .iter()
+                        .any(|sample| blend_witness_matches(witness, sample))
                 }),
             _ => false,
         };

@@ -8,44 +8,63 @@ use serde_json::{json, Value};
 /// intersection curves to about this, so an exact match would refuse ordinary edges.
 const END_MM: f64 = 1e-3;
 
-pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
+/// The records an edge is sampled from, by id; the first of an id counts.
+pub(crate) struct Carriers<'a> {
+    bodies: HashMap<&'a str, &'a cadmpeg_ir::topology::Body>,
+    edges: HashMap<&'a str, &'a cadmpeg_ir::topology::Edge>,
+    curves: HashMap<&'a str, &'a cadmpeg_ir::geometry::Curve>,
+    vertices: HashMap<&'a str, &'a cadmpeg_ir::topology::Vertex>,
+    points: HashMap<&'a str, &'a cadmpeg_ir::topology::Point>,
+}
+
+fn by_id<'a, T>(rows: &'a [T], id: impl Fn(&'a T) -> &'a str) -> HashMap<&'a str, &'a T> {
+    let mut found = HashMap::with_capacity(rows.len());
+    for row in rows {
+        found.entry(id(row)).or_insert(row);
+    }
+    found
+}
+
+impl<'a> Carriers<'a> {
+    pub(crate) fn new(geometry: &'a cadmpeg_ir::document::Topology) -> Self {
+        Self {
+            bodies: by_id(&geometry.bodies, |row| row.id.as_str()),
+            edges: by_id(&geometry.edges, |row| row.id.as_str()),
+            curves: by_id(&geometry.curves, |row| row.id.as_str()),
+            vertices: by_id(&geometry.vertices, |row| row.id.as_str()),
+            points: by_id(&geometry.points, |row| row.id.as_str()),
+        }
+    }
+
+    fn position(
+        &self,
+        vertex: &cadmpeg_ir::ids::VertexId,
+    ) -> Option<cadmpeg_ir::units::FinitePoint3> {
+        let vertex = self.vertices.get(vertex.as_str())?;
+        Some(self.points.get(vertex.point.as_str())?.position())
+    }
+}
+
+pub(crate) fn sample(ir: &Carriers<'_>, id: &str, body: &str) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
     // and resource policy. Unsupported carriers leave a missing sample, never a guessed one.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let transform = ir
-            .geometry
             .bodies
-            .iter()
-            .find(|row| row.id.as_str() == body)?
+            .get(body)?
             .transform
             .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
         if !rigid(transform) {
             return None;
         }
         let placed = |point: cadmpeg_ir::units::FinitePoint3| transform.apply_point(point.get());
-        let edge = ir
-            .geometry
-            .edges
-            .iter()
-            .find(|edge| edge.id.as_str() == id)?;
-        let curve = ir
-            .geometry
-            .curves
-            .iter()
-            .find(|curve| Some(&curve.id) == edge.curve())?;
+        let edge = ir.edges.get(id)?;
+        let curve = ir.curves.get(edge.curve()?.as_str())?;
         let kind = curve_kind(curve.geometry.solved()?)?;
         let curved = matches!(kind, "ellipse" | "nurbs");
         if edge.param_range().is_none() && kind == "line" {
-            let position = |id: &cadmpeg_ir::ids::VertexId| {
-                let vertex = ir.geometry.vertices.iter().find(|v| v.id == *id)?;
-                ir.geometry
-                    .points
-                    .iter()
-                    .find(|p| p.id == vertex.point)
-                    .map(|p| p.position())
-            };
-            let start = placed(position(edge.start()?)?)?;
-            let end = placed(position(edge.end()?)?)?;
+            let start = placed(ir.position(edge.start()?)?)?;
+            let end = placed(ir.position(edge.end()?)?)?;
             // A line's two vertices bound it even without a parameter interval.
             // Prove they lie on the stored carrier before deriving a midpoint.
             let carrier = serde_json::to_value(curve.geometry.solved()?).ok()?;
@@ -85,16 +104,8 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
         let along = transform.apply_vector(tangent.get())?.get();
         let (x, y, z) = (along.x, along.y, along.z);
         let mut tangent = cadmpeg_ir::units::UnitVector3::normalized(along)?;
-        let position = |id: &cadmpeg_ir::ids::VertexId| {
-            let vertex = ir.geometry.vertices.iter().find(|v| v.id == *id)?;
-            ir.geometry
-                .points
-                .iter()
-                .find(|p| p.id == vertex.point)
-                .map(|p| p.position())
-        };
-        let start = placed(position(edge.start()?)?)?;
-        let end = placed(position(edge.end()?)?)?;
+        let start = placed(ir.position(edge.start()?)?)?;
+        let end = placed(ir.position(edge.end()?)?)?;
         if curved {
             if a >= b {
                 return None;
@@ -232,7 +243,7 @@ fn line_sample(
 }
 
 const LIMIT: usize = 10_000;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub(crate) fn reachable<'a>(
     body: &'a Value,
     rows: &BTreeMap<&'a str, &'a Value>,
@@ -483,9 +494,10 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     let [body] = owners.as_slice() else {
         return None;
     };
+    let carriers = Carriers::new(&stored.geometry);
     let geometry: Option<Vec<_>> = edges
         .iter()
-        .map(|edge| sample(&stored, edge, body))
+        .map(|edge| sample(&carriers, edge, body))
         .collect();
     Some(json!({"input_of": id, "edges": edges, "edge_geometry": geometry?, "bodies": []}))
 }
@@ -574,7 +586,7 @@ mod curved_tests {
 
     fn sampled(ir: &cadmpeg_ir::CadIr) -> Option<Value> {
         sample(
-            ir,
+            &Carriers::new(&ir.geometry),
             ir.geometry.edges[0].id.as_str(),
             ir.geometry.bodies[0].id.as_str(),
         )
@@ -795,14 +807,18 @@ mod curved_tests {
     }
 
     fn sample_edge(ir: &cadmpeg_ir::CadIr, edge: &str) -> Option<Value> {
-        sample(ir, edge, ir.geometry.bodies.first()?.id.as_str())
+        sample(
+            &Carriers::new(&ir.geometry),
+            edge,
+            ir.geometry.bodies.first()?.id.as_str(),
+        )
     }
     fn preserve(wire: &mut Value, ir: &cadmpeg_ir::CadIr) {
         let changes = legacy::plan(wire, ir);
         legacy::apply_json(wire, &changes);
     }
     mod legacy {
-        use super::super::{reachable, sample, LIMIT};
+        use super::super::{reachable, sample, Carriers, LIMIT};
         use serde_json::{json, Value};
         use std::collections::{BTreeMap, BTreeSet};
         /// One feature's stored input edges: its position in the feature list and the feature, the
@@ -966,7 +982,7 @@ mod curved_tests {
                 remaining_edges = remaining_edges.saturating_sub(edges.len());
                 let geometry: Vec<Value> = edges
                     .iter()
-                    .filter_map(|edge| sample(ir, edge.as_str()?, body))
+                    .filter_map(|edge| sample(&Carriers::new(&ir.geometry), edge.as_str()?, body))
                     .collect();
                 let bodies: Vec<&str> = if path { vec![body] } else { Vec::new() };
                 let state = json!({"id": state_id, "input_of": id, "edges": edges, "edge_geometry": geometry, "bodies": bodies, "faces": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []});

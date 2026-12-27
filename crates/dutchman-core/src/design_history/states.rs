@@ -351,6 +351,7 @@ struct Results {
     identity: Vec<String>,
     made: Vec<StateBody>,
     finals: Vec<String>,
+    named: Vec<String>,
 }
 
 struct StoredState {
@@ -453,6 +454,7 @@ impl<'a> StateIndex<'a> {
             identity: self.identity_results(feature),
             made: self.made_by(feature),
             finals: self.final_outputs(feature),
+            named: self.named_outputs(feature),
         };
         self.results
             .borrow_mut()
@@ -693,6 +695,9 @@ impl<'a> StateIndex<'a> {
         final_outputs_at(self, self.outputs.places.get(feature))
     }
     pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
+        if let Some(results) = self.results.borrow().get(feature) {
+            return results.named.clone();
+        }
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
@@ -1221,7 +1226,19 @@ fn input_topology_in(
 fn sample_input(state: &StoredState, most: usize) -> Option<Value> {
     let entity_names = &state.names;
     let records = state.state.records();
-    let rows = serde_json::to_value(records).ok()?;
+    // Only the arenas read below: the points and curves of a state are most of it.
+    let rows = serde_json::to_value(Topology {
+        bodies: records.bodies.clone(),
+        regions: records.regions.clone(),
+        shells: records.shells.clone(),
+        faces: records.faces.clone(),
+        loops: records.loops.clone(),
+        coedges: records.coedges.clone(),
+        edges: records.edges.clone(),
+        surfaces: records.surfaces.clone(),
+        ..Topology::default()
+    })
+    .ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
         rows.get(arena)
             .and_then(Value::as_array)
@@ -1300,8 +1317,19 @@ fn sample_input(state: &StoredState, most: usize) -> Option<Value> {
     }
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
-    let mut geometry_ir = CadIr::empty();
-    geometry_ir.geometry = records.clone();
+    let carriers = crate::input_edges::Carriers::new(records);
+    let placements: BTreeMap<&str, _> = records
+        .bodies
+        .iter()
+        .rev()
+        .map(|row| {
+            let placed = row.transform;
+            (
+                row.id.as_str(),
+                placed.unwrap_or_else(cadmpeg_ir::transform::Transform::identity),
+            )
+        })
+        .collect();
     for (edge, beside) in &edge_faces {
         // Shared carriers can border faces from different bodies. Sampling is
         // unambiguous only when those bodies have the same placement. A wire edge
@@ -1313,22 +1341,11 @@ fn sample_input(state: &StoredState, most: usize) -> Option<Value> {
         };
         let first_body = bodies.keys().next().copied()?;
         let edge_body = owning.first().copied().unwrap_or(first_body);
-        let placement = |body: &str| {
-            geometry_ir
-                .geometry
-                .bodies
-                .iter()
-                .find(|row| row.id.as_str() == body)
-                .map(|row| {
-                    row.transform
-                        .unwrap_or_else(cadmpeg_ir::transform::Transform::identity)
-                })
-        };
         let same_placement = owning
             .iter()
-            .all(|body| placement(body) == placement(edge_body));
+            .all(|body| placements.get(body) == placements.get(edge_body));
         match same_placement
-            .then(|| crate::input_edges::sample(&geometry_ir, edge, edge_body))
+            .then(|| crate::input_edges::sample(&carriers, edge, edge_body))
             .flatten()
         {
             Some(mut sample) => {

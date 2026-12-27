@@ -303,12 +303,64 @@ impl<'a> DesignStates<'a> {
     }
 }
 
+/// A body of a state the walk went through.
+struct Walked {
+    /// Which of the [`Shapes`] it is a body of.
+    shape: usize,
+    id: String,
+    owner: String,
+    as_it_ends: bool,
+}
+
+/// The most geometries measured together, held in memory until then.
+const TOGETHER: usize = 24;
+
+/// The most of them measured at once.
+const MEASURING: usize = 8;
+
+/// Geometries to measure, by their numbers, and the bodies of those already measured. None
+/// depends on another one, so several are measured at once.
+#[derive(Default)]
+struct Shapes {
+    waiting: Vec<Option<Topology>>,
+    measured: Vec<BTreeMap<String, MeasuredBody>>,
+}
+
+impl Shapes {
+    fn add(&mut self, ir: &CadIr, shape: Topology) {
+        self.waiting.push(Some(shape));
+        if self.waiting.len() - self.measured.len() >= TOGETHER {
+            self.measure(ir);
+        }
+    }
+
+    fn measure(&mut self, ir: &CadIr) {
+        let of = |shape: &Topology| -> BTreeMap<String, MeasuredBody> {
+            let bodies = measure(ir, shape.clone()).into_iter();
+            bodies.map(|body| (body.id.clone(), body)).collect()
+        };
+        let next: Vec<Topology> = self
+            .waiting
+            .iter_mut()
+            .skip(self.measured.len())
+            .filter_map(Option::take)
+            .collect();
+        let entities = next.iter().map(|shape| shape.edges.len() * 8).max();
+        let bytes = crate::parallel::part_peak_bytes(entities.unwrap_or(0) as u64, 1);
+        let workers = crate::parallel::workers(MEASURING, next.len(), bytes);
+        let found = crate::parallel::prepare_ordered(&next, workers, |shape| Ok::<_, ()>(of(shape)));
+        for (shape, found) in next.iter().zip(found) {
+            self.measured.push(found.unwrap_or_else(|| of(shape)));
+        }
+    }
+}
+
 /// The state the walk stands at, and what is known of its bodies.
 struct At<'a> {
     evaluation: &'a Evaluation,
     state: ResolvedState,
-    /// The measures of its bodies made so far.
-    known: BTreeMap<String, MeasuredBody>,
+    /// Which of the [`Shapes`] each of its bodies measured so far is.
+    known: BTreeMap<String, usize>,
     /// The bodies that are here as the design ends with them.
     ends: BTreeSet<String>,
 }
@@ -316,7 +368,10 @@ struct At<'a> {
 /// The feature after which each body of a stored state first exists, where that is certain.
 pub(super) fn makers(index: &StateIndex<'_>) -> BTreeMap<String, String> {
     let mut scopes: BTreeMap<&str, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
-    for (feature, place) in &index.outputs.places {
+    // From the last step back: each state is stated as a change of the next later one.
+    let mut places: Vec<_> = index.outputs.places.iter().collect();
+    places.sort_by_key(|(_, place)| std::cmp::Reverse(index.outputs.positions.get(&place.after)));
+    for (feature, place) in places {
         let Some(evaluation) = index
             .pinned_evaluations
             .get(&place.after)
@@ -391,6 +446,8 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
         .collect();
     let (mut records_left, mut faces_left) = (limits.records, limits.faces);
     let mut out = Measured::default();
+    let mut shapes = Shapes::default();
+    let mut walked: BTreeMap<String, Vec<Walked>> = BTreeMap::new();
     // The bodies each resolved state holds, whether or not it turns out to be evidence.
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut at: Option<At<'_>> = None;
@@ -448,7 +505,16 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 .flatten()
                 .map(|body| body.as_str())
                 .collect();
-            if let Some(bodies) = step(ir, &state, &left_out, &ends, &mut known, &mut faces_left) {
+            if let Some(bodies) = step(
+                ir,
+                &state,
+                &left_out,
+                &ends,
+                &mut known,
+                &mut faces_left,
+                &mut shapes,
+            ) {
+                walked.insert(feature.to_owned(), bodies);
                 out.steps.insert(
                     feature.to_owned(),
                     Step {
@@ -461,7 +527,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                         }),
                         owners_unsure: qualifiers.owners_unsure,
                         may_be_short: false,
-                        bodies,
+                        bodies: Vec::new(),
                     },
                 );
             }
@@ -472,6 +538,23 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             known,
             ends,
         });
+    }
+    shapes.measure(ir);
+    for (feature, bodies) in walked {
+        if let Some(step) = out.steps.get_mut(&feature) {
+            step.bodies = bodies
+                .into_iter()
+                .filter_map(|body| {
+                    let mut found = shapes.measured.get(body.shape)?.get(&body.id)?.clone();
+                    found.as_it_ends = body.as_it_ends;
+                    Some(Held {
+                        owner: body.owner,
+                        born: None,
+                        body: found,
+                    })
+                })
+                .collect();
+        }
     }
     // Last, because a loss may name any body some state holds.
     let mut timelines = BTreeMap::new();
@@ -784,7 +867,7 @@ fn carried(
     before: Option<At<'_>>,
     evaluation: &Evaluation,
     state: &ResolvedState,
-) -> (BTreeMap<String, MeasuredBody>, BTreeSet<String>) {
+) -> (BTreeMap<String, usize>, BTreeSet<String>) {
     let nothing = (BTreeMap::new(), BTreeSet::new());
     let Some(content) = &evaluation.content else {
         return nothing;
@@ -837,9 +920,10 @@ fn step(
     state: &ResolvedState,
     left_out: &BTreeSet<&str>,
     ends: &BTreeSet<String>,
-    known: &mut BTreeMap<String, MeasuredBody>,
+    known: &mut BTreeMap<String, usize>,
     faces_left: &mut usize,
-) -> Option<Vec<Held>> {
+    shapes: &mut Shapes,
+) -> Option<Vec<Walked>> {
     let records = state.records();
     let kept: Vec<&cadmpeg_ir::topology::Body> = records
         .bodies
@@ -858,20 +942,20 @@ fn step(
         });
         crate::ir_retain::drop_unowned_shells(&mut fresh);
         *faces_left = faces_left.checked_sub(fresh.faces.len())?;
-        for body in measure(ir, fresh) {
-            known.insert(body.id.clone(), body);
+        for body in &fresh.bodies {
+            known.insert(body.id.as_str().to_owned(), shapes.waiting.len());
         }
+        shapes.add(ir, fresh);
     }
     let owners = state.owners();
     Some(
         kept.into_iter()
             .filter_map(|body| {
-                let mut found = known.get(body.id.as_str())?.clone();
-                found.as_it_ends = ends.contains(body.id.as_str());
-                Some(Held {
+                Some(Walked {
+                    shape: *known.get(body.id.as_str())?,
+                    id: body.id.as_str().to_owned(),
                     owner: owners.get(&body.id)?.as_str().to_owned(),
-                    born: None,
-                    body: found,
+                    as_it_ends: ends.contains(body.id.as_str()),
                 })
             })
             .collect(),

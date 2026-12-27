@@ -1,6 +1,7 @@
 //! Planar sketches: the placement frame and the free curves a sketch states.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -24,6 +25,9 @@ pub(super) struct Sketches<'a> {
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
     entity_by_id: BTreeMap<&'a str, &'a Value>,
+    /// The only entity of an id, `None` for several, and the same without member qualifiers.
+    only: Arc<BTreeMap<&'a str, Option<&'a Value>>>,
+    near: Arc<BTreeMap<String, Option<&'a Value>>>,
     /// Whether a picked boundary may close over the rounding between its pieces.
     rounding: bool,
 }
@@ -48,6 +52,19 @@ impl<'a> Sketches<'a> {
             }
             if let Some(sketch) = text(entity, "sketch") {
                 entities.entry(sketch).or_default().push(entity);
+            }
+        }
+        let mut only = BTreeMap::new();
+        let mut near = BTreeMap::new();
+        for &entity in entities.values().flatten() {
+            if let Some(id) = text(entity, "id") {
+                let whole = super::parameters::unqualified(id).into_owned();
+                only.entry(id)
+                    .and_modify(|found| *found = None)
+                    .or_insert(Some(entity));
+                near.entry(whole)
+                    .and_modify(|found| *found = None)
+                    .or_insert(Some(entity));
             }
         }
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -99,6 +116,8 @@ impl<'a> Sketches<'a> {
             entities,
             regions,
             entity_by_id,
+            only: Arc::new(only),
+            near: Arc::new(near),
             rounding: false,
         }
     }
@@ -143,18 +162,11 @@ impl<'a> Sketches<'a> {
 
     /// Exact identities win; a member qualifier may be omitted only for a unique match.
     fn entity(&self, id: &str) -> Option<&'a Value> {
-        let all = || self.entities.values().flatten().copied();
-        let mut exact = all().filter(|row| text(row, "id") == Some(id));
-        if let Some(row) = exact.next() {
-            return exact.next().is_none().then_some(row);
+        if let Some(row) = self.only.get(id) {
+            return *row;
         }
         let wanted = super::parameters::unqualified(id);
-        let mut near = all().filter(|row| {
-            text(row, "id")
-                .is_some_and(|candidate| super::parameters::unqualified(candidate) == wanted)
-        });
-        let row = near.next()?;
-        near.next().is_none().then_some(row)
+        *self.near.get(wanted.as_ref())?
     }
 
     /// Points bound no region, regardless of their position or endpoint roles.
