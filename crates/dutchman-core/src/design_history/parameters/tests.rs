@@ -642,3 +642,20 @@ fn a_length_without_a_unit_or_a_value_is_marked() {
     assert!(!missing("size / 2", None));
     assert!(!missing("2", Some(50.8)));
 }
+
+#[test]
+fn a_dimension_is_constant_only_while_no_parameter_drives_it() {
+    let driven = |refs: Value| {
+        let mut row = parameter("p", 0, None);
+        row["value"]["value"] = json!(3.0);
+        row["definition"] = json!({"kind": "expression", "value": {"kind": "neutral",
+            "value": {"text": "3", "refs": refs, "measures": []}}});
+        let design = json!({"parameters": [row]});
+        Binder::new(&design).constant(&json!({"kind": "parameter", "value": "p"}))
+    };
+    assert_eq!(driven(json!([])), Some(3.0));
+    let other = json!([{"target": {"kind": "parameter", "value": "q"}}]);
+    assert_eq!(driven(other), None);
+    let literal = json!({"kind": "literal", "value": 2.0});
+    assert_eq!(Binder::new(&json!({})).constant(&literal), Some(2.0));
+}

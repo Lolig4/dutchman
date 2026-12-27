@@ -729,6 +729,30 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The value of a dimension that no other parameter drives: a literal, or a parameter whose
+    /// expression names no parameter and measures nothing.
+    pub(super) fn constant(&self, dimension: &Value) -> Option<f64> {
+        if kind(dimension) == Some("literal") {
+            return super::json::number(dimension).ok();
+        }
+        let expression = find(self.design, payload(dimension).as_str()?)
+            .ok()?
+            .pointer("/definition/value/value")?;
+        let none = |key: &str| {
+            expression
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        };
+        if !(none("refs") && none("measures")) {
+            return None;
+        }
+        bound(self.design, dimension)
+            .ok()
+            .flatten()
+            .map(|found| found.value)
+    }
+
     /// The names of the parameters bound since the last call, in name order.
     pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.used.borrow_mut())

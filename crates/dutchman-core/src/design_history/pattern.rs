@@ -622,7 +622,10 @@ fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Va
             out
         }
     };
-    if let Some(second) = layout.get("second").filter(|second| !second.is_null()) {
+    if let Some(second) = layout
+        .get("second")
+        .filter(|second| !second.is_null() && !undirected_seed_row(second, binder))
+    {
         let Run::Regular {
             direction,
             count,
@@ -661,6 +664,31 @@ enum Run {
         direction: [f64; 3],
         offsets: Vec<f64>,
     },
+}
+
+/// Whether `run` has the seed row alone, by a count that no parameter drives, and the source
+/// chose no direction for it. It then places nothing, and there is no direction to write.
+fn undirected_seed_row(run: &Value, binder: &Binder<'_>) -> bool {
+    let unread = run
+        .pointer("/direction/inputs")
+        .and_then(Value::as_array)
+        .is_some_and(|inputs| {
+            !inputs.is_empty()
+                && inputs.iter().all(|input| {
+                    input
+                        .pointer("/reference/value/picks")
+                        .and_then(kind)
+                        .is_some_and(|picks| picks == "unread")
+                })
+        });
+    unread
+        && run
+            .pointer("/direction/resolved")
+            .is_none_or(Value::is_null)
+        && run
+            .pointer("/run/spacing/value/count")
+            .and_then(|count| binder.constant(count))
+            == Some(1.0)
 }
 
 fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
@@ -1059,6 +1087,22 @@ mod tests {
         assert_eq!(value["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
         assert_eq!(value["pattern"]["second"]["count"], 2);
         assert_eq!(value["pattern"]["second"]["spacing"], 15.0);
+    }
+
+    #[test]
+    fn a_second_run_of_one_row_without_a_chosen_direction_places_nothing() {
+        let project_with = |count: f64| {
+            let mut second = linear_run([0.0, 1.0, 0.0], pitch(count, 15.0));
+            second["direction"] = json!({"inputs": [{"reference": {"kind": "picks", "value":
+                {"at": {"kind": "input"}, "picks": {"kind": "unread"}}}}],
+                "after": [], "resolved_in": {}});
+            project(json!({"kind": "linear", "value": {
+                "first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0)), "second": second}}))
+        };
+        let row = project_with(1.0).unwrap();
+        assert_eq!(row["pattern"]["count"], 3);
+        assert!(row["pattern"].get("second").is_none());
+        assert!(project_with(2.0).unwrap_err().contains("direction"));
     }
 
     #[test]
