@@ -260,7 +260,7 @@ pub(super) fn map(
         && has_measured_result(feature, ctx);
     let stale = contradicted
         || !spatial
-            && (names_deleted_curves(feature) || closed_over_rounding(feature))
+            && (names_deleted_curves(feature) || to_be_confirmed(feature))
             && has_measured_result(feature, ctx);
     let unconfirmed = if spatial {
         "its planar 3D sketch profile has not been confirmed against the source body"
@@ -1184,12 +1184,16 @@ pub(super) fn names_deleted_curves(feature: &Value) -> bool {
         .is_some()
 }
 
-/// Whether the reader closed the picked boundary only over the rounding between its pieces, so
-/// that the recorded bodies have to confirm it before a later step builds on it.
-fn closed_over_rounding(feature: &Value) -> bool {
-    let key = dutchman_core::design_history::PROFILE_OVER_ROUNDING;
-    let marked = feature.get("source_properties").and_then(|it| it.get(key));
-    marked.is_some()
+/// Whether the reader closed the picked boundary only over the rounding between its pieces, or
+/// read picked regions without the faces picked beside them, so that the recorded bodies have to
+/// confirm it before a later step builds on it.
+fn to_be_confirmed(feature: &Value) -> bool {
+    use dutchman_core::design_history::{PROFILE_BESIDE_FACES, PROFILE_OVER_ROUNDING};
+    feature.get("source_properties").is_some_and(|properties| {
+        [PROFILE_OVER_ROUNDING, PROFILE_BESIDE_FACES]
+            .iter()
+            .any(|key| properties.get(*key).is_some())
+    })
 }
 
 /// The bodies the source records after `feature`, when at least one has a volume and a face
@@ -3274,7 +3278,8 @@ mod tests {
             (matches!(mapped, Some(Ok(_))), ctx.extra)
         };
         let rounded = dutchman_core::design_history::PROFILE_OVER_ROUNDING;
-        for mark in ["profile_from_bodies", rounded] {
+        let beside = dutchman_core::design_history::PROFILE_BESIDE_FACES;
+        for mark in ["profile_from_bodies", rounded, beside] {
             let (mapped, extra) = run(true, mark);
             assert!(mapped, "{mark}");
             assert!(extra[0]["name"]

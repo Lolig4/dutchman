@@ -1208,6 +1208,28 @@ fn native_in_sketch(
     ))
 }
 
+/// The sketch regions of a selection that names faces of a body beside them, without the faces.
+fn regions_beside_faces(selection: &Value) -> Option<Value> {
+    let picks = selection.pointer("/picks/value")?.as_array()?;
+    let is_region = |pick: &&Value| {
+        pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_region")
+    };
+    let is_face = |pick: &Value| {
+        pick.get("resolved")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                !rows.is_empty() && rows.iter().all(|row| kind(row) == Some("face"))
+            })
+    };
+    let (regions, others): (Vec<&Value>, Vec<&Value>) = picks.iter().partition(is_region);
+    if regions.is_empty() || others.is_empty() || !others.into_iter().all(is_face) {
+        return None;
+    }
+    let mut named = selection.clone();
+    *named.pointer_mut("/picks/value")? = json!(regions);
+    Some(named)
+}
+
 /// The faces a selection rule came to, as faces picked one by one. `None` when the source does
 /// not say which face each of them is.
 fn faces_of_rule(selection: &Value) -> Option<Value> {
@@ -1458,16 +1480,27 @@ fn extrude(
         }
         // The stored bodies on both sides of the step can still give the profile: the mapper
         // reads it from them, or refuses the native one by its reason.
-        profile => match swept_profile(profile, feature, plan, sketches, true).or_else(|reason| {
-            // Those bodies then also judge a boundary closed over the rounding of its pieces.
-            if !plan.recorded_extrudes.contains(feature) {
-                return Err(reason);
-            }
-            let closed = swept_profile(profile, feature, plan, &sketches.over_rounding(), true)
-                .map_err(|_| reason)?;
-            plan.over_rounding.borrow_mut().insert(feature.to_owned());
-            Ok(closed)
-        }) {
+        profile => match swept_profile(profile, feature, plan, sketches, true)
+            .or_else(|reason| {
+                // Those bodies then also judge a boundary closed over the rounding of its pieces.
+                if !plan.recorded_extrudes.contains(feature) {
+                    return Err(reason);
+                }
+                let closed = swept_profile(profile, feature, plan, &sketches.over_rounding(), true)
+                    .map_err(|_| reason)?;
+                plan.over_rounding.borrow_mut().insert(feature.to_owned());
+                Ok(closed)
+            })
+            .or_else(|reason| {
+                let regions = profile
+                    .filter(|_| plan.recorded_extrudes.contains(feature))
+                    .and_then(regions_beside_faces)
+                    .ok_or_else(|| reason.clone())?;
+                let read = swept_profile(Some(&regions), feature, plan, sketches, true)
+                    .map_err(|_| reason)?;
+                plan.beside_faces.borrow_mut().insert(feature.to_owned());
+                Ok::<_, String>(read)
+            }) {
             Err(reason) if plan.recorded_extrudes.contains(feature) => {
                 let picked = profile.and_then(|it| native_in_sketch(it, feature, plan, sketches));
                 picked.unwrap_or_else(|| (json!({"kind": "native", "value": reason}), Vec::new()))
@@ -3747,6 +3780,47 @@ mod face_extent_tests {
         assert!(run(5e-7, true));
         assert!(!run(0.0, true));
         assert!(!run(5e-7, false));
+    }
+
+    #[test]
+    fn regions_beside_a_face_are_marked_for_their_bodies_to_confirm() {
+        let run = |beside: Value, recorded: bool| {
+            let (sketch, entities) = square_sketch(1, 1);
+            let outer: Vec<Value> = entities
+                .iter()
+                .map(|entity| json!({"entity": entity["id"]}))
+                .collect();
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),
+                    "region":{"outer":outer,"holes":[]}}}}, beside]}});
+            let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+                "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                    {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{"profile":selection}}}}],
+                "sketches":[sketch],"sketch_entities":entities});
+            let mut plan = Plan::new(&d).unwrap();
+            if recorded {
+                plan.recorded_extrudes.insert(feature_id(2));
+            }
+            let _ = extrude(
+                &json!({"profile": selection}),
+                &feature_id(2),
+                &plan,
+                &Sketches::new(&d),
+                &Binder::new(&d),
+            );
+            let marked = plan.beside_faces.borrow().contains(&feature_id(2));
+            marked
+        };
+        let on = |kind: &str| {
+            json!({"target":{"kind":"native","value":{}},
+                "resolved":[{"kind":kind,"value":"synthetic:geometry:x#1"}]})
+        };
+        assert!(run(on("face"), true));
+        assert!(!run(on("face"), false), "no body can confirm it");
+        assert!(!run(on("edge"), true));
+        assert!(!run(json!({"target":{"kind":"native","value":{}}}), true));
     }
 
     #[test]
