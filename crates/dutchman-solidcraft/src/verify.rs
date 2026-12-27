@@ -779,6 +779,8 @@ pub enum VersionGate {
     /// that says which piece keeps the name. New work, so it starts at the newest release named
     /// here.
     SplitByPick,
+    /// A sketch point held halfway along an arc.
+    ArcMidpoint,
     /// Scoped extrude booleans and identities for consumed body results.
     ScopedBodies,
     /// Blends selected by a proven closed circular path.
@@ -816,7 +818,7 @@ impl VersionGate {
             Self::HistoricalProfileRecovery => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
-            Self::UnifiedThread => SolidCraftVersion::V0_50_0,
+            Self::UnifiedThread | Self::ArcMidpoint => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,

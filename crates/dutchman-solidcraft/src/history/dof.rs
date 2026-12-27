@@ -221,11 +221,28 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
             let d = sub(point(v, centre(a()?)?), point(v, centre(b()?)?));
             vec![d[0], d[1]]
         }
+        "circle_circle_distance"
+            if constraint.get("circles").and_then(Value::as_str) == Some("nested") =>
+        {
+            let (x, y) = (a()?, b()?);
+            let gap = norm(sub(point(v, centre(x)?), point(v, centre(y)?)));
+            vec![(radius(x, v)? - radius(y, v)?).abs() - gap]
+        }
         "midpoint" => {
-            let Shape::Line(x, y) = sketch.shape(index(constraint, "l")?)? else {
-                return None;
-            };
             let m = point(v, p()?);
+            let (x, y) = match sketch.shape(index(constraint, "l")?)? {
+                Shape::Line(x, y) => (x, y),
+                // The middle of an arc lies on it, square to its chord.
+                Shape::Arc(c, x, y) => {
+                    let chord = sub(point(v, y), point(v, x));
+                    let from = sub(m, point(v, c));
+                    return Some(vec![
+                        dot(chord, from) / norm(chord).max(1e-12),
+                        norm(from) - norm(sub(point(v, x), point(v, c))),
+                    ]);
+                }
+                Shape::Circle(..) => return None,
+            };
             let (s, e) = (point(v, x), point(v, y));
             vec![m[0] - (s[0] + e[0]) / 2.0, m[1] - (s[1] + e[1]) / 2.0]
         }

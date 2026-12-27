@@ -268,7 +268,15 @@ fn display_unit(parameter: &DesignParameter) -> Option<&str> {
     }
 }
 
-/// Axis dimensions in SolidCraft measure magnitudes. Keep a signed source parameter
+/// Whether a dimension of this type measures a magnitude, whatever the sign of its parameter.
+pub(super) fn measures_magnitude(kind: &str) -> bool {
+    matches!(
+        kind,
+        "distance_x" | "distance_y" | "point_line_distance" | "circle_circle_distance"
+    )
+}
+
+/// These dimensions in SolidCraft measure magnitudes. Keep a signed source parameter
 /// unchanged for its other uses, and drive the magnitude with its negation on the
 /// negative branch. The solved points retain which side of the axis they occupy.
 ///
@@ -329,10 +337,11 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
                 }
                 continue;
             }
-            if !matches!(
-                constraint.get("type").and_then(Value::as_str),
-                Some("distance_x" | "distance_y")
-            ) {
+            if !constraint
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(measures_magnitude)
+            {
                 continue;
             }
             let Some(source) = constraint.get("param").and_then(Value::as_str) else {

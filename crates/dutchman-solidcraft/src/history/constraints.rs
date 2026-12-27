@@ -282,10 +282,8 @@ impl Mapper<'_, '_> {
                     _ => None,
                 }
             }
-            "midpoint" => self
-                .point(field("point"))
-                .zip(self.curve(field("entity"), &["line"]))
-                .map(|(p, l)| vec![json!({"type": "midpoint", "p": p, "l": l.index})]),
+            "midpoint" => self.midpoint(definition),
+            "offset" => self.offset(definition),
             "concentric" => self.concentric(definition),
             "collinear" => self.pair("collinear", definition, &["line"]),
             "parallel" => self.pair("parallel", definition, &["line"]),
@@ -346,7 +344,7 @@ impl Mapper<'_, '_> {
                 "equal_distance" => "requires two resolved point pairs for equal-length construction carriers",
                 "polar_distance" => "requires resolved points and a displacement matching their solved positions",
                 "rectangular_pattern" | "circular_pattern" => "requires resolved matching instances of their own, at most 500 of them, and for a circular pattern no driving count or span parameters",
-                "offset" => "source offset pairs are not bound to a SolidCraft offset association",
+                "offset" => "requires resolved lines or concentric arcs that all lie at the offset's distance",
                 "projected_copy" => "requires matching resolved point or curve carriers; no external projection link can be reconstructed",
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
                 "text_frame" | "text_path" | "text" => "the source text has no mapped SolidCraft text link",
@@ -856,6 +854,90 @@ impl Mapper<'_, '_> {
         Some(vec![json!({"type": "equal", "a": a, "b": b})])
     }
 
+    /// A point halfway along a line or an arc. The middle of an arc lies on the arc, and only
+    /// newer releases hold a point there.
+    fn midpoint(&self, definition: &Value) -> Option<Vec<Value>> {
+        let p = self.point(definition.get("point")?)?;
+        let c = self.curve(definition.get("entity")?, &["line", "arc"])?;
+        if c.kind == "arc" {
+            if !crate::VersionGate::ArcMidpoint.supported(self.ctx.target_version) {
+                return None;
+            }
+            let center = self.position(c.center?)?;
+            let turn = |p: usize| {
+                let at = self.position(p)?;
+                Some((at[1] - center[1]).atan2(at[0] - center[0]))
+            };
+            // An arc runs counter-clockwise from its start.
+            let start = turn(c.start?)?;
+            let sweep = (turn(c.end?)? - start).rem_euclid(std::f64::consts::TAU);
+            let radius = distance(center, self.position(c.start?)?);
+            let (sin, cos) = (start + sweep / 2.0).sin_cos();
+            let middle = [center[0] + radius * cos, center[1] + radius * sin];
+            if distance(middle, self.position(p)?) > 1e-6 {
+                return None;
+            }
+        }
+        Some(vec![json!({"type": "midpoint", "p": p, "l": c.index})])
+    }
+
+    /// Copies of curves at one distance: every copied line is parallel to its source and every
+    /// copied arc shares its source's center, all as far away as the offset's parameter says. The
+    /// solved curves must show that distance; which side the copies are on stays as drawn.
+    fn offset(&self, definition: &Value) -> Option<Vec<Value>> {
+        if definition.get("stated").and_then(Value::as_bool) == Some(true) {
+            return Some(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut offset = None;
+        for pair in definition.get("pairs")?.as_array()? {
+            let [source, copy] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            let kinds: &[&str] = &["line", "arc", "circle"];
+            let (source, copy) = (self.curve(source, kinds)?, self.curve(copy, kinds)?);
+            if !source.pieces.is_empty() || !copy.pieces.is_empty() {
+                return None;
+            }
+            let (value, relation, dimension) = if source.kind == "line" && copy.kind == "line" {
+                let (a, b) = (self.position(source.start?)?, self.position(source.end?)?);
+                let u = self.direction(source)?;
+                let ends = [self.position(copy.start?)?, self.position(copy.end?)?];
+                let side = |q: P2| u[0] * (q[1] - a[1]) - u[1] * (q[0] - a[0]);
+                let [near, far] = ends.map(|q| point_line(q, a, b));
+                let (near, far) = (near?, far?);
+                if (near - far).abs() > 1e-6 || side(ends[0]) * side(ends[1]) <= 0.0 {
+                    return None;
+                }
+                (
+                    near,
+                    json!({"type": "parallel", "a": copy.index, "b": source.index}),
+                    json!({"type": "point_line_distance", "p": copy.start?, "l": source.index, "value": near}),
+                )
+            } else if source.kind != "line" && copy.kind != "line" {
+                let gap = distance(self.position(source.center?)?, self.position(copy.center?)?);
+                if gap > 1e-6 {
+                    return None;
+                }
+                let value = (self.curve_radius(source)? - self.curve_radius(copy)?).abs();
+                (
+                    value,
+                    json!({"type": "concentric", "a": copy.index, "b": source.index}),
+                    json!({"type": "circle_circle_distance", "a": copy.index, "b": source.index,
+                        "value": value, "circles": "nested"}),
+                )
+            } else {
+                return None;
+            };
+            if value <= 1e-6 || (value - *offset.get_or_insert(value)).abs() > 1e-6 {
+                return None;
+            }
+            out.push(relation);
+            out.extend(self.dimension(dimension, definition));
+        }
+        Some(out)
+    }
+
     fn midpoint_coordinate(&mut self, definition: &Value) -> Option<Vec<Value>> {
         let p = self.point(definition.get("first")?)?;
         let q = self.point(definition.get("second")?)?;
@@ -1320,11 +1402,12 @@ impl Mapper<'_, '_> {
         if constraint.get("half_of").is_some() {
             expected /= 2.0;
         }
-        // Axis distances use a positive magnitude parameter in `unsigned_dimensions`.
-        if matches!(
-            constraint.get("type").and_then(Value::as_str),
-            Some("distance_x" | "distance_y")
-        ) {
+        // These use a positive magnitude parameter in `unsigned_dimensions`.
+        if constraint
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(super::params::measures_magnitude)
+        {
             expected = expected.abs();
         }
         let measured = number(constraint.get("value"))?;
@@ -1601,6 +1684,16 @@ impl Mapper<'_, '_> {
         }
     }
 
+    fn curve_radius(&self, c: &Curve) -> Option<f64> {
+        match c.kind {
+            "circle" | "ellipse" => number(self.builder_curve(c.index)?.get("r")),
+            _ => Some(distance(
+                self.position(c.center?)?,
+                self.position(c.start?)?,
+            )),
+        }
+    }
+
     fn radius(&self, kind: &str, definition: &Value) -> Option<Vec<Value>> {
         let kinds: &[&str] = if kind == "radius" {
             &["circle", "arc", "ellipse"]
@@ -1608,10 +1701,7 @@ impl Mapper<'_, '_> {
             &["circle", "arc"]
         };
         let c = self.curve(definition.get("entity")?, kinds)?;
-        let radius = match c.kind {
-            "circle" | "ellipse" => number(self.builder_curve(c.index)?.get("r"))?,
-            _ => distance(self.position(c.center?)?, self.position(c.start?)?),
-        };
+        let radius = self.curve_radius(c)?;
         let value = if kind == "diameter" {
             radius * 2.0
         } else {
@@ -1991,6 +2081,86 @@ mod tests {
             assert!(out[0][point_key].as_u64().unwrap() > 0);
             assert_eq!(out[0]["value"], 20.0);
         }
+    }
+
+    #[test]
+    fn offsets_bind_every_copy_to_its_source() {
+        let arc = |key: &str, r: f64| {
+            entity(
+                key,
+                json!({"kind": "arc", "center": {"u": 20.0, "v": 0.0}, "radius": r,
+                "start_angle": 0.0, "end_angle": 1.0}),
+            )
+        };
+        let run = |copy: f64, value: f64, stated: bool| {
+            let model = json!({
+                "sketch_entities": [
+                    line("a", [0.0, 0.0], [10.0, 0.0]), line("x", [8.0, 2.0], [1.0, 2.0]),
+                    arc("b", 5.0), arc("y", copy),
+                ],
+                "parameters": [{"id": "d", "value": {"kind": "length", "value": value}}],
+                "sketch_constraints": [{"id": "c", "sketch": SKETCH, "definition":
+                    {"kind": "offset", "pairs": [["a", "x"], ["b", "y"]], "stated": stated,
+                    "parameter": "d"}}],
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.params.insert("d".to_owned(), "gap".to_owned());
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            for row in ctx.arena("sketch_entities") {
+                builder.entity(row, &mut report).unwrap();
+            }
+            map(SKETCH, "S", &ctx, &mut builder, &mut report)
+        };
+        for value in [2.0, -2.0] {
+            let out = run(7.0, value, false);
+            let kinds: Vec<&str> = out.iter().map(|c| c["type"].as_str().unwrap()).collect();
+            assert_eq!(
+                kinds,
+                [
+                    "parallel",
+                    "point_line_distance",
+                    "concentric",
+                    "circle_circle_distance"
+                ]
+            );
+            for dimension in [&out[1], &out[3]] {
+                assert!((dimension["value"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+                assert_eq!(dimension["param"], "gap");
+            }
+            assert_eq!(out[3]["circles"], "nested");
+        }
+        // One copy at another distance: not this offset.
+        assert!(run(8.0, 2.0, false).is_empty());
+        assert!(run(7.0, 2.0, true).is_empty());
+    }
+
+    #[test]
+    fn a_point_halfway_along_an_arc_is_held_there() {
+        let run = |at: P2, target: crate::SolidCraftVersion| {
+            let model = json!({
+                "sketch_entities": [
+                    entity("arc", json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0},
+                        "radius": 5.0, "start_angle": -0.5, "end_angle": 0.5})),
+                    entity("p", json!({"kind": "point", "position": {"u": at[0], "v": at[1]}})),
+                ],
+                "sketch_constraints": [{"id": "c", "sketch": SKETCH, "definition":
+                    {"kind": "midpoint", "point": {"kind": "entity", "value": "p"}, "entity": "arc"}}],
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target;
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            for row in ctx.arena("sketch_entities") {
+                builder.entity(row, &mut report).unwrap();
+            }
+            map(SKETCH, "S", &ctx, &mut builder, &mut report)
+        };
+        let now = crate::SolidCraftVersion::default();
+        assert_eq!(run([5.0, 0.0], now)[0]["type"], "midpoint");
+        // The middle of the chord is not the middle of the arc.
+        assert!(run([5.0 * 0.5f64.cos(), 0.0], now).is_empty());
+        assert!(run([5.0, 0.0], crate::SolidCraftVersion::V0_46_0).is_empty());
     }
 
     #[test]

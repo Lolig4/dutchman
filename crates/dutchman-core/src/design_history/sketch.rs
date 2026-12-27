@@ -1616,6 +1616,110 @@ fn rectangular_pattern(design: &Value, pattern: &Value) -> Option<Value> {
         .then(|| json!({"directions": directions, "rows": grid}))
 }
 
+/// The curves an offset group copies, each with its copy. Fusion lists a group's curves twice:
+/// first in drawing order, then every source in the order of the chain followed by the copies in
+/// the same order. Only that second half says which copy belongs to which source.
+fn offset_group(relation: &Value) -> Option<Vec<(&str, &str)>> {
+    let v = payload(relation);
+    if kind(relation) != Some("native") || text(v, "kind") != Some("f3d:offset") {
+        return None;
+    }
+    let members = v
+        .get("operands")?
+        .as_array()
+        .filter(|operands| operands.len() <= 10_000)?
+        .iter()
+        .map(|operand| {
+            (kind(operand) == Some("entity"))
+                .then(|| payload(operand).as_str())
+                .flatten()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let count = members.len() / 4;
+    if count == 0 || members.len() != count * 4 {
+        return None;
+    }
+    let (drawn, paired) = members.split_at(count * 2);
+    let all = |half: &[&str]| -> std::collections::BTreeSet<String> {
+        half.iter().map(|id| (*id).to_owned()).collect()
+    };
+    if all(drawn) != all(paired) || all(paired).len() != count * 2 {
+        return None;
+    }
+    let (sources, copies) = paired.split_at(count);
+    Some(
+        sources
+            .iter()
+            .copied()
+            .zip(copies.iter().copied())
+            .collect(),
+    )
+}
+
+/// The curves an offset relation states itself, each with its copy.
+fn offset_pairs(relation: &Value) -> Option<Vec<(&str, &str)>> {
+    if kind(relation) != Some("offset") {
+        return offset_group(relation);
+    }
+    let pairs = payload(relation).get("pairs")?.as_array()?;
+    pairs
+        .iter()
+        .map(|pair| {
+            let [source, copy] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            Some((source.as_str()?, copy.as_str()?))
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|pairs| !pairs.is_empty())
+}
+
+/// The parameter an offset relation is dimensioned by.
+fn offset_parameter(relation: &Value) -> Option<&str> {
+    let distance = payload(relation).get("distance")?;
+    (kind(relation) == Some("offset") && matches!(kind(distance), Some("parameter" | "negated")))
+        .then(|| payload(distance).as_str())
+        .flatten()
+}
+
+/// The offset `row` states. A dimensioned offset names one curve and its copy; the group the pair
+/// belongs to is offset with it. A relation that repeats what a dimensioned one says is `stated`
+/// there and adds nothing.
+fn offset(design: &Value, row: &Value) -> Option<Value> {
+    let relation = row.get("relation")?;
+    let mut pairs = offset_pairs(relation)?;
+    let others = || {
+        rows(design, "sketch_constraints").filter(|other| {
+            text(other, "sketch") == text(row, "sketch")
+                && other.get("active").is_none_or(|active| {
+                    kind(active) == Some("literal") && payload(active).as_bool() == Some(true)
+                })
+        })
+    };
+    let Some(parameter) = offset_parameter(relation) else {
+        let stated = others()
+            .filter_map(|other| other.get("relation"))
+            .filter(|other| offset_parameter(other).is_some())
+            .filter_map(offset_pairs)
+            .flatten()
+            .any(|pair| pairs.contains(&pair));
+        return Some(json!({"kind":"offset", "pairs":pairs, "stated":stated}));
+    };
+    for group in others()
+        .filter_map(|other| other.get("relation"))
+        .filter_map(offset_group)
+    {
+        if group.iter().any(|pair| pairs.contains(pair)) {
+            for pair in group {
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+    }
+    Some(json!({"kind":"offset", "pairs":pairs, "stated":false, "parameter":parameter}))
+}
+
 /// Relations whose operands have a direct counterpart in the mapper's planar rows.
 pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
     let roles = loci::Roles::new(design);
@@ -1896,6 +2000,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 }
             }
             "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
+            "offset" | "native" if offset_pairs(relation).is_some() => offset(design, row)?,
             "pattern" => match rectangular_pattern(design, v) {
                 Some(pattern) => json!({"kind":"rectangular_pattern","pattern":pattern}),
                 None => json!({"kind":"native","native_kind":"sketch pattern","entities":[],
@@ -1940,6 +2045,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             .get("value")
             .filter(|quantity| kind(quantity) == Some("parameter"))
             .and_then(|quantity| payload(quantity).as_str())
+            .or_else(|| offset_parameter(relation))
             .and_then(|id| rows(design, "parameters").find(|p| text(p, "id") == Some(id)))
             .is_some_and(|parameter| {
                 parameter
@@ -2262,6 +2368,46 @@ mod curve_tests {
         let to_an_end = project(None, json!({"kind":"end","value":"axis"}));
         assert_eq!(to_an_end.len(), 1);
         assert_eq!(to_an_end[0]["definition"]["native_kind"], "design relation");
+    }
+
+    #[test]
+    fn a_dimensioned_offset_carries_the_pairs_of_its_group() {
+        let entity = |id: &str| json!({"kind":"entity","value":id});
+        let group = |ids: &[&str]| {
+            json!({"kind":"native","value":{"kind":"f3d:offset", "values":[],
+                "operands":ids.iter().map(|id| entity(id)).collect::<Vec<_>>()}})
+        };
+        let project = |relations: Vec<Value>| -> Vec<Value> {
+            let rows: Vec<Value> = relations
+                .into_iter()
+                .enumerate()
+                .map(|(i, relation)| json!({"id":format!("c{i}"),"sketch":"s","relation":relation}))
+                .collect();
+            constraints(&json!({"sketch_constraints":rows}), &[json!({"id":"s"})])
+                .iter()
+                .map(|row| row["definition"].clone())
+                .collect()
+        };
+        let dimension = json!({"kind":"offset","value":{"pairs":[["b","y"]],
+            "distance":{"kind":"negated","value":"d"}}});
+        let literal = json!({"kind":"offset","value":{"pairs":[["b","y"]],
+            "distance":{"kind":"literal","value":2.0}}});
+        let chain = group(&["a", "b", "y", "x", "b", "a", "y", "x"]);
+        assert_eq!(
+            project(vec![chain.clone(), dimension.clone(), literal.clone()]),
+            vec![
+                json!({"kind":"offset","pairs":[["b","y"],["a","x"]],"stated":true}),
+                json!({"kind":"offset","pairs":[["b","y"],["a","x"]],"stated":false,"parameter":"d"}),
+                json!({"kind":"offset","pairs":[["b","y"]],"stated":true}),
+            ]
+        );
+        // Without a dimension the group states its own offset.
+        assert_eq!(project(vec![chain])[0]["stated"], false);
+        // Halves that name different curves do not say which copy belongs to which source.
+        let unlike = group(&["a", "b", "y", "x", "b", "a", "y", "z"]);
+        let projected = project(vec![dimension, unlike]);
+        assert_eq!(projected[0]["pairs"], json!([["b", "y"]]));
+        assert_eq!(projected[1]["kind"], "native");
     }
 
     #[test]
