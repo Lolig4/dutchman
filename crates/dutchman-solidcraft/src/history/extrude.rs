@@ -1396,6 +1396,16 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     else {
         return generated_body_name(feature, ctx).or_else(|| piece_names(feature, ctx));
     };
+    // The outputs hold only what the final model keeps: the record can show more bodies made.
+    let made = ctx
+        .states()
+        .zip(feature.get("id").and_then(Value::as_str))
+        .map_or(0, |(states, id)| states.made_by(id).len());
+    if made > outputs.len() {
+        if let Some(names) = piece_names(feature, ctx) {
+            return Some(names);
+        }
+    }
     let rows: Vec<Option<Value>> = outputs
         .iter()
         .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
@@ -1474,6 +1484,73 @@ pub(super) fn look(color: &Value) -> Option<Value> {
 /// A length as a SolidCraft expression.
 pub(super) fn mm(length: f64) -> String {
     format!("{} mm", super::helpers::clean(length))
+}
+
+#[cfg(test)]
+mod piece_name_tests {
+    use super::*;
+
+    /// The extrude of the unit cube with a recorded result of two bodies, one of them its output.
+    #[test]
+    fn an_extrude_with_one_body_left_at_the_end_names_every_body_it_made() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let mut source = dutchman_core::read(
+            dutchman_core::Format::FusionArchive,
+            &path,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let id = wire["design"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row.pointer("/definition/operation/kind") == Some(&json!("extrude")))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        // The bodies the state after the extrude holds: the cube under each of `marks`.
+        let state = |marks: &[&str], wire: &Value| {
+            let geometry = wire["geometry"].to_string();
+            let mut records = serde_json::Map::new();
+            for mark in marks {
+                let held: Value =
+                    serde_json::from_str(&geometry.replace("f3d:brep:", mark)).unwrap();
+                for (arena, rows) in held.as_object().unwrap() {
+                    let all = records.entry(arena.clone()).or_insert_with(|| json!([]));
+                    let all = all.as_array_mut().unwrap();
+                    all.extend(rows.as_array().unwrap().iter().cloned());
+                }
+            }
+            json!([{"id": "test:design:evaluation#1", "scope": scope, "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": id}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}}])
+        };
+        let plain = wire.clone();
+        for (marks, named) in [
+            (&["test:one:", "test:two:"][..], vec!["Body 1", "Body 2"]),
+            (&["test:one:"][..], vec!["Body 1"]),
+        ] {
+            wire["design"]["evaluations"] = state(marks, &plain);
+            source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            let made = ctx.states().unwrap().made_by(&id);
+            assert_eq!(made.len(), marks.len());
+            let feature = json!({"id": id, "outputs": [made[0].id]});
+            assert_eq!(body_names(&feature, &mut ctx, "new_body").unwrap(), named);
+            // Which of several names is whose is left open.
+            let open = ctx.named_bodies.iter().filter(|(id, _)| id.is_empty());
+            assert_eq!(open.count(), if marks.len() > 1 { marks.len() } else { 0 });
+        }
+    }
 }
 
 #[cfg(test)]

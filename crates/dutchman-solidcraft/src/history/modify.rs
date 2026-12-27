@@ -199,6 +199,8 @@ fn generated_names(
             (None, name)
         } else if let Some(name) = changed_body(feature, local, ctx) {
             (None, name)
+        } else if let Some(name) = recorded_body(local, ctx) {
+            (Some(local.to_owned()), name)
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
             let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
             generated_output_bodies(source, &selected, ctx)?
@@ -216,6 +218,20 @@ fn generated_names(
         names.push(resolved);
     }
     Ok(names)
+}
+
+/// The name found for the recorded body with the id `local`: one the source stores for a step and
+/// that stands in the replay so far under exactly this name.
+fn recorded_body(local: &str, ctx: &Context) -> Option<String> {
+    let recorded = ctx
+        .arena("history_bodies")
+        .iter()
+        .any(|body| body.pointer("/topology/body/id").and_then(Value::as_str) == Some(local));
+    let mut named = ctx.named_bodies.iter().filter(|(id, _)| id == local);
+    let ((_, name), None) = (named.next().filter(|_| recorded)?, named.next()) else {
+        return None;
+    };
+    (!ctx.body_name_shared(local, name)).then(|| name.clone())
 }
 
 /// The slots of the bodies `feature` changed or made, as the source numbers them.
@@ -2460,6 +2476,36 @@ mod tests {
         // A feature that has not been mapped changed nothing in the replay.
         ctx.feature_names.remove("cut");
         assert!(named("cut", "1", &ctx).is_err());
+    }
+
+    #[test]
+    fn a_recorded_body_found_in_the_replay_answers_for_one_of_several_results() {
+        let model = json!({
+            "features": [{"id": "producer", "outputs": []}],
+            "history_bodies": [
+                {"id": "r1", "produced_by": "producer", "topology": {"body": {"id": "b1"}}},
+                {"id": "r2", "produced_by": "producer", "topology": {"body": {"id": "b2"}}}],
+            "feature_result_topologies": [{"id": "result", "output_of": "producer",
+                "members": [{"kind": "body", "id": "b1"}, {"kind": "body", "id": "b2"}]}]
+        });
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("producer".into(), "Copies".into());
+        let select = |local: &str| {
+            json!({"kind": "generated", "value": {"bodies": [
+                {"feature": "producer", "local_id": local}]}})
+        };
+        // Nothing says which of the two bodies has which name.
+        ctx.named_bodies = vec![(String::new(), "One".into()), (String::new(), "Two".into())];
+        assert!(body_names(&json!({}), &select("b2"), &ctx).is_err());
+        ctx.named_bodies = vec![("b2".into(), "One".into()), (String::new(), "Two".into())];
+        assert_eq!(
+            body_names(&json!({}), &select("b2"), &ctx).unwrap(),
+            ["One"]
+        );
+        assert!(body_names(&json!({}), &select("b1"), &ctx).is_err());
+        // An id no step's stored body has says nothing.
+        ctx.named_bodies = vec![("b3".into(), "One".into())];
+        assert!(body_names(&json!({}), &select("b3"), &ctx).is_err());
     }
 
     #[test]
