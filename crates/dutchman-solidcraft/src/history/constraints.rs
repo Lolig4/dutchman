@@ -888,54 +888,164 @@ impl Mapper<'_, '_> {
         if definition.get("stated").and_then(Value::as_bool) == Some(true) {
             return Some(Vec::new());
         }
+        let curve = |id: &Value| {
+            self.curve(id, &["line", "arc", "circle"])
+                .filter(|curve| curve.pieces.is_empty())
+        };
+        let stated = match definition.get("pair") {
+            Some(pair) => {
+                let [source, copy] = pair.as_array()?.as_slice() else {
+                    return None;
+                };
+                Some((curve(source)?, curve(copy)?))
+            }
+            None => None,
+        };
+        let mut pairs: Vec<(&Curve, &Curve)> = stated.into_iter().collect();
+        for group in definition.get("groups")?.as_array()? {
+            let members = group
+                .as_array()?
+                .iter()
+                .map(curve)
+                .collect::<Option<Vec<_>>>()?;
+            for (source, copy) in self.offset_members(&members, stated)? {
+                if !pairs.iter().any(|(_, known)| known.index == copy.index) {
+                    pairs.push((source, copy));
+                }
+            }
+        }
+        let (source, copy) = *pairs.first()?;
+        let offset = self.offset_between(source, copy)?;
         let mut out = Vec::new();
-        let mut offset = None;
-        for pair in definition.get("pairs")?.as_array()? {
-            let [source, copy] = pair.as_array()?.as_slice() else {
-                return None;
-            };
-            let kinds: &[&str] = &["line", "arc", "circle"];
-            let (source, copy) = (self.curve(source, kinds)?, self.curve(copy, kinds)?);
-            if !source.pieces.is_empty() || !copy.pieces.is_empty() {
+        for (source, copy) in pairs {
+            let value = self.offset_between(source, copy)?;
+            if (value - offset).abs() > 1e-6 {
                 return None;
             }
-            let (value, relation, dimension) = if source.kind == "line" && copy.kind == "line" {
-                let (a, b) = (self.position(source.start?)?, self.position(source.end?)?);
-                let u = self.direction(source)?;
-                let ends = [self.position(copy.start?)?, self.position(copy.end?)?];
-                let side = |q: P2| u[0] * (q[1] - a[1]) - u[1] * (q[0] - a[0]);
-                let [near, far] = ends.map(|q| point_line(q, a, b));
-                let (near, far) = (near?, far?);
-                if (near - far).abs() > 1e-6 || side(ends[0]) * side(ends[1]) <= 0.0 {
-                    return None;
-                }
+            let (a, b) = (copy.index, source.index);
+            let (relation, dimension) = if source.kind == "line" {
                 (
-                    near,
-                    json!({"type": "parallel", "a": copy.index, "b": source.index}),
-                    json!({"type": "point_line_distance", "p": copy.start?, "l": source.index, "value": near}),
-                )
-            } else if source.kind != "line" && copy.kind != "line" {
-                let gap = distance(self.position(source.center?)?, self.position(copy.center?)?);
-                if gap > 1e-6 {
-                    return None;
-                }
-                let value = (self.curve_radius(source)? - self.curve_radius(copy)?).abs();
-                (
-                    value,
-                    json!({"type": "concentric", "a": copy.index, "b": source.index}),
-                    json!({"type": "circle_circle_distance", "a": copy.index, "b": source.index,
-                        "value": value, "circles": "nested"}),
+                    json!({"type": "parallel", "a": a, "b": b}),
+                    json!({"type": "point_line_distance", "p": copy.start?, "l": b, "value": value}),
                 )
             } else {
-                return None;
+                (
+                    json!({"type": "concentric", "a": a, "b": b}),
+                    json!({"type": "circle_circle_distance", "a": a, "b": b, "value": value,
+                        "circles": "nested"}),
+                )
             };
-            if value <= 1e-6 || (value - *offset.get_or_insert(value)).abs() > 1e-6 {
-                return None;
-            }
             out.push(relation);
             out.extend(self.dimension(dimension, definition));
         }
         Some(out)
+    }
+
+    /// How far the whole of `copy` is offset from `source`; `None` when it is no offset of it.
+    fn offset_between(&self, source: &Curve, copy: &Curve) -> Option<f64> {
+        let value = if source.kind == "line" && copy.kind == "line" {
+            let (a, b) = (self.position(source.start?)?, self.position(source.end?)?);
+            let u = self.direction(source)?;
+            let ends = [self.position(copy.start?)?, self.position(copy.end?)?];
+            let side = |q: P2| u[0] * (q[1] - a[1]) - u[1] * (q[0] - a[0]);
+            let [near, far] = ends.map(|q| point_line(q, a, b));
+            let near = near?;
+            if (near - far?).abs() > 1e-6 || side(ends[0]) * side(ends[1]) <= 0.0 {
+                return None;
+            }
+            near
+        } else if source.kind != "line" && copy.kind != "line" {
+            if distance(self.position(source.center?)?, self.position(copy.center?)?) > 1e-6 {
+                return None;
+            }
+            (self.curve_radius(source)? - self.curve_radius(copy)?).abs()
+        } else {
+            return None;
+        };
+        (value > 1e-6).then_some(value)
+    }
+
+    /// Whether part of the line `copy` lies straight across from the line `source`.
+    fn lies_across(&self, source: &Curve, copy: &Curve) -> Option<bool> {
+        let (a, b) = (self.position(source.start?)?, self.position(source.end?)?);
+        let length = distance(a, b);
+        let along = |p: P2| {
+            ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / length.max(1e-12)
+        };
+        let from = along(self.position(copy.start?)?);
+        let to = along(self.position(copy.end?)?);
+        Some(from.max(to).min(length) - from.min(to).max(0.0) > 1e-6)
+    }
+
+    /// Each copy in an offset group with its source. `members` are the sources, then the copies.
+    /// They pair up in that order where every two of them are one offset apart. Otherwise each
+    /// copy must have exactly one source it lies across from at the stated pair's distance, or be
+    /// left with one source at that distance once the others are paired.
+    fn offset_members<'c>(
+        &self,
+        members: &[&'c Curve],
+        stated: Option<(&'c Curve, &'c Curve)>,
+    ) -> Option<Vec<(&'c Curve, &'c Curve)>> {
+        let at = |curve: &Curve| members.iter().position(|m| m.index == curve.index);
+        let (offset, first, last) = match stated {
+            Some((source, copy)) => (self.offset_between(source, copy)?, at(source)?, at(copy)?),
+            None => {
+                let half = members.len() / 2;
+                let offset = self.offset_between(members.first()?, members.get(half)?)?;
+                (offset, 0, half)
+            }
+        };
+        let fits = |source: &Curve, copy: &Curve| {
+            self.offset_between(source, copy)
+                .is_some_and(|value| (value - offset).abs() <= 1e-6)
+        };
+        let (sources, copies) = members.split_at(members.len() / 2);
+        if sources.len() == copies.len() && sources.iter().zip(copies).all(|(s, c)| fits(s, c)) {
+            return Some(
+                sources
+                    .iter()
+                    .copied()
+                    .zip(copies.iter().copied())
+                    .collect(),
+            );
+        }
+        stated?;
+        (first + 1..=last).find_map(|split| {
+            let (sources, copies) = members.split_at(split);
+            let mut pairs: Vec<(&Curve, &Curve)> = Vec::new();
+            let mut left = Vec::new();
+            for copy in copies {
+                let across: Vec<_> = sources
+                    .iter()
+                    .filter(|source| {
+                        fits(source, copy)
+                            && (source.kind != "line"
+                                || self.lies_across(source, copy) == Some(true))
+                    })
+                    .collect();
+                match across.as_slice() {
+                    [] => left.push(copy),
+                    [one] => pairs.push((**one, *copy)),
+                    _ => return None,
+                }
+            }
+            for copy in left {
+                let free: Vec<_> = sources
+                    .iter()
+                    .filter(|source| {
+                        fits(source, copy)
+                            && !pairs.iter().any(|(used, _)| used.index == source.index)
+                    })
+                    .collect();
+                let [one] = free.as_slice() else {
+                    return None;
+                };
+                pairs.push((**one, *copy));
+            }
+            let used: std::collections::BTreeSet<usize> =
+                pairs.iter().map(|(source, _)| source.index).collect();
+            (used.len() == pairs.len()).then_some(pairs)
+        })
     }
 
     fn midpoint_coordinate(&mut self, definition: &Value) -> Option<Vec<Value>> {
@@ -2100,7 +2210,8 @@ mod tests {
                 ],
                 "parameters": [{"id": "d", "value": {"kind": "length", "value": value}}],
                 "sketch_constraints": [{"id": "c", "sketch": SKETCH, "definition":
-                    {"kind": "offset", "pairs": [["a", "x"], ["b", "y"]], "stated": stated,
+                    {"kind": "offset", "pair": ["a", "x"], "groups": [["a", "b", "x", "y"]],
+                    "stated": stated,
                     "parameter": "d"}}],
             });
             let mut ctx = Context::testing(&model);
@@ -2133,6 +2244,53 @@ mod tests {
         // One copy at another distance: not this offset.
         assert!(run(8.0, 2.0, false).is_empty());
         assert!(run(7.0, 2.0, true).is_empty());
+    }
+
+    #[test]
+    fn an_offset_group_out_of_order_is_paired_by_its_curves() {
+        // A stepped outline, one step added to the source list last, and its copies 1 outside. The
+        // copy of the added step is so short that it lies across from no part of it.
+        let sources = [
+            line("a", [0.0, 0.0], [0.0, 10.0]),
+            line("b", [0.0, 10.0], [4.0, 10.0]),
+            line("d", [4.0, 11.5], [9.0, 11.5]),
+            line("c", [4.0, 10.0], [4.0, 11.5]),
+        ];
+        let copies = [
+            line("w", [-1.0, 0.0], [-1.0, 11.0]),
+            line("x", [-1.0, 11.0], [3.0, 11.0]),
+            line("y", [3.0, 11.6], [3.0, 12.5]),
+            line("z", [3.0, 12.5], [9.0, 12.5]),
+        ];
+        let run = |members: &[&str]| {
+            let entities: Vec<Value> = sources.iter().chain(&copies).cloned().collect();
+            let model = json!({
+                "sketch_entities": entities,
+                "sketch_constraints": [{"id": "k", "sketch": SKETCH, "definition":
+                    {"kind": "offset", "pair": ["a", "w"], "groups": [members], "stated": false}}],
+            });
+            let ctx = Context::testing(&model);
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            for row in ctx.arena("sketch_entities") {
+                builder.entity(row, &mut report).unwrap();
+            }
+            let out = map(SKETCH, "S", &ctx, &mut builder, &mut report);
+            out.iter()
+                .filter(|c| c["type"] == "parallel")
+                .map(|c| (c["b"].as_u64().unwrap(), c["a"].as_u64().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        // Curves in entity order: a b d c, then w x y z.
+        let mut paired = run(&["a", "b", "d", "c", "w", "x", "y", "z"]);
+        paired.sort_unstable();
+        assert_eq!(paired, [(0, 4), (1, 5), (2, 7), (3, 6)]);
+        // The copy of one step closed up.
+        let mut paired = run(&["a", "b", "d", "c", "w", "x", "z"]);
+        paired.sort_unstable();
+        assert_eq!(paired, [(0, 4), (1, 5), (2, 7)]);
+        // A copy without a source: the group is not this offset.
+        assert!(run(&["a", "b", "d", "w", "x", "y", "z"]).is_empty());
     }
 
     #[test]
