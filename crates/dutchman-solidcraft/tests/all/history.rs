@@ -21937,6 +21937,65 @@ fn historical_face_extrude_profiles_survive_fixture_edits() {
 
 #[cfg(unix)]
 #[test]
+fn a_face_extrude_runs_to_an_object_on_its_side() {
+    let _integration_test = crate::parallel_test();
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == 0.0 && edge["end"][2] == 0.0 {
+            edge["name"] = json!("bottom");
+        }
+    }
+    let cli = fake_cli_with_faces(
+        &[("unit cube", edges)],
+        &[vec![json!({"name": "bottom", "area": 100.0,
+            "plane_normal": [0.0, 0.0, -1.0], "point": [5.0, 5.0, 0.0]})]],
+        0,
+    );
+    // The bottom face runs through the cube, against its outward side, to the face on top.
+    for (end, mapped) in [
+        (
+            json!({"kind": "to_face", "face":
+                {"kind": "faces", "value": ["synthetic:cube:face#top"]}}),
+            true,
+        ),
+        (
+            json!({"kind": "to_plane", "plane": {
+                "origin": {"x": 5.0, "y": 5.0, "z": 15.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
+            false,
+        ),
+    ] {
+        let model = face_extrude(false, |definition| {
+            definition["extent"]["side"]["termination"] = end;
+        });
+        let (document, report) = convert(
+            &model,
+            &replaying(&cli.path).target_version(Some("0.52.0".parse().unwrap())),
+        );
+        let heights: Vec<Option<f64>> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|feature| feature["extent"].get("to"))
+            .map(|point| point[2].as_f64())
+            .collect();
+        let line = history_line(&report);
+        assert_eq!(
+            heights,
+            if mapped { vec![Some(10.0)] } else { vec![] },
+            "{line}"
+        );
+        assert_eq!(
+            line.contains("or to a plane is not mapped yet"),
+            !mapped,
+            "{line}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn face_extrudes_start_on_their_own_proven_profile_face() {
     let _integration_test = crate::parallel_test();
     // A historical profile needs proof against the earlier rebuilt body, even when its

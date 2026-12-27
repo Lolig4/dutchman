@@ -365,13 +365,16 @@ pub(crate) fn map(
         ctx,
         sketch.normal,
     )?;
+    // To Object runs to the side its point lies on, whichever way the sketch of the face faces,
+    // so the replay can still turn that sketch.
     if face_profile
-        && (extent.contains_key("to")
-            || extent.contains_key(PLANE_END)
+        && (extent.contains_key(PLANE_END)
             || extent.contains_key("from")
             || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"))
     {
-        return Err("an extrude of a face to or from an object is not mapped yet".to_owned());
+        return Err(
+            "an extrude of a face from an object or to a plane is not mapped yet".to_owned(),
+        );
     }
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens that side.

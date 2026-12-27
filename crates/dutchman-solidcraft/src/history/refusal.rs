@@ -7,7 +7,7 @@ const GAPS: &[(&str, &str, &str)] = &[
     ("an extrude along its terminal cylinder axis", "history/terminal-cylinder-axis", "The extrusion direction is parallel to the terminal cylinder axis, so intersecting that cylindrical surface does not define a unique end."),
     ("a hole referring to a curved face", "history/curved-face-hole", "A curved support does not define a single sketch plane; a proven hole axis and entry location are needed."),
     ("its through-all cut has no earlier named body", "history/through-all-body-unresolved", "A through-all cut needs its earlier body resolved before its scope can be selected."),
-    ("an extrude of a face to or from an object", "history/face-extrude-object", "A body-face profile with object extents needs a proven start frame and terminating surface."),
+    ("an extrude of a face from an object or to a plane", "history/face-extrude-object", "A body-face profile with object extents needs a proven start frame and terminating surface."),
     ("fillets other than constant-radius or chord-length", "history/fillet-construction-unresolved", "This fillet construction has no exact editable mapping yet; substituting a constant radius would change its shape."),
     ("two-offset fillets", "history/fillet-construction-unresolved", "This fillet has an offset on each face and its editable form is not proven here; substituting a constant radius would change its shape."),
     ("variable fillets", "history/fillet-construction-unresolved", "This fillet's radius changes along its edges and has no exact editable mapping yet; substituting a constant radius would change its shape."),
