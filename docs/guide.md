@@ -883,7 +883,7 @@ planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count f
 single input. Under the Part bar, the step reads "Building history: 0 s" without
 repeating the part name. Single-part cards retain their existing step wording.
 CLI `convert-all` progress includes skipped files and planning failures as completed
-inputs, so its final file count matches the converted, failed, and skipped summary.
+inputs, so its final file count matches the converted, incomplete, failed, and skipped summary.
 The job bar weights source features when
 available, with one unit for a design without a feature count.
 
@@ -934,12 +934,19 @@ For ordinary folder runs, both text and `--json` output use the same exit codes:
 
 | Outcome | Exit code |
 | --- | --- |
-| All designs converted | `0` |
+| All designs converted completely | `0` |
+| Linked parts are missing, and no design failed | `3` |
 | Some designs failed | `1` |
 | All designs failed | `1` |
 | Nothing to convert (empty folder or only skipped files) | `0` |
 
 Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+Written designs with missing linked parts count as `incomplete`, separately from `converted`
+and `failed`. Their lines name the missing parts and their count, including inside archives
+and project ZIPs. Two complete files and one assembly missing a linked part give
+`2 converted, 1 incomplete, 0 failed`; the exit code is `3`. If any file fails, the usual
+failure exit code takes priority. The per-file JSON values stay unchanged.
+
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
 `first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
@@ -982,8 +989,12 @@ one file. A quoted pattern such as `'designs/*.step'` is treated as a literal
 input path.
 
 Ctrl+C keeps finished outputs and removes pending output writes. With `--journal FILE`,
-run the same command again with the same journal path to resume. Without a journal,
-repeating the command converts finished files again.
+run the same command again with the same journal path to resume. An unchanged incomplete
+file is reused and still counts as incomplete. A missing part appearing in the search
+folders, a changed or removed linked file, or changed search options converts only the
+affected assemblies again. Unrelated files do not affect reuse. If we cannot check a
+dependency, we convert the assembly again. This also applies to project ZIP members.
+Without a journal, repeating the command converts finished files again.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 

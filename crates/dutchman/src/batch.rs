@@ -16,6 +16,9 @@ use crate::schedule::Take;
 use crate::worker::{self, Limits};
 use crate::{ConvertOptions, PartSearch};
 
+#[path = "batch_sources.rs"]
+mod sources;
+
 /// The schema of `dutchman convert-all --json`.
 pub const SCHEMA: &str = "dutchman.convert-all/1";
 
@@ -25,7 +28,7 @@ const VERSION: &str = crate::BUILD_VERSION;
 /// The journal's own format. A report recorded in an older one may lack what this version
 /// records (the names an anonymous report takes out, among others), so its file is converted
 /// again, as one recorded by another version of Dutchman is.
-const JOURNAL_FORMAT: u64 = 2;
+const JOURNAL_FORMAT: u64 = 3;
 
 /// The most files one run converts.
 const MAX_FILES: usize = 10_000;
@@ -393,7 +396,7 @@ fn convert_all_prepared(
         .iter()
         .map(|job| {
             journal
-                .as_ref()
+                .as_mut()
                 .and_then(|j| j.recorded(job))
                 .filter(|report| {
                     let mut choices = options.choices();
@@ -501,7 +504,11 @@ fn convert_all_prepared(
         .filter(|r| r.get("ok") != Some(&json!(true)))
         .count()
         + problems.len();
-    let converted = results.len() + problems.len() - failed;
+    let incomplete = results
+        .iter()
+        .filter(|r| r.get("ok") == Some(&json!(true)) && report::has_missing_linked_parts(r))
+        .count();
+    let converted = results.len() + problems.len() - failed - incomplete;
     let mut all: Vec<Value> = problems;
     all.extend(results);
     let mut report = json!({
@@ -509,6 +516,7 @@ fn convert_all_prepared(
         "plan": project_plan,
         "ok": failed == 0,
         "converted": converted,
+        "incomplete": incomplete,
         "failed": failed,
         "skipped": skipped,
         "skipped_by_extension": skipped_by_extension,
@@ -611,11 +619,11 @@ pub fn text(report: &Value, verbose: bool) -> String {
     let revisions = report.get("skipped_revisions").and_then(Value::as_array);
     let older = revisions.map_or(0, Vec::len) as u64;
     out.push_str(&revision_skip_text(report));
-    out.push_str(&format!(
-        "{} converted, {} failed",
-        count("converted"),
-        count("failed")
-    ));
+    out.push_str(&format!("{} converted", count("converted")));
+    if count("incomplete") > 0 {
+        out.push_str(&format!(", {} incomplete", count("incomplete")));
+    }
+    out.push_str(&format!(", {} failed", count("failed")));
     if count("skipped") > older {
         out.push_str(&format!(
             ", {} skipped (not in a format Dutchman knows)",
@@ -674,9 +682,12 @@ pub fn full_log(report: &Value) -> String {
     }
     out.push_str(&revision_skip_text(report));
     let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
+    out.push_str(&format!("{} converted", count("converted")));
+    if count("incomplete") > 0 {
+        out.push_str(&format!(", {} incomplete", count("incomplete")));
+    }
     out.push_str(&format!(
-        "{} converted, {} failed, {} skipped\n",
-        count("converted"),
+        ", {} failed, {} skipped\n",
         count("failed"),
         count("skipped")
     ));
@@ -1236,6 +1247,13 @@ fn unpack_project(input: &Path) -> Result<tempfile::TempDir, String> {
             bytes: 4 * 1024 * 1024 * 1024,
         },
     )?;
+    // Keep the archive's stable identity for journals; extraction paths change each run.
+    let source =
+        std::fs::canonicalize(input).map_err(|err| format!("cannot locate project zip: {err}"))?;
+    let source = serde_json::to_vec(&source)
+        .map_err(|err| format!("cannot record project zip source: {err}"))?;
+    std::fs::write(dir.path().join("source.json"), source)
+        .map_err(|err| format!("cannot record project zip source: {err}"))?;
     Ok(dir)
 }
 
@@ -1724,8 +1742,9 @@ pub(crate) fn run_scheduled(
 /// stopped part way can carry on where it stopped.
 struct Journal {
     file: std::fs::File,
-    /// What it already records: each file's report, by the file's identity.
+    /// Each file's report and source snapshot, by the file's identity.
     known: BTreeMap<String, Value>,
+    sources: sources::Resume,
 }
 
 impl Journal {
@@ -1752,11 +1771,12 @@ impl Journal {
                     {
                         continue;
                     }
-                    if let (Some(key), Some(report)) = (
+                    if let (Some(key), Some(_)) = (
                         entry.get("file").and_then(Value::as_str),
                         entry.get("report"),
                     ) {
-                        known.insert(key.to_owned(), report.clone());
+                        // Keep the source snapshot beside the unmodified per-file report.
+                        known.insert(key.to_owned(), entry.clone());
                     }
                 }
             }
@@ -1772,13 +1792,21 @@ impl Journal {
             .append(true)
             .open(path)
             .map_err(io)?;
-        Ok(Journal { file, known })
+        Ok(Journal {
+            file,
+            known,
+            sources: sources::Resume::default(),
+        })
     }
 
     /// The report the journal holds for `job`, when the file has not changed since and its
     /// design, if it converted, is still where the journal says.
-    fn recorded(&self, job: &Job) -> Option<Value> {
-        let report = self.known.get(&identity(job)?)?;
+    fn recorded(&mut self, job: &Job) -> Option<Value> {
+        let record = self.known.get(&identity(job)?)?;
+        let report = record.get("report")?;
+        if !self.sources.unchanged(job, record.get("sources")?) {
+            return None;
+        }
         let converted = report.get("ok") == Some(&json!(true));
         // The design may have been given a numbered name when its own was taken.
         let still_there = report
@@ -1801,6 +1829,7 @@ impl Journal {
             "journal": JOURNAL_FORMAT,
             "file": file,
             "report": report,
+            "sources": sources::snapshot(job, report),
         });
         writeln!(self.file, "{line}")
             .and_then(|()| self.file.flush())
@@ -1811,14 +1840,28 @@ impl Journal {
 /// What tells one input file from another, and from itself once changed: its full path, its
 /// size and when it was last changed.
 fn identity(job: &Job) -> Option<String> {
-    let path = std::fs::canonicalize(&job.input).ok()?;
+    let (input, member) = if let Some(files) = &job.project_files {
+        let source = std::fs::File::open(files.path().join("source.json")).ok()?;
+        let input: PathBuf =
+            serde_json::from_reader(std::io::Read::take(source, 64 * 1024)).ok()?;
+        let member = job.input.strip_prefix(files.path().join("files")).ok()?;
+        (input, Some(member))
+    } else {
+        (job.input.clone(), None)
+    };
+    let path = std::fs::canonicalize(input).ok()?;
     let meta = std::fs::metadata(&path).ok()?;
     let changed = meta
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
-    Some(format!("{}|{}|{changed}", path.display(), meta.len()))
+    Some(format!(
+        "{}|{}|{changed}|{:?}",
+        path.display(),
+        meta.len(),
+        member
+    ))
 }
 
 /// One file converted, its output folder made first, as its convert report.
@@ -3557,6 +3600,7 @@ mod tests {
                    "report": report}),
             json!({"dutchman": VERSION, "file": "/b|1|1", "report": report}),
             json!({"dutchman": VERSION, "journal": 1, "file": "/c|1|1", "report": report}),
+            json!({"dutchman": VERSION, "journal": 2, "file": "/old|1|1", "report": report}),
             json!({"dutchman": VERSION, "journal": JOURNAL_FORMAT, "file": "/d|1|1",
                    "report": report}),
         ];

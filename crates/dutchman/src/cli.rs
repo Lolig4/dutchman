@@ -2470,8 +2470,11 @@ fn contents(
 /// A written design is partial when linked parts are missing, even if `ok` stays true.
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
-        if json::missing_links_message(report).is_some()
-            || json::missing_parts_message(report).is_some()
+        if json::has_missing_linked_parts(report)
+            || report
+                .get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|results| results.iter().any(json::has_missing_linked_parts))
         {
             ExitCode::from(crate::exit_codes::PARTIAL)
         } else {
@@ -3549,6 +3552,14 @@ mod integration_exit_contract {
                     .any(|loss| { loss.severity == Severity::Dropped && loss.detail == message }));
                 assert!(crate::batch::line(&value).starts_with("incomplete"));
                 assert_eq!(super::exit(&value), std::process::ExitCode::from(3));
+                let mut batch = json!({"ok": !unplaced, "results": [value]});
+                assert_eq!(
+                    super::exit(&batch),
+                    std::process::ExitCode::from(if unplaced { 1 } else { 3 })
+                );
+                // A failed file still takes priority over missing links in another result.
+                batch["ok"] = json!(false);
+                assert_eq!(super::exit(&batch), std::process::ExitCode::FAILURE);
             }
         }
     }

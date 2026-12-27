@@ -32,7 +32,7 @@ crates/dutchman-telemetry/src/lib.rs	2	the telemetry.json Dutchman owns in its p
 crates/dutchman-web/src/lib.rs	6	web job folders (fresh, including background failure status) and the numbered save into the output folder (audit: move onto safe_output)
 crates/dutchman-web/src/save.rs	2	web job folders (fresh) and the numbered save into the output folder (audit: move onto safe_output)
 crates/dutchman/src/addins.rs	9	export add-in folders Dutchman installs itself: a fresh staging copy, swapped with the old copy, and its own install record
-crates/dutchman/src/batch.rs	2	journal file (append only) and the private folder a project ZIP unpacks into
+crates/dutchman/src/batch.rs	3	journal file (append only), and the private folder a project ZIP unpacks into with a note of which ZIP it was
 crates/dutchman/src/diagnose/narrow.rs	3	scratch and kit files in a folder Dutchman made
 crates/dutchman/src/diagnostics.rs	1	diagnostic log appended to a path the user named; never truncated
 crates/dutchman/src/diagnostics/location.rs	3	diagnostic log appended to a path the user named; never truncated

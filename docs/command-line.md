@@ -472,6 +472,13 @@ It takes the same options as
 `dutchman.convert/1` report per file. One run converts at most 10,000 files and searches
 folders at most 32 levels deep.
 
+A written design with missing linked parts has an `incomplete` line naming the missing
+parts and their count. The summary counts it as incomplete, separately from converted
+and failed files, including members of archives and project ZIPs. For example, two complete
+designs and one assembly missing a linked part give `2 converted, 1 incomplete, 0 failed`.
+The command exits with code `3` when any file is incomplete and none failed. A failed
+file keeps the usual failure exit code. Per-file JSON values stay unchanged.
+
 Files beyond the 10,000-file cap receive failure reports. Split larger batches into
 separate folders of at most 10,000 files and run each folder separately.
 
@@ -493,8 +500,13 @@ Large batches:
   Run the same command again and the files already recorded, unchanged since, are not
   converted again; their results come from the journal. A file counts as changed when its
   size or its modification time differs from what the journal recorded; it is converted again
-  and its new result is recorded. Files another version of Dutchman
-  recorded, or an older journal format (before 0.1.4), are converted again.
+  and its new result is recorded. Assemblies record the linked files they used and the
+  filenames they could not find. A changed or removed linked file, a missing part appearing
+  in the search folders, or changed search options converts only the affected assemblies again. Unrelated files
+  do not affect reuse. If we cannot check a dependency, we convert the assembly again.
+  An unchanged incomplete result is reused and still counts as incomplete, with exit `3`
+  if no file failed. Unchanged project ZIP members are reused too.
+  Files another version of Dutchman recorded, or an older journal format, are converted again.
 - **Every positional argument is an input.** `convert-all` takes files and folders only; the
   output folder is `--out-dir DIR`. A missing argument that looks like an output path (no
   extension, or an output extension such as `.sc`) draws a warning on stderr before

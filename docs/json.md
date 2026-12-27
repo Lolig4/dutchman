@@ -290,7 +290,7 @@ Batch path plans have no decoded feature estimates, so each planned root design
 contributes one unit (reported in millionths for fractional assembly work).
 For `convert-all`, the batch total also includes skipped files and planning failures,
 which count as completed when discovery finishes. The final `job.done` and `job.total`
-therefore equal the sum of the report's `converted`, `failed`, and `skipped` counts.
+therefore equal the sum of the report's `converted`, `incomplete`, `failed`, and `skipped` counts.
 Partial conversions count once, under the same outcome as in the final report.
 
 `running` is an additive, nullable object. Older workers may omit it; consumers should
@@ -375,7 +375,7 @@ report schemas and field names are unchanged.
 |---|---|
 | 0 | The design was converted with no unplaced parts and no missing geometry (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure`, and `--make-report` say what their codes mean in their own schemas below. |
 | 1 | It could not be: unsupported or unreadable input, no geometry, or an output that could not be written. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
-| 3 | Partial conversion with unplaced parts, parts without separate files, or missing geometry; an output was produced and `verification.status` is `partial`. |
+| 3 | Partial conversion with missing linked parts, unplaced parts, parts without separate files, or missing geometry. Missing linked parts alone preserve the per-file JSON values. A batch returns 3 when linked parts are missing and no file failed. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
 Disk-full failures while saving a design return code 1. A log write failure
@@ -1397,7 +1397,7 @@ Files beyond the 10,000-file cap receive failure reports. Split larger batches i
 separate folders of at most 10,000 files and run each folder separately.
 
 ```json
-{"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "failed": 1, "skipped": 1,
+{"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "incomplete": 0, "failed": 1, "skipped": 1,
  "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
  "results": [ {"schema": "dutchman.convert/1", "ok": true, "input": {"path": "part.f3d", "format": "fusion_archive"}, "output": {"path": "part.sc", "format": "solidcraft/23"}, "elapsed_ms": 412},
               {"schema": "dutchman.convert/1", "ok": false, "input": {"path": "empty.f3d", "format": "fusion_archive"}, "error": {"stage": "map", "message": "The design has no solids or surfaces to convert."}, "elapsed_ms": 96} ]}
@@ -1427,8 +1427,34 @@ counts older numbered saves and files in the folders searched that are not in a 
 converted and not reported one by one, and `skipped_by_extension` counts them by extension
 (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
-when no conversions failed, including when there was nothing to convert. The exit
-code is then 0, else 1; skipped files do not count as failures.
+when no conversions failed, including when there was nothing to convert.
+
+`incomplete` is an added unsigned count of written designs with missing linked parts that
+still have per-file `ok: true`. They do not count in `converted` or `failed`. Each result
+keeps its existing `ok`, verification status, `missing_linked_components`, and
+`completeness` values. This includes native archive contents and project ZIP members.
+The text line says `incomplete` and gives the missing-part count and known names.
+For two complete files and one assembly missing a linked part, `converted` is `2`,
+`incomplete` is `1`, `failed` is `0`, and batch `ok` stays `true`.
+The CLI exits `3` when `incomplete` is positive and no file failed, or `0` when both
+counts are zero. A failed file keeps the usual failure exit code (`1`, or `2` for a
+memory-budget refusal), even when another file is incomplete. Skipped files do not count
+as failures. Results with per-file `ok: false` keep counting under `failed`.
+
+With `--journal`, unchanged incomplete reports are reused without changing their values
+or converting the files again; they still count under `incomplete`. Each journal line
+keeps `sources` beside the unchanged per-file `report`: `project` and `also` record the
+search options, `roots` records search folders, and `files` maps used linked paths to
+`[size_bytes, modified_seconds, modified_nanoseconds]` (time since the Unix epoch).
+`missing` records filenames not found.
+`unknown` marks dependencies we cannot identify or check. A changed or removed linked
+file, a missing filename appearing in the search folders, or changed search options
+converts only the affected assemblies again. Unrelated files do not affect reuse.
+Missing names share a lazy folder index for the run, with the part finder's name rules
+and search limits. Unknown names, unreadable folders, or a search limit prevent reuse.
+ZIP members use the original archive's path, size, and modification time, together with
+the member path, rather than the temporary extraction path. Older journal records without
+this tracking are converted again.
 
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,

@@ -1639,6 +1639,15 @@ parts, unplaced parts, or missing geometry**. Keep the output and report the nam
 counts, and reasons in `missing_linked_components`, `completeness.left_out`,
 `completeness.unplaced`, and `missing_geometry`. Missing linked parts alone keep
 the existing JSON values, including `ok: true`, despite exit code `3`.
+For CLI `convert-all`, these written designs count under `incomplete`, separately from
+`converted` and `failed`, including archive and project ZIP members. Their lines name the
+missing parts and their count. Exit `3` means at least one incomplete file and no failed
+files; a failed file keeps the usual failure exit code. Per-file JSON stays unchanged.
+With `--journal`, an unchanged incomplete result is reused and stays incomplete. A missing
+part appearing in the search folders, a changed or removed linked file, or changed search
+options converts only the affected assemblies again. Unrelated files do not affect reuse.
+If we cannot check a dependency, we convert the assembly again. Unchanged ZIP members
+are reused too.
 Codes `0` and `3` both produce a design; see the
 [exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
 

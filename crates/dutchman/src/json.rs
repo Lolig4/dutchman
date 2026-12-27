@@ -1071,6 +1071,11 @@ pub fn missing_links_message(report: &Value) -> Option<String> {
         .or_else(|| inserted_designs_message(report))
 }
 
+/// Whether a written design lacks linked parts; shared by single and batch conversion.
+pub fn has_missing_linked_parts(report: &Value) -> bool {
+    missing_links_message(report).is_some() || missing_parts_message(report).is_some()
+}
+
 /// Plain explanation shared by CLI and app results.
 pub fn unplaced_message(report: &Value) -> Option<String> {
     let unplaced = report.pointer("/completeness/unplaced")?.as_object()?;
