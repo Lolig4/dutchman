@@ -133,13 +133,18 @@ pub(crate) fn next_for(
     if row.kind == "fillet" && !tried.merge_fillets && merged_goes_further() {
         return Some(Next::MergeFillets);
     }
-    let cause = cause.filter(|cause| Cause::bridged(Some(*cause)))?;
+    let arranged = tried.arranged.get(&id).copied().unwrap_or(0);
+    // A step is only arranged after it was refused or differed as stated. Whatever stops an
+    // arrangement, also an edge an earlier set took away, says no more than that it is not the one.
+    let again = (arranged != 0 && arranged != AS_STATED).then_some(Cause::Refused);
+    let cause = cause
+        .filter(|cause| Cause::bridged(Some(*cause)))
+        .or(again)?;
     if row.kind == "fillet" && !tried.unchained.contains(&id) {
         return Some(Next::Unchain(id));
     }
-    let tried = tried.arranged.get(&id).copied().unwrap_or(0);
-    if row.kind == "fillet" && tried != AS_STATED && tried < arrangements() {
-        return Some(Next::Arrange(id, tried.saturating_add(1)));
+    if row.kind == "fillet" && arranged != AS_STATED && arranged < arrangements() {
+        return Some(Next::Arrange(id, arranged.saturating_add(1)));
     }
     Some(Next::Bridge(id, Bridge { at, reason, cause }))
 }

@@ -4457,6 +4457,8 @@ pub(crate) fn prove_blends(
             replayed = replay_for(&mut replay, history, &remaining, later);
             step = 0;
         }
+        // Whether SolidCraft refused another feature of the same source step before this one.
+        let mut refused = false;
         // The proven face as SolidCraft's own projection, to be tried in place of its outline.
         let mut projected = None;
         let proven = if outside {
@@ -4540,9 +4542,12 @@ pub(crate) fn prove_blends(
                             }
                         }),
                     },
-                    Some(Err(why)) => Err(format!(
-                        "SolidCraft cannot replay the history before it: {why}"
-                    )),
+                    Some(Err(why)) => {
+                        refused = refused_source(history, why) == Some(pending.outcome);
+                        Err(format!(
+                            "SolidCraft cannot replay the history before it: {why}"
+                        ))
+                    }
                     None => {
                         Err("SolidCraft's replay of the history before it is missing".to_owned())
                     }
@@ -4738,6 +4743,11 @@ pub(crate) fn prove_blends(
                 if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
                     outcome.status = FeatureStatus::Blocked;
                     outcome.reason = Some(reason.clone());
+                }
+                if refused && first.is_none() {
+                    mapping
+                        .causes
+                        .insert(pending.outcome, bridge::Cause::Refused);
                 }
                 first.get_or_insert_with(|| {
                     (pending.outcome, format!("{}: {reason}", pending.subject))
@@ -5019,6 +5029,18 @@ pub(crate) fn unchain_recorded(history: &mut History, id: u64, from: usize) -> b
     history.records_measures_after(id) && unchain(history.features.iter_mut().skip(from))
 }
 
+/// The source feature of the fillet that SolidCraft refused with `why`.
+fn refused_source(history: &History, why: &str) -> Option<usize> {
+    let text = |feature: &Value, key: &str| Some(feature.get(key)?.as_str()?.to_owned());
+    let refused = history.features.iter().find(|feature| {
+        text(feature, "type").as_deref() == Some("fillet")
+            && text(feature, "name")
+                .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed")))
+    })?;
+    let id = refused.get("id").and_then(Value::as_u64)?;
+    history.sources.get(&id).copied()
+}
+
 /// Writes the fillet that SolidCraft refused with `why` without its tangent chain, where the
 /// recorded body confirms the step so, as `result` tells. Its source feature then. The chain
 /// stays on otherwise.
@@ -5027,14 +5049,8 @@ fn unchain_refused(
     why: &str,
     result: &mut impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
 ) -> Option<usize> {
-    let text = |feature: &Value, key: &str| Some(feature.get(key)?.as_str()?.to_owned());
     let id = |feature: &Value| feature.get("id").and_then(Value::as_u64);
-    let refused = history.features.iter().find(|feature| {
-        text(feature, "type").as_deref() == Some("fillet")
-            && text(feature, "name")
-                .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed")))
-    })?;
-    let source = *history.sources.get(&id(refused)?)?;
+    let source = refused_source(history, why)?;
     // One source fillet may be several features; the record is of the body after the last.
     let of_source = |history: &History, feature: &Value| {
         id(feature).and_then(|id| history.sources.get(&id)) == Some(&source)

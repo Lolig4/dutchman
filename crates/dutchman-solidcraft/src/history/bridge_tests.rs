@@ -454,6 +454,11 @@ fn every_other_reading_is_tried_before_a_bridge() {
         Some(Next::Arrange("f0".into(), 1))
     );
     read.arranged.insert("f0".into(), 1);
+    // An arrangement that stops for want of an edge is followed by the next one all the same.
+    assert_eq!(
+        next_for(&blocked, 0, None, &read, || true, || 2),
+        Some(Next::Arrange("f0".into(), 2))
+    );
     assert!(matches!(
         next_for(&blocked, 0, refused, &read, || true, || 1),
         Some(Next::Bridge(..))

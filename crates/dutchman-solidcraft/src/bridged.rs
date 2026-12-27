@@ -273,9 +273,11 @@ impl SolidCraftWriter {
                 || {
                     // Only the recorded body can tell which arrangement is the source's.
                     let id = row.source_id.as_deref().unwrap_or_default();
-                    let measured = stored
-                        .after(model, id)
-                        .is_some_and(|step| step.bodies.iter().any(|body| body.volume.is_some()));
+                    let measured = stored.after(model, id).is_some_and(|step| {
+                        step.bodies
+                            .iter()
+                            .any(|body| body.volume.is_some() || body.faces.is_some())
+                    });
                     if measured {
                         history::arrangements(model, id)
                     } else {

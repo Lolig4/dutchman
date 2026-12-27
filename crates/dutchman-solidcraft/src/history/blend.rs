@@ -668,12 +668,13 @@ fn orders(count: usize) -> Vec<Vec<usize>> {
 
 /// In how many ways the edge sets of the source fillet `id` can be [`arranged`].
 pub(crate) fn arrangements(model: &dutchman_core::Model, id: &str) -> usize {
+    use cadmpeg_ir::design::feature::FeatureOperation;
     let mut features = model.ir.design.features.iter();
-    features
-        .find(|feature| feature.id.as_str() == id)
-        .and_then(|feature| serde_json::to_value(feature).ok())
-        .and_then(|feature| Some(super::operation(&feature).get("groups")?.as_array()?.len()))
-        .map_or(0, |count| orders(count).len())
+    let feature = features.find(|feature| feature.id.as_str() == id);
+    match feature.map(|feature| &feature.definition.operation) {
+        Some(FeatureOperation::Fillet(fillet)) => orders(fillet.sets.len()).len(),
+        _ => 0,
+    }
 }
 
 /// `groups` in the order of the arrangement `way`, counted from one. The source rounds all its
@@ -5883,6 +5884,37 @@ mod tests {
         let (main, _) =
             blend_arranged("chamfer", json!([group]), json!({}), None, Some(1)).unwrap();
         assert!(main.get("overflow").is_none());
+    }
+
+    #[test]
+    fn a_set_refused_before_the_next_one_is_a_refusal_of_their_fillet() {
+        use super::super::{bridge, History};
+        let stopped = |name: &str| {
+            let mut mapping = bridge::tests::mapping("mm");
+            let mut pending = proof(vec![straight_input(0.0)]);
+            (pending.feature, pending.outcome) = (2, 1);
+            mapping.result = Ok(History {
+                features: vec![
+                    json!({"id": 1, "type": "extrude", "name": "Block"}),
+                    json!({"id": 2, "type": "fillet", "name": "Foot"}),
+                    json!({"id": 3, "type": "fillet", "name": "Foot (2)"}),
+                ],
+                sources: [(1, 0), (2, 1), (3, 1)].into_iter().collect(),
+                blends: vec![pending],
+                ..History::default()
+            });
+            let why = format!("feature \"{name}\" failed there: no room");
+            super::super::prove_blends(
+                &mut mapping,
+                |_, _, _| Ok(vec![Err(why.clone())]),
+                |_, _| super::super::infer::Fit::Unknown,
+                |_, _, _, _| Err(String::new()),
+            );
+            assert_eq!(bridge::stop(&mapping), Some(1));
+            mapping.causes.get(&1).copied()
+        };
+        assert_eq!(stopped("Foot"), Some(bridge::Cause::Refused));
+        assert_eq!(stopped("Block"), None);
     }
 
     /// The loss code a refusal carries in the import report.
