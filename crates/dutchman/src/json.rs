@@ -2474,6 +2474,7 @@ mod tests {
             (Some("0.71.0"), "current", None),
             (Some("0.72.1"), "current", None),
             (Some("0.73.0"), "current", None),
+            (Some("0.74.0"), "current", None),
             (Some("0.17.9"), "too_old", Some(old_17.as_str())),
             (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),

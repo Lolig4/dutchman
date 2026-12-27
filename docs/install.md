@@ -375,7 +375,7 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.63–0.73; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.64–0.74; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
 even with `--no-verify`, else the default (currently 0.69).
 In that last case the report says "This file needs SolidCraft 0.69 or newer"; pick an older

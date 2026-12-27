@@ -1055,6 +1055,14 @@ primitives, and solid tools for Split Body; we keep our existing body selections
 plane splits. It fixes deep inward extrude tapers and patterns or mirrors of cuts on
 moved bodies. These fixes need no change to the commands we write.
 
+For SolidCraft 0.74 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release fixes extrudes whose hole crosses the plate's edge,
+holes that end on a slanted far face, chamfers with two distances or an angle beside a
+round face, and copies of a fillet or chamfer in a pattern or mirror. These fixes need
+no change to the commands we write. SolidCraft still lists cases where Delete Face,
+Offset Face, Chamfer, Fillet, or Combine can give a wrong shape without a message, so
+keep the history check on.
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. One

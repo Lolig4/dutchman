@@ -65,7 +65,7 @@ It checks histories in SolidCraft when it finds `solidcraft-cli`, as the command
 its path, or put it on the server's `PATH`. The form's **Target SolidCraft version**
 accepts x.y.z, at least 0.18.2. Leave it empty to target the found CLI's version, else
 the default (currently 0.69). The rolling 14-day window is currently
-0.63–0.73; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
+0.64–0.74; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
 the original geometry and report the required version.
 
 ## Settings
