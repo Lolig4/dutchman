@@ -2122,7 +2122,7 @@ pub(crate) fn active_configuration(
 fn stored_state(
     ir: &cadmpeg_ir::CadIr,
     configuration: &cadmpeg_ir::design::ids::ConfigurationId,
-) -> Option<cadmpeg_ir::design::edit::state_view::ResolvedState> {
+) -> Option<cadmpeg_ir::queries::state_view::ResolvedState> {
     let mut stored = ir.design.evaluations.iter().filter(|evaluation| {
         evaluation.configuration.as_ref() == Some(configuration)
             && evaluation.content.is_some()

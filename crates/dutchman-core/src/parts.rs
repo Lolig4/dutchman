@@ -777,7 +777,7 @@ mod tests {
             .ir
             .resolved_evaluation_state(&last, &limits)
             .unwrap();
-        let held = |state: cadmpeg_ir::design::edit::state_view::ResolvedState| {
+        let held = |state: cadmpeg_ir::queries::state_view::ResolvedState| {
             cadmpeg_ir::design::evaluation::HeldState {
                 names: state.names().clone(),
                 records: state.into_records(),

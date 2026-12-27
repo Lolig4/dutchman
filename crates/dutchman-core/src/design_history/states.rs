@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
-use cadmpeg_ir::design::edit::state_view::{EvaluationResolver, ResolvedState};
+use cadmpeg_ir::queries::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateDelta};
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};

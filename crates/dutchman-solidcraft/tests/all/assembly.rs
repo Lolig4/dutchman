@@ -4579,6 +4579,7 @@ fn box_and_sheet_assembly(sheets: usize, placements: usize) -> Model {
         name: "Surface assembly".into(),
         source_file: Some("surface-assembly.step".into()),
         assembly: Some(Assembly {
+        links: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),

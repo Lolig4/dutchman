@@ -25,14 +25,14 @@ aho-corasick = "1.1"
 # Reads a font's capital height, to size sketch text.
 ttf-parser = "0.25"
 # A commit of cadmpeg main.
-cadmpeg-codec-f3d = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438" }
-cadmpeg-codec-onshape = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438" }
-cadmpeg-core = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438" }
-cadmpeg-ir = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438" }
+cadmpeg-codec-f3d = { git = "https://github.com/cadmpeg/cadmpeg", rev = "4e9cb655de9cab3b2d4277eccc24c1aefebec843" }
+cadmpeg-codec-onshape = { git = "https://github.com/cadmpeg/cadmpeg", rev = "4e9cb655de9cab3b2d4277eccc24c1aefebec843" }
+cadmpeg-core = { git = "https://github.com/cadmpeg/cadmpeg", rev = "4e9cb655de9cab3b2d4277eccc24c1aefebec843" }
+cadmpeg-ir = { git = "https://github.com/cadmpeg/cadmpeg", rev = "4e9cb655de9cab3b2d4277eccc24c1aefebec843" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
-cadmpeg-measure = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438" }
-cadmpeg-registry = { git = "https://github.com/cadmpeg/cadmpeg", rev = "0db0991116d1815c4a49e16c195be6210f33d438", default-features = false }
+cadmpeg-measure = { git = "https://github.com/cadmpeg/cadmpeg", rev = "4e9cb655de9cab3b2d4277eccc24c1aefebec843" }
+cadmpeg-registry = { git = "https://github.com/cadmpeg/cadmpeg", rev = "4e9cb655de9cab3b2d4277eccc24c1aefebec843", default-features = false }
 # The OpenSCAD language reader (clean-room, std and serde only), from SolidCraft's public repository.
 solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", tag = "scad-2026-12-02" }
 getrandom = "0.4"
@@ -94,4 +94,5 @@ debug = 0
 strip = "symbols"
 
 [patch."https://github.com/cadmpeg/cadmpeg"]
-cadmpeg-codec-f3d = { path = "../../up/codec-f3d-patch" }
+cadmpeg-codec-f3d = { path = "../../up/codec-f3d-patch-new" }
+cadmpeg-f3d-native = { path = "../../up/f3d-native-patch-new" }
