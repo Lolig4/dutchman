@@ -2212,9 +2212,12 @@ impl<'a> Context<'a> {
             .pointer("/source_properties/bound_parameter")?
             .as_str()?;
         let mut found = None;
-        let parameters = crate::source_params::of(self.source?);
+        let model = self.source?;
+        let parameters = self
+            .source_parameters
+            .get_or_init(|| crate::source_params::of(model));
         for name in names.split(", ") {
-            for row in &parameters {
+            for row in parameters {
                 if row.name != name {
                     continue;
                 }

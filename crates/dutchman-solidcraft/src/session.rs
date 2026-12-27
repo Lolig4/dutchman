@@ -29,12 +29,13 @@ const MOST: usize = 4;
 const PATIENCE: usize = 4;
 /// The most checkpoints kept in a process; SolidCraft drops the oldest beyond sixteen.
 const POINTS: usize = 15;
-/// The most steps a process gives up for a design; for one further apart another is started.
-const APART: usize = 40;
 /// How long a process may take to say it is there.
 const GREETING: Duration = Duration::from_secs(20);
 /// The largest `document.json` taken.
 const DOCUMENT_LIMIT: u64 = 256 << 20;
+/// The steps SolidCraft reads only in a design that has the components they name: a session is
+/// opened with them.
+const OPENED: &str = "body_transfer";
 /// The members of a design that `timeline.add` and the empty design together restate. A design
 /// with another one is asked of a run.
 const MEMBERS: [&str; 11] = [
@@ -51,6 +52,8 @@ const MEMBERS: [&str; 11] = [
     "appearances",
 ];
 
+/// A design takes the process that shares most steps with it, however few: two readings of an early
+/// step are asked about in turn, and the process has the results of both.
 static OPEN: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 static FAILED: AtomicUsize = AtomicUsize::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
@@ -63,8 +66,9 @@ struct Design {
     base: [u8; 32],
     /// That everything, for saying what kept a session from being used.
     rest: Value,
-    /// The archive without steps.
-    empty: Vec<u8>,
+    /// The archive with only the steps a session has to be opened with, and how many they are.
+    start: Vec<u8>,
+    opened: usize,
     format: Value,
     steps: Vec<Value>,
     name: Value,
@@ -107,20 +111,28 @@ impl Design {
         else {
             return None;
         };
+        let opened = steps
+            .iter()
+            .rposition(|step| step.get("type").and_then(Value::as_str) == Some(OPENED))
+            .map_or(0, |at| at + 1);
+        let first: Vec<Value> = steps.iter().take(opened).cloned().collect();
         for step in &mut steps {
             inline(step.as_object_mut()?, &blobs)?;
         }
         let hidden_sketches = hidden(&mut document)?;
         // Given back by SolidCraft with each step's own id.
-        document.remove("next_id");
+        let next = document.remove("next_id");
         // No question asks for the colors.
         document.remove("appearances");
         // Only repeated in an answer.
         let name = document.insert("name".to_owned(), json!("design"))?;
         let format = document.get("format")?.clone();
-        let text = serde_json::to_vec(&document).ok()?;
-        let base = Sha256::digest(&text).into();
-        let mut empty = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let base = Sha256::digest(serde_json::to_vec(&document).ok()?).into();
+        let mut whole = document.clone();
+        whole.insert("features".to_owned(), Value::Array(first));
+        whole.extend(next.map(|next| ("next_id".to_owned(), next)));
+        let text = serde_json::to_vec(&whole).ok()?;
+        let mut start = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         for (name, content) in [("document.json", text.as_slice()), ("container.json", &[])] {
             let mut stated = Vec::new();
@@ -130,13 +142,18 @@ impl Design {
             } else {
                 content
             };
-            empty.start_file(name, options).ok()?;
-            empty.write_all(content).ok()?;
+            start.start_file(name, options).ok()?;
+            start.write_all(content).ok()?;
+        }
+        for (name, content) in blobs.iter().filter(|_| opened > 0) {
+            start.start_file(name.as_str(), options).ok()?;
+            start.write_all(content).ok()?;
         }
         Some(Self {
             base,
             rest: Value::Object(document),
-            empty: empty.finish().ok()?.into_inner(),
+            start: start.finish().ok()?.into_inner(),
+            opened,
             format,
             steps,
             name,
@@ -160,6 +177,10 @@ fn inline(
         && step
             .get("meshes")
             .is_none_or(|meshes| meshes.as_array().is_some_and(Vec::is_empty));
+    // Those a design file leaves out are none; `timeline.add` would look for them.
+    for names in ["face_names", "edge_names", "edge_refs"] {
+        step.entry(names).or_insert_with(|| json!([]));
+    }
     whole.then_some(())
 }
 
@@ -200,8 +221,10 @@ struct Session {
     input: ChildStdin,
     lines: mpsc::Receiver<String>,
     asked: u64,
+    /// How many of the steps it was opened with; it cannot go back before them.
+    opened: usize,
     steps: Vec<Value>,
-    /// Checkpoints, each with the steps the design had, the design without steps first.
+    /// Checkpoints, each with the steps the design had, the design as opened first.
     points: Vec<(usize, Value)>,
     used: Instant,
 }
@@ -218,7 +241,7 @@ impl Session {
         let folder =
             crate::verify::scratch_folder(cli).map_err(|err| format!("no scratch folder: {err}"))?;
         let file = folder.path().join("empty.solidcraft");
-        std::fs::write(&file, &design.empty).map_err(|err| err.to_string())?;
+        std::fs::write(&file, &design.start).map_err(|err| err.to_string())?;
         let mut process = crate::verify::spawn(cli, "replay the history being built", |command| {
             command
                 .args(["mcp", "--headless", "--allow-path"])
@@ -254,7 +277,8 @@ impl Session {
             input,
             lines,
             asked: 0,
-            steps: Vec::new(),
+            opened: design.opened,
+            steps: design.steps.iter().take(design.opened).cloned().collect(),
             points: Vec::new(),
             used: Instant::now(),
         };
@@ -384,6 +408,11 @@ impl Session {
             .count()
     }
 
+    /// Whether `design` can be reached from the session's design.
+    fn reaches(&self, design: &Design) -> bool {
+        self.base == design.base && self.shared(design) >= self.opened.max(design.opened)
+    }
+
     /// Makes the session's design `design`.
     fn take(&mut self, design: &Design) -> Result<(), Failure> {
         let kept = self.shared(design);
@@ -425,8 +454,10 @@ impl Session {
             let none = json!({});
             match self.command(id, command.get("params").unwrap_or(&none)) {
                 Ok(mut result) => {
-                    if id == "document.inspect" {
-                        as_opened(&mut result, design);
+                    match id {
+                        "document.inspect" => as_opened(&mut result, design),
+                        "sketch.inspect" => as_stored(&mut result, design),
+                        _ => {}
                     }
                     results.push(result);
                 }
@@ -495,10 +526,15 @@ fn as_opened(answer: &mut Value, design: &Design) {
     }
     let sketches = fields.get_mut("sketches").and_then(Value::as_array_mut);
     for sketch in sketches.into_iter().flatten() {
-        let id = sketch.get("id").and_then(Value::as_u64);
-        if let (Some(id), Some(shown)) = (id, sketch.get_mut("visible")) {
-            *shown = json!(!design.hidden_sketches.contains(&id));
-        }
+        as_stored(sketch, design);
+    }
+}
+
+/// States of a sketch in an answer whether the design as stored shows it.
+fn as_stored(sketch: &mut Value, design: &Design) {
+    let id = sketch.get("id").and_then(Value::as_u64);
+    if let (Some(id), Some(shown)) = (id, sketch.get_mut("visible")) {
+        *shown = json!(!design.hidden_sketches.contains(&id));
     }
 }
 
@@ -519,13 +555,8 @@ fn from_session(cli: &Path, design: &[u8], commands: &[Value]) -> Option<(Vec<Va
         let (at, _) = open
             .iter()
             .enumerate()
-            .filter(|(_, session)| session.base == design.base && session.cli == cli)
+            .filter(|(_, session)| session.cli == cli && session.reaches(&design))
             .max_by_key(|(_, session)| session.shared(&design))?;
-        // Two readings of an early step are often asked about in turn: each keeps its process.
-        let lost = |session: &Session| session.steps.len() - session.shared(&design);
-        if open.get(at).is_some_and(|session| lost(session) > APART) {
-            return None;
-        }
         Some(open.swap_remove(at))
     });
     if taken.is_none() && switch().is_some() {
@@ -766,6 +797,24 @@ done
     }
 
     #[test]
+    fn a_step_naming_components_is_opened_with_the_design() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = server(dir.path());
+        let log = || std::fs::read_to_string(dir.path().join("solidcraft-cli.log")).unwrap();
+        let mut moved = design(&[1, 2, 3, 4]);
+        moved["features"][1]["type"] = json!(OPENED);
+        moved["name"] = json!("moved");
+        let inspect = [json!({"command": "document.inspect"})];
+        from_session(&cli, &archive(&moved, &[]), &inspect).unwrap();
+        assert_eq!(log(), "add 3\nadd 4\n");
+        // Not reached from there: a design that differs before that step.
+        moved["features"][0]["suppressed"] = json!(true);
+        from_session(&cli, &archive(&moved, &[]), &inspect).unwrap();
+        assert_eq!(log(), "add 3\nadd 4\nadd 3\nadd 4\n");
+    }
+
+    #[test]
     fn what_a_session_cannot_be_given_in_full_is_asked_of_a_run() {
         let read = |document: &Value, blobs: &[(&str, &str)]| Design::read(&archive(document, blobs));
         assert!(read(&design(&[1]), &[]).is_some());
@@ -780,6 +829,11 @@ done
         assert_eq!(read(&hidden, &[]).unwrap().hidden_sketches, [1]);
         hidden["visibility"] = json!({"hidden_occurrences": [1]});
         assert_eq!(read(&hidden, &[]).unwrap().rest["visibility"], hidden["visibility"]);
+        let mut sketch = json!({"id": 1, "visible": true});
+        let mut stored = design(&[1]);
+        stored["visibility"] = json!({"hidden_sketches": [1]});
+        as_stored(&mut sketch, &read(&stored, &[]).unwrap());
+        assert_eq!(sketch["visible"], false);
         hidden["visibility"] = json!({"hidden_bodies": [1]});
         assert!(read(&hidden, &[]).is_none());
         let mut import = design(&[1]);
