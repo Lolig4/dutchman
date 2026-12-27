@@ -301,6 +301,11 @@ mod tests {
                         let length = std::f64::consts::TAU * 5.0;
                         Ok(json!({"items": [{"type": "edge", "round": "circle", "center": [0,0,0],
                             "axis": [0,0,1], "radius": 5, "length_mm": length, "circumference": length}]}))
+                    } else if command["command"] == "model.edges" {
+                        // A whole circle; a straight edge is not measured at all.
+                        Ok(json!({"body": "Cube", "edges": [{"name": "a|b", "start": [5, 0, 0],
+                            "end": [5, 0, 0], "mid": [-5, 0, 0],
+                            "length": std::f64::consts::TAU * 5.0, "index": 0}]}))
                     } else {
                         Host.run(design, std::slice::from_ref(command), timeout, label)?
                             .into_iter().next().ok_or_else(|| "missing reply".to_owned())

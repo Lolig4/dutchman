@@ -56,7 +56,7 @@ const MEMBERS: [&str; 11] = [
 /// step are asked about in turn, and the process has the results of both.
 static OPEN: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 /// The digests of the imported files a run has read.
-static READ: Mutex<Vec<[u8; 32]>> = Mutex::new(Vec::new());
+static READ: Mutex<Vec<(PathBuf, [u8; 32])>> = Mutex::new(Vec::new());
 static FAILED: AtomicUsize = AtomicUsize::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 static ADDED: AtomicU64 = AtomicU64::new(0);
@@ -205,7 +205,9 @@ fn packed(
 /// answers before the check has ended unless it finds the import stored.
 fn read_imports(cli: &Path, design: &Design) -> Result<(), String> {
     for (digest, alone) in &design.imports {
-        let known = |read: &mut Vec<[u8; 32]>| read.contains(digest);
+        let known = |read: &mut Vec<(PathBuf, [u8; 32])>| {
+            read.iter().any(|(by, known)| by == cli && known == digest)
+        };
         if READ.lock().is_ok_and(|mut read| known(&mut read)) {
             continue;
         }
@@ -228,7 +230,7 @@ fn read_imports(cli: &Path, design: &Design) -> Result<(), String> {
             return Err(format!("the run of an import ended with {ended}"));
         }
         if let Ok(mut read) = READ.lock() {
-            read.push(*digest);
+            read.push((cli.to_owned(), *digest));
         }
     }
     Ok(())
@@ -783,9 +785,6 @@ pub(crate) fn finish() {
         eprintln!("sessions: {answered} answers, {added} steps computed, {started} processes");
     }
     FAILED.store(0, Ordering::Relaxed);
-    if let Ok(mut read) = READ.lock() {
-        read.clear();
-    }
     let ended = OPEN.lock().map(|mut open| std::mem::take(&mut *open));
     drop(ended);
 }
