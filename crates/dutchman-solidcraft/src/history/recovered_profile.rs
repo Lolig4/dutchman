@@ -197,24 +197,34 @@ impl Span {
     }
 }
 
-/// The span of a straight blind extrude from its profile plane: one-sided, symmetric
-/// (its length is the total distance) or two-sided.
-fn span(definition: &Value) -> Result<Span, String> {
-    const NOT_YET: &str = "recovering a deleted sketch's profile from the result body is not supported yet for an extrude that is not blind, straight and from its profile plane";
-    let plain_start = matches!(
-        definition.pointer("/start/kind").and_then(Value::as_str),
-        None | Some("profile_plane")
-    );
-    // A side's blind length; a draft on it is no straight prism.
+/// The span of a straight extrude: one-sided, symmetric (its length is the total distance) or
+/// two-sided. A side ends at a length, or at a plane or a plane face square to the travel. The
+/// extrude starts in the profile plane or in a plane square to the travel, whose distance from
+/// the profile plane moves the whole span.
+fn span(feature: &Value, definition: &Value, ctx: &Context) -> Result<Span, String> {
+    const NOT_YET: &str = "recovering a deleted sketch's profile from the result body is not supported yet for an extrude that is not blind or up to a plane square to it, straight and from a plane parallel to its profile";
+    let start = start_height(feature, definition, ctx).ok_or(NOT_YET)?;
+    // A side's length; a draft on it is no straight prism.
     let side = |at: &str| -> Option<f64> {
         let side = definition.pointer(at)?;
-        let blind = side.pointer("/termination/kind").and_then(Value::as_str) == Some("blind");
         let straight = side
             .get("draft")
             .and_then(Value::as_f64)
             .is_none_or(|draft| draft == 0.0);
-        let length = side.pointer("/termination/length").and_then(Value::as_f64);
-        length.filter(|length| blind && straight && length.is_finite())
+        let termination = side.get("termination")?;
+        let length = match termination.get("kind").and_then(Value::as_str) {
+            Some("blind") => termination.get("length").and_then(Value::as_f64),
+            _ => distance_to_end(feature, definition, termination, ctx)
+                .map(|end| {
+                    if at == "/extent/second" {
+                        start - end
+                    } else {
+                        end - start
+                    }
+                })
+                .filter(|length| *length > NEAR),
+        };
+        length.filter(|length| straight && length.is_finite())
     };
     let kind = definition.pointer("/extent/kind").and_then(Value::as_str);
     let span = match kind {
@@ -244,10 +254,74 @@ fn span(definition: &Value) -> Result<Span, String> {
         },
         _ => None,
     };
-    match span {
-        Some(span) if plain_start => Ok(span),
-        _ => Err(NOT_YET.to_owned()),
+    span.map(|span| Span {
+        before: span.before - start,
+        ..span
+    })
+    .ok_or_else(|| NOT_YET.to_owned())
+}
+
+/// The direction of the first side of an extrude along its profile normal.
+fn travel(definition: &Value, normal: V3) -> Option<V3> {
+    match definition
+        .pointer("/direction/kind")
+        .and_then(Value::as_str)
+    {
+        None | Some("profile_normal") => Some(normal),
+        Some("reversed_profile_normal") => Some(scale(normal, -1.0)),
+        Some(_) => None,
     }
+}
+
+/// How far the start of an extrude lies from its profile plane, along the travel of its first
+/// side. `None` where the start is no plane square to the travel, or none that is placed.
+fn start_height(feature: &Value, definition: &Value, ctx: &Context) -> Option<f64> {
+    let start = definition.get("start").unwrap_or(&Value::Null);
+    let as_end = match start.get("kind").and_then(Value::as_str) {
+        None | Some("profile_plane") => return Some(0.0),
+        // Measured along the profile normal, whatever the travel.
+        Some("offset_profile_plane") => {
+            let offset = start.get("offset")?.as_f64()?;
+            let normal = [0.0, 0.0, 1.0];
+            return Some(offset * dot(normal, travel(definition, normal)?));
+        }
+        Some("from_plane") => "to_plane",
+        Some("from_face") => "to_face",
+        Some(_) => return None,
+    };
+    let mut end = start.clone();
+    *end.get_mut("kind")? = json!(as_end);
+    distance_to_end(feature, definition, &end, ctx)
+}
+
+/// How far the plane or plane face that `termination` names lies from the profile plane, along
+/// the travel of the first side. `None` unless it is square to the travel.
+fn distance_to_end(
+    feature: &Value,
+    definition: &Value,
+    termination: &Value,
+    ctx: &Context,
+) -> Option<f64> {
+    let (normal, origin) = drawn_in(feature, definition, ctx)?;
+    let travel = travel(definition, normal)?;
+    let end = match termination.get("kind").and_then(Value::as_str)? {
+        "to_face" => super::faces::square_end(ctx, feature, termination.get("face"), normal)?,
+        "to_shape" => super::faces::square_end(ctx, feature, termination.get("target"), normal)?,
+        "to_plane" => {
+            let plane = termination.get("plane")?;
+            let across = unit(v3(plane.get("normal"))?)?;
+            if norm(cross(across, normal)) > ANGLE {
+                return None;
+            }
+            v3(plane.get("origin"))?
+        }
+        _ => return None,
+    };
+    let offset = termination
+        .get("offset")
+        .filter(|offset| !offset.is_null())
+        .map_or(Some(0.0), Value::as_f64)?;
+    Some(dot(sub(end, origin), travel) + offset)
 }
 
 /// Whether cadmpeg stored a result body of `feature`, the one thing a recovery needs first.
@@ -354,7 +428,7 @@ pub(super) fn changed_over(
         Some("reversed_profile_normal") => scale(normal, -1.0),
         Some(_) => return Err("an extrude in a direction of its own".to_owned()),
     };
-    let span = span(definition)?;
+    let span = span(feature, definition, ctx)?;
     let slab = (-span.before, span.total - span.before);
     let id = feature
         .get("id")
@@ -423,7 +497,7 @@ pub(super) fn map(
             )
         }
     };
-    let span = span(definition)?;
+    let span = span(feature, definition, ctx)?;
     let length = span.total;
     let id = feature
         .get("id")
@@ -5504,6 +5578,82 @@ pub(in crate::history) mod tests {
         // A plane that is neither end says nothing.
         let free = start(1.0, [0.0, 0.0, 1.0], true);
         assert_eq!(free, start(0.0, [1.0, 0.0, 0.0], true));
+    }
+
+    #[test]
+    fn an_extrude_up_to_a_plane_reaches_from_its_sketch_to_that_plane() {
+        let model = json!({"history_bodies": [block("extrude", 10.0, 6.0, 4.0)]});
+        let feature = json!({"id": "extrude"});
+        let sketch = super::super::sketch::synthesized(
+            1,
+            "S",
+            ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            &[],
+        )
+        .unwrap()
+        .1;
+        let design = json!({"features": [{"id": "extrude", "definition": {"operation":
+            {"value": {"profile": {"picks": {"value": [{"target": {"value": {"sketch": "s"}}}]}}}}}}]});
+        let to = |height: f64, normal: V3| {
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.sketches.insert("s".to_owned(), sketch.clone());
+            let end = json!({"kind": "one_sided", "side": {"termination": {"kind": "to_plane",
+                "plane": {"origin": xyz([0.0, 0.0, height]), "normal": xyz(normal)}}}});
+            map(&feature, &extent(end, "new_body"), &mut ctx).map(|_| plane_of(&ctx.extra[0]))
+        };
+        let (height, normal) = to(4.0, [0.0, 0.0, -1.0]).unwrap();
+        assert!(height.abs() < 1e-9 && normal > 0.0, "{height} {normal}");
+        // The body does not reach another plane, and one at a slant gives no length.
+        assert!(to(5.0, [0.0, 0.0, 1.0]).is_err());
+        assert!(to(-4.0, [0.0, 0.0, 1.0]).is_err());
+        assert!(to(4.0, [0.0, 0.6, 0.8]).is_err());
+    }
+
+    #[test]
+    fn an_extrude_that_starts_off_its_sketch_leaves_the_sketch_where_it_is() {
+        // The body stands on z = 0, and its sketch lies 3 below.
+        let model = json!({"history_bodies": [block("extrude", 10.0, 6.0, 4.0)]});
+        let feature = json!({"id": "extrude"});
+        let sketch = super::super::sketch::synthesized(
+            1,
+            "S",
+            ([0.0, 0.0, -3.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            &[],
+        )
+        .unwrap()
+        .1;
+        let design = json!({"features": [{"id": "extrude", "definition": {"operation":
+            {"value": {"profile": {"picks": {"value": [{"target": {"value": {"sketch": "s"}}}]}}}}}}]});
+        let from = |start: Value, termination: Value| {
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.sketches.insert("s".to_owned(), sketch.clone());
+            let mut extrude = extent(
+                json!({"kind": "one_sided", "side": {"termination": termination}}),
+                "new_body",
+            );
+            extrude["start"] = start;
+            map(&feature, &extrude, &mut ctx).map(|_| plane_of(&ctx.extra[0]))
+        };
+        let plane = |height: f64| json!({"origin": xyz([0.0, 0.0, height]), "normal": xyz([0.0, 0.0, 1.0])});
+        let blind = json!({"kind": "blind", "length": 4.0});
+        for start in [
+            json!({"kind": "offset_profile_plane", "offset": 3.0}),
+            json!({"kind": "from_plane", "plane": plane(0.0)}),
+        ] {
+            for end in [
+                blind.clone(),
+                json!({"kind": "to_plane", "plane": plane(4.0)}),
+            ] {
+                let (height, normal) = from(start.clone(), end).unwrap();
+                assert!(
+                    (height + 3.0).abs() < 1e-9 && normal > 0.0,
+                    "{height} {normal}"
+                );
+            }
+        }
+        assert!(from(json!({"kind": "native"}), blind).is_err());
     }
 
     #[test]
