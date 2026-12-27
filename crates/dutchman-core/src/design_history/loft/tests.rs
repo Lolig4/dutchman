@@ -23,6 +23,10 @@ fn document() -> Value {
 }
 
 fn operand(doc: &Value) -> Result<Value, String> {
+    operand_with_inputs(doc, Vec::new())
+}
+
+fn operand_with_inputs(doc: &Value, inputs: Vec<Value>) -> Result<Value, String> {
     let design = &doc["design"];
     let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
         .cloned()
@@ -42,7 +46,9 @@ fn operand(doc: &Value) -> Result<Value, String> {
         consumer: 2,
     };
     let op = &design["features"][2]["definition"]["operation"]["value"];
-    normalize(op, &selections)
+    let mut plan = Plan::new(design)?;
+    plan.input_topologies = inputs;
+    normalize(op, &selections, "loft", &plan)
 }
 #[test]
 fn projects_source_operands_and_refuses_unknown_settings() {
@@ -241,5 +247,26 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
     assert_eq!(
         operand(&doc).unwrap_err(),
         "this document has no input topology"
+    );
+}
+
+#[test]
+fn unread_loft_targets_use_only_the_sole_stored_input_body() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"cut"},"targets":{
+            "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let row = operand_with_inputs(&doc, vec![json!({"input_of":"loft","bodies":["a"]})]).unwrap();
+    assert_eq!(row["op"], "cut");
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"] =
+        json!({"kind":"sheet"});
+    assert_eq!(
+        operand_with_inputs(&doc, vec![json!({"input_of":"loft","bodies":["a"]})]).unwrap_err(),
+        "named loft combination targets are not supported yet"
+    );
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"] =
+        json!({"kind":"solid"});
+    assert_eq!(
+        operand_with_inputs(&doc, vec![json!({"input_of":"loft","bodies":["a","b"]})]).unwrap_err(),
+        "named loft combination targets are not supported yet"
     );
 }

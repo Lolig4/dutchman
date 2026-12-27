@@ -24952,6 +24952,122 @@ fn design_only_revolves_state_a_full_and_a_partial_turn() {
     }
 }
 
+/// A round-number shaft and a groove, stated directly as design records. The stored input
+/// supplies body membership; the source cube is only the existing fallback-geometry fixture.
+fn shaft_with_unread_target_cut(family: &str) -> Model {
+    let shaft = design_feature(1, "Shaft", design_revolve(1, std::f64::consts::TAU));
+    let boolean = json!({"kind":"apply","op":{"kind":"cut"},"targets":{
+        "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let mut cut = design_revolve(2, std::f64::consts::TAU);
+    cut["value"]["output"]["boolean"] = boolean.clone();
+    let mut features = vec![shaft];
+    let mut sketches = vec![(1, 1), (2, 2)];
+    if family == "sweep" {
+        let mut section = cut["value"]["profile"].clone();
+        section["kind"] = json!("profile");
+        cut = json!({"kind":"sweep","value":{
+            "section":section,"path":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch","value":"se:design:sketch#3"}}]}},
+            "controls":{},"guides":[],"limits":{},
+            "output":{"body":{"kind":"solid"},"boolean":boolean},
+            "native_options":{},"source_settings":{}}});
+        features.push(design_feature(
+            3,
+            "Path",
+            json!({"kind":"sketch","value":"se:design:sketch#3"}),
+        ));
+        sketches.push((3, 3));
+    }
+    features.push(design_feature(2, "Groove", cut));
+    let mut model = design_cube(features, &sketches, None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let corners = [[8.0, 4.0], [12.0, 4.0], [12.0, 6.0], [8.0, 6.0]];
+    let mut edge = 0;
+    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+        if entity["sketch"] == "se:design:sketch#2" {
+            let [u, v] = corners[edge];
+            entity["definition"]["value"]["value"]["start"] = json!({"u":u,"v":v});
+            let [u, v] = corners[(edge + 1) % 4];
+            entity["definition"]["value"]["value"]["end"] = json!({"u":u,"v":v});
+            edge += 1;
+        }
+    }
+    if family == "sweep" {
+        wire["design"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|entity| {
+                entity["sketch"] != "se:design:sketch#3"
+                    || entity["id"] == "se:design:sketch-entity#30"
+            });
+        for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+            if entity["sketch"] == "se:design:sketch#3" {
+                entity["definition"]["value"]["value"] = json!({
+                    "start":{"u":0.0,"v":0.0},"end":{"u":24.0,"v":0.0}});
+            }
+        }
+        for sketch in wire["design"]["sketches"].as_array_mut().unwrap() {
+            if sketch["id"] == "se:design:sketch#2" {
+                sketch["plane"]["resolved"]["origin"]["z"] = json!(-12.0);
+            } else if sketch["id"] == "se:design:sketch#3" {
+                sketch["plane"]["resolved"] = json!({
+                    "origin":{"x":8.0,"y":4.0,"z":-12.0},
+                    "x_axis":{"x":0.0,"y":0.0,"z":1.0},
+                    "y_axis":{"x":0.0,"y":1.0,"z":0.0},
+                    "z_axis":{"x":-1.0,"y":0.0,"z":0.0}});
+            }
+        }
+    }
+    // The groove's input is the state its previous step left.
+    let previous = if family == "sweep" {
+        "se:design:feature#3"
+    } else {
+        "se:design:feature#1"
+    };
+    let records = serde_json::to_value(&model.ir.geometry).unwrap();
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#groove-input","scope":"se:design:product-definition#1",
+        "status":"current","of":{"kind":"state","value":{"kind":"after",
+            "value":{"kind":"feature","value":previous}}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+            "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_shaft_keeps_its_unread_target_revolve_or_sweep_cut() {
+    let _integration_test = crate::parallel_test();
+    for family in ["revolve", "sweep"] {
+        let model = shaft_with_unread_target_cut(family);
+        let (document, report) = projected(model.clone());
+        let features = document["features"].as_array().unwrap();
+        let shaft = features.iter().find(|f| f["name"] == "Shaft").unwrap();
+        let groove = features.iter().find(|f| f["name"] == "Groove").unwrap();
+        assert_eq!(shaft["type"], "revolve");
+        assert_eq!(shaft["operation"], "new_body");
+        assert_eq!(groove["type"], family);
+        assert_eq!(groove["operation"], "cut");
+        assert!(groove.get("targets").is_none());
+        let total = if family == "sweep" { 5 } else { 4 };
+        assert!(
+            history_line(&report).starts_with(&format!("{total} of {total} features rebuilt")),
+            "{}",
+            history_line(&report)
+        );
+        if let Some(cli) = solidcraft() {
+            let actual = volumes(&cli, &written(&model).0);
+            assert_eq!(actual.len(), 1);
+            let shaft_volume = 1_000.0 * std::f64::consts::PI;
+            assert!(actual[0] > 0.0 && actual[0] < shaft_volume);
+            if family == "revolve" {
+                let expected = 928.0 * std::f64::consts::PI;
+                assert!((actual[0] - expected).abs() / expected < 1e-3, "{actual:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_suppressed_design_feature_is_left_out_not_mapped() {
     let _integration_test = crate::parallel_test();

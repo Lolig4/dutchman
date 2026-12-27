@@ -175,7 +175,7 @@ pub(super) fn project(
         }
         Some("primitive") => {
             let value = payload(operation);
-            let (row, mut dependencies) = super::primitive::project(value, binder)?;
+            let (row, mut dependencies) = super::primitive::project(value, feature, plan, binder)?;
             // A primitive attached to a datum carries the resolved frame; the edge says the
             // datum is used.
             if let Some(placement) = value.get("placement") {
@@ -571,6 +571,63 @@ pub(super) fn required_op(output: &Value) -> Result<&'static str, String> {
     Ok(operation_of(output)?.unwrap_or("unresolved"))
 }
 
+/// Whether selected targets can be omitted by a writer that applies to every input body.
+/// Unread picks need exactly one stored input state holding exactly one body. Named picks
+/// must prove the complete input-body set; neither proof uses final bodies or the timeline.
+pub(super) fn unscoped_targets(
+    targets: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<bool, String> {
+    if targets == &json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}) {
+        let mut inputs = plan
+            .input_topologies
+            .iter()
+            .filter(|state| text(state, "input_of") == Some(feature));
+        return Ok(match (inputs.next(), inputs.next()) {
+            (Some(input), None) => {
+                input
+                    .get("bodies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|bodies| {
+                        bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
+                    })
+            }
+            _ => false,
+        });
+    }
+    if targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named") {
+        all_input_bodies(targets, feature, plan)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Preserve the output, omitting targets only after proving the writer's unscoped Boolean
+/// is equivalent. Callers with explicit-target support can keep their original refusal or
+/// projection when this proof fails.
+pub(super) fn unscoped_output(output: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    let mut output = output.clone();
+    if let Some(boolean) = output
+        .get_mut("boolean")
+        .filter(|b| kind(b) == Some("apply"))
+    {
+        if let Some(targets) = boolean.get("targets") {
+            if unscoped_targets(targets, feature, plan)? {
+                if let Some(fields) = boolean.as_object_mut() {
+                    fields.remove("targets");
+                }
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// The operation for a writer whose Boolean has no explicit target list.
+pub(super) fn input_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    required_op(&unscoped_output(output, feature, plan)?)
+}
+
 /// A mapper that cuts every input body may omit an explicit target list only
 /// after proving that the list names exactly the complete input-body set.
 pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> Result<(), String> {
@@ -839,43 +896,10 @@ pub(super) fn extrude_op(
             .and_then(Value::as_str)
             == Some("named")
     {
-        all_input_bodies(
-            boolean.get("targets").unwrap_or(&Value::Null),
-            feature,
-            plan,
-        )?;
-        let mut unscoped = output.clone();
-        if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
-            fields.remove("targets");
-        }
-        return required_op(&unscoped);
+        return input_op(output, feature, plan);
     }
-    if kind(boolean) == Some("apply") {
-        if let Some(op @ ("join" | "cut" | "intersect")) = boolean.get("op").and_then(kind) {
-            if boolean.get("targets")
-                == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
-            {
-                let mut inputs = plan
-                    .input_topologies
-                    .iter()
-                    .filter(|state| text(state, "input_of") == Some(feature));
-                if let (Some(input), None) = (inputs.next(), inputs.next()) {
-                    if input
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|bodies| {
-                            bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
-                        })
-                    {
-                        return Ok(match op {
-                            "join" => "join",
-                            "cut" => "cut",
-                            _ => "intersect",
-                        });
-                    }
-                }
-            }
-        }
+    if let Ok(op) = input_op(output, feature, plan) {
+        return Ok(op);
     }
     if kind(boolean) != Some("apply")
         || boolean.get("op").and_then(kind) != Some("join")
@@ -1564,7 +1588,14 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    // Surface revolves do not write a Boolean operation, so only solid results can use
+    // the proof that omitting targets preserves an apply operation.
+    let op = if output.get("body").and_then(kind) == Some("sheet") {
+        required_op(output)?
+    } else {
+        input_op(output, feature, plan)?
+    };
+    row.insert("op".to_owned(), json!(op));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
@@ -3606,6 +3637,94 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    fn target_plan() -> Plan {
+        Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap()
+    }
+
+    fn revolve_op(output: &Value, plan: &Plan) -> Result<Value, String> {
+        let design = json!({});
+        let (row, _) = revolve(
+            &json!({"output":output}),
+            "consumer",
+            plan,
+            &Sketches::new(&design),
+            &Binder::new(&design),
+        )?;
+        Ok(row["value"]["op"].clone())
+    }
+
+    #[test]
+    fn revolves_share_the_extrude_proof_for_unread_and_complete_named_targets() {
+        let mut plan = target_plan();
+        for op in ["join", "cut", "intersect"] {
+            let mut output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+            plan.input_topologies =
+                vec![json!({"input_of":"consumer","bodies":["test:geometry:body#1"]})];
+            assert_eq!(revolve_op(&output, &plan).unwrap(), op);
+            assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+            let mut surface = output.clone();
+            surface["body"] = json!({"kind":"sheet"});
+            assert!(revolve_op(&surface, &plan).is_err());
+            for count in [1, 2] {
+                let bodies: Vec<_> = (1..=count)
+                    .map(|i| format!("test:geometry:body#{i}"))
+                    .collect();
+                let picks: Vec<_> = bodies
+                    .iter()
+                    .map(|id| {
+                        json!({
+                    "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+                    "resolved":[{"kind":"body","value":id}]})
+                    })
+                    .collect();
+                plan.input_topologies = vec![json!({"input_of":"consumer","bodies":bodies})];
+                output["boolean"]["targets"]["picks"] = json!({"kind":"named","value":picks});
+                assert_eq!(revolve_op(&output, &plan).unwrap(), op);
+                assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+            }
+            output["boolean"]["targets"]["picks"]["value"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+            assert!(revolve_op(&output, &plan)
+                .unwrap_err()
+                .contains("only some"));
+        }
+    }
+
+    #[test]
+    fn revolves_keep_unproven_unread_targets_refused_with_the_same_reason() {
+        let mut plan = target_plan();
+        let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        for op in ["join", "cut", "intersect"] {
+            let mut output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":targets}});
+            plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["a"]})];
+            assert_eq!(revolve_op(&output, &plan).unwrap(), op);
+            let refusal = required_op(&output).unwrap_err();
+            for inputs in [
+                vec![],
+                vec![json!({"input_of":"consumer","bodies":[]})],
+                vec![json!({"input_of":"consumer","bodies":["a","b"]})],
+                vec![json!({"input_of":"consumer","bodies":["a"]}); 2],
+                vec![json!({"input_of":"other","bodies":["a"]})],
+            ] {
+                plan.input_topologies = inputs;
+                assert_eq!(revolve_op(&output, &plan).unwrap_err(), refusal);
+            }
+            plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["a"]})];
+            for at in ["pinned", "current", "native"] {
+                output["boolean"]["targets"]["at"] = json!({"kind":at});
+                assert_eq!(revolve_op(&output, &plan).unwrap_err(), refusal);
+            }
+            output["boolean"]["targets"] = targets.clone();
+            output["boolean"]["targets"]["native"] = json!({});
+            assert_eq!(revolve_op(&output, &plan).unwrap_err(), refusal);
+        }
+    }
 
     #[test]
     fn all_targets_apply_to_one_or_two_input_bodies() {

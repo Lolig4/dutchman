@@ -46,7 +46,7 @@ pub(super) fn project(
             .ok_or("a loft has no timeline position")?,
         input_after: plan.input_after(feature),
     };
-    let row = normalize(operation, &selections)?;
+    let row = normalize(operation, &selections, feature, plan)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -259,7 +259,12 @@ fn plain_end(section: &Value, plain: &str) -> Result<(), String> {
     }
 }
 
-fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+fn normalize(
+    value: &Value,
+    selections: &Selections<'_>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
     for key in ["native_options", "source_settings"] {
         if value.get(key).and_then(Value::as_object).is_none() {
             return Err("loft native options are not supported yet".into());
@@ -350,6 +355,12 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         }
     }
     let output = value.get("output").ok_or("loft output is missing")?;
+    // Surface features write no Boolean operation; keep their existing target refusal.
+    let output = if output.get("body").and_then(kind) == Some("solid") {
+        super::ops::unscoped_output(output, feature, plan).unwrap_or_else(|_| output.clone())
+    } else {
+        output.clone()
+    };
     object.insert(
         "solid".into(),
         match output.get("body").and_then(kind) {

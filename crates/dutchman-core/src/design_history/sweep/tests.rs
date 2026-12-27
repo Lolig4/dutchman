@@ -13,7 +13,7 @@ fn document() -> Value {
     let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
     json!({"design":{
         "scopes":[{"definition":"part","roots":["t"]}],
-        "containers":[{"kind":"ordered","value":{"id":"t","members":[
+        "containers":[{"kind":"ordered","value":{"id":"t","kind":"timeline","members":[
             {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
         "features":[{"id":"sw","name":"Sweep","suppressed":false,
             "definition":{"operation":{"kind":"sweep","value":{
@@ -28,6 +28,10 @@ fn document() -> Value {
 }
 
 fn operand(doc: &Value) -> Result<Value, String> {
+    operand_with_inputs(doc, Vec::new())
+}
+
+fn operand_with_inputs(doc: &Value, inputs: Vec<Value>) -> Result<Value, String> {
     let design = &doc["design"];
     let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
         .cloned()
@@ -43,7 +47,9 @@ fn operand(doc: &Value) -> Result<Value, String> {
         topologies: &[],
     };
     let op = &design["features"][0]["definition"]["operation"]["value"];
-    normalize(op, &selections)
+    let mut plan = Plan::new(design)?;
+    plan.input_topologies = inputs;
+    normalize(op, &selections, &plan)
 }
 #[test]
 fn projects_source_operands_and_refuses_unknown_options() {
@@ -249,4 +255,88 @@ fn explicit_sweep_targets_keep_source_order() {
     selection["picks"]["value"][0]["resolved"] = json!([
         {"kind":"face","value":"synthetic:design:face#0"}]);
     assert!(targets(&selection).is_err());
+}
+
+#[test]
+fn unread_sweep_targets_need_exactly_one_input_body_and_keep_other_refusals() {
+    let mut doc = document();
+    for op in ["join", "cut", "intersect"] {
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":op},"targets":{
+                "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+        let input = json!({"input_of":"sw","bodies":["test:geometry:body#1"]});
+        let row = operand_with_inputs(&doc, vec![input.clone()]).unwrap();
+        assert_eq!(row["shape"]["op"], op);
+        assert!(row.get("targets").is_none());
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"] =
+            json!({"kind":"sheet"});
+        assert_eq!(
+            operand_with_inputs(&doc, vec![input.clone()]).unwrap_err(),
+            "its sweep target members are not read yet"
+        );
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"] =
+            json!({"kind":"solid"});
+        for inputs in [
+            vec![],
+            vec![json!({"input_of":"sw","bodies":[]})],
+            vec![json!({"input_of":"sw","bodies":["a","b"]})],
+            vec![input.clone(), input.clone()],
+        ] {
+            assert_eq!(
+                operand_with_inputs(&doc, inputs).unwrap_err(),
+                "its sweep target members are not read yet"
+            );
+        }
+        for (at, reason) in [
+            (
+                "pinned",
+                "its sweep targets at a pinned position are not supported yet",
+            ),
+            (
+                "current",
+                "its sweep targets at the current state are not supported yet",
+            ),
+        ] {
+            doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"]
+                ["targets"]["at"] = json!({"kind":at});
+            assert_eq!(
+                operand_with_inputs(&doc, vec![input.clone()]).unwrap_err(),
+                reason
+            );
+        }
+        let targets = &mut doc["design"]["features"][0]["definition"]["operation"]["value"]
+            ["output"]["boolean"]["targets"];
+        targets["at"] = json!({"kind":"input"});
+        targets["native"] = json!({});
+        assert_eq!(
+            operand_with_inputs(&doc, vec![input]).unwrap_err(),
+            "its sweep targets with a native selection record are not supported yet"
+        );
+    }
+}
+
+#[test]
+fn complete_named_sweep_targets_use_the_same_unscoped_proof() {
+    let mut doc = document();
+    let bodies = ["test:geometry:body#1", "test:geometry:body#2"];
+    let picks: Vec<_> = bodies
+        .iter()
+        .map(|id| {
+            json!({
+        "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+        "resolved":[{"kind":"body","value":id}]})
+        })
+        .collect();
+    doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"cut"},"targets":{
+            "kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
+    let row = operand_with_inputs(&doc, vec![json!({"input_of":"sw","bodies":bodies})]).unwrap();
+    assert_eq!(row["shape"]["op"], "cut");
+    assert!(row.get("targets").is_none());
+    // A named subset retains the existing explicit-target route, never an unscoped cut.
+    let row = operand_with_inputs(
+        &doc,
+        vec![json!({"input_of":"sw","bodies":[
+        bodies[0],bodies[1],"test:geometry:body#3"]})],
+    )
+    .unwrap();
+    assert_eq!(row["targets"]["value"], json!(bodies));
 }

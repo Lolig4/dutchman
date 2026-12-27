@@ -53,7 +53,7 @@ pub(super) fn project(
     } else {
         None
     };
-    let mut row = normalize(&normalized, &selections)?;
+    let mut row = normalize(&normalized, &selections, plan)?;
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
             shape.insert("section".into(), section);
@@ -421,7 +421,7 @@ fn targets(value: &Value) -> Result<Option<Value>, String> {
     Ok(Some(json!({"kind":"bodies","value":bodies})))
 }
 
-fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+fn normalize(op: &Value, selections: &Selections<'_>, plan: &Plan) -> Result<Value, String> {
     let section = op
         .get("section")
         .ok_or("its sweep section is not resolved")?;
@@ -440,6 +440,13 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
         _ => return Err("its sweep section is not resolved".into()),
     };
     let output = op.get("output").ok_or("its swept shape is not resolved")?;
+    // Surface features write no Boolean operation; keep their existing target refusal.
+    let output = if output.get("body").and_then(kind) == Some("solid") {
+        super::ops::unscoped_output(output, selections.consumer, plan)
+            .unwrap_or_else(|_| output.clone())
+    } else {
+        output.clone()
+    };
     let shape = match output.get("body").and_then(kind) {
         Some("solid") => "solid",
         Some("sheet") => "surface",

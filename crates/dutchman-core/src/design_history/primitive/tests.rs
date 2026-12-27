@@ -1,4 +1,24 @@
 use super::*;
+
+fn empty_plan() -> super::super::Plan {
+    super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    .unwrap()
+}
+
+fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+    super::project(value, "consumer", &empty_plan(), binder)
+}
+
+fn piece(
+    value: &Value,
+    sketch: &str,
+    name: &str,
+    binder: &Binder<'_>,
+) -> Result<Option<Piece>, String> {
+    super::piece(value, "consumer", &empty_plan(), sketch, name, binder)
+}
+
 #[test]
 fn missing_shape_is_refused() {
     let design = json!({});
@@ -254,4 +274,48 @@ fn the_section_and_the_turn_name_their_own_parameters() {
         .unwrap();
     assert_eq!(piece.bound, ["Radius"]);
     assert_eq!(binder.take(), ["Angle3"]);
+}
+
+#[test]
+fn primitives_and_partial_primitive_revolves_share_the_input_target_proof() {
+    let mut plan = empty_plan();
+    plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["a"]})];
+    let design = json!({});
+    let binder = Binder::new(&design);
+    for partial in [false, true] {
+        let mut value = sphere(None, partial.then_some(90.0));
+        value["output"] = json!({"boolean":{"kind":"apply","op":{"kind":"cut"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+        if partial {
+            let piece = super::piece(
+                &value,
+                "consumer",
+                &plan,
+                "ball/profile",
+                "Ball profile",
+                &binder,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(piece.revolve["value"]["op"], "cut");
+        } else {
+            let (row, _) = super::project(&value, "consumer", &plan, &binder).unwrap();
+            assert_eq!(row["value"]["op"], "cut");
+        }
+        let mut multiple = empty_plan();
+        multiple.input_topologies = vec![json!({"input_of":"consumer","bodies":["a","b"]})];
+        if partial {
+            assert!(super::piece(
+                &value,
+                "consumer",
+                &multiple,
+                "ball/profile",
+                "Ball profile",
+                &binder
+            )
+            .is_err());
+        } else {
+            assert!(super::project(&value, "consumer", &multiple, &binder).is_err());
+        }
+    }
 }
