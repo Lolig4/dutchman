@@ -225,8 +225,8 @@ fn assert_displaced_step_stops(writer: impl Fn(f64) -> SolidCraftWriter) {
     let why = why.unwrap();
     assert_eq!(kept, ["First"], "{why}");
     assert!(
-        why.contains("Second: body differs from the source after this feature")
-            && why.contains("box is 50.0 mm off"),
+        why.contains("body differs from the source after this feature")
+            && why.contains("sits 50.0 mm from where the source has it"),
         "{why}"
     );
 }
