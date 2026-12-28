@@ -76,7 +76,8 @@ impl SolidCraftWriter {
             }
             let cli = available.map_err(|why| limit_reason(why.to_string()))?;
             let mut given = if cli.supports_measured_rollbacks() {
-                at_once(cli.as_ref(), bytes, &features, allowance, started)
+                in_one_run(cli.as_ref(), bytes, &features, allowance, started)
+                    .unwrap_or_else(|| at_once(cli.as_ref(), bytes, &features, allowance, started))
             } else {
                 Vec::new()
             }
@@ -186,6 +187,35 @@ fn checkpoints(features: &[Value]) -> Result<Vec<Value>, String> {
         script.push(json!({"command":"document.inspect","params":{"measure":true}}));
     }
     Ok(script)
+}
+
+/// What the evaluator gives for each batch of `features` and, last, for the opening of the
+/// design, all from one run: every run works the whole design out before its first answer, which
+/// takes far longer than the answers do. `None` where one batch holds all of `features`, where
+/// something was refused or is missing, or where two thirds of the time left were not enough:
+/// runs of their own then tell which batches hold.
+fn in_one_run(
+    cli: &dyn SolidCraftEvaluator,
+    bytes: &[u8],
+    features: &[Value],
+    allowance: Duration,
+    started: dutchman_core::time::Instant,
+) -> Option<Vec<Option<Result<Vec<Value>, String>>>> {
+    if features.len() <= BATCH {
+        return None;
+    }
+    let mut script = vec![json!({"command":"document.inspect","params":{"measure":true}})];
+    script.extend(checkpoints(features).ok()?);
+    let most = remaining(allowance, started).ok()? * 2 / 3;
+    let mut results = cli.run(bytes, &script, most, "saved design checkpoints").ok()?;
+    if results.len() != script.len() || results.iter().any(|result| accepted(result).is_err()) {
+        return None;
+    }
+    let rolled = results.split_off(1);
+    let batches = rolled.chunks(2 * BATCH).map(|batch| Some(Ok(batch.to_vec())));
+    // An opening without measures is asked for on its own.
+    let measured = results.iter().all(crate::verify::measured_evaluation);
+    Some(batches.chain([measured.then_some(Ok(results))]).collect())
 }
 
 /// What the evaluator gives for each batch of `features` and, last, for the opening of the

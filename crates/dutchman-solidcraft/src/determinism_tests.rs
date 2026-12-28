@@ -118,6 +118,7 @@ fn verification_timeout_settings_do_not_change_the_built_archive() {
 #[derive(Debug)]
 struct DeadlineHost {
     slow: bool,
+    asked: std::sync::Mutex<Vec<usize>>,
 }
 impl SolidCraftEvaluator for DeadlineHost {
     fn supports_measured_rollbacks(&self) -> bool {
@@ -141,14 +142,18 @@ impl SolidCraftEvaluator for DeadlineHost {
             return Err("no construction scripts expected".to_owned());
         }
         assert_eq!(label, "saved design checkpoints");
-        // The second batch, which has fewer than the most features.
-        if self.slow && commands.len() < 128 {
+        self.asked.lock().unwrap().push(commands.len());
+        // All in one run, and the second batch, which has fewer than the most features.
+        if self.slow && commands.len() != 128 {
             std::thread::sleep(timeout + Duration::from_millis(1));
             return Err("SolidCraft timed out during a checkpoint".to_owned());
         }
         Ok(commands
             .iter()
-            .map(|_| serde_json::json!({"bodies":[],"timeline":[]}))
+            .map(|_| {
+                serde_json::json!({"timeline":[],"bodies":[{"name":"Body","volume_mm3":1000.0,
+                    "area_mm2":600.0,"bbox":{"min":[0.0,0.0,0.0],"max":[10.0,10.0,10.0]}}]})
+            })
             .collect())
     }
 }
@@ -186,9 +191,12 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
     model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
     let mut baseline = None;
     for slow in [false, true] {
-        let host = Arc::new(DeadlineHost { slow });
+        let host = Arc::new(DeadlineHost {
+            slow,
+            asked: std::sync::Mutex::default(),
+        });
         let writer = SolidCraftWriter::new()
-            .evaluator(host)
+            .evaluator(host.clone())
             .opening_timeout(Duration::from_millis(500));
         let mut bytes = Vec::new();
         let mut report = Report::default();
@@ -218,6 +226,9 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
                 .all(|f| f.status == FeatureStatus::Mapped));
         } else {
             assert_eq!(evidence["status"], "complete");
+            // The opening and all steps are asked of one run.
+            let checked = evidence["features"].as_array().unwrap().len();
+            assert_eq!(*host.asked.lock().unwrap(), [1 + 2 * checked]);
         }
     }
 }
