@@ -274,14 +274,17 @@ pub(crate) fn map(
             format!("dimension{dimension} is implied by the others, so it is written as a driven dimension"),
         );
     }
+    let mut held = Vec::new();
     for mut hold in super::dof::holds(&builder.points, &builder.curves, &constraints) {
+        let name = format!("k{}", constraints.len() + 1);
         if let Some(fields) = hold.as_object_mut() {
-            fields.insert(
-                "id".to_owned(),
-                json!(format!("k{}", constraints.len() + 1)),
-            );
+            fields.insert("id".to_owned(), json!(name));
         }
+        held.push(name);
         constraints.push(hold);
+    }
+    if !held.is_empty() {
+        ctx.holds.push((id, held));
     }
     ctx.coordinates.insert(
         sketch_id.to_owned(),

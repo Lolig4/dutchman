@@ -186,6 +186,8 @@ pub(crate) struct History {
     pub(crate) projections: Vec<projection::Pending>,
     /// Those of them with no source among their own part's bodies ([`crosslink`]).
     pub(crate) unlinked: Vec<crosslink::Unlinked>,
+    /// Sketches with holds for the freedom their source leaves ([`dof`]), and the ids of those.
+    pub(crate) holds: Vec<(u64, Vec<String>)>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -1940,6 +1942,7 @@ pub(crate) struct Context<'a> {
     /// The sketch entities of each projection, by id.
     pub(crate) projected: Vec<projection::Projection>,
     pub(crate) projections: Vec<projection::Pending>,
+    holds: Vec<(u64, Vec<String>)>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
     terminal_faces: Vec<face_profile::Proof>,
     /// Features the feature being mapped needs before it (a sketch of a face's boundary).
@@ -2056,6 +2059,7 @@ impl<'a> Context<'a> {
             blends: Vec::new(),
             projected: Vec::new(),
             projections: Vec::new(),
+            holds: Vec::new(),
             terminal_faces: Vec::new(),
             extra: Vec::new(),
             sole_builder: false,
@@ -2394,6 +2398,7 @@ pub(crate) fn link_projections(
         );
     }
     projection::outline::hold(history, &mut run);
+    projection::loosen::loosen(history, &mut run);
 }
 
 /// The history as far as it maps, and what became of each feature.
@@ -3918,6 +3923,7 @@ fn map_into(
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
     history.projections = std::mem::take(&mut ctx.projections);
+    history.holds = std::mem::take(&mut ctx.holds);
     Ok(history)
 }
 
