@@ -152,12 +152,11 @@ fn used_point_is_carried_by_the_primitive_it_places() {
         .find(|f| f.kind == "datum_point")
         .unwrap();
     // The design layer states the attached box's resolved frame, so the point is not needed to
-    // place it. The point comes after the box in the body's history, so no later feature uses
-    // it and the helper is reported as unused.
+    // place it. The box is attached to the point.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
     assert!(report.losses().iter().any(|loss| loss
         .detail
-        .contains("helper not converted: nothing uses it")));
+        .contains("its resolved placement is carried by the features that use it")));
 }
 
 #[test]

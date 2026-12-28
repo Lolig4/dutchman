@@ -1753,7 +1753,7 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
         "coincident_loci",
         "horizontal",
         "vertical",
-        "distance",
+        "distance_loci",
         "midpoint",
         "point_coordinate_values",
         "diameter",
@@ -1763,6 +1763,31 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
             "{kind}: {constraints:?}"
         );
     }
+    // Each of the two line lengths is the distance between the ends of its own line.
+    let lengths: Vec<_> = wire["sketch_constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["definition"])
+        .filter(|d| d["kind"] == "distance_loci")
+        .map(|d| {
+            assert_eq!(d["first"]["kind"], "start", "{d}");
+            assert_eq!(d["second"]["kind"], "end", "{d}");
+            assert_eq!(d["first"]["value"], d["second"]["value"], "{d}");
+            let line = wire["sketch_entities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == d["first"]["value"])
+                .unwrap();
+            let along = |axis: &str| {
+                let at = |end: &str| line["geometry"][end][axis].as_f64().unwrap();
+                at("end") - at("start")
+            };
+            along("u").hypot(along("v")).round()
+        })
+        .collect();
+    assert_eq!(lengths, [20.0, 10.0]);
 
     use dutchman_core::{Check, Writer};
     use dutchman_solidcraft::{SolidCraftWriter, Verification};

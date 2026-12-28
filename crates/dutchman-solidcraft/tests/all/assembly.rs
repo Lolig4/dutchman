@@ -1672,21 +1672,31 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
 #[test]
 fn joint_offsets_keep_the_written_snaps_closed() {
     let _integration_test = crate::parallel_test();
-    for (kind, expected_origin, angle) in [
+    // The second connector is the first one moved by the offset, so the first side takes what
+    // the joint's own value does not state.
+    for (kind, expected_origin, second_origin, angle, values) in [
         (
             json!({"kind": "fixed", "translation_offset": [5.0, 7.0, 9.0], "angle": 0.5}),
-            [-5.0, -3.0, -9.0],
+            [25.0, 7.0, 9.0],
+            [-10.0, 4.0, 0.0],
             0.5_f64,
+            None,
         ),
         (
             json!({"kind": "revolute", "angle": 0.5}),
+            [20.0, 0.0, 0.0],
             [-10.0, 4.0, 0.0],
-            0.5_f64,
+            0.0_f64,
+            Some(0.5),
         ),
         (
             json!({"kind": "slider", "translation_offset": [5.0, 7.0, 9.0], "distance": 7.0}),
-            [-5.0, -3.0, -9.0],
+            // The fixture states the 9 mm along the slide in the second connector, which faces
+            // down Z: a slider's own offset along it is its distance.
+            [25.0, 7.0, 0.0],
+            [-10.0, 4.0, -9.0],
             0.0_f64,
+            Some(7.0),
         ),
     ] {
         for sense in ["opposed", "aligned"] {
@@ -1703,23 +1713,20 @@ fn joint_offsets_keep_the_written_snaps_closed() {
             let joint = &doc["assembly"]["joints"][1];
             assert_eq!(joint["flip"], sense == "aligned");
             assert_ne!(joint["suppressed"], true);
-            assert_eq!(joint["a"]["snap"]["origin"], json!([20.0, 0.0, 0.0]));
-            assert_eq!(joint["a"]["snap"]["x"], json!([1.0, 0.0, 0.0]));
-            assert_eq!(joint["b"]["snap"]["origin"], json!(expected_origin));
+            assert_eq!(joint["a"]["snap"]["origin"], json!(expected_origin));
+            assert_eq!(joint["b"]["snap"]["origin"], json!(second_origin));
+            assert_eq!(joint["b"]["snap"]["x"], json!([1.0, 0.0, 0.0]));
             assert_eq!(joint["b"]["snap"]["z"], json!([0.0, 0.0, -1.0]));
-            // The second connector faces down Z, so its Rz(angle) turns x toward -Y.
-            let x = joint["b"]["snap"]["x"].as_array().unwrap();
-            for (actual, expected) in x.iter().zip([angle.cos(), -angle.sin(), 0.0]) {
+            let x = joint["a"]["snap"]["x"].as_array().unwrap();
+            for (actual, expected) in x.iter().zip([angle.cos(), angle.sin(), 0.0]) {
                 assert!(
                     (actual.as_f64().unwrap() - expected).abs() < 1e-9,
                     "{joint}"
                 );
             }
-            if kind["kind"] == "slider" {
-                assert_eq!(
-                    joint["values"],
-                    json!([if sense == "aligned" { -7.0 } else { 7.0 }])
-                );
+            if let Some(value) = values {
+                let written = joint["values"][0].as_f64().unwrap();
+                assert!((written - value).abs() < 1e-9, "{joint}");
             }
             let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
                 continue;
