@@ -1,4 +1,26 @@
 {
+  "appearances": {
+    "bodies": {
+      "body0": {
+        "color": [
+          255,
+          0,
+          0
+        ],
+        "name": "#ff0000",
+        "opacity": 1.0
+      },
+      "body1": {
+        "color": [
+          0,
+          0,
+          255
+        ],
+        "name": "#0000ff",
+        "opacity": 1.0
+      }
+    }
+  },
   "components": [
     {
       "id": 1,
@@ -23,6 +45,9 @@
   ],
   "features": [
     {
+      "body_names": [
+        "body0"
+      ],
       "component": 1,
       "file": "synthetic_assembly.easm",
       "id": 2,
@@ -33,6 +58,9 @@
       "type": "import"
     },
     {
+      "body_names": [
+        "body1"
+      ],
       "component": 5,
       "file": "synthetic_assembly.easm",
       "id": 6,

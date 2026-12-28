@@ -1,4 +1,259 @@
 {
+  "appearances": {
+    "bodies": {
+      "body0": {
+        "color": [
+          202,
+          209,
+          238
+        ],
+        "name": "#cad1ee",
+        "opacity": 1.0
+      },
+      "body0 (Pair-1)": {
+        "color": [
+          202,
+          209,
+          238
+        ],
+        "name": "#cad1ee",
+        "opacity": 1.0
+      },
+      "body1": {
+        "color": [
+          0,
+          0,
+          255
+        ],
+        "name": "#0000ff",
+        "opacity": 1.0
+      },
+      "body2": {
+        "color": [
+          0,
+          255,
+          0
+        ],
+        "name": "#00ff00",
+        "opacity": 1.0
+      },
+      "body2 (Cube-3)": {
+        "color": [
+          0,
+          255,
+          0
+        ],
+        "name": "#00ff00",
+        "opacity": 1.0
+      }
+    },
+    "faces": [
+      {
+        "body": "body0",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          4.999999888241291,
+          0.0
+        ]
+      },
+      {
+        "body": "body0",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          4.999999888241291,
+          9.999999776482582
+        ]
+      },
+      {
+        "body": "body0",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          0.0,
+          4.999999888241291
+        ]
+      },
+      {
+        "body": "body0",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          9.999999776482582,
+          4.999999888241291
+        ]
+      },
+      {
+        "body": "body0",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          0.0,
+          4.999999888241291,
+          4.999999888241291
+        ]
+      },
+      {
+        "body": "body0",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          9.999999776482582,
+          4.999999888241291,
+          4.999999888241291
+        ]
+      },
+      {
+        "body": "body0 (Pair-1)",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          4.999999888241291,
+          0.0
+        ]
+      },
+      {
+        "body": "body0 (Pair-1)",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          4.999999888241291,
+          9.999999776482582
+        ]
+      },
+      {
+        "body": "body0 (Pair-1)",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          0.0,
+          4.999999888241291
+        ]
+      },
+      {
+        "body": "body0 (Pair-1)",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          4.999999888241291,
+          9.999999776482582,
+          4.999999888241291
+        ]
+      },
+      {
+        "body": "body0 (Pair-1)",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          0.0,
+          4.999999888241291,
+          4.999999888241291
+        ]
+      },
+      {
+        "body": "body0 (Pair-1)",
+        "look": {
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "name": "#ff0000",
+          "opacity": 1.0
+        },
+        "point": [
+          9.999999776482582,
+          4.999999888241291,
+          4.999999888241291
+        ]
+      }
+    ]
+  },
   "components": [
     {
       "id": 1,
@@ -38,6 +293,9 @@
   ],
   "features": [
     {
+      "body_names": [
+        "body0"
+      ],
       "component": 1,
       "file": "synthetic_sw_assembly.easm",
       "id": 2,
@@ -48,6 +306,9 @@
       "type": "import"
     },
     {
+      "body_names": [
+        "body1"
+      ],
       "component": 5,
       "file": "synthetic_sw_assembly.easm",
       "id": 6,
@@ -58,6 +319,10 @@
       "type": "import"
     },
     {
+      "body_names": [
+        "body0 (Pair-1)",
+        "body2"
+      ],
       "component": 8,
       "file": "synthetic_sw_assembly.easm",
       "id": 9,
@@ -68,6 +333,9 @@
       "type": "import"
     },
     {
+      "body_names": [
+        "body2 (Cube-3)"
+      ],
       "component": 14,
       "file": "synthetic_sw_assembly.easm",
       "id": 15,

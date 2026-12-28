@@ -1,4 +1,18 @@
 {
+  "appearances": {
+    "bodies": {
+      "synthetic cube": {
+        "color": [
+          200,
+          100,
+          50
+        ],
+        "name": "#c86432",
+        "opacity": 1.0
+      }
+    },
+    "faces": []
+  },
   "components": [
     {
       "id": 1,
@@ -8,6 +22,9 @@
   ],
   "features": [
     {
+      "body_names": [
+        "synthetic cube"
+      ],
       "component": 1,
       "file": "synthetic_cube.eprt",
       "id": 3,
