@@ -194,10 +194,11 @@ fn normalize(
     {
         return Err("its helix dimensions exceed the supported range".into());
     }
-    let hand = helix
-        .pointer("/hand/value")
-        .and_then(Value::as_str)
-        .ok_or("its helix left_handed flag is missing")?;
+    let hand = binder.name(
+        helix
+            .get("hand")
+            .ok_or("its helix left_handed flag is missing")?,
+    )?;
     if !matches!(hand, "left" | "right") {
         return Err("its helix hand is not supported yet".into());
     }

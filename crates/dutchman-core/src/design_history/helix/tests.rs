@@ -211,3 +211,27 @@ fn resolved_region_keeps_earlier_sketch_and_suppression_guards() {
         "its helix profile is suppressed"
     );
 }
+
+#[test]
+fn a_hand_bound_to_a_parameter_is_the_text_that_parameter_states() {
+    let bound = |value: Value| {
+        let mut doc = document("pitch_height", "right");
+        doc["design"]["parameters"] = json!([{
+            "id":"test:design:parameter#hand", "name":"hand",
+            "kind":{"kind":"text"}, "value":value
+        }]);
+        doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["hand"] =
+            json!({"kind":"parameter","value":"test:design:parameter#hand"});
+        operand(&doc)
+    };
+    for hand in ["left", "right"] {
+        assert_eq!(
+            bound(json!({"kind":"text","value":hand})).unwrap(),
+            operand(&document("pitch_height", hand)).unwrap()
+        );
+    }
+    assert!(bound(json!({"kind":"text","value":"neither"})).is_err());
+    assert!(bound(json!({"kind":"number","value":1.0}))
+        .unwrap_err()
+        .contains("does not state a text"));
+}

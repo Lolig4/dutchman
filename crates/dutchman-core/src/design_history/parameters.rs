@@ -729,6 +729,32 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The word a dimension states, such as the hand of a helix: its literal, or the resolved
+    /// text of the parameter it binds.
+    pub(super) fn name<'b>(&self, dimension: &'b Value) -> Result<&'b str, String>
+    where
+        'a: 'b,
+    {
+        let stated = payload(dimension)
+            .as_str()
+            .ok_or("a dimension states no text and no parameter")?;
+        match kind(dimension) {
+            Some("literal") => Ok(stated),
+            Some("parameter") => {
+                let row = find(self.design, stated)?;
+                let name = text(row, "name").unwrap_or(stated);
+                let value = row
+                    .get("value")
+                    .filter(|value| kind(value) == Some("text"))
+                    .and_then(|value| payload(value).as_str())
+                    .ok_or_else(|| format!("the parameter {name} does not state a text"))?;
+                self.used.borrow_mut().insert(name.to_owned());
+                Ok(value)
+            }
+            _ => Err("this dimension kind is not supported yet".to_owned()),
+        }
+    }
+
     /// The value of a dimension that no other parameter drives: a literal, or a parameter whose
     /// expression names no parameter and measures nothing.
     pub(super) fn constant(&self, dimension: &Value) -> Option<f64> {
