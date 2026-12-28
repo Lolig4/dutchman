@@ -1233,6 +1233,11 @@ impl SolidCraftWriter {
         }
         let mut finished = history.clone();
         finished.take_out(&names);
+        finished.elsewhere = moved
+            .iter()
+            .zip(&found)
+            .filter_map(|((id, _), name)| Some((id.clone(), name.as_ref().ok()?.clone())))
+            .collect();
         Ok(Some(finished))
     }
 

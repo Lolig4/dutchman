@@ -237,6 +237,8 @@ pub(crate) struct History {
     pub(crate) named_bodies: Vec<(String, String)>,
     /// The step that takes away the bodies the source moves into other components ([`moved`]).
     pub(crate) taken_out: Option<u64>,
+    /// Those bodies: (CADIR body id, name it has here).
+    pub(crate) elsewhere: Vec<(String, String)>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -1750,6 +1752,9 @@ impl History {
             *name = rename(name);
         }
         for name in self.replayed_bodies.iter_mut().flatten() {
+            *name = rename(name);
+        }
+        for (_, name) in &mut self.elsewhere {
             *name = rename(name);
         }
         for face in &mut self.face_looks {

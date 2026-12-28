@@ -639,16 +639,27 @@ pub(super) fn import_recorded_slot(
         .before
         .into_iter()
         .filter(|nest| super::recorded::slot(&nest.id) == Some(slot));
-    let (Some(nest), None) = (nests.next(), nests.next()) else {
-        return Ok(None);
-    };
-    // This component's states may hold the body as it was before another one changed it.
-    let later = id
-        .and_then(|id| ctx.operand_shapes.get(&(id.to_owned(), nest.id.clone())))
-        .cloned();
-    let (changed_by, nest) = match later {
-        Some((by, body)) => (Some(by), body),
-        None => (None, nest),
+    let (changed_by, nest) = match (nests.next(), nests.next()) {
+        // This component's states may hold the body as it was before another one changed it.
+        (Some(nest), None) => id
+            .and_then(|id| ctx.operand_shapes.get(&(id.to_owned(), nest.id.clone())))
+            .cloned()
+            .map_or((None, nest), |(by, body)| (Some(by), body)),
+        // They don't hold one made since this component's last step: the whole design does.
+        (None, _) => {
+            let mut taken = ctx
+                .operand_shapes
+                .iter()
+                .filter(|((taker, body), _)| {
+                    Some(taker.as_str()) == id && super::recorded::slot(body) == Some(slot)
+                })
+                .map(|(_, shape)| shape);
+            let (Some((by, body)), None) = (taken.next(), taken.next()) else {
+                return Ok(None);
+            };
+            (Some(by.clone()), body.clone())
+        }
+        _ => return Ok(None),
     };
     let own = nest.records.bodies.first();
     let stored_name = own.and_then(|body| body.name.clone());
@@ -695,6 +706,7 @@ pub(super) fn import_recorded_slot(
     if let (true, Some(fields)) = (elsewhere, import.as_object_mut()) {
         let by = changed_by.map_or(Value::Null, Value::String);
         fields.insert(super::foreign_copy::OF.to_owned(), by);
+        fields.insert(super::foreign_copy::BODY.to_owned(), json!(nest.id));
     }
     ctx.extra.push(import);
     ctx.imported_slots.push((slot, body.clone()));

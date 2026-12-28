@@ -242,6 +242,7 @@ pub(crate) fn write(
         own_group: None,
         hidden: BTreeSet::new(),
         written_from: BTreeMap::new(),
+        written_elsewhere: Vec::new(),
         partial_hidden: BTreeSet::new(),
         reference_sketches: Vec::new(),
         emitted_sketches: BTreeMap::new(),
@@ -1457,6 +1458,8 @@ struct Builder<'r> {
     /// The occurrences to hide, including retained partial history.
     /// The written features of each source feature.
     written_from: BTreeMap<String, Vec<u64>>,
+    /// The bodies the written histories make for other components: (CADIR body id, name).
+    written_elsewhere: Vec<(String, String)>,
     hidden: BTreeSet<u64>,
     /// Retained-history occurrences, distinguished from source-hidden placements in notes.
     partial_hidden: BTreeSet<u64>,
@@ -1625,6 +1628,7 @@ impl Builder<'_> {
         let outcomes = history::foreign_copy::link(
             &mut self.features,
             &self.written_from,
+            &self.written_elsewhere,
             &|source, taker| {
                 if !supported {
                     Err("the targeted SolidCraft cannot carry a body into another component")
@@ -2729,6 +2733,8 @@ impl Builder<'_> {
 
     /// Remembers which written features each source feature of a relocated history has.
     fn remember_written(&mut self, history: &history::History) {
+        self.written_elsewhere
+            .extend(history.elsewhere.iter().cloned());
         for (id, source) in &history.source_ids {
             self.written_from
                 .entry(source.clone())

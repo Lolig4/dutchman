@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 /// On an import of another component's recorded body: the source feature that left the body
 /// in that shape, or null where none is known.
 pub(crate) const OF: &str = "_copy_of";
+/// Beside [`OF`]: the source's id of the body.
+pub(crate) const BODY: &str = "_copy_body";
 /// On a feature written here: it needs the features before it in the source component.
 const LINKED: &str = "_linked_copy";
 
@@ -26,23 +28,37 @@ fn id(feature: &Value) -> Option<u64> {
     feature.get("id").and_then(Value::as_u64)
 }
 
-/// The one body a written feature leaves, by the name it gives or picks.
-fn body_of(feature: &Value) -> Option<&str> {
+/// The one body a written feature leaves, by the name it gives or picks; of several the one that
+/// is known by name to be the source's `wanted`.
+fn body_of<'a>(
+    feature: &'a Value,
+    wanted: Option<&str>,
+    known: &[(String, String)],
+) -> Option<&'a str> {
     let names = feature
         .get("body_names")
         .or_else(|| feature.get("bodies"))?;
     match names.as_array()?.as_slice() {
         [name] => name.as_str(),
-        _ => None,
+        names => {
+            let is = |name: &&str| {
+                known
+                    .iter()
+                    .any(|(id, held)| Some(id.as_str()) == wanted && held == name)
+            };
+            let mut found = names.iter().filter_map(Value::as_str).filter(is);
+            found.next().filter(|_| found.next().is_none())
+        }
     }
 }
 
 /// Replaces each marked import among `features` by a copy, where `written_from` holds the
-/// source step and `admit` allows a body to go from the first component to the second, else
+/// source step, `known` the bodies made for other components (source id, name), and `admit` allows a body to go from the first component to the second, else
 /// says why not. Gives each marked import's name with what became of it.
 pub(crate) fn link(
     features: &mut Vec<Value>,
     written_from: &BTreeMap<String, Vec<u64>>,
+    known: &[(String, String)],
     admit: &dyn Fn(u64, u64) -> Result<(), &'static str>,
     next_id: &mut u64,
 ) -> Vec<(String, Result<(), String>)> {
@@ -50,12 +66,14 @@ pub(crate) fn link(
     for feature in features.iter_mut() {
         let own = id(feature);
         if let Some(of) = feature.as_object_mut().and_then(|f| f.remove(OF)) {
-            marked.extend(own.map(|own| (own, of.as_str().map(str::to_owned))));
+            let body = feature.as_object_mut().and_then(|f| f.remove(BODY));
+            let text = |value: &Value| value.as_str().map(str::to_owned);
+            marked.extend(own.map(|own| (own, text(&of), body.as_ref().and_then(text))));
         }
     }
     let outcomes = marked
         .into_iter()
-        .filter_map(|(import, of)| {
+        .filter_map(|(import, of, wanted)| {
             let name = features
                 .iter()
                 .find(|f| id(f) == Some(import))?
@@ -63,7 +81,11 @@ pub(crate) fn link(
                 .as_str()?
                 .to_owned();
             let outcome = match of {
-                Some(of) => link_one(features, import, written_from.get(&of), admit, next_id),
+                Some(of) => {
+                    let of = written_from.get(&of);
+                    let name = |f: &Value| body_of(f, wanted.as_deref(), known).map(str::to_owned);
+                    link_one(features, import, of, &name, admit, next_id)
+                }
                 None => Err("no step of the other component is known to leave it".to_owned()),
             };
             Some((name, outcome))
@@ -90,6 +112,7 @@ fn link_one(
     features: &mut Vec<Value>,
     import: u64,
     written: Option<&Vec<u64>>,
+    left_by: &dyn Fn(&Value) -> Option<String>,
     admit: &dyn Fn(u64, u64) -> Result<(), &'static str>,
     next_id: &mut u64,
 ) -> Result<(), String> {
@@ -109,10 +132,8 @@ fn link_one(
         return Err("that body belongs to the same component".to_owned());
     }
     admit(from, to)?;
-    let body = body_of(source)
-        .ok_or("the step that leaves that body names no single body")?
-        .to_owned();
-    let copy = body_of(target)
+    let body = left_by(source).ok_or("the step that leaves that body names no single body")?;
+    let copy = body_of(target, None, &[])
         .ok_or("the import names no single body")?
         .to_owned();
     // The source component's features up to the step, which have to come before the taker.
@@ -196,6 +217,7 @@ mod tests {
         let done = link(
             &mut features,
             &written("move", 3),
+            &[],
             &|_, _| Ok(()),
             &mut next,
         );
@@ -213,7 +235,7 @@ mod tests {
     #[test]
     fn an_import_stays_where_its_source_step_is_not_written() {
         let mut features = vec![import(1, 1, "Tool", "move")];
-        let done = link(&mut features, &BTreeMap::new(), &|_, _| Ok(()), &mut 2);
+        let done = link(&mut features, &BTreeMap::new(), &[], &|_, _| Ok(()), &mut 2);
         assert_eq!(
             done[0].1,
             Err("the step that leaves that body is not written".to_owned())
@@ -232,7 +254,7 @@ mod tests {
         ];
         let mut from = written("a", 2);
         from.extend(written("b", 4));
-        let done = link(&mut features, &from, &|_, _| Ok(()), &mut 5);
+        let done = link(&mut features, &from, &[], &|_, _| Ok(()), &mut 5);
         assert_eq!(done[0].1, Ok(()));
         assert_eq!(
             done[1].1,
@@ -253,10 +275,38 @@ mod tests {
             import(2, 1, "Other", "move"),
             feature(3, 2, "Source"),
         ];
-        let done = link(&mut features, &written("move", 3), &|_, _| Ok(()), &mut 4);
+        let done = link(
+            &mut features,
+            &written("move", 3),
+            &[],
+            &|_, _| Ok(()),
+            &mut 4,
+        );
         let lines: Vec<String> = done.iter().filter_map(|(n, o)| note(n, o)).collect();
         assert_eq!(lines.len(), 1, "{done:?}");
         assert!(lines[0].starts_with("Cut import of body 7"), "{lines:?}");
         assert!(lines[0].contains("later edits of its source do not reach it"));
+    }
+
+    #[test]
+    fn a_step_that_leaves_several_bodies_gives_the_one_known_by_name() {
+        let build = || {
+            let mut source = feature(1, 2, "A");
+            source["body_names"] = json!(["A", "B"]);
+            let mut taker = import(2, 1, "Tool", "move");
+            taker[BODY] = json!("source-b");
+            vec![source, taker]
+        };
+        let known = [("source-b".to_owned(), "B".to_owned())];
+        let admit = |_: u64, _: u64| Ok(());
+        let mut features = build();
+        let done = link(&mut features, &written("move", 1), &known, &admit, &mut 3);
+        assert_eq!(done[0].1, Ok(()));
+        assert_eq!(features[1]["bodies"], json!(["B"]));
+
+        let mut features = build();
+        let done = link(&mut features, &written("move", 1), &[], &admit, &mut 3);
+        assert!(done[0].1.is_err());
+        assert!(features.iter().all(|f| f.get(BODY).is_none()));
     }
 }
