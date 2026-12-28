@@ -7798,19 +7798,27 @@ fn assembly_of_a_part_without_geometry(stored: bool) -> Model {
     let mut part = cube_with_history(10.0, first_profile(), None);
     part.name = "Moved away".to_owned();
     part.source_file = Some("Moved away.ipt".to_owned());
-    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
-    for arena in wire["geometry"].as_object_mut().unwrap().values_mut() {
-        if arena.is_array() {
-            *arena = json!([]);
+    let emptied = |wire: &mut Value| {
+        for arena in wire["geometry"].as_object_mut().unwrap().values_mut() {
+            if arena.is_array() {
+                *arena = json!([]);
+            }
         }
-    }
-    let extrude = &mut wire["model"]["features"][1];
-    extrude["outputs"] = json!([]);
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     if stored {
-        extrude["source_properties"] =
+        // The state after the extrude keeps the cube; only the part as it ends is empty.
+        wire["model"]["features"][1]["source_properties"] =
             json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+        let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut design = serde_json::to_value(&ir).unwrap();
+        emptied(&mut design);
+        part.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+    } else {
+        emptied(&mut wire);
+        wire["model"]["features"][1]["outputs"] = json!([]);
+        part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     }
-    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut model = assembly_of_histories();
     // The assembly's own file holds nothing: no body, no feature, no parameter.
     let mut root = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -20261,6 +20269,7 @@ fn a_fillet_remains_mapped_when_standing_up() {
             "history",
             "verification-parameters",
             "opening",
+            "pick names",
             "saved design opening"
         ]
     );
@@ -20287,7 +20296,12 @@ fn blends_keep_multiple_picks_and_groups_and_refuse_repeated_geometry_and_weight
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base.clone()
     };
-    let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
+    // Edges beside each other ask for the faces between them too.
+    let cli = fake_cli_with_faces(
+        &[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))],
+        &[Vec::new()],
+        0,
+    );
     let writer = replaying(&cli.path);
     let (document, _) = convert(&model, &writer);
     assert_eq!(
@@ -22451,10 +22465,9 @@ fn offset_faces_count_live_bodies_instead_of_source_aliases() {
                 let extra = features.iter().find(|f| f["type"] == "extrude").unwrap();
                 assert!(extra["body_names"][0].is_string());
                 assert_ne!(extra["body_names"][0], base["body_names"][0]);
-                assert!(offset.is_none());
-                assert!(history_line(&report).contains(
-                    "its offset face target is not a unique earlier named body; selecting among several input bodies is not supported yet"
-                ), "{}", history_line(&report));
+                // The offset takes the body its face is on, not the one made beside it.
+                let offset = offset.unwrap_or_else(|| panic!("{}", history_line(&report)));
+                assert_eq!(offset["body"], base["body_names"][0], "{offset}");
             } else {
                 let offset = offset.unwrap_or_else(|| panic!("{}", history_line(&report)));
                 if target == "0.45.0" {
@@ -22657,9 +22670,15 @@ fn deleted_faces_name_the_one_body_that_owns_them_in_a_several_body_input() {
 }
 
 /// The several body input of `two_body_face_delete`, where the faces' owner is the body of slot 2,
-/// which no feature of the history made. With `recorded`, the source keeps that body as the
-/// one the delete consumed.
-fn delete_in_a_body_of_another_history(recorded: bool, made_here: bool) -> Model {
+/// which no feature of the history made. With `recorded`, the state before the delete keeps
+/// both bodies in full, each a cube, and the picked face is the top of the second one; the
+/// state after it holds the second one changed.
+/// `change` edits the rows before they are read.
+fn delete_in_a_body_of_another_history(
+    recorded: bool,
+    made_here: bool,
+    change: impl FnOnce(&mut Value),
+) -> Model {
     let model = two_body_face_delete(&[("target", "2"), ("side0", "1")], &["target"]);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     if made_here {
@@ -22667,35 +22686,75 @@ fn delete_in_a_body_of_another_history(recorded: bool, made_here: bool) -> Model
     }
     if recorded {
         let delete = wire["model"]["features"][2]["id"].clone();
-        let original = wire["geometry"]["bodies"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let renamed = |value: &Value| -> Value {
-            serde_json::from_str(
-                &value
-                    .to_string()
-                    .replace(&original, "test:nest:body#state-2"),
-            )
-            .unwrap()
-        };
-        let mut topology = serde_json::Map::new();
-        for arena in [
-            "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
-            "curves", "pcurves", "points",
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let original = text(&wire["geometry"]["bodies"][0]["id"]);
+        let held = &wire["model"]["feature_input_topologies"][0]["bodies"];
+        let bodies: Vec<Value> = [(0, "test:other:"), (1, "test:nest:")]
+            .into_iter()
+            .map(|(at, prefix)| {
+                let renamed = |value: &Value| -> Value {
+                    let quoted = |id: &str| format!("\"{id}\"");
+                    let mut rows = value
+                        .to_string()
+                        .replace(&quoted(&original), &quoted(&text(&held[at])));
+                    if at == 1 {
+                        rows = rows.replace(
+                            &quoted("synthetic:cube:face#top"),
+                            &quoted("test:face:historical-face#target"),
+                        );
+                    }
+                    serde_json::from_str(&rows.replace("synthetic:cube:", prefix)).unwrap()
+                };
+                let mut topology = serde_json::Map::new();
+                for arena in [
+                    "regions", "shells", "faces", "loops", "coedges", "edges", "vertices",
+                    "surfaces", "curves", "pcurves", "points",
+                ] {
+                    topology.insert(arena.to_owned(), renamed(&wire["geometry"][arena]));
+                }
+                topology.insert("body".to_owned(), renamed(&wire["geometry"]["bodies"][0]));
+                json!({
+                    "id": format!("test:history-body:nest#{at}"),
+                    "consumed_by": delete,
+                    "state": {"ordinal": 3, "identifier": 7},
+                    "topology": topology,
+                })
+            })
+            .collect();
+        wire["model"]["history_bodies"] = json!(bodies);
+    }
+    let delete = wire["model"]["features"][2]["id"].clone();
+    change(&mut wire);
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut design = serde_json::to_value(&ir).unwrap();
+    let evaluations = design["design"]["evaluations"].as_array_mut().unwrap();
+    let consumed = evaluations.iter().find(|evaluation| {
+        let id = evaluation["id"].as_str().unwrap();
+        id.starts_with("test:consumed:evaluation#")
+    });
+    // The step changes the second body, so the state after it holds that body elsewhere.
+    if let Some(mut after) = consumed.cloned() {
+        after["id"] = json!("test:consumed:evaluation#after");
+        after["of"] = json!({"kind": "state", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": delete}}});
+        let records = &mut after["content"]["delta"]["records"];
+        for (arena, place) in [
+            ("points", "/position/x"),
+            ("curves", "/geometry/value/origin/x"),
+            ("surfaces", "/geometry/value/origin/x"),
         ] {
-            topology.insert(arena.to_owned(), renamed(&wire["geometry"][arena]));
+            for row in records[arena].as_array_mut().unwrap() {
+                if row["id"].as_str().unwrap().starts_with("test:nest:") {
+                    let x = row.pointer_mut(place).unwrap();
+                    *x = json!(x.as_f64().unwrap() + 1.0);
+                }
+            }
         }
-        topology.insert("body".to_owned(), renamed(&wire["geometry"]["bodies"][0]));
-        wire["model"]["history_bodies"] = json!([{
-            "id": "test:history-body:nest#h0",
-            "consumed_by": delete,
-            "state": {"ordinal": 3, "identifier": 7},
-            "topology": topology,
-        }]);
+        evaluations.push(after);
+        evaluations.sort_by_key(|evaluation| evaluation["id"].as_str().unwrap().to_owned());
     }
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(design).unwrap(),
         ..model
     }
 }
@@ -22712,13 +22771,17 @@ fn a_delete_in_a_body_another_history_made_works_on_its_recorded_import() {
     };
     // No recorded body, or a slot an earlier feature of this history claims: refused as before.
     for (recorded, made_here) in [(false, false), (true, true)] {
-        let (features, line) = features(&delete_in_a_body_of_another_history(recorded, made_here));
+        let (features, line) = features(&delete_in_a_body_of_another_history(
+            recorded,
+            made_here,
+            |_| {},
+        ));
         assert!(
             features.iter().all(|f| f["type"] != "delete_face"),
             "{line}"
         );
     }
-    let (features, line) = features(&delete_in_a_body_of_another_history(true, false));
+    let (features, line) = features(&delete_in_a_body_of_another_history(true, false, |_| {}));
     let at = |kind: &str| features.iter().position(|f| f["type"] == kind);
     let (import, delete) = (at("import").expect(&line), at("delete_face").expect(&line));
     assert!(import < delete, "{features:?}");
@@ -22728,53 +22791,39 @@ fn a_delete_in_a_body_another_history_made_works_on_its_recorded_import() {
 #[test]
 fn a_recorded_body_placed_by_its_own_transform_is_not_imported_and_a_body_is_imported_once() {
     let writer = SolidCraftWriter::new().verification(Verification::Off);
-    let model = delete_in_a_body_of_another_history(true, false);
     let imports = |model: &Model| {
         let (doc, report) = convert(model, &writer);
         let features = doc["features"].as_array().cloned().unwrap_or_default();
         let count = |kind: &str| features.iter().filter(|f| f["type"] == kind).count();
         (count("import"), count("delete_face"), history_line(&report))
     };
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    // Another place than the model's own: no way to say where this history holds the body.
-    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] = json!([
-        [1.0, 0.0, 0.0, 5.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0]
-    ]);
-    let moved = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
-        ..model.clone()
+    let placed = |x: f64| {
+        delete_in_a_body_of_another_history(true, false, |wire| {
+            wire["model"]["history_bodies"][1]["topology"]["body"]["transform"] = json!([
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]);
+        })
     };
-    let (_, deletes, line) = imports(&moved);
+    // Another place than the model's own: no way to say where this history holds the body.
+    let (_, deletes, line) = imports(&placed(5.0));
     assert_eq!(deletes, 0, "{line}");
     assert!(line.contains("placed by a transform of its own"), "{line}");
     // The identity places it where the model is.
-    wire["model"]["history_bodies"][0]["topology"]["body"]["transform"] = json!([
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0]
-    ]);
-    let placed = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
-        ..model.clone()
-    };
-    let (before, _, _) = imports(&delete_in_a_body_of_another_history(false, false));
-    let (imported, deletes, line) = imports(&placed);
+    let (before, _, _) = imports(&delete_in_a_body_of_another_history(false, false, |_| {}));
+    let (imported, deletes, line) = imports(&placed(0.0));
     assert_eq!((imported, deletes), (before + 1, 1), "{line}");
     // A second feature on the same slot edits the one import: no body is imported twice.
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut again = wire["model"]["features"][2].clone();
-    let features = wire["model"]["features"].as_array_mut().unwrap();
-    again["id"] = json!("f3d:model:feature#99");
-    again["name"] = json!("Delete again");
-    again["ordinal"] = json!(features.len() + 10);
-    again["dependencies"] = json!([features[2]["id"].clone()]);
-    features.push(again);
-    let twice = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
-        ..model
-    };
+    let twice = delete_in_a_body_of_another_history(true, false, |wire| {
+        let features = wire["model"]["features"].as_array_mut().unwrap();
+        let mut again = features[2].clone();
+        again["id"] = json!("f3d:model:feature#99");
+        again["name"] = json!("Delete again");
+        again["ordinal"] = json!(features.len() + 10);
+        again["dependencies"] = json!([features[2]["id"].clone()]);
+        features.push(again);
+    });
     let (imported, _, line) = imports(&twice);
     assert_eq!(imported, before + 1, "{line}");
 }
@@ -24511,6 +24560,8 @@ fn an_extrude_with_no_end_cap_in_the_model_is_kept_but_its_profile_is_unproven()
 #[derive(Debug, Default)]
 struct RecordedEvaluator {
     calls: std::sync::Mutex<Vec<String>>,
+    /// The kind of profile the first extrude of each history it was asked for takes.
+    profiles: std::sync::Mutex<Vec<String>>,
     different_history: bool,
     reject_curve_candidate: bool,
     warning: bool,
@@ -24554,6 +24605,12 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                             == Some("curves")
                 });
         self.calls.lock().unwrap().push(label.to_owned());
+        if label == "history" {
+            let mut features = document["features"].as_array().unwrap().iter();
+            let kind = features.find_map(|feature| feature.pointer("/profiles/type")?.as_str());
+            let kind = kind.unwrap_or_default().to_owned();
+            self.profiles.lock().unwrap().push(kind);
+        }
         Ok(json!({
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
                 "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
@@ -24616,6 +24673,7 @@ fn a_host_evaluator_proves_a_blend_and_verifies_the_fixture() {
             "history",
             "verification-parameters",
             "opening",
+            "pick names",
             "saved design opening"
         ]
     );
@@ -24762,15 +24820,9 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
     );
     assert_eq!(report.outcome().unwrap().check, Check::Verified);
     assert_eq!(document["features"][1]["profiles"]["type"], "all");
-    assert_eq!(
-        host.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|call| call.as_str() == "history")
-            .count(),
-        3
-    );
+    // The open chain is refused, the whole sketch confirmed. The final check gets the bytes of
+    // that confirmed candidate, so it reuses the answer.
+    assert_eq!(*host.profiles.lock().unwrap(), ["curves", "all"]);
 }
 
 // Split a saved cube face into two coplanar triangles: a genuine seven-face
@@ -29410,7 +29462,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for SecondCheckpoint {
 }
 
 #[test]
-fn checkpoint_backoff_stops_at_an_unmeasured_checkpoint_but_allows_an_extra_body() {
+fn checkpoint_backoff_goes_past_an_unmeasured_checkpoint_or_an_extra_body() {
     let _integration_test = crate::parallel_test();
     for extra_body in [false, true] {
         let mut model = partial_history_model();
@@ -29448,24 +29500,11 @@ fn checkpoint_backoff_stops_at_an_unmeasured_checkpoint_but_allows_an_extra_body
             .iter()
             .filter(|f| f["type"] == "extrude")
             .count();
-        // An unmeasured second checkpoint keeps only the first edit; an extra replayed body
-        // there still matches, so the walk goes on to the fourth edit, which differs.
-        assert_eq!(
-            edits,
-            if extra_body { 3 } else { 1 },
-            "extra body {extra_body}: {report:?}"
-        );
-        let (expected, code) = if extra_body {
-            (
-                "body differs from the source after this feature",
-                "history/body-mismatch",
-            )
-        } else {
-            (
-                "could not be verified after this feature",
-                "history/checkpoint-unverified",
-            )
-        };
+        // The third checkpoint matches, and so confirms an unmeasured second one. The fourth
+        // edit differs, and only that one goes.
+        assert_eq!(edits, 3, "extra body {extra_body}: {report:?}");
+        let expected = "Checkpoint edit 4: body differs from the source after this feature";
+        let code = "history/body-mismatch";
         assert!(
             history_line(&report).contains(expected),
             "extra body {extra_body}: {report:?}"
