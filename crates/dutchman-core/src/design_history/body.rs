@@ -919,23 +919,51 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
         .filter(|v| v.iter().all(|n| n.is_finite()))
         .ok_or_else(|| "its body transform has no finite coordinates".into())
 }
-/// The shift of a rigid matrix that turns nothing.
-fn fixed_translation(matrix: &Value) -> Result<[f64; 3], String> {
+/// A rigid matrix as the shift after a turn about an axis through the origin, by its direction
+/// and angle; no turn where it turns nothing.
+fn fixed_motion(matrix: &Value) -> Result<([f64; 3], Option<([f64; 3], f64)>), String> {
     let rows: [[f64; 4]; 3] = serde_json::from_value(matrix.clone())
         .map_err(|_| "its body transform matrix is not readable".to_owned())?;
-    let mut shift = [0.0; 3];
-    for (at, ([x, y, z, by], shift)) in rows.into_iter().zip(&mut shift).enumerate() {
-        let turned = [x, y, z]
-            .iter()
-            .enumerate()
-            .any(|(column, n)| *n != f64::from(u8::from(column == at)));
-        if turned {
-            return Err("a fixed body transform that turns the body is not supported yet".into());
-        }
-        *shift = by;
+    let shift = rows.map(|[_, _, _, by]| by);
+    let [[a, b, c, _], [d, e, f, _], [g, h, i, _]] = rows;
+    let axes = [[a, b, c], [d, e, f], [g, h, i]];
+    if axes == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+        return Ok((shift, None));
     }
-    Ok(shift)
+    let dot = |[a, b, c]: [f64; 3], [d, e, f]: [f64; 3]| a * d + b * e + c * f;
+    let [x, y, z] = axes;
+    let square = [dot(x, x), dot(y, y), dot(z, z)];
+    let hand = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    let rigid = square.iter().all(|n| (n - 1.0).abs() <= RIGID)
+        && [dot(x, y), dot(y, z), dot(z, x)]
+            .iter()
+            .all(|n| n.abs() <= RIGID);
+    if !rigid || !shift.iter().all(|n| n.is_finite()) {
+        return Err("a fixed body transform that scales or skews is not supported yet".into());
+    }
+    if hand < 0.0 {
+        return Err("a fixed body transform that mirrors is not supported yet".into());
+    }
+    // The quaternion of the turn from its largest part, exact near half a turn too.
+    let (w, v) = if a + e + i > 0.0 {
+        (1.0 + a + e + i, [h - f, c - g, d - b])
+    } else if a >= e && a >= i {
+        (h - f, [1.0 + a - e - i, b + d, c + g])
+    } else if e >= i {
+        (c - g, [b + d, 1.0 + e - a - i, f + h])
+    } else {
+        (d - b, [c + g, f + h, 1.0 + i - a - e])
+    };
+    let length = dot(v, v).sqrt();
+    let angle = 2.0 * length.atan2(w);
+    if length == 0.0 || !angle.is_finite() {
+        return Ok((shift, None));
+    }
+    Ok((shift, Some((v.map(|n| n / length), angle))))
 }
+
+/// How far the axes of a rigid matrix may be from unit length and square to each other.
+const RIGID: f64 = 1e-9;
 
 fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
     let steps = value
@@ -1035,7 +1063,21 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                     Some(json!({"origin":xyz(origin),"direction":xyz(direction),"angle":angle}));
                 [0.0; 3]
             }
-            Some("fixed") => fixed_translation(v)?,
+            Some("fixed") => {
+                let (shift, turn) = fixed_motion(v)?;
+                if let Some((direction, angle)) = turn {
+                    if rotation.is_some() || translation.iter().any(|n| *n != 0.0) {
+                        return Err(
+                            "a body transform that turns after another motion is not supported yet"
+                                .into(),
+                        );
+                    }
+                    rotation = Some(
+                        json!({"origin":xyz([0.0; 3]),"direction":xyz(direction),"angle":angle}),
+                    );
+                }
+                shift
+            }
             Some(other) => return Err(format!("a {other} body transform is not supported yet")),
             None => return Err("its body transform kind is absent".into()),
         };

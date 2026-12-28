@@ -46,7 +46,74 @@ fn a_fixed_matrix_that_turns_nothing_is_a_translation() {
     // The composed motion only repeats the step.
     assert_eq!(read(json!({"steps":fixed(&shift),"resolved":shift})), moved);
     assert!(read(json!({"steps":fixed(&shift),"resolved":turn})).is_err());
-    assert!(read(json!({"steps":fixed(&turn)})).is_err());
+    let turned = |matrix: Value| {
+        let (shift, rotation) = read(json!({"steps":fixed(&matrix),"resolved":matrix})).unwrap();
+        let rotation = rotation.unwrap();
+        assert_eq!(rotation["origin"], xyz([0.0; 3]));
+        let axis = vector(&rotation["direction"]).unwrap();
+        (shift, axis, rotation["angle"].as_f64().unwrap())
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    assert_eq!(
+        turned(turn.clone()),
+        ([2.0, -3.0, 0.0], [0.0, 0.0, 1.0], quarter)
+    );
+    // Half a turn, as the source rounds it, and any turn about any axis.
+    let (axis, sizes) = ([2.0 / 7.0, -3.0 / 7.0, 6.0 / 7.0], [1e-7, 0.3, 2.0, 3.1]);
+    let half = std::f64::consts::PI;
+    for (axis, angle) in sizes.map(|size| (axis, size)).into_iter().chain([
+        (axis, half),
+        ([0.0, 0.0, 1.0], half),
+        ([0.0, 1.0, 0.0], half),
+        ([1.0, 0.0, 0.0], half),
+    ]) {
+        let (sin, cos) = f64::sin_cos(angle);
+        let [x, y, z] = axis;
+        let cross = [[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]];
+        let matrix: Vec<Vec<f64>> = (0..3)
+            .map(|row| {
+                let mut cells: Vec<f64> = (0..3)
+                    .map(|column| {
+                        f64::from(u8::from(row == column)) * cos
+                            + sin * cross[row][column]
+                            + (1.0 - cos) * axis[row] * axis[column]
+                    })
+                    .collect();
+                cells.push(5.0);
+                cells
+            })
+            .collect();
+        let (shift, found, size) = turned(json!(matrix));
+        assert_eq!(shift, [5.0; 3]);
+        // The other way about the opposite axis is the same turn.
+        let same = if angle == half && dot3(found, axis) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        for (found, axis) in found.iter().zip(axis) {
+            assert!((found * same - axis).abs() < 1e-8, "{found} {axis} {angle}");
+        }
+        assert!((size - angle).abs() < 1e-14, "{size} {angle}");
+    }
+    let refused = |cells: [[f64; 4]; 3]| read(json!({"steps":fixed(&json!(cells))})).unwrap_err();
+    let mirror = [
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    assert!(refused(mirror).contains("mirrors"));
+    let scale = [
+        [2.0, 0.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0, 0.0],
+        [0.0, 0.0, 2.0, 0.0],
+    ];
+    assert!(refused(scale).contains("scales"));
+    let after = json!({"steps":[{"kind":"fixed","value":shift},{"kind":"fixed","value":turn}]});
+    assert!(read(after).unwrap_err().contains("after another motion"));
+}
+fn dot3([a, b, c]: [f64; 3], [d, e, f]: [f64; 3]) -> f64 {
+    a * d + b * e + c * f
 }
 #[test]
 fn translation_preserves_coordinates() {
