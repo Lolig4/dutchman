@@ -5204,7 +5204,16 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
         .filter(|row| row.status == FeatureStatus::Mapped && row.imported)
         .count();
     if first_blocker.is_none_or(|first| source <= first) {
-        history.stop = Some(reason.clone());
+        // Where the bodies differ, the reason alone does not say after which step.
+        let name = mapping
+            .features
+            .get(source)
+            .and_then(|feature| feature.name.as_deref())
+            .filter(|_| reason.starts_with(CONTRADICTED));
+        history.stop = Some(match name {
+            Some(name) => format!("{name}: {reason}"),
+            None => reason.clone(),
+        });
     }
     history.blends.clear();
     if history
