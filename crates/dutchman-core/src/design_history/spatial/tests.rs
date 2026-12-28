@@ -165,3 +165,55 @@ fn mixed_unstated_entities_keep_unused_helpers_and_mark_the_picked_sketch() {
     assert_eq!(sketch["construction_stated"], false);
     assert_eq!(sketch["construction_notes"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn an_elliptical_arc_is_the_rational_curve_through_it() {
+    // Upright, with its long axis along Y.
+    let carrier = json!({"kind":"ellipse","center":{"x":1.0,"y":2.0,"z":3.0},
+        "axis":{"x":1.0,"y":0.0,"z":0.0},"major_direction":{"x":0.0,"y":1.0,"z":0.0},
+        "major_radius":4.0,"minor_radius":2.0});
+    let tau = std::f64::consts::TAU;
+    for (range, pieces) in [
+        (Some([0.3, 1.2]), 1),
+        (Some([2.0, 5.0]), 2),
+        (Some([1.0, 1.0 + tau]), 4),
+        (None, 4),
+    ] {
+        let mut body = json!({"carrier":carrier});
+        if let Some(range) = range {
+            body["range"] = json!(range);
+        }
+        let row = curve(&json!({"kind":"bounded","value":body})).unwrap();
+        assert_eq!(row["kind"], "nurbs");
+        let poles = row["curve"]["poles"]["points"].as_array().unwrap();
+        assert_eq!(poles.len(), 2 * pieces + 1);
+        assert_eq!(
+            row["curve"]["knots"].as_array().unwrap().len(),
+            2 * pieces + 4
+        );
+        // Every point of every piece lies on the ellipse, and the ends are the arc's own.
+        for piece in poles.windows(3).step_by(2) {
+            for t in [0.0f64, 0.2, 0.5, 0.9, 1.0] {
+                let share = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t];
+                let (mut sum, mut total) = ([0.0; 3], 0.0);
+                for (pole, share) in piece.iter().zip(share) {
+                    let share = share * pole["weight"].as_f64().unwrap();
+                    for (sum, at) in sum.iter_mut().zip(vector(&pole["point"]).unwrap()) {
+                        *sum += share * at;
+                    }
+                    total += share;
+                }
+                let [x, y, z] = sum.map(|n| n / total);
+                let off = ((y - 2.0) / 4.0).powi(2) + ((z - 3.0) / 2.0).powi(2) - 1.0;
+                assert!((x - 1.0).abs() < 1e-12 && off.abs() < 1e-12, "{off}");
+            }
+        }
+        let start = range.map_or(0.0, |[start, _]| start);
+        let first = vector(&poles[0]["point"]).unwrap();
+        assert!((first[1] - 2.0 - 4.0 * start.cos()).abs() < 1e-12);
+        assert!((first[2] - 3.0 - 2.0 * start.sin()).abs() < 1e-12);
+    }
+    let mut flat = carrier.clone();
+    flat["minor_radius"] = json!(0.0);
+    assert!(curve(&json!({"kind":"bounded","value":{"carrier":flat}})).is_err());
+}

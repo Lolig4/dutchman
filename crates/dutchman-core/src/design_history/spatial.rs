@@ -410,6 +410,19 @@ fn curve(curve: &Value) -> Result<Value, String> {
                     }
                     Ok(row)
                 }
+                Some("ellipse") if carrier.get("center").is_some() => {
+                    let bounds = match range.map(Vec::as_slice) {
+                        None => [0.0, std::f64::consts::TAU],
+                        Some([start, end]) => [start, end]
+                            .map(|v| v.as_f64().filter(|v| v.is_finite()))
+                            .into_iter()
+                            .collect::<Option<Vec<_>>>()
+                            .and_then(|v| v.try_into().ok())
+                            .ok_or("a spatial elliptical arc bound is missing")?,
+                        Some(_) => return Err("a spatial elliptical arc bound is missing".into()),
+                    };
+                    Ok(json!({"kind":"nurbs","curve":ellipse(carrier, bounds)?}))
+                }
                 Some("nurbs") if range.is_none() => {
                     let mut curve = carrier.clone();
                     if let Some(fields) = curve.as_object_mut() {
@@ -432,6 +445,66 @@ fn curve(curve: &Value) -> Result<Value, String> {
         Some(family) => Err(format!("spatial {family} geometry is not supported yet")),
         None => Err("a spatial curve has no kind".into()),
     }
+}
+
+/// The part of an ellipse from one parameter to another as the rational curve that is exactly
+/// it: no curve of a 3D sketch's own is an elliptical arc.
+fn ellipse(carrier: &Value, [start, end]: [f64; 2]) -> Result<Value, String> {
+    let read = |field: &str| {
+        carrier
+            .get(field)
+            .and_then(vector)
+            .filter(|p| p.iter().all(|v| v.is_finite()))
+            .ok_or_else(|| format!("a spatial ellipse's {field} is missing"))
+    };
+    let (center, [a, b, c], major) = (read("center")?, read("axis")?, read("major_direction")?);
+    let [x, y, z] = major;
+    let minor = [b * z - c * y, c * x - a * z, a * y - b * x];
+    let radii = [
+        scalar(carrier, "major_radius")?,
+        scalar(carrier, "minor_radius")?,
+    ];
+    let unit = |v: [f64; 3]| (v.iter().map(|n| n * n).sum::<f64>() - 1.0).abs() <= 1e-9;
+    if !unit([a, b, c]) || !unit(major) || !unit(minor) || radii.iter().any(|r| *r <= 0.0) {
+        return Err("a spatial ellipse's frame or radii are malformed".into());
+    }
+    let sweep = end - start;
+    if sweep <= 0.0 || sweep > std::f64::consts::TAU + 1e-9 {
+        return Err("a spatial elliptical arc's bounds are malformed".into());
+    }
+    // One quadratic piece spans at most a quarter turn; its middle pole stands where the
+    // tangents of its ends meet.
+    let pieces = [1u32, 2, 3]
+        .into_iter()
+        .find(|n| sweep <= f64::from(*n) * (std::f64::consts::FRAC_PI_2 + 1e-9))
+        .unwrap_or(4);
+    let half = sweep / f64::from(2 * pieces);
+    let weight = half.cos();
+    let pole = |step: u32| {
+        let weight = if step % 2 == 1 { weight } else { 1.0 };
+        let (sin, cos) = (start + half * f64::from(step)).sin_cos();
+        let [along, across] = [cos / weight, sin / weight];
+        let mut at = center;
+        for ((at, u), v) in at.iter_mut().zip(major).zip(minor) {
+            *at += radii[0] * along * u + radii[1] * across * v;
+        }
+        json!({"point":xyz(at),"weight":weight})
+    };
+    let mut knots = vec![start];
+    for piece in 0..=pieces {
+        let at = if piece == pieces {
+            end
+        } else {
+            start + 2.0 * half * f64::from(piece)
+        };
+        knots.extend([at, at]);
+    }
+    knots.push(end);
+    let points: Vec<_> = (0..=2 * pieces).map(pole).collect();
+    Ok(
+        json!({"degree":2,"knots":knots,"poles":{"kind":"rational","points":points},
+        "periodic":false}),
+    )
 }
 
 #[cfg(test)]
