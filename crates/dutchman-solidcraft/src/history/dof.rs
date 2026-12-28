@@ -7,6 +7,10 @@
 //! loose point far from the profile. When a sketch has a parameter-driven dimension, each
 //! remaining freedom (of a sketch only a few short of determined) is held at its drawn position by a dimension from the sketch origin that
 //! has no parameter, so an edit moves what the dimensions move and nothing else.
+//!
+//! Where a line touches a circle the equations alone leave the point of contact free, although it
+//! can't move. Such a freedom is not held: the hold would only contradict a dimension that moves
+//! the point once it changes.
 
 // The matrices are built here with one row per equation and one column per unknown, so every
 // index below is in range by construction.
@@ -459,7 +463,9 @@ pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -
             free_columns(&mut trial, n).len() < free_columns(&mut work.clone(), n).len()
         });
         if let Some(point) = tied {
-            out.push(json!({"type": "coincident", "p": point, "q": 0}));
+            if (0..2).any(|axis| can_move(&sketch, &active, &out, 2 * point + axis)) {
+                out.push(json!({"type": "coincident", "p": point, "q": 0}));
+            }
             for axis in 0..2 {
                 let mut row = vec![0.0; n];
                 row[2 * point + axis] = 1.0;
@@ -474,12 +480,52 @@ pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -
         let value = sketch.start[column];
         let kind = ["distance_x", "distance_y"][axis];
         let (p, q) = if value > 0.0 { (0, point) } else { (point, 0) };
-        out.push(json!({"type": kind, "p": p, "q": q, "value": value.abs()}));
+        if can_move(&sketch, &active, &out, column) {
+            out.push(json!({"type": kind, "p": p, "q": q, "value": value.abs()}));
+        }
         let mut row = vec![0.0; n];
         row[column] = 1.0;
         rows.push(row);
     }
     out
+}
+
+/// Whether the unknown `column` can take another value with `constraints` and `held` still met.
+fn can_move(sketch: &Sketch, constraints: &[&Value], held: &[Value], column: usize) -> bool {
+    let all: Vec<&Value> = constraints.iter().copied().chain(held).collect();
+    let n = sketch.start.len();
+    [PUSH, -PUSH].into_iter().any(|by| {
+        let goal = sketch.start[column] + by;
+        let mut at = sketch.start.clone();
+        for _ in 0..40 {
+            let Some((mut rows, mut off)) = equations(sketch, &all, &at) else {
+                // Not judged: held, as every freedom was.
+                return true;
+            };
+            let mut row = vec![0.0; n];
+            row[column] = 1.0;
+            rows.push(row);
+            off.push(at[column] - goal);
+            if off.iter().all(|gap| gap.abs() <= 1e-9) {
+                return true;
+            }
+            step(&mut at, rows, off);
+        }
+        false
+    })
+}
+
+/// Moves `at` by the least that takes away the gaps `off` of the equations `rows`.
+fn step(at: &mut [f64], rows: Vec<Vec<f64>>, off: Vec<f64>) {
+    let mut space = RowSpace::default();
+    for (row, gap) in rows.into_iter().zip(off) {
+        space.add(row, -gap);
+    }
+    for (unit, along) in &space.0 {
+        for (value, part) in at.iter_mut().zip(unit) {
+            *value += along * part;
+        }
+    }
 }
 
 /// The dimensions, by their place in `constraints`, that the other constraints imply: each adds
@@ -710,15 +756,7 @@ fn moved(sketch: &Sketch, constraints: &[&Value], seed: u64) -> Option<Vec<f64>>
         if off.iter().all(|gap| gap.abs() <= 1e-9) {
             return Some(at);
         }
-        let mut space = RowSpace::default();
-        for (row, gap) in rows.into_iter().zip(off) {
-            space.add(row, -gap);
-        }
-        for (unit, step) in &space.0 {
-            for (value, along) in at.iter_mut().zip(unit) {
-                *value += step * along;
-            }
-        }
+        step(&mut at, rows, off);
     }
     None
 }
@@ -830,6 +868,37 @@ mod tests {
             json!({"type": "horizontal", "l": 0}),
             json!({"type": "distance_x", "p": 1, "q": 2, "value": 4.0, "param": "W"}),
         ];
+        assert!(holds(&points, &curves, &constraints).is_empty());
+    }
+
+    #[test]
+    fn a_point_of_contact_that_cannot_move_is_not_held() {
+        // A level line (1 to 2) touching a circle about 3, its end 1 on the circle: the equations
+        // leave that end free to first order. Its other end slides along the line.
+        let points = vec![
+            point("origin", 0.0, 0.0),
+            point("p1", 5.0, 3.0),
+            point("p2", 9.0, 3.0),
+            point("p3", 5.0, 0.0),
+        ];
+        let curves = vec![
+            json!({"type": "line", "a": 1, "b": 2}),
+            json!({"type": "circle", "c": 3, "r": 3.0}),
+        ];
+        let mut constraints = vec![
+            json!({"type": "distance_x", "p": 0, "q": 3, "value": 5.0, "param": "X"}),
+            json!({"type": "distance_y", "p": 0, "q": 3, "value": 0.0}),
+            json!({"type": "diameter", "c": 1, "value": 6.0, "param": "D"}),
+            json!({"type": "horizontal", "l": 0}),
+            json!({"type": "tangent", "a": 0, "b": 1}),
+            json!({"type": "point_on_curve", "p": 1, "c": 1}),
+        ];
+        let held = holds(&points, &curves, &constraints);
+        assert_eq!(
+            held,
+            [json!({"type": "distance_x", "p": 0, "q": 2, "value": 9.0})]
+        );
+        constraints.push(json!({"type": "distance", "p": 1, "q": 2, "value": 4.0, "param": "L"}));
         assert!(holds(&points, &curves, &constraints).is_empty());
     }
 
