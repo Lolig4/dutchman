@@ -39,6 +39,7 @@ mod datum;
 mod dress_up;
 mod edge_names;
 mod extent;
+mod face_edges;
 mod font;
 pub(crate) mod foreign_picks;
 mod helix;

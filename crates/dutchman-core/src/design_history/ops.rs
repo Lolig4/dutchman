@@ -2300,6 +2300,8 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
+    let read = super::face_edges::stated(selection, feature, topologies)?;
+    let selection = read.as_ref().unwrap_or(selection);
     let picks = blend_picks(selection)?;
     if selection.pointer("/at/kind").and_then(Value::as_str) == Some("input") {
         if let Some(edges) = super::native_picks::generated_edges(&picks) {
@@ -3314,7 +3316,7 @@ mod blend_tests {
                 ),
                 json!([]),
             ),
-            "rule",
+            "names faces",
         );
         refused(
             rule(

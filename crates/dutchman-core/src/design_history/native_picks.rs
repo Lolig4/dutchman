@@ -156,7 +156,14 @@ fn visit_rule(
     }
     match value {
         Value::Object(fields) => {
-            for child in fields.values_mut() {
+            // The seeds of a rule that reads other entities from them, such as the edges of a
+            // face, are of any kind.
+            let read = fields
+                .get("rule")
+                .and_then(kind)
+                .is_some_and(|rule| rule != "explicit");
+            for (key, child) in fields.iter_mut() {
+                let expected = expected.filter(|_| !(read && key == "seeds"));
                 visit_rule(child, feature, states, depth + 1, expected);
             }
         }
@@ -167,6 +174,26 @@ fn visit_rule(
         }
         _ => {}
     }
+}
+
+/// Whether every stated curve carries an edge of `state` that borders the face.
+fn around(face: &Value, curves: &Value, state: &Value) -> bool {
+    curves.as_array().is_some_and(|curves| {
+        curves.iter().all(|curve| {
+            state
+                .get("edge_geometry")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|edge| {
+                    edge.pointer("/carrier/curve") == Some(curve)
+                        && edge
+                            .get("faces")
+                            .and_then(Value::as_array)
+                            .is_some_and(|beside| beside.contains(payload(face)))
+                })
+        })
+    })
 }
 
 pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Option<Value> {
@@ -208,8 +235,10 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
                         pick.pointer("/witness")
                             .and_then(Value::as_object)
                             .is_some_and(|witness| {
-                                witness.iter().all(|(key, value)| {
-                                    key == "surface" || value.as_array().is_some_and(Vec::is_empty)
+                                witness.iter().all(|(key, value)| match key.as_str() {
+                                    "surface" => true,
+                                    "curves" => around(&target, value, state),
+                                    _ => value.as_array().is_some_and(Vec::is_empty),
                                 })
                             })
                             && state
@@ -581,5 +610,23 @@ mod shared_surface_tests {
         );
         state["face_geometry"][0]["surface"] = json!({"kind":"cylinder"});
         assert!(resolve(&pick, &state, Some("face")).is_none());
+    }
+
+    #[test]
+    fn a_witness_curve_must_carry_an_edge_of_the_resolved_face() {
+        let surface = json!({"kind":"plane"});
+        let rim = json!({"kind":"circle","radius":4.0});
+        let pick = json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"face","value":"a"}],"witness":{"curves":[rim],"surface":surface}});
+        let state = |beside: &str| {
+            json!({"input_of":"f","faces":["a","b"],"face_geometry":[
+                {"face":"a","surface":surface},{"face":"b","surface":surface}],
+                "edge_geometry":[{"edge":"e","faces":[beside],"carrier":{"curve":rim}}]})
+        };
+        assert_eq!(
+            resolve(&pick, &state("a"), Some("face")),
+            Some(json!({"kind":"face","value":"a"}))
+        );
+        assert!(resolve(&pick, &state("b"), Some("face")).is_none());
     }
 }
