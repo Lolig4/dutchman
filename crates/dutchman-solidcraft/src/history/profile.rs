@@ -128,6 +128,9 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         .and_then(Value::as_str)
         .unwrap_or("unknown");
     let value = profile.get("value").unwrap_or(&Value::Null);
+    if let Some(why) = profile.get("refused").and_then(Value::as_str) {
+        return Err(why.to_owned());
+    }
     if kind == "feature" {
         if ctx.target_version < crate::SolidCraftVersion::V0_45_0 {
             return Err(

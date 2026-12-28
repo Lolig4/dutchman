@@ -1505,7 +1505,11 @@ fn extrude(
             }) {
             Err(reason) if plan.recorded_extrudes.contains(feature) => {
                 let picked = profile.and_then(|it| native_in_sketch(it, feature, plan, sketches));
-                picked.unwrap_or_else(|| (json!({"kind": "native", "value": reason}), Vec::new()))
+                picked.unwrap_or_else(|| {
+                    // `refused` is what to say where those bodies do not give it either.
+                    let native = json!({"kind": "native", "value": reason, "refused": reason});
+                    (native, Vec::new())
+                })
             }
             selected => selected?,
         },
@@ -2567,13 +2571,11 @@ pub(super) fn resolve_blend_edge<'a>(
                     _ => false,
                 }
             }
-            Some("native") => pick
-                .get("witness")
-                .is_some_and(|witness| {
-                    samples(id)
-                        .iter()
-                        .any(|sample| blend_witness_matches(witness, sample))
-                }),
+            Some("native") => pick.get("witness").is_some_and(|witness| {
+                samples(id)
+                    .iter()
+                    .any(|sample| blend_witness_matches(witness, sample))
+            }),
             _ => false,
         };
         if matches {
