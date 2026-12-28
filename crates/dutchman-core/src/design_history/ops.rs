@@ -1595,7 +1595,7 @@ fn extrude(
         Some(origin) if kind(origin) == Some("plane") => {
             row.insert(
                 "start".to_owned(),
-                json!({"kind":"from_plane","plane":extent::plane(payload(origin))?}),
+                json!({"kind":"from_plane","plane":extent::plane(&extent::on_datum(payload(origin), feature, plan))?}),
             );
         }
         Some(origin) if kind(origin) == Some("offset") => {
@@ -1622,6 +1622,7 @@ fn extrude(
         }
     }
     if let Some(span) = operation.get("span") {
+        let span = &extent::ending_on_datums(span, feature, plan);
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;

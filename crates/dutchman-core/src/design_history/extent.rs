@@ -126,6 +126,83 @@ pub(super) fn plane(value: &Value) -> Result<Value, String> {
     )
 }
 
+/// The datum a construction plane is stated coincident with, where that is all it states.
+pub(super) fn coincident_datum(construction: &Value) -> Option<&str> {
+    let [input] = construction.get("inputs")?.as_array()?.as_slice() else {
+        return None;
+    };
+    super::json::readable_operation::<
+        cadmpeg_ir::design::construction::Construction<
+            cadmpeg_ir::design::construction::kinds::Plane,
+        >,
+    >(construction)
+    .ok()?;
+    super::ops::refuse_stated(input, &["role", "reference"], &[]).ok()?;
+    let selection = input.pointer("/reference/value")?;
+    if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+        || input.pointer("/reference/kind")?.as_str()? != "picks"
+        || selection.get("at") != Some(&json!({"kind":"input"}))
+        || selection.pointer("/picks/kind")?.as_str()? != "named"
+    {
+        return None;
+    }
+    super::ops::refuse_stated(selection, &["at", "picks"], &[]).ok()?;
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    // The pick's source name sits beside its target as provenance.
+    super::ops::refuse_stated(pick, &["target", "native"], &[]).ok()?;
+    let target = pick.get("target").filter(|v| kind(v) == Some("datum"))?;
+    super::ops::refuse_stated(payload(target), &["feature"], &[]).ok()?;
+    payload(target).get("feature")?.as_str()
+}
+
+/// `construction` without the input that says it lies in an earlier datum plane of the
+/// timeline, where the two are stated in one place: its own frame then says all there is.
+/// Any other construction is returned as it is, for its reader to refuse.
+pub(super) fn on_datum(construction: &Value, feature: &str, plan: &super::Plan) -> Value {
+    let settled = || {
+        let datum = coincident_datum(construction)?;
+        if plan.positions.get(datum)? >= plan.positions.get(feature)? {
+            return None;
+        }
+        let projected = super::datum::project_in(plan.features.get(datum)?, plan).ok()?;
+        let frame = projected
+            .pointer("/value/frame")
+            .filter(|_| kind(&projected) == Some("datum_plane"))?;
+        for (own, theirs) in [
+            ("origin", "origin"),
+            ("normal", "normal"),
+            ("x_axis", "u_axis"),
+        ] {
+            let own = super::json::vector(construction.get("resolved")?.get(own)?)?;
+            let theirs = super::json::vector(frame.get(theirs)?)?;
+            if own.iter().zip(theirs).any(|(a, b)| (a - b).abs() > 1e-9) {
+                return None;
+            }
+        }
+        let mut settled = construction.clone();
+        settled.as_object_mut()?.insert("inputs".into(), json!([]));
+        Some(settled)
+    };
+    settled().unwrap_or_else(|| construction.clone())
+}
+
+/// `span` with the planes it ends at read by [`on_datum`].
+pub(super) fn ending_on_datums(span: &Value, feature: &str, plan: &super::Plan) -> Value {
+    let mut span = span.clone();
+    for end in ["start", "end"] {
+        let limit = span
+            .get_mut(end)
+            .filter(|limit| kind(limit) == Some("to_plane"))
+            .and_then(|limit| limit.get_mut("value"));
+        if let Some(plane) = limit {
+            *plane = on_datum(plane, feature, plan);
+        }
+    }
+    span
+}
+
 /// Current face picks are passed to the mapper, which proves their earlier-body
 /// placement. Never substitute current geometry for a historical input selection.
 pub(super) fn faces(
@@ -595,6 +672,53 @@ mod tests {
         let binder = Binder::new(&design);
         assert!(extrude(&span, &binder).unwrap_err().contains("too large"));
         assert!(revolve(&span, &binder).unwrap_err().contains("too large"));
+    }
+}
+
+#[cfg(test)]
+mod datum_plane_tests {
+    use super::*;
+
+    #[test]
+    fn a_plane_in_an_earlier_datum_plane_says_all_by_its_own_frame() {
+        let frame = json!({"origin":{"x":1.0,"y":2.0,"z":3.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}});
+        let datum = json!({"id":"test:design:feature#1","definition":{"operation":{"kind":"datum",
+            "value":{"element":{"kind":"plane","value":{"inputs":[],"after":[],
+                "resolved":frame,"resolved_in":{}}},
+            "native_options":{},"source_settings":{}}}}});
+        let step = |id: &str| json!({"kind":"feature","value":id});
+        let plan = |members: [&str; 2]| {
+            let design = json!({"features":[datum, {"id":"test:design:feature#2",
+                "definition":{"operation":{"kind":"extrude","value":{}}}}],
+                "scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline",
+                    "members":members.map(step)}}]});
+            super::super::Plan::new(&design).unwrap()
+        };
+        let (first, second) = ("test:design:feature#1", "test:design:feature#2");
+        let after = plan([first, second]);
+        let on = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"datum","value":{"feature":first}},
+                    "native":{"codec":"synthetic","value":{"kind":"integers","value":[7]}}}]}}}}],
+            "after":[],"resolved":frame,"resolved_in":{}});
+        let read = |value: &Value, plan: &super::super::Plan| plane(&on_datum(value, second, plan));
+        assert_eq!(read(&on, &after).unwrap()["origin"], frame["origin"]);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":on}});
+        assert_eq!(
+            ending_on_datums(&span, second, &after)["end"]["value"]["inputs"],
+            json!([])
+        );
+        // A plane that comes later, lies elsewhere, or is only offset from it is refused.
+        assert!(read(&on, &plan([second, first])).is_err());
+        let mut other = on.clone();
+        other["resolved"]["origin"]["z"] = json!(3.5);
+        assert!(read(&other, &after).is_err());
+        let mut offset = on.clone();
+        offset["inputs"][0]["role"]["relation"] = json!({"kind":"parallel"});
+        assert!(read(&offset, &after).is_err());
     }
 }
 
