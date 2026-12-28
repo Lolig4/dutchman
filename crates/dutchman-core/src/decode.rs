@@ -1519,7 +1519,20 @@ fn has_assembly_content(
     };
     // Missing local body ownership is a decoder gap, not an external-only assembly.
     has_loss(code)
-        || (!ir.model.occurrences.is_empty() && !has_loss("assembly.local-occurrence-unplaced"))
+        || (!ir.model.occurrences.is_empty()
+            && !has_loss("assembly.local-occurrence-unplaced")
+            && !(has_loss("design.body-map-blob-unmatched") && places_only_own_parts(ir)))
+}
+
+/// Whether the file itself holds every part it places, so geometry it names but does not
+/// store is in no other file.
+fn places_only_own_parts(ir: &cadmpeg_ir::CadIr) -> bool {
+    ir.model.occurrences.iter().all(|occurrence| {
+        ir.model.product_definitions.iter().any(|definition| {
+            definition.id == occurrence.prototype
+                && matches!(definition.storage, cadmpeg_ir::products::Storage::Embedded)
+        })
+    })
 }
 
 /// Visit independent F3Z members through cadmpeg's bounded session API. Models are released
@@ -3693,6 +3706,35 @@ mod tests {
             "assembly.components-external",
         ));
         assert!(has_assembly_content(&ir, &losses));
+    }
+
+    #[test]
+    fn placed_parts_whose_stored_bodies_are_missing_keep_the_geometry_refusal() {
+        let losses = [mesh_only_untransferred(
+            "f3d",
+            "design.body-map-blob-unmatched",
+        )];
+        // The part is in the file, so its body can be nowhere else; one of another file can.
+        for (storage, content) in [
+            (serde_json::json!({"kind": "embedded"}), false),
+            (serde_json::json!({"kind": "file", "document": {}}), true),
+        ] {
+            let mut wire = crate::ir_wire::to_value(&cube().ir).unwrap();
+            wire["model"]["product_definitions"]
+                .as_array_mut()
+                .unwrap()
+                .push(
+                    serde_json::json!({"id": "f3d:model:component#part", "storage": storage,
+                    "bodies": [], "instance_bodies": [], "occurrences": [], "bom_properties": {}}),
+                );
+            wire["model"]["occurrences"] = serde_json::json!([{
+                "id": "f3d:model:occurrence#part", "prototype": "f3d:model:component#part",
+                "overrides": []
+            }]);
+            let ir = crate::ir_wire::from_value(wire).unwrap();
+            assert!(has_assembly_content(&ir, &[]));
+            assert_eq!(has_assembly_content(&ir, &losses), content, "{storage}");
+        }
     }
 
     #[test]
