@@ -1454,10 +1454,16 @@ impl Mapper<'_, '_> {
             .flat_map(|a| b_candidates.iter().map(move |b| (a, b)))
             .filter(|(a, b)| kinds.contains(&a.kind) && kinds.contains(&b.kind))
             .filter(|(a, b)| {
-                let meet = [a.start, a.end]
-                    .into_iter()
-                    .flatten()
-                    .any(|p| [b.start, b.end].contains(&Some(p)));
+                // Ends the source keeps apart are points of their own at one place.
+                let meet = [a.start, a.end].into_iter().flatten().any(|p| {
+                    [b.start, b.end].into_iter().flatten().any(|q| {
+                        p == q
+                            || self
+                                .position(p)
+                                .zip(self.position(q))
+                                .is_some_and(|(p, q)| distance(p, q) < super::sketch::COINCIDENT)
+                    })
+                });
                 if kind == "smooth" {
                     a.index != b.index && meet
                 } else {
