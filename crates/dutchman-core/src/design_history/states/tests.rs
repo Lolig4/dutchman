@@ -1400,6 +1400,36 @@ fn candidates_of_an_undecided_pick_count_only_where_the_step_changes_them() {
 }
 
 #[test]
+fn a_body_a_step_of_another_component_uses_up_is_told_to_its_maker() {
+    let (own, theirs) = (SCOPE, "test:design:product-definition#2");
+    let used_up = |consumed: bool, taker: &str| {
+        let mut ir = undecided_step(consumed);
+        let pick = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}},
+            "resolved": [{"kind": "body", "value": "synthetic:other:body#0"}]}]}});
+        let combine = json!({"kind": "combine", "value": {"op": {"kind": "cut"},
+            "target": pick, "tools": pick,
+            "tools_after": "consumed", "native_options": {}, "source_settings": {}}});
+        let step = &mut ir.design.features[2];
+        step.definition.operation = serde_json::from_value(combine).unwrap();
+        step.component = Some(serde_json::from_value(json!(taker)).unwrap());
+        let index = super::StateIndex::new(&ir);
+        (
+            index.consumed_elsewhere(theirs),
+            index.consumed_elsewhere(own),
+        )
+    };
+    let body = std::collections::BTreeSet::from(["synthetic:other:body#0".to_owned()]);
+    assert_eq!(
+        used_up(true, own),
+        (body, std::collections::BTreeSet::new())
+    );
+    // Kept, or used up by a step of its own component, it needs no telling.
+    assert_eq!(used_up(false, own).0, std::collections::BTreeSet::new());
+    assert_eq!(used_up(true, theirs).0, std::collections::BTreeSet::new());
+}
+
+#[test]
 fn the_last_feature_of_states_that_stand_by_themselves_ends_at_the_design() {
     let mut ir = history(|earlier, _| vec![state(1, 1, earlier)]);
     // Nothing says where the design ends: its geometry is no one step's result.

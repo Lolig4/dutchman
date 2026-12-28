@@ -31,7 +31,7 @@ pub mod measures;
 mod qualified;
 mod recorded;
 pub(crate) use recorded::{
-    mark_elsewhere, mark_foreign, mark_held_elsewhere, mark_moved, mark_settled,
+    foreign_marks, mark_elsewhere, mark_foreign, mark_held_elsewhere, mark_moved, mark_settled,
 };
 pub use recorded::{takes_from_elsewhere, Recorded, RecordedBody};
 

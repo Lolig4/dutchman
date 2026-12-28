@@ -171,11 +171,17 @@ pub fn takes_from_elsewhere(slice: &CadIr, body: &str) -> bool {
     marked(slice, FOREIGN).any(|id| id == body)
 }
 
+/// The bodies `slice`, a component's history, is marked as holding of other components.
+pub(crate) fn foreign_marks(slice: &CadIr) -> BTreeSet<String> {
+    marked(slice, FOREIGN).map(str::to_owned).collect()
+}
+
 pub(crate) fn mark_moved(slice: &mut CadIr, moved: &BTreeSet<String>) {
     mark(slice, "dutchman:slice:attribute#moved-bodies", MOVED, moved);
 }
 
-/// Marks `slice`, the history of one component, with the bodies the design ends with in another.
+/// Marks `slice`, the history of one component, with the bodies the design ends with in another
+/// or that a step of another used up.
 pub(crate) fn mark_held_elsewhere(slice: &mut CadIr, held: &BTreeSet<String>) {
     let id = "dutchman:slice:attribute#bodies-held-elsewhere";
     mark(slice, id, HELD, held);
@@ -433,9 +439,58 @@ impl StateIndex<'_> {
             .collect()
     }
 
+    /// The bodies `definition` makes that a step of another component uses up, as a combine
+    /// does with its tools: none of `definition`'s own steps takes them away.
+    pub(crate) fn consumed_elsewhere(&self, definition: &str) -> BTreeSet<String> {
+        let component = |feature: &Feature| {
+            let part = feature.component.as_ref()?;
+            Some(part.as_str().to_owned())
+        };
+        let features = &self.ir.design.features;
+        let takers: Vec<&Feature> = features
+            .iter()
+            .filter(|row| component(row).is_some_and(|part| part != definition))
+            .collect();
+        if takers.is_empty() {
+            return BTreeSet::new();
+        }
+        let definitions = self.ir.model.product_definitions.iter();
+        let ends: BTreeSet<&str> = definitions
+            .flat_map(|row| row.bodies.iter().map(|body| body.as_str()))
+            .collect();
+        let made: BTreeSet<String> = self
+            .makers()
+            .iter()
+            .filter(|(body, _)| !ends.contains(body.as_str()))
+            .filter(|(_, by)| {
+                let mut makers = features.iter().filter(|row| row.id.as_str() == by.as_str());
+                makers.any(|row| component(row).as_deref() == Some(definition))
+            })
+            .map(|(body, _)| body.clone())
+            .collect();
+        let mut consumed = BTreeSet::new();
+        for taker in takers {
+            // Only a step that names one of them can use it up, and few steps do.
+            let taken: Vec<String> = named(taker, false).0.intersection(&made).cloned().collect();
+            if taken.is_empty() {
+                continue;
+            }
+            let Some(recorded) = self.recorded(taker.id.as_str()) else {
+                continue;
+            };
+            let holds = |rows: &[RecordedBody], id: &str| rows.iter().any(|body| body.id == id);
+            consumed.extend(
+                taken
+                    .into_iter()
+                    .filter(|id| holds(&recorded.before, id) && !holds(&recorded.after, id)),
+            );
+        }
+        consumed
+    }
+
     /// The bodies the source says the history of this document doesn't end with, since they are
     /// another component's: those a base feature moves there ([`Self::moved_bodies`]), and those
-    /// a slice is marked with as held by another component.
+    /// a slice is marked with as held or used up by another component.
     pub fn bodies_elsewhere(&self) -> BTreeSet<String> {
         let mut bodies = self.moved_bodies();
         bodies.extend(marked(self.ir, HELD).map(str::to_owned));

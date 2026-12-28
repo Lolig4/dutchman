@@ -362,6 +362,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     plan.split_out = ir.fragment;
+    plan.foreign_bodies = states::foreign_marks(ir);
     plan.saves_sheet = ir
         .geometry
         .bodies
@@ -851,6 +852,8 @@ struct Plan {
     lost_targets: BTreeSet<String>,
     /// The bodies of the state stored before each combine whose result is stored too.
     combine_inputs: BTreeMap<String, BTreeSet<String>>,
+    /// The bodies other components make, where the design is a part cut out of a larger one.
+    foreign_bodies: BTreeSet<String>,
     /// Delete Faces whose states before and after are stored.
     recorded_deletes: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
@@ -1020,6 +1023,7 @@ impl Plan {
             effectless: BTreeSet::new(),
             lost_targets: BTreeSet::new(),
             combine_inputs: BTreeMap::new(),
+            foreign_bodies: BTreeSet::new(),
             recorded_deletes: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),

@@ -196,6 +196,35 @@ fn split_dispatch_uses_resolved_topology_instead_of_the_producer() {
 }
 
 #[test]
+fn a_body_split_by_a_datum_plane_takes_that_plane() {
+    let split = |tools: Value, settings: Value| {
+        normalize(
+            &json!({"kind":"split","value":{"native_options":{},"source_settings":settings,
+            "mode":{"kind":"by_tools","targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+                "tools":tools,"kept":{"kind":"all","value":{"form":"bodies"}}}}}),
+        )
+    };
+    let plane = |relation: &str| {
+        json!({"kind":"plane","inputs":[{"role":{"subject":"whole","relation":{"kind":relation}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"datum","value":{"feature":"test:design:feature#1"}}}]}}}}],
+            "after":[],"resolved_in":{}})
+    };
+    let extended = || json!({"f3d:extend_splitting_tool":{"kind":"bool","value":{"kind":"literal","value":true}}});
+    let row = split(plane("coincident"), extended()).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"plane","value":{"plane":"test:design:feature#1"}})
+    );
+    // Another setting is not known to say nothing, nor is this one of a tool with bounds.
+    assert!(split(plane("coincident"), json!({"f3d:other":{}})).is_err());
+    assert!(split(json!({"kind":"geometry"}), extended()).is_err());
+    assert!(split(plane("parallel"), extended()).is_err());
+}
+
+#[test]
 fn a_body_split_keeps_every_piece_by_faces_or_by_sketch_curves() {
     let picks = |rows: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows}});
     let resolved = |kind: &str| {
@@ -373,6 +402,12 @@ fn a_combine_operand_in_the_state_before_it_needs_no_single_producer() {
     let bodies = set("test:model:body#2");
     plan.combine_inputs.insert("consumer".into(), bodies);
     assert!(combine_selection(Some(&pick), "consumer", &plan).is_err());
+    // One that another component made is in no state of this component's steps.
+    plan.foreign_bodies = set("test:model:body#1");
+    assert_eq!(
+        combine_selection(Some(&pick), "consumer", &plan).unwrap().0,
+        json!({"kind":"bodies","value":["test:model:body#1"]})
+    );
 }
 
 #[test]

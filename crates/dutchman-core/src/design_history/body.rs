@@ -1152,10 +1152,14 @@ fn combine_selection(
     let bodies = named_with_resolved_native(Some(value), "body", true, None)
         .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     // The state stored before the step holds the body under the same identity: that names it
-    // whichever steps made and changed it since.
+    // whichever steps made and changed it since. A body of another component is in no state of
+    // this one's steps, but the whole design says which component made it.
     let held = || {
-        let held = plan.combine_inputs.get(feature)?;
-        let named = !bodies.is_empty() && bodies.iter().all(|id| held.contains(id));
+        let held = plan.combine_inputs.get(feature);
+        let known = |id: &String| {
+            plan.foreign_bodies.contains(id) || held.is_some_and(|held| held.contains(id))
+        };
+        let named = !bodies.is_empty() && bodies.iter().all(known);
         named.then(|| (json!({"kind":"bodies","value":bodies}), Vec::new()))
     };
     produced(&bodies, feature, plan).or_else(|why| held().ok_or(why))
