@@ -20265,6 +20265,8 @@ fn a_fillet_remains_mapped_when_standing_up() {
         [
             "bodies",
             "edges",
+            // Whether the sketch, a dimension short, needs its hold.
+            "projection",
             "original",
             "history",
             "verification-parameters",
@@ -24669,6 +24671,8 @@ fn a_host_evaluator_proves_a_blend_and_verifies_the_fixture() {
         [
             "bodies",
             "edges",
+            // Whether the sketch, a dimension short, needs its hold.
+            "projection",
             "original",
             "history",
             "verification-parameters",
@@ -24720,6 +24724,8 @@ fn a_host_evaluator_reports_geometry_warnings_after_replacing_a_differing_replay
     assert_eq!(
         *host.calls.lock().unwrap(),
         [
+            // Whether the sketch, a dimension short, needs its hold.
+            "projection",
             "original",
             "history",
             "verification-parameters",
