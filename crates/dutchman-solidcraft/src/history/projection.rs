@@ -43,6 +43,7 @@ use std::f64::consts::TAU;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+pub(super) mod outline;
 pub(super) mod support;
 
 use super::crosslink::Unlinked;

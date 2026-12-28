@@ -2393,6 +2393,7 @@ pub(crate) fn link_projections(
             format!("it doesn't follow the face it lies on: {why}"),
         );
     }
+    projection::outline::hold(history, &mut run);
 }
 
 /// The history as far as it maps, and what became of each feature.
