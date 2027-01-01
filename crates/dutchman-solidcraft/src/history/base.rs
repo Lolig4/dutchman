@@ -661,23 +661,38 @@ pub(super) fn import_recorded_slot(
         }
         _ => return Ok(None),
     };
-    let own = nest.records.bodies.first();
-    let stored_name = own.and_then(|body| body.name.clone());
-    if own.is_some_and(placed_apart) {
-        return Err(format!(
-            "its recorded body of slot {slot} is placed by a transform of its own, so it cannot be imported where this history holds it"
-        ));
-    }
+    let mut records = nest.records;
+    let own = records.bodies.first_mut();
+    let stored_name = own.as_ref().and_then(|body| body.name.clone());
+    // The body of an inserted design is stored as that design has it, beside its placement:
+    // imported as it is, then moved there.
+    let placed = match own {
+        Some(body) if placed_apart(body) => {
+            let matrix = serde_json::to_value(body.transform.take()).unwrap_or_default();
+            let motion = dutchman_core::design_history::fixed_motion(&matrix);
+            Some(motion.map_err(|why| {
+                format!(
+                    "its recorded body of slot {slot} is placed by a transform of its own: {why}"
+                )
+            })?)
+        }
+        _ => None,
+    };
     let feature_id = ctx.id();
-    let label = format!(
-        "{} import of body {slot} (recorded shape)",
-        name(feature).unwrap_or("Edit")
-    );
+    let label = match stored_name.as_deref().map(str::trim) {
+        Some(design) if placed.is_some() && !design.is_empty() => {
+            format!("{design} (inserted design)")
+        }
+        _ => format!(
+            "{} import of body {slot} (recorded shape)",
+            name(feature).unwrap_or("Edit")
+        ),
+    };
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let elsewhere = changed_by.is_some()
         || dutchman_core::design_history::states::takes_from_elsewhere(&model.ir, &nest.id);
-    let text = recorded_step("recorded body", &label, model, &nest.id, nest.records)?;
+    let text = recorded_step("recorded body", &label, model, &nest.id, records)?;
     let base = stored_name
         .as_deref()
         .filter(|body| !body.trim().is_empty())
@@ -709,8 +724,30 @@ pub(super) fn import_recorded_slot(
         fields.insert(super::foreign_copy::BODY.to_owned(), json!(nest.id));
     }
     ctx.extra.push(import);
+    if let Some((shift, turn)) = placed {
+        let placement = placing(ctx.id(), &body, shift, turn);
+        ctx.extra.push(placement);
+    }
     ctx.imported_slots.push((slot, body.clone()));
     Ok(Some(body))
+}
+
+/// The move that turns `body` about an axis through the origin, then shifts it.
+fn placing(id: u64, body: &str, shift: [f64; 3], turn: Option<([f64; 3], f64)>) -> Value {
+    let mut placement = json!({
+        "id": id,
+        "name": format!("Place {body}"),
+        "type": "move",
+        "suppressed": false,
+        "bodies": [body],
+        "translate": shift.map(|v| format!("{v} mm")),
+        "copy": false,
+    });
+    if let (Some((axis, angle)), Some(fields)) = (turn, placement.as_object_mut()) {
+        fields.insert("rotate_axis".into(), json!(axis));
+        fields.insert("angle".into(), json!(format!("{angle} rad")));
+    }
+    placement
 }
 
 /// Whether a later feature re-applies to a body that already holds its result without
@@ -916,6 +953,17 @@ mod tests {
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn an_inserted_body_is_turned_and_then_shifted_to_its_place() {
+        let shifted = placing(7, "Insert", [1.5, 0.0, -2.0], None);
+        assert_eq!(shifted["translate"], json!(["1.5 mm", "0 mm", "-2 mm"]));
+        assert_eq!(shifted["bodies"], json!(["Insert"]));
+        assert!(shifted.get("rotate_axis").is_none());
+        let turned = placing(7, "Insert", [0.0; 3], Some(([0.0, 0.0, 1.0], 0.5)));
+        assert_eq!(turned["rotate_axis"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(turned["angle"], json!("0.5 rad"));
     }
 
     #[test]

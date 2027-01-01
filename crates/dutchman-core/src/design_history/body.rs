@@ -920,8 +920,8 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
         .ok_or_else(|| "its body transform has no finite coordinates".into())
 }
 /// A rigid matrix as the shift after a turn about an axis through the origin, by its direction
-/// and angle; no turn where it turns nothing.
-fn fixed_motion(matrix: &Value) -> Result<([f64; 3], Option<([f64; 3], f64)>), String> {
+/// and angle; no turn where it turns nothing. Refuses a matrix that is not rigid.
+pub fn fixed_motion(matrix: &Value) -> Result<([f64; 3], Option<([f64; 3], f64)>), String> {
     let rows: [[f64; 4]; 3] = serde_json::from_value(matrix.clone())
         .map_err(|_| "its body transform matrix is not readable".to_owned())?;
     let shift = rows.map(|[_, _, _, by]| by);

@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+pub use body::fixed_motion;
 mod coil;
 pub(crate) mod configuration;
 mod datum;

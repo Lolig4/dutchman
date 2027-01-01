@@ -1069,7 +1069,8 @@ pub(super) fn combine(
     let keep_tools = definition
         .get("keep_tools")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !tools_end_here(source, operands.get("tools"), ctx);
     let out = feature(
         source,
         ctx,
@@ -1082,6 +1083,23 @@ pub(super) fn combine(
             .retain(|(_, name)| !tools.contains(name));
     }
     Ok(out)
+}
+
+/// Whether the stored states hold no tool of the combine `source` after it. One it keeps then
+/// lives on only in another design, which this one inserts: nothing here has it any more.
+fn tools_end_here(source: &Value, tools: Option<&Value>, ctx: &Context) -> bool {
+    let ids: Vec<&str> = tools
+        .filter(|tools| tools.get("kind").and_then(Value::as_str) == Some("bodies"))
+        .and_then(|tools| tools.get("value")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let by = source.get("id").and_then(Value::as_str);
+    let Some(gone) = by.and_then(|by| Some(ctx.states()?.consumed_by(by))) else {
+        return false;
+    };
+    !ids.is_empty() && ids.iter().all(|id| gone.iter().any(|body| body.id == *id))
 }
 
 /// The combine `source`, which the stored states show to change no body, suppressed and marked by
