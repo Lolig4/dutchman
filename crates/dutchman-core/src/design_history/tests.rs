@@ -4190,3 +4190,24 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn a_step_whose_target_body_is_lost_is_known_by_its_picks() {
+    let step = |pick: Value| {
+        json!({"kind":"extrude","value":{"output":{"boolean":{"kind":"apply","targets":{
+            "kind":"selected","picks":{"kind":"named","value":[pick]}}}}}})
+    };
+    let lost = json!({"target":{"kind":"native","value":{}},"native":{"codec":"test"}});
+    assert!(super::names_no_target(&step(lost.clone())));
+    let mut held = lost.clone();
+    held["resolved"] = json!([{"kind":"body","value":"b"}]);
+    assert!(!super::names_no_target(&step(held)));
+    let mut seen = lost;
+    seen["witness"] = json!({"point":[0.0, 0.0, 0.0]});
+    assert!(!super::names_no_target(&step(seen)));
+    // An operation on every body, or on none, has lost nothing.
+    assert!(!super::names_no_target(
+        &json!({"kind":"extrude","value":{"output":
+        {"boolean":{"kind":"apply","targets":{"kind":"all"}}}}})
+    ));
+}

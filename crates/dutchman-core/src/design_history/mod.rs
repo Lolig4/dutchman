@@ -413,6 +413,20 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    // Fusion keeps a step whose target body it lost, and the step then changes nothing.
+    plan.lost_targets = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .is_some_and(names_no_target)
+                && outputs_index.unchanged(id)
+        })
+        .cloned()
+        .collect();
     plan.effectless = plan
         .order
         .members
@@ -833,6 +847,8 @@ struct Plan {
     beside_faces: std::cell::RefCell<BTreeSet<String>>,
     /// The operations the source only names whose stored states before and after are equal.
     effectless: BTreeSet<String>,
+    /// Steps whose target body the file no longer names, with equal states before and after.
+    lost_targets: BTreeSet<String>,
     /// The bodies of the state stored before each combine whose result is stored too.
     combine_inputs: BTreeMap<String, BTreeSet<String>>,
     /// Delete Faces whose states before and after are stored.
@@ -1002,6 +1018,7 @@ impl Plan {
             over_rounding: Default::default(),
             beside_faces: Default::default(),
             effectless: BTreeSet::new(),
+            lost_targets: BTreeSet::new(),
             combine_inputs: BTreeMap::new(),
             recorded_deletes: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
@@ -1382,6 +1399,10 @@ impl Plan {
             .then(|| self.references.get(id))
             .flatten()
             .and_then(|value| value.as_ref().ok());
+        if built.is_err() && self.lost_targets.contains(id) {
+            out.lost_target(&header, operation, report);
+            return;
+        }
         out.operation_feature(header, operation, built, report);
         if let (Some(reference), Some(properties)) = (
             linked,
@@ -1542,6 +1563,24 @@ fn sketch_of(feature: &Value) -> Option<&str> {
 pub(crate) fn synthetic(owner: &str, sketch: &str) -> String {
     let key = sketch.split_once('#').map_or(sketch, |(_, key)| key);
     format!("{owner}/sketch/{key}")
+}
+
+/// Whether the bodies an operation works on are picks the file states no body for.
+fn names_no_target(operation: &Value) -> bool {
+    operation
+        .pointer("/value/output/boolean/targets/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            !picks.is_empty()
+                && picks.iter().all(|pick| {
+                    pick.get("target").and_then(kind) == Some("native")
+                        && ["resolved", "witness"].iter().all(|key| {
+                            pick.get(*key).is_none_or(|value| {
+                                value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+                            })
+                        })
+                })
+        })
 }
 
 /// The suppression the design states. The inner `None` is a state the source does not state.
@@ -1820,6 +1859,22 @@ impl Rows {
             _ => label.to_owned(),
         };
         self.native(&header, label, &native_operation(&native), &reason, report);
+    }
+
+    /// Writes a step that changes nothing, because the file no longer names its target body.
+    fn lost_target(&mut self, header: &Header, operation: &Value, report: &mut Report) {
+        let label = kind(operation).unwrap_or("native");
+        let mut row = self.row(header);
+        set_operation(&mut row, native_operation(label));
+        report.push_coded(
+            Severity::Degraded,
+            &header.name,
+            CODE_FEATURE,
+            format!(
+                "the {label} feature has lost its target body in the source file and changes nothing there (the stored states before and after it are equal), so it is left out"
+            ),
+        );
+        self.features.push(row);
     }
 
     /// Writes a feature as an unmapped `native` row and says why.
