@@ -587,6 +587,7 @@ pub(super) fn map(
         ctx.refused_as_read = true;
         return Some(Err(why));
     }
+    let known = difference.clone();
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
     }) {
@@ -600,7 +601,11 @@ pub(super) fn map(
         return Some(Err(reason));
     }
     Some(Err(if tried > 0 {
-        unconfirmed.to_owned()
+        // What kept the last reading from being written says more than the reading that differs.
+        match mapping_failure.or(known) {
+            Some(why) => format!("{unconfirmed}: {why}"),
+            None => unconfirmed.to_owned(),
+        }
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
