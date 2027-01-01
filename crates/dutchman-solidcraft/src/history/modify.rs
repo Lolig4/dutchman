@@ -1049,9 +1049,11 @@ pub(super) fn combine(
     let operands = definition
         .get("operands")
         .ok_or("its boolean operands are missing")?;
+    let held = ctx.imported_slots.len();
     for operand in ["target", "tools"] {
         bring_in_other_history_bodies(source, operands.get(operand).unwrap_or(&Value::Null), ctx)?;
     }
+    let brought = ctx.imported_slots.get(held..).unwrap_or_default().to_vec();
     let target = body_names(source, operands.get("target").unwrap_or(&Value::Null), ctx)?;
     let target = match target.as_slice() {
         [target] => target.clone(),
@@ -1070,7 +1072,8 @@ pub(super) fn combine(
         .get("keep_tools")
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        && !tools_end_here(source, operands.get("tools"), ctx);
+        && !tools_end_here(source, operands.get("tools"), ctx)
+        && !tools_only_lent(source, &tools, &brought, ctx);
     let out = feature(
         source,
         ctx,
@@ -1081,8 +1084,53 @@ pub(super) fn combine(
         ctx.named_bodies.retain(|(_, name)| !tools.contains(name));
         ctx.generated_bodies
             .retain(|(_, name)| !tools.contains(name));
+        // One lent by another design is brought in again by the next step that picks it.
+        ctx.imported_slots
+            .retain(|held| !brought.contains(held) || !tools.contains(&held.1));
     }
     Ok(out)
+}
+
+/// Whether every one of `tools` was brought in for the combine `source` alone, and the stored
+/// state after it holds none of them: the design they belong to keeps them, this one never had
+/// them.
+fn tools_only_lent(
+    source: &Value,
+    tools: &[String],
+    brought: &[(u64, String)],
+    ctx: &Context,
+) -> bool {
+    let by = source.get("id").and_then(Value::as_str);
+    let Some(after) = by.and_then(|by| ctx.states()?.bodies_after(by)) else {
+        return false;
+    };
+    let after: Vec<&str> = after.iter().map(|body| body.id.as_str()).collect();
+    !tools.is_empty()
+        && tools
+            .iter()
+            .all(|tool| lent(tool, brought, &ctx.named_bodies, &after))
+}
+
+/// Whether `tool` is one of the bodies `brought` in and none of `after`, by its id where it has
+/// one in `named`, else by its slot.
+fn lent(tool: &str, brought: &[(u64, String)], named: &[(String, String)], after: &[&str]) -> bool {
+    let Some((slot, _)) = brought.iter().find(|(_, name)| name == tool) else {
+        return false;
+    };
+    let mut ids = named
+        .iter()
+        .filter(|(_, name)| name == tool)
+        .map(|(id, _)| id.as_str())
+        .peekable();
+    if after.is_empty() {
+        return false;
+    }
+    if ids.peek().is_some() {
+        return ids.all(|id| !after.contains(&id));
+    }
+    after
+        .iter()
+        .all(|id| super::recorded::slot(id).is_some_and(|held| held != *slot))
 }
 
 /// Whether the stored states hold no tool of the combine `source` after it. One it keeps then
@@ -2103,6 +2151,32 @@ fn open_ends(chain: &[ToolCurve]) -> impl Iterator<Item = &ToolCurve> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_tool_of_another_design_is_only_lent() {
+        let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        let brought = [(1, "Tool".to_owned())];
+        let named = [
+            pair("f3d:brep/a.smbh/brep:entity#1", "Body"),
+            pair("f3d:brep/b.smbh/brep:entity#1", "Tool"),
+        ];
+        // The same number in another file is another body.
+        let after = ["f3d:brep/a.smbh/brep:entity#1"];
+        assert!(lent("Tool", &brought, &named, &after));
+        // One the state still holds, one this history had before, and a state without bodies.
+        let both = [after[0], "f3d:brep/b.smbh/brep:entity#1"];
+        assert!(!lent("Tool", &brought, &named, &both));
+        assert!(!lent("Body", &brought, &named, &after));
+        assert!(!lent("Tool", &brought, &named, &[]));
+        // Without an id of its own only its number tells.
+        assert!(!lent("Tool", &brought, &named[..1], &after));
+        assert!(lent(
+            "Tool",
+            &brought,
+            &named[..1],
+            &["f3d:brep/a.smbh/brep:entity#2"]
+        ));
+    }
 
     #[test]
     fn sketch_curves_that_do_not_join_split_the_body_one_after_the_other() {
