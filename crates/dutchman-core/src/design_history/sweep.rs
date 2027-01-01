@@ -8,7 +8,7 @@ pub(super) fn project(
     feature: &str,
     plan: &Plan,
     _sketches: &Sketches<'_>,
-    _binder: &Binder<'_>,
+    binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     super::json::readable_operation::<cadmpeg_ir::design::ops::swept::Sweep>(operation)
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
@@ -38,14 +38,30 @@ pub(super) fn project(
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
     let mut normalized = operation.clone();
+    for key in ["controls", "extent", "guides"] {
+        if let Some(field) = normalized.get_mut(key) {
+            bind(field, binder)?;
+        }
+    }
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
             .and_then(Value::as_str)
             == Some("named")
     {
-        let (selected, _) =
-            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches, true)?;
+        // The kind of the section is not part of its selection.
+        let mut selection = operation.get("section").cloned().unwrap_or_default();
+        if let Some(fields) = selection.as_object_mut() {
+            fields.remove("kind");
+        }
+        let (mut selected, _) =
+            super::ops::swept_profile(Some(&selection), feature, plan, _sketches, true)?;
+        if kind(&selected) == Some("historical") {
+            // Faces keep their input membership proof; the replay proves them.
+            if let Some(row) = selected.as_object_mut() {
+                row.insert("kind".into(), json!("historical_faces"));
+            }
+        }
         if let Some(map) = normalized.as_object_mut() {
             map.insert("section".into(), json!({"kind":"generated"}));
         }
@@ -119,6 +135,20 @@ pub(super) fn project(
         dependencies,
     ))
 }
+
+/// Puts the value of the parameter it binds in the place of each bound dimension.
+fn bind(value: &mut Value, binder: &Binder<'_>) -> Result<(), String> {
+    if matches!(kind(value), Some("parameter" | "negated")) {
+        *value = json!({"kind": "literal", "value": binder.number(value)?});
+        return Ok(());
+    }
+    match value {
+        Value::Object(fields) => fields.values_mut().try_for_each(|v| bind(v, binder)),
+        Value::Array(rows) => rows.iter_mut().try_for_each(|v| bind(v, binder)),
+        _ => Ok(()),
+    }
+}
+
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {
@@ -253,14 +283,22 @@ impl Selections<'_> {
         let mut curves = Vec::new();
         let mut spatial = false;
         for pick in picks {
-            if pick.as_object().is_none_or(|p| p.len() != 1) {
+            let target = pick
+                .get("target")
+                .ok_or_else(|| format!("its {what} is not resolved"))?;
+            // The source's own record of a curve the pick names adds nothing to it.
+            let curve = matches!(
+                kind(target),
+                Some("sketch_entity" | "spatial_sketch_entity")
+            );
+            if pick.as_object().is_none_or(|p| {
+                p.keys()
+                    .any(|key| key != "target" && !(curve && key == "native"))
+            }) {
                 return Err(format!(
                     "its {what} occurrence or orientation is not supported yet"
                 ));
             }
-            let target = pick
-                .get("target")
-                .ok_or_else(|| format!("its {what} is not resolved"))?;
             if what == "path" && kind(target) == Some("native") {
                 return Err("a path given by a native reference is not mapped yet".into());
             }

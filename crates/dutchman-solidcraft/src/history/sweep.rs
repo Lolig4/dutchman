@@ -50,7 +50,19 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             "sweeps that simplify linear edges and planar faces are not mapped yet".to_owned(),
         );
     }
-    let (sketch_id, profiles) = profile(section.get("value"), ctx)?;
+    // A face of the body as it was is swept as the sketch of its boundary, as in a loft.
+    let reference = super::profile::planar(section.get("value").unwrap_or(&Value::Null));
+    let (sketch_id, profiles) =
+        if reference.get("kind").and_then(Value::as_str) == Some("historical_faces") {
+            super::face_profile::map(
+                feature,
+                reference.get("value").unwrap_or(&Value::Null),
+                ctx,
+                None,
+            )?
+        } else {
+            profile(section.get("value"), ctx)?
+        };
     let sketch = ctx
         .sketches
         .get(&sketch_id)
@@ -82,7 +94,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .pointer("/orientation/kind")
         .and_then(Value::as_str)
     {
-        None | Some("corrected_frenet") => {}
+        None | Some("corrected_frenet" | "follow_path") => {}
         Some("fixed") => {
             extra.insert("orientation".to_owned(), json!("parallel"));
         }
@@ -160,7 +172,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             );
         }
         let (rail_sketch, rail_curves) = curves(rail.get("path"), ctx, "guide rail")?;
-        whole(rail.get("extent"), "guide rail")?;
+        whole_rail(rail.get("extent"))?;
         extra.insert(
             "rails".to_owned(),
             json!([{"sketch": rail_sketch, "curves": rail_curves}]),
@@ -444,6 +456,15 @@ fn unstated_chain(rows: &[&Value], what: &str) -> Result<(), String> {
         }
     }
     Err(reason())
+}
+
+/// A rail counts as whole when the part on the other side of the section is stated whole too.
+fn whole_rail(extent: Option<&Value>) -> Result<(), String> {
+    let mut extent = extent.cloned().unwrap_or_default();
+    if number(extent.get("against_fraction")).is_some_and(|f| (f - 1.0).abs() <= WHOLE) {
+        extent.as_object_mut().map(|f| f.remove("against_fraction"));
+    }
+    whole(Some(&extent), "guide rail")
 }
 
 /// Refuses an extent that is not the whole of a path or rail.

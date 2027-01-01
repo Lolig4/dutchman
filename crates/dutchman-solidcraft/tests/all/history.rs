@@ -23204,6 +23204,49 @@ fn solidcraft_lofts_from_a_historical_face() {
     }
 }
 
+#[test]
+fn solidcraft_sweeps_a_historical_face() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // The cube, and its top face swept up a line 7 mm long.
+    let model = face_loft(true, 4.0, |_| {});
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let rows = &mut wire["model"];
+    let sketch = rows["sketches"].as_array_mut().unwrap().last_mut().unwrap();
+    sketch["placement"]["frame"] = json!({
+        "origin": {"x": 0.0, "y": 5.0, "z": 0.0},
+        "normal": {"x": 0.0, "y": -1.0, "z": 0.0},
+        "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+    });
+    sketch["profiles"] = json!([]);
+    let entities = rows["sketch_entities"].as_array_mut().unwrap();
+    entities.truncate(entities.len() - 4);
+    let mut path = line(21, [5.0, 10.0], [5.0, 17.0]);
+    path["sketch"] = json!("f3d:model:sketch#9");
+    entities.push(path);
+    let sweep = rows["features"].as_array_mut().unwrap().last_mut().unwrap();
+    let section = sweep["definition"]["value"]["value"]["sections"][0].clone();
+    sweep["name"] = json!("Face sweep");
+    sweep["definition"]["value"] = json!({"kind": "sweep", "value": {
+        "shape": {"kind": "solid", "op": "join", "section": section},
+        "path": {"kind": "sketch_curves", "value": {"sketch": "f3d:model:sketch#9",
+            "curves": ["f3d:model:sketch-entity#21"]}},
+    }});
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (bytes, report) = written_with(&model, &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let volume = volumes(&cli, &bytes);
+    assert_eq!(volume.len(), 1);
+    assert!((volume[0] - 1700.0).abs() < 1e-3, "{volume:?}");
+}
+
 /// `face_extrude`, then a chamfer of an edge of the extruded block's end face: the one along X
 /// at Y = 0, which no face of the cube can merge with.
 fn face_extrude_then_chamfer(up: bool) -> Model {
