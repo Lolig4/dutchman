@@ -721,7 +721,12 @@ fn input_state_body(
         .filter(|(_, name)| seen.insert(name.clone()));
     match (live.next(), live.next()) {
         (Some(body), None) => Ok(vec![body]),
-        _ => Err("its one input body is not the one body an earlier feature named".to_owned()),
+        // Bodies an earlier step joined to another one keep their names here.
+        _ => same_bodies(held_bodies, selection, ctx)
+            .or_else(|| slot_bodies(source, held_bodies, selection, ctx))
+            .ok_or_else(|| {
+                "its one input body is not the one body an earlier feature named".to_owned()
+            }),
     }
 }
 
