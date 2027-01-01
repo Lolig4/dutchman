@@ -116,7 +116,7 @@ impl Curve {
             .zip(rest)
             .map(|([x, y], [z, _])| [x, y, z])
             .collect();
-        let along = along(degree, &knots, &poles, SPAN_POINTS)?;
+        let along = along(degree, &knots, &poles)?;
         Some(Self {
             degree,
             knots,
@@ -288,48 +288,66 @@ pub(in crate::history) fn chords(
     if knots.len() != poles.len() + degree + 1 {
         return None;
     }
-    [4, 8, 16, 32, 64, 128, 256, 512]
-        .into_iter()
-        .take_while(|each| each * spans <= 2 * MOST_CHORDS)
-        .find_map(|each| {
-            let fine = along(degree, &knots, poles, each)?;
-            let close = fine.windows(3).step_by(2).all(|part| match part {
-                [a, middle, b] => {
-                    let (way, over) = (sub(*b, *a), sub(*middle, *a));
-                    let length = norm(way);
-                    length <= off || norm(cross(way, over)) / length <= off
-                }
-                _ => false,
-            });
-            close.then(|| fine.into_iter().step_by(2).collect())
-        })
+    let mut out = vec![*poles.first()?];
+    for (span, from, to) in filled(degree, &knots, poles) {
+        let at = |t: f64| on_span(degree, &knots, poles, span, t);
+        // The parts of the span still to do, the next one last, each with its ends.
+        let mut parts: Vec<[f64; 2]> = (0..4_u32)
+            .rev()
+            .map(|n| [n, n + 1].map(|n| from + (to - from) * f64::from(n) / 4.0))
+            .collect();
+        while let Some([low, high]) = parts.pop() {
+            let middle = f64::midpoint(low, high);
+            let (start, end) = (*out.last()?, at(high)?);
+            let (way, over) = (sub(end, start), sub(at(middle)?, start));
+            let length = norm(way);
+            if length <= off || norm(cross(way, over)) / length <= off {
+                out.push(end);
+            } else {
+                parts.extend([[middle, high], [low, middle]]);
+            }
+            if out.len().saturating_add(parts.len()) > MOST_CHORDS {
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
-/// Points along a clamped spline, evenly over each of its spans, at most `most` on one.
-fn along(degree: usize, knots: &[f64], poles: &[V3], most: usize) -> Option<Vec<V3>> {
-    let spans: Vec<(usize, f64, f64)> = (degree..poles.len())
+/// The spans of a clamped spline that have a length: the index of each and its ends.
+fn filled(degree: usize, knots: &[f64], poles: &[V3]) -> Vec<(usize, f64, f64)> {
+    (degree..poles.len())
         .filter_map(|span| Some((span, *knots.get(span)?, *knots.get(span + 1)?)))
         .filter(|(_, from, to)| to > from)
-        .collect();
-    let each = most.min(MOST_POINTS / spans.len().max(1)).max(4) & !1;
+        .collect()
+}
+
+/// The point at `t` on a span of a clamped spline, by De Boor's scheme.
+fn on_span(degree: usize, knots: &[f64], poles: &[V3], span: usize, t: f64) -> Option<V3> {
+    let mut row = poles.get(span - degree..=span)?.to_vec();
+    for level in 1..=degree {
+        for at in (level..=degree).rev() {
+            let low = *knots.get(span - degree + at)?;
+            let high = *knots.get(span + 1 + at - level)?;
+            let share = (t - low) / (high - low);
+            *row.get_mut(at)? = add(
+                scale(*row.get(at - 1)?, 1.0 - share),
+                scale(*row.get(at)?, share),
+            );
+        }
+    }
+    row.get(degree).copied()
+}
+
+/// Points along a clamped spline, evenly over each of its spans.
+fn along(degree: usize, knots: &[f64], poles: &[V3]) -> Option<Vec<V3>> {
+    let spans = filled(degree, knots, poles);
+    let each = SPAN_POINTS.min(MOST_POINTS / spans.len().max(1)).max(4) & !1;
     let mut out = vec![*poles.first()?];
     for (span, from, to) in spans {
         for step in 1..=each {
             let t = from + (to - from) * step as f64 / each as f64;
-            // De Boor's scheme.
-            let mut row = poles.get(span - degree..=span)?.to_vec();
-            for level in 1..=degree {
-                for at in (level..=degree).rev() {
-                    let low = *knots.get(span - degree + at)?;
-                    let high = *knots.get(span + 1 + at - level)?;
-                    let share = (t - low) / (high - low);
-                    *row.get_mut(at)? = add(
-                        scale(*row.get(at - 1)?, 1.0 - share),
-                        scale(*row.get(at)?, share),
-                    );
-                }
-            }
-            out.push(*row.get(degree)?);
+            out.push(on_span(degree, knots, poles, span, t)?);
         }
     }
     Some(out)
@@ -379,6 +397,18 @@ mod tests {
         }
         assert!(chords(2, None, &poles, 1e-10).is_none());
         assert!(chords(3, None, &poles, 1.0).is_none());
+        // Few where the curve runs straight, however much it bends elsewhere.
+        let bent = [
+            [0.0, 0.0],
+            [5.0, 0.0],
+            [10.0, 0.0],
+            [10.1, 0.0],
+            [10.1, 9.0],
+        ];
+        let bent = bent.map(|[x, y]| [x, y, 0.0]);
+        let points = chords(2, None, &bent, 1e-4).unwrap();
+        assert!(points.iter().filter(|[x, ..]| *x < 7.0).count() <= 5);
+        assert!(points.len() > 20, "{points:?}");
         // Knots of its own that say the same.
         let knots = Some(vec![2.0, 2.0, 2.0, 7.0, 7.0, 7.0]);
         assert_eq!(chords(2, knots, &poles, 1e-3).as_ref(), Some(&fine));
