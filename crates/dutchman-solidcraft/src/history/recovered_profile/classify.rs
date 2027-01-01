@@ -175,6 +175,11 @@ pub(super) fn widened(
                 minor,
                 ..
             } => ([*center, *center], norm(*major).max(norm(*minor))),
+            // The arrangement refuses a rim of this kind below.
+            Edge::Free(curve) => {
+                let (start, end) = curve.ends();
+                ([start, end], 0.0)
+            }
             Edge::Circle { center, radius, .. } | Edge::Arc { center, radius, .. } => {
                 ([*center, *center], *radius)
             }
@@ -675,8 +680,8 @@ pub(super) fn traces<'a>(
                 }
                 Edge::Line { start: a, end: b }
             }
-            // No rim is read from the projection of an ellipse.
-            Edge::Ellipse { .. } => continue,
+            // No rim is read from the projection of an ellipse or a free curve.
+            Edge::Ellipse { .. } | Edge::Free(_) => continue,
             Edge::Circle {
                 center,
                 radius,
@@ -824,7 +829,7 @@ fn crossings(sight: &Sight<'_, '_>, p0: V3) -> Option<Vec<f64>> {
     let faces = sight.solid.faces.iter().zip(sight.solid.edges);
     for ((face, edges), its) in faces.zip(&sight.boxes) {
         // A face on a plane, a cylinder or a cone lies within the box of its boundary.
-        let ruled = face.plane.is_some() || face.cylinder.is_some() || face.conical;
+        let ruled = face.ruled();
         if ruled && beside(p0, its.as_ref()) || passes(p0, axis, face.round) && !ruled {
             continue;
         }
@@ -872,6 +877,15 @@ fn crossings(sight: &Sight<'_, '_>, p0: V3) -> Option<Vec<f64>> {
                     hits.push(t);
                 }
             }
+        } else if face.parallel_to(axis) {
+            // Swept along the line of sight: the line runs in it or never meets it.
+            let near = edges
+                .iter()
+                .filter(|edge| matches!(edge, Edge::Free(_)))
+                .any(|edge| free::seen_near(edge, p0, axis));
+            if near {
+                return None;
+            }
         } else {
             // A surface of another kind that the line may meet: what it meets there is unread.
             return None;
@@ -898,12 +912,14 @@ fn around(axis: V3, edges: &[Edge]) -> Option<Frame> {
             Edge::Line { .. } => 0.0,
             Edge::Arc { radius, .. } | Edge::Circle { radius, .. } => *radius,
             Edge::Ellipse { major, .. } => norm(*major),
+            Edge::Free(curve) => curve.size(),
         };
         let at = match edge {
             Edge::Line { start, end } => [*start, *end],
             Edge::Arc { center, .. }
             | Edge::Circle { center, .. }
             | Edge::Ellipse { center, .. } => [*center, *center],
+            Edge::Free(curve) => [curve.ends().0, curve.ends().1],
         };
         for p in at {
             for (k, way) in [u, v].into_iter().enumerate() {
@@ -927,7 +943,7 @@ fn beside(p0: V3, its: Option<&Frame>) -> bool {
     })
 }
 
-fn frame(normal: V3) -> Option<(V3, V3)> {
+pub(super) fn frame(normal: V3) -> Option<(V3, V3)> {
     let helper = if normal[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
@@ -950,6 +966,7 @@ pub(super) fn in_plane_face(q: V3, normal: V3, edges: &[Edge]) -> Option<bool> {
     for edge in edges {
         match edge {
             Edge::Ellipse { .. } => return None,
+            Edge::Free(curve) => count += curve.crossed(q, normal, (e1, e2), d)?,
             Edge::Line { start, end } => {
                 let (a, b) = (flat(*start), flat(*end));
                 let r = (b.0 - a.0, b.1 - a.1);
@@ -1067,7 +1084,7 @@ fn in_round_face(q: V3, axis: V3, origin: V3, edges: &[Edge]) -> Option<bool> {
                     return None;
                 }
             }
-            Edge::Ellipse { .. } => return None,
+            Edge::Ellipse { .. } | Edge::Free(_) => return None,
             Edge::Circle {
                 center,
                 axis: round,

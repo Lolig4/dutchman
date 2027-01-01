@@ -2038,11 +2038,7 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
 /// Restrict the full CADIR knot vector to [U[p], U[pole_count]]. Repeating each
 /// boundary knot p+1 times makes the first and last poles points on the curve;
 /// discarding the outside knots and poles then leaves the same polynomial curve.
-fn clamp_periodic(
-    degree: usize,
-    mut knots: Vec<f64>,
-    mut points: Vec<P2>,
-) -> Option<(Vec<f64>, Vec<P2>)> {
+fn clamp_periodic(degree: usize, knots: Vec<f64>, points: Vec<P2>) -> Option<(Vec<f64>, Vec<P2>)> {
     if degree == 0
         || degree > MAX_DEGREE as usize
         || points.len() > MAX_POLES
@@ -2055,7 +2051,21 @@ fn clamp_periodic(
     }
     let start = *knots.get(degree)?;
     let end = *knots.get(points.len())?;
-    if start >= end || !(end - start).is_finite() {
+    clamped_between(degree, knots, points, [start, end])
+}
+
+/// The part of a spline between two parameters inside its domain, with its ends clamped.
+pub(super) fn clamped_between(
+    degree: usize,
+    mut knots: Vec<f64>,
+    mut points: Vec<P2>,
+    [start, end]: [f64; 2],
+) -> Option<(Vec<f64>, Vec<P2>)> {
+    if start >= end
+        || !(end - start).is_finite()
+        || start < *knots.get(degree)?
+        || end > *knots.get(points.len())?
+    {
         return None;
     }
     for boundary in [start, end] {

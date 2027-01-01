@@ -105,6 +105,8 @@ struct Face<'a> {
     round: Option<(V3, f64)>,
     /// A cone: no line meets it outside the box of its boundary.
     conical: bool,
+    /// The direction a free curve was swept along to make it.
+    swept: Option<V3>,
 }
 
 /// A ball around a whole sphere or torus: its center and radius.
@@ -142,6 +144,11 @@ impl Face<'_> {
         }
     }
 
+    /// Whether the face lies within the box of its boundary.
+    fn ruled(&self) -> bool {
+        self.plane.is_some() || self.cylinder.is_some() || self.swept.is_some() || self.conical
+    }
+
     /// Its surface, when a plane or a cylinder.
     fn surface(&self) -> Option<Surface> {
         if let Some((normal, point)) = self.plane {
@@ -155,11 +162,12 @@ impl Face<'_> {
         })
     }
 
-    /// Whether the face runs along `axis`: a plane square to it or a cylinder around it.
+    /// Whether the face runs along `axis`: a plane square to it, a cylinder around it or a
+    /// free curve swept along it.
     fn parallel_to(&self, axis: V3) -> bool {
-        match (self.plane, self.cylinder) {
+        match (self.plane, self.cylinder.or(self.swept)) {
             (Some((normal, _)), _) => dot(normal, axis).abs() <= ANGLE,
-            (_, Some(cylinder)) => norm(cross(cylinder, axis)) <= ANGLE,
+            (_, Some(along)) => norm(cross(along, axis)) <= ANGLE,
             _ => false,
         }
     }
@@ -713,6 +721,14 @@ pub(super) fn map(
                     dot(*axis, normal) > 0.0,
                 )
             }
+            Edge::Free(curve) => {
+                if curve.height(normal).is_none() {
+                    return Err(format!(
+                        "{WHY}: a free edge of the profile does not lie in its plane"
+                    ));
+                }
+                curve.entity(at)
+            }
         };
         entities.push(json!({
             "id": format!("recovered-edge-{k}"),
@@ -1026,6 +1042,12 @@ fn nested_selection(entities: &[Value], mapped: &Mapped) -> Result<Value, String
                         Some([u + radius * angle.cos(), v + radius * angle.sin()])
                     };
                     Some([end("start_angle")?, end("end_angle")?])
+                }
+                "nurbs" => {
+                    let poles = geometry.pointer("/curve/poles/points")?.as_array()?;
+                    let at =
+                        |pole: &Value| Some([pole.get("u")?.as_f64()?, pole.get("v")?.as_f64()?]);
+                    Some([at(poles.first()?)?, at(poles.last()?)?])
                 }
                 _ => None,
             }
@@ -1362,6 +1384,9 @@ fn attached(given: &Given<'_, '_>) -> Result<(Vec<Edge>, V3, V3, V3), String> {
                     }
                     dot(*center, axis)
                 }
+                Edge::Free(curve) => curve.height(axis).ok_or_else(|| {
+                    format!("{WHY}: a free wall edge does not lie square to the axis")
+                })?,
             };
             if !rims
                 .iter()
@@ -1708,6 +1733,10 @@ fn rim_height(edge: &Edge, axis: V3) -> Result<Option<f64>, String> {
                 Err("a wall edge is an ellipse about a slanted axis".to_owned())
             }
         }
+        Edge::Free(curve) => curve
+            .height(axis)
+            .map(Some)
+            .ok_or_else(|| "a free wall edge does not lie square to the axis".to_owned()),
     }
 }
 
@@ -2243,8 +2272,9 @@ fn seated(edges: &[Edge], axis: V3, faces: &[Face]) -> Option<Vec<Edge>> {
                 to: seat(*to),
                 sweep: *sweep,
             },
-            // The ends of an ellipse stay on it, as those of a circle do not move.
-            curve @ (Edge::Circle { .. } | Edge::Ellipse { .. }) => curve.clone(),
+            // The ends of an ellipse or a free curve stay on it, as those of a circle do not
+            // move.
+            curve @ (Edge::Circle { .. } | Edge::Ellipse { .. } | Edge::Free(_)) => curve.clone(),
         })
         .collect();
     moved.then_some(out)
@@ -2690,7 +2720,7 @@ fn arrangement(edges: &[Edge], axis: V3, extremes: bool) -> Option<Arrangement> 
                 rings.push((*center, *radius, *start, *a));
             }
             // Not split here: a rim with one is read as it closes, or not at all.
-            Edge::Ellipse { .. } => return None,
+            Edge::Ellipse { .. } | Edge::Free(_) => return None,
         }
     }
     // How far the recorded ends of an arc lie from its circle: recorded vertices and recorded
@@ -3158,7 +3188,7 @@ fn holds_ring(loop_: &[Edge], axis: V3, center: V3, radius: f64) -> bool {
                     radius: own,
                     ..
                 } => norm(flat(*other)) >= radius + own - NEAR,
-                Edge::Ellipse { .. } => false,
+                Edge::Ellipse { .. } | Edge::Free(_) => false,
             }
         })
 }
@@ -3226,12 +3256,16 @@ fn same_edge(a: &Edge, b: &Edge) -> bool {
                     || ends
                         && matches!((arc_middle(a), arc_middle(b)), (Some(m), Some(n)) if near(m, n)))
         }
+        (Edge::Free(a), Edge::Free(b)) => a.same(b),
         _ => false,
     }
 }
 
 /// The point halfway along an arc.
 fn arc_middle(edge: &Edge) -> Option<V3> {
+    if let Edge::Free(curve) = edge {
+        return curve.middle();
+    }
     if let Edge::Ellipse {
         center,
         major,
@@ -3357,6 +3391,7 @@ impl<'a> Tables<'a> {
                             cylinder: None,
                             round: None,
                             conical: false,
+                            swept: None,
                         })
                     }
                     Some("cylinder") => Ok(Face {
@@ -3370,6 +3405,7 @@ impl<'a> Tables<'a> {
                         round: v3(surface.get("origin"))
                             .zip(surface.get("radius").and_then(Value::as_f64)),
                         conical: false,
+                        swept: None,
                     }),
                     kind => Ok(Face {
                         row,
@@ -3377,6 +3413,7 @@ impl<'a> Tables<'a> {
                         cylinder: None,
                         round: ball(surface),
                         conical: kind == Some("cone"),
+                        swept: free::swept(surface),
                     }),
                 }
             })
@@ -3540,6 +3577,7 @@ fn off_plane(edge: &Edge, normal: V3, origin: V3) -> f64 {
             minor,
             ..
         } => from(*center) + ellipse_reach(*major, *minor, normal),
+        Edge::Free(curve) => curve.poles.iter().map(|p| from(*p)).fold(0.0, f64::max),
     }
 }
 
@@ -3557,7 +3595,7 @@ pub(super) fn beside(body: &Value, origin: V3, normal: V3) -> bool {
             high = high.max(to);
         };
         for face in tables.faces(WHY).ok()? {
-            let ruled = face.plane.is_some() || face.cylinder.is_some() || face.conical;
+            let ruled = face.ruled();
             if !ruled {
                 let (center, radius) = face.round?;
                 take((height(center) - radius, height(center) + radius));
@@ -3614,7 +3652,7 @@ pub(super) fn point_square_to(body: &Value, axis: V3) -> Option<V3> {
                         radius,
                         axis,
                     },
-                    Edge::Ellipse { .. } => return None,
+                    Edge::Ellipse { .. } | Edge::Free(_) => return None,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -3657,6 +3695,8 @@ enum Edge {
         start: f64,
         sweep: f64,
     },
+    /// A spline of its own.
+    Free(free::Curve),
 }
 
 /// The point of an ellipse at the parameter `t`.
@@ -3723,6 +3763,7 @@ impl Edge {
                 start,
                 sweep,
             },
+            Edge::Free(curve) => Edge::Free(curve.moved(by)),
         }
     }
 
@@ -3769,6 +3810,15 @@ impl Edge {
                 sweep,
                 ..
             } => (center, dot(*major, way), dot(*minor, way), *start, *sweep),
+            Edge::Free(curve) => {
+                return curve
+                    .along
+                    .iter()
+                    .map(|p| height(*p))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), h| {
+                        (low.min(h), high.max(h))
+                    });
+            }
         };
         // The height is `middle + reach cos(t - top)`: highest at `top`, lowest half a turn on.
         let (middle, reach, top) = (height(*center), cosine.hypot(sine), sine.atan2(cosine));
@@ -3831,6 +3881,8 @@ impl Edge {
                     })
                     .collect()
             }
+            // A spline lies within the hull of its poles.
+            Edge::Free(curve) => curve.poles.clone(),
         }
     }
 
@@ -3840,6 +3892,7 @@ impl Edge {
             Edge::Line { start, end } => (*start, *end),
             Edge::Circle { start, .. } => (*start, *start),
             Edge::Arc { from, to, .. } | Edge::Ellipse { from, to, .. } => (*from, *to),
+            Edge::Free(curve) => curve.ends(),
         }
     }
 }
@@ -3851,7 +3904,7 @@ fn boundary(
     face: &Value,
     (loops, coedges, edges, curves, vertices, points): (&Rows, &Rows, &Rows, &Rows, &Rows, &Rows),
 ) -> Result<Vec<(Edge, bool)>, String> {
-    const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines, circular arcs and elliptical arcs";
+    const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines, circular arcs, elliptical arcs and unweighted splines";
     let mut out = Vec::new();
     let ids = face
         .pointer("/loops/loops")
@@ -3963,6 +4016,14 @@ fn boundary(
                         sweep,
                     }
                 }
+                Some("nurbs") => {
+                    let read = free::Curve::read(curve, [range.0, range.1]).ok_or(BAD)?;
+                    let (first, last) = read.ends();
+                    if norm(sub(first, start)) > NEAR || norm(sub(last, end)) > NEAR {
+                        return Err(BAD.to_owned());
+                    }
+                    Edge::Free(read)
+                }
                 _ => return Err(BAD.to_owned()),
             };
             out.push((edge, reversed));
@@ -4027,10 +4088,11 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
         };
         let mut vector = [0.0; 3];
         let mut part = 0.0;
-        // Elliptical edges are left to the integrators below, as curves not read here.
+        // Elliptical and free edges are left to the integrators below, as curves not read here.
         let read = tables.oriented(face).and_then(|edges| {
-            let elliptical = |(edge, _): &(Edge, bool)| matches!(edge, Edge::Ellipse { .. });
-            if edges.iter().any(elliptical) {
+            let integrated =
+                |(edge, _): &(Edge, bool)| matches!(edge, Edge::Ellipse { .. } | Edge::Free(_));
+            if edges.iter().any(integrated) {
                 Err(String::new())
             } else {
                 Ok(edges)
@@ -4085,7 +4147,7 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
                         scale(axis, std::f64::consts::PI * radius * radius * way),
                     );
                 }
-                (_, Edge::Ellipse { .. }) => return None,
+                (_, Edge::Ellipse { .. } | Edge::Free(_)) => return None,
                 (Some((_, axis, _)), Edge::Line { start, end }) => {
                     let along = sub(end, start);
                     if norm(cross(along, axis)) > ANGLE * norm(along) {
@@ -4110,7 +4172,7 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
                             axis,
                             ..
                         } => (center, axis, radius, None),
-                        Edge::Line { .. } | Edge::Ellipse { .. } => return None,
+                        Edge::Line { .. } | Edge::Ellipse { .. } | Edge::Free(_) => return None,
                     };
                     let center = sub(center, base);
                     let off = sub(center, origin);
@@ -4177,6 +4239,7 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 }
 
 mod classify;
+mod free;
 pub(super) mod volume;
 
 #[cfg(test)]
@@ -6180,6 +6243,7 @@ pub(in crate::history) mod tests {
             cylinder: None,
             round: None,
             conical: false,
+            swept: None,
         };
         let rectangle = |low: (f64, f64)| {
             vec![
@@ -6815,6 +6879,7 @@ pub(in crate::history) mod tests {
             cylinder: None,
             round: None,
             conical: false,
+            swept: None,
         };
         let changed = [
             (&face, one.as_slice(), Change::Added),
@@ -6832,6 +6897,7 @@ pub(in crate::history) mod tests {
             cylinder: None,
             round: None,
             conical: false,
+            swept: None,
         }];
         assert!(caps_outlines(&changed, &old, "join", axis, (-1.0, 0.0), false).is_empty());
         assert_eq!(
