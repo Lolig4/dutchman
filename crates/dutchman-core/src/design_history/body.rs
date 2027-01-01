@@ -750,7 +750,16 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
     // Keep opaque options refused even when their values look like typed facts.
+    let plane = value
+        .pointer("/mode/tools")
+        .filter(|tools| kind(operation) == Some("split") && kind(tools) == Some("plane"));
     for key in ["native_options", "source_settings"] {
+        // A plane has no edge to extend from.
+        let extended = json!({"f3d:extend_splitting_tool":
+            {"kind":"bool","value":{"kind":"literal","value":true}}});
+        if plane.is_some() && key == "source_settings" && value.get(key) == Some(&extended) {
+            continue;
+        }
         if value
             .get(key)
             .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
@@ -803,6 +812,23 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         return Err("its split mode or kept pieces are not supported yet".into());
     }
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
+    if plane.is_some() && label == "split_body" && mode.get("method").is_none() {
+        // A typed pick needs no proof from the source's own record of it.
+        let mut stated = tools.clone();
+        if let Some(pick) = stated.pointer_mut("/inputs/0/reference/value/picks/value/0") {
+            if pick.pointer("/target/kind").and_then(Value::as_str) == Some("datum") {
+                pick.as_object_mut().map(|fields| fields.remove("native"));
+            }
+        }
+        let datum = super::datum::coincident_target(&stated)
+            .filter(|target| kind(target) == Some("datum"))
+            .and_then(|target| target.pointer("/value/feature"))
+            .ok_or("its splitting plane is not one datum plane")?;
+        return Ok(
+            json!({"kind":label,"value":{"targets":targets,"extend":true,
+            "tool":{"kind":"plane","value":{"plane":datum}}}}),
+        );
+    }
     if kind(tools) != Some("geometry") {
         return Err("its splitting tool is not supported yet".into());
     }

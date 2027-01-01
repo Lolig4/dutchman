@@ -521,3 +521,37 @@ fn only_a_selection_without_any_resolved_pick_is_left_to_the_record() {
     assert!(!unpicked(Some(&selection(json!([])))));
     assert!(!unpicked(None));
 }
+
+#[test]
+fn a_body_split_by_a_datum_plane_ignores_the_extension_of_the_plane() {
+    let split = |settings: Value, target: Value| {
+        normalize(
+            &json!({"kind":"split","value":{"native_options":{},"source_settings":settings,"mode":{
+            "kind":"by_tools","targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"b"}]}]}},
+            "tools":{"kind":"plane","after":[],"resolved_in":{},"inputs":[{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named","value":[{"target":target,"native":{"codec":"test"}}]}}}}]},
+            "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
+        )
+    };
+    let extended = |value: bool| {
+        json!({"f3d:extend_splitting_tool":
+            {"kind":"bool","value":{"kind":"literal","value":value}}})
+    };
+    let datum = json!({"kind":"datum","value":{"feature":"plane"}});
+    for settings in [json!({}), extended(true)] {
+        let row = split(settings, datum.clone()).unwrap();
+        assert_eq!(row["kind"], "split_body");
+        assert_eq!(
+            row["value"]["tool"],
+            json!({"kind":"plane","value":{"plane":"plane"}})
+        );
+    }
+    assert!(split(extended(false), datum).is_err());
+    let face = json!({"kind":"face","value":"f"});
+    assert!(split(json!({}), face)
+        .unwrap_err()
+        .contains("not one datum plane"));
+}
