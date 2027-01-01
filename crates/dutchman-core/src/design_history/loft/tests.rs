@@ -270,3 +270,22 @@ fn unread_loft_targets_use_only_the_sole_stored_input_body() {
         "named loft combination targets are not supported yet"
     );
 }
+
+#[test]
+fn a_solid_loft_keeps_the_input_bodies_it_is_limited_to() {
+    let mut doc = document();
+    let output = "/design/features/2/definition/operation/value/output";
+    let pick = |body: &str| json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":body}]});
+    *doc.pointer_mut(output).unwrap() = json!({"body":{"kind":"solid"},"boolean":{
+        "kind":"apply","op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"named","value":[pick("a")]}}}});
+    let inputs = |bodies: Value| vec![json!({"id":"in","input_of":"loft","bodies":bodies})];
+    let row = operand_with_inputs(&doc, inputs(json!(["a", "b"]))).unwrap();
+    assert_eq!(row["op"], "join");
+    assert_eq!(row["targets"], json!({"kind":"bodies","value":["a"]}));
+    // The only body there is needs no list.
+    let row = operand_with_inputs(&doc, inputs(json!(["a"]))).unwrap();
+    assert_eq!(row.get("targets"), None);
+    // A body that is not there before the loft is no target.
+    assert!(operand_with_inputs(&doc, inputs(json!(["b", "c"]))).is_err());
+}

@@ -253,6 +253,16 @@ pub(crate) fn map(
     } else {
         operation(definition.get("op"))?
     };
+    let targets = definition
+        .get("targets")
+        .map(|selection| {
+            if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+                return Err("its loft targets need a newer SolidCraft; choose a newer target to keep this feature editable".to_owned());
+            }
+            super::modify::body_names(feature, selection, ctx)
+                .map_err(|reason| format!("its loft target bodies could not be mapped: {reason}"))
+        })
+        .transpose()?;
     let body_names = body_names(feature, ctx, operation);
 
     let id = ctx.id();
@@ -274,6 +284,9 @@ pub(crate) fn map(
         }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));
+        }
+        if let Some(targets) = targets {
+            fields.insert("targets".to_owned(), json!(targets));
         }
     }
     ctx.native_loft_replay_required |= definition.get("native_option_names").is_some();

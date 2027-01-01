@@ -50,6 +50,25 @@ pub(super) fn project(
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
+/// The bodies a solid loft is limited to, proven against the input state of `feature`.
+fn target_bodies(
+    targets: &Value,
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    let refusal = || "named loft combination targets are not supported yet".to_owned();
+    let mut selection = targets.clone();
+    let fields = selection.as_object_mut().ok_or_else(refusal)?;
+    if output.get("body").and_then(kind) != Some("solid")
+        || fields.remove("kind") != Some(json!("selected"))
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return Err(refusal());
+    }
+    let bodies = super::body::input_bodies(&selection, feature, plan)?;
+    Ok(json!({"kind":"bodies","value":bodies}))
+}
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {
@@ -374,8 +393,11 @@ fn normalize(
         Some("new_body") => "new_body",
         Some("apply") => {
             let b = boolean.ok_or("loft combination is missing")?;
-            if b.get("targets").is_some() {
-                return Err("named loft combination targets are not supported yet".into());
+            if let Some(targets) = b.get("targets") {
+                object.insert(
+                    "targets".into(),
+                    target_bodies(targets, &output, feature, plan)?,
+                );
             }
             b.get("op")
                 .and_then(kind)
