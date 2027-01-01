@@ -15,7 +15,7 @@ const REACH: f64 = crate::tolerances::FACE_POSITION_MM;
 /// The shortest stretch (mm) of a curve that bounds a region.
 const SHORTEST: f64 = 10.0 * REACH;
 /// The nearest (mm) a point comes to a curve.
-const CLEAR: f64 = 1e-3;
+const CLEAR: f64 = 2.5e-4;
 /// Outlines and sketches with more curves than this are left alone.
 const CURVES: usize = 1_000;
 /// Selections of more points than this are left alone.
@@ -407,6 +407,20 @@ mod tests {
 
     fn within(p: P2, low: P2, high: P2) -> bool {
         (0..2).all(|k| low[k] < p[k] && p[k] < high[k])
+    }
+
+    #[test]
+    fn a_sliver_beside_a_region_has_a_point_of_its_own() {
+        // A strip of 0.077 by 0.003 at its wide end, between a square and a slanted line.
+        let square = ring(&[[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]]);
+        let mut curves = square.clone();
+        curves.push(Piece::Line([2.0, 0.0], [2.0, 0.077]));
+        curves.push(Piece::Line([2.003, 0.0], [2.0, 0.077]));
+        let points = inside_of(&square, &curves).unwrap();
+        assert_eq!(points.len(), 2, "{points:?}");
+        assert!(points
+            .iter()
+            .any(|p| within(*p, [2.0, 0.0], [2.003, 0.077])));
     }
 
     /// Two long lines each way, crossing like a hash sign.

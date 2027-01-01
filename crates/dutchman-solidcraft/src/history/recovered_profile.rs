@@ -424,9 +424,11 @@ pub(super) fn changed_over(
     normal: V3,
     points: &[V3],
 ) -> Result<Vec<bool>, String> {
-    let op = match definition.get("op").and_then(Value::as_str) {
-        Some(op @ ("join" | "cut")) => op,
-        _ => return Err("only a cut or a join changes a body".to_owned()),
+    let (op, new) = match definition.get("op").and_then(Value::as_str) {
+        Some(op @ ("join" | "cut")) => (op, false),
+        // A new body is a join to nothing.
+        Some("new_body") => ("join", true),
+        _ => return Err("only a cut, a join or a new body takes a region".to_owned()),
     };
     let axis = match definition
         .pointer("/direction/kind")
@@ -443,13 +445,26 @@ pub(super) fn changed_over(
         .and_then(Value::as_str)
         .ok_or("it has no identity")?;
     let result = one_body(bodies(feature, ctx, id, false))?.ok_or("it has no result body")?;
-    let before_body = material_before(feature, ctx, id, op)?;
-    let (now, then) = (Tables::new(&result, WHY)?, Tables::new(&before_body, WHY)?);
-    let (faces, before_faces) = (now.faces(WHY)?, then.faces(WHY)?);
+    let now = Tables::new(&result, WHY)?;
+    let faces = now.faces(WHY)?;
     let edges: Vec<Vec<Edge>> = faces
         .iter()
         .map(|face| now.boundary(face.row))
         .collect::<Result<_, _>>()?;
+    let after = classify::Solid {
+        faces: &faces,
+        edges: &edges,
+    };
+    if new {
+        let nothing = classify::Solid {
+            faces: &[],
+            edges: &[],
+        };
+        return classify::changed(points, axis, slab, op, nothing, after);
+    }
+    let before_body = material_before(feature, ctx, id, op)?;
+    let then = Tables::new(&before_body, WHY)?;
+    let before_faces = then.faces(WHY)?;
     let before_edges: Vec<Vec<Edge>> = before_faces
         .iter()
         .map(|face| then.boundary(face.row))
@@ -463,10 +478,7 @@ pub(super) fn changed_over(
             faces: &before_faces,
             edges: &before_edges,
         },
-        classify::Solid {
-            faces: &faces,
-            edges: &edges,
-        },
+        after,
     )
 }
 
@@ -4240,6 +4252,7 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 
 mod classify;
 mod free;
+pub(super) use free::chords;
 pub(super) mod volume;
 
 #[cfg(test)]

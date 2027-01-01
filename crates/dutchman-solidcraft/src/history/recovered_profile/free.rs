@@ -7,6 +7,8 @@ const CLEAR: f64 = 1e-3;
 /// Points taken on each span of a spline, and on a whole one at most.
 const SPAN_POINTS: usize = 256;
 const MOST_POINTS: usize = 16_384;
+/// Lines taken for a whole spline at most.
+const MOST_CHORDS: usize = 512;
 
 /// An unweighted spline with clamped ends.
 #[derive(Clone, Debug)]
@@ -114,7 +116,7 @@ impl Curve {
             .zip(rest)
             .map(|([x, y], [z, _])| [x, y, z])
             .collect();
-        let along = along(degree, &knots, &poles)?;
+        let along = along(degree, &knots, &poles, SPAN_POINTS)?;
         Some(Self {
             degree,
             knots,
@@ -266,13 +268,50 @@ pub(super) fn seen_near(edge: &Edge, p: V3, axis: V3) -> bool {
         .any(|(a, b)| beside(flat(*a), flat(*b)) <= CLEAR)
 }
 
-/// Points along a clamped spline, evenly over each of its spans.
-fn along(degree: usize, knots: &[f64], poles: &[V3]) -> Option<Vec<V3>> {
+/// The ends of lines along the clamped spline that `poles` control, with even `knots` where none
+/// are given. No line lies more than `off` beside it. `None` when that takes too many.
+pub(in crate::history) fn chords(
+    degree: usize,
+    knots: Option<Vec<f64>>,
+    poles: &[V3],
+    off: f64,
+) -> Option<Vec<V3>> {
+    let spans = poles
+        .len()
+        .checked_sub(degree)
+        .filter(|n| degree > 0 && *n > 0)?;
+    let knots = knots.unwrap_or_else(|| {
+        (0..=poles.len() + degree)
+            .map(|at| at.saturating_sub(degree).min(spans) as f64)
+            .collect()
+    });
+    if knots.len() != poles.len() + degree + 1 {
+        return None;
+    }
+    [4, 8, 16, 32, 64, 128, 256, 512]
+        .into_iter()
+        .take_while(|each| each * spans <= 2 * MOST_CHORDS)
+        .find_map(|each| {
+            let fine = along(degree, &knots, poles, each)?;
+            let close = fine.windows(3).step_by(2).all(|part| match part {
+                [a, middle, b] => {
+                    let (way, over) = (sub(*b, *a), sub(*middle, *a));
+                    let length = norm(way);
+                    length <= off || norm(cross(way, over)) / length <= off
+                }
+                _ => false,
+            });
+            close.then(|| fine.into_iter().step_by(2).collect())
+        })
+}
+
+/// Points along a clamped spline, evenly over each of its spans, at most `most` on one.
+fn along(degree: usize, knots: &[f64], poles: &[V3], most: usize) -> Option<Vec<V3>> {
     let spans: Vec<(usize, f64, f64)> = (degree..poles.len())
         .filter_map(|span| Some((span, *knots.get(span)?, *knots.get(span + 1)?)))
         .filter(|(_, from, to)| to > from)
         .collect();
-    let each = SPAN_POINTS.min(MOST_POINTS / spans.len().max(1)).max(4) & !1;
+    let each = most.min(MOST_POINTS / spans.len().max(1)).max(4) & !1;
     let mut out = vec![*poles.first()?];
     for (span, from, to) in spans {
         for step in 1..=each {
@@ -317,6 +356,33 @@ mod tests {
         assert!(norm(sub(half.ends().1, [0.0, 2.0, 3.0])) < 1e-12);
         assert_eq!(half.poles.len(), 3);
         assert!(arch(json!([0, 0, 0, 1, 1, 1]), [0.0, 1.5]).is_none());
+    }
+
+    #[test]
+    fn lines_along_a_free_curve_stay_as_close_as_asked() {
+        // x = 2t, y = 4t(1 - t) * 2 over one span.
+        let poles = [[0.0, 0.0, 0.0], [1.0, 4.0, 0.0], [2.0, 0.0, 0.0]];
+        let arch = |x: f64| 2.0 * x * (2.0 - x);
+        let (rough, fine) = (
+            chords(2, None, &poles, 1e-1).unwrap(),
+            chords(2, None, &poles, 1e-3).unwrap(),
+        );
+        assert!(rough.len() < fine.len());
+        for (points, off) in [(&rough, 1e-1), (&fine, 1e-3)] {
+            assert_eq!(points.first(), poles.first());
+            assert_eq!(points.last(), poles.last());
+            for pair in points.windows(2) {
+                let [x, y, _] = scale(add(pair[0], pair[1]), 0.5);
+                assert!((arch(x) - y).abs() <= 5.0 * off, "{x} {y}");
+                assert!((arch(pair[0][0]) - pair[0][1]).abs() < 1e-12);
+            }
+        }
+        assert!(chords(2, None, &poles, 1e-10).is_none());
+        assert!(chords(3, None, &poles, 1.0).is_none());
+        // Knots of its own that say the same.
+        let knots = Some(vec![2.0, 2.0, 2.0, 7.0, 7.0, 7.0]);
+        assert_eq!(chords(2, knots, &poles, 1e-3).as_ref(), Some(&fine));
+        assert!(chords(2, Some(vec![0.0; 5]), &poles, 1.0).is_none());
     }
 
     #[test]

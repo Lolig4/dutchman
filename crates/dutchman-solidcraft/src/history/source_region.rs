@@ -18,12 +18,18 @@ const FIELD: &str = "profile_on_source";
 /// How far (mm) a recorded edge lies from the sketch curve that made it.
 const REACH: f64 = crate::tolerances::FACE_POSITION_MM;
 
+/// How far (mm) the lines taken for a free curve pass beside it at most: less than a point that
+/// names a region stays clear of every curve.
+const CHORD: f64 = 1e-4;
+
 /// A curve in model space.
 enum Drawn {
     Line(V3, V3),
     Circle(V3, f64),
     /// Center, ends in counter-clockwise order seen along the normal, and that normal.
     Arc(V3, V3, V3, V3),
+    /// Points along a free curve, close enough together to take the lines between them for it.
+    Free(Vec<V3>),
 }
 
 fn near(a: V3, b: V3) -> bool {
@@ -42,6 +48,25 @@ impl Drawn {
             "line" => Self::Line(at("a")?, at("b")?),
             "circle" => Self::Circle(at("c")?, row.get("r")?.as_f64()?),
             "arc" => Self::Arc(at("c")?, at("a")?, at("b")?, on.normal),
+            "spline" if row.get("control").and_then(Value::as_bool) == Some(true) => {
+                let poles = row
+                    .get("pts")?
+                    .as_array()?
+                    .iter()
+                    .map(|index| {
+                        let index = usize::try_from(index.as_u64()?).ok()?;
+                        Some(on.world(on.points.get(index)?.1))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let degree = usize::try_from(row.get("degree")?.as_u64()?).ok()?;
+                let knots: Option<Vec<f64>> = match row.pointer("/nurbs/knots") {
+                    Some(knots) => Some(serde_json::from_value(knots.clone()).ok()?),
+                    None => None,
+                };
+                Self::Free(super::recovered_profile::chords(
+                    degree, knots, &poles, CHORD,
+                )?)
+            }
             _ => return None,
         })
     }
@@ -55,6 +80,11 @@ impl Drawn {
             (Self::Arc(c, a, b, n), Self::Arc(d, e, f, m)) => {
                 let ends = if dot(*n, *m) > 0.0 { (e, f) } else { (f, e) };
                 near(*c, *d) && near(*a, *ends.0) && near(*b, *ends.1)
+            }
+            (Self::Free(a), Self::Free(b)) => {
+                a.len() == b.len()
+                    && (a.iter().zip(b).all(|(a, b)| near(*a, *b))
+                        || a.iter().zip(b.iter().rev()).all(|(a, b)| near(*a, *b)))
             }
             _ => false,
         }
@@ -180,12 +210,13 @@ fn by_material(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) 
         .find(|row| row.get("id").and_then(Value::as_u64) == Some(into.feature))?;
     let curves = solid(row, into)?;
     // A curve of another kind divides regions in a way not followed here.
-    let (ids, pieces): (Vec<&str>, Vec<Piece>) = curves
+    let (ids, pieces): (Vec<&str>, Vec<Vec<Piece>>) = curves
         .iter()
-        .map(|(id, curve)| Some((*id, piece(curve.as_ref()?, into))))
+        .map(|(id, curve)| Some((*id, pieces(curve.as_ref()?, into))))
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .unzip();
+    let pieces = pieces.concat();
     let points = region_points::every(&pieces)?;
     let world: Vec<V3> = points
         .iter()
@@ -228,15 +259,21 @@ fn bounds(profiles: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The curve in the plane of `on`.
-fn piece(curve: &Drawn, on: &Mapped) -> Piece {
+/// The curve in the plane of `on`, a free one as the lines along it.
+fn pieces(curve: &Drawn, on: &Mapped) -> Vec<Piece> {
     let local = |at: V3| -> P2 {
         let mut origin = on.origin.into_iter();
         let d = at.map(|at| at - origin.next().unwrap_or(0.0));
         [dot(d, on.x_dir), dot(d, on.y_dir)]
     };
     let angle = |[cu, cv]: P2, [u, v]: P2| (v - cv).atan2(u - cu);
-    match *curve {
+    vec![match *curve {
+        Drawn::Free(ref along) => {
+            let steps = along.iter().zip(along.iter().skip(1));
+            return steps
+                .map(|(a, b)| Piece::Line(local(*a), local(*b)))
+                .collect();
+        }
         Drawn::Line(a, b) => Piece::Line(local(a), local(b)),
         Drawn::Circle(c, r) => Piece::Arc(local(c), r, 0.0, std::f64::consts::TAU),
         Drawn::Arc(c, a, b, normal) => {
@@ -254,7 +291,7 @@ fn piece(curve: &Drawn, on: &Mapped) -> Piece {
                 (angle(c, b) - start).rem_euclid(std::f64::consts::TAU),
             )
         }
-    }
+    }]
 }
 
 /// The regions `selection` picks on the sketch `outline`, named by points on `source`.
@@ -284,18 +321,22 @@ fn by_points(
             // The two sketches lie in one plane.
             let on = match edge {
                 Drawn::Line(a, ..) | Drawn::Circle(a, _) | Drawn::Arc(a, ..) => a,
+                // The lines taken for it run along no curve of the other sketch.
+                Drawn::Free(_) => return None,
             };
             let mut origin = source.1.origin.into_iter();
             let off = on.map(|on| on - origin.next().unwrap_or(0.0));
-            (dot(off, source.1.normal).abs() <= REACH).then(|| piece(&edge, source.1))
+            (dot(off, source.1.normal).abs() <= REACH).then(|| pieces(&edge, source.1))
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>()?
+        .concat();
     let curves = solid(source.0, source.1)?;
     // A curve of another kind divides regions in a way not followed here.
     let all_followed = curves.iter().all(|(_, curve)| curve.is_some());
     let (ids, pieces): (Vec<&str>, Vec<Piece>) = curves
         .iter()
-        .filter_map(|(id, curve)| Some((*id, piece(curve.as_ref()?, source.1))))
+        .filter_map(|(id, curve)| Some((*id, pieces(curve.as_ref()?, source.1))))
+        .flat_map(|(id, pieces)| pieces.into_iter().map(move |piece| (id, piece)))
         .unzip();
     let used = region_points::under(&edges, &pieces)?;
     let bounds: Vec<String> = used
@@ -693,6 +734,16 @@ mod tests {
         let ring = by_bodies("cut", &post, vec![whole.clone()], vec![stays]).unwrap();
         let inner = |p: &P2| (4.0..6.0).contains(&p[0]) && (4.0..6.0).contains(&p[1]);
         assert!(!ring.is_empty() && !ring.iter().any(inner), "{ring:?}");
+        // Every region of a new body, divided by a free curve, with none beside it.
+        let wave = json!({"id": "s", "construction": false, "geometry": {"kind": "nurbs", "curve": {
+            "degree": 3, "periodic": false, "knots": [0, 0, 0, 0, 1, 1, 1, 1],
+            "poles": {"kind": "non_rational", "points": [
+                {"u": 3.0, "v": 0.0}, {"u": 1.0, "v": 3.0},
+                {"u": 5.0, "v": 7.0}, {"u": 3.0, "v": 10.0}]}}}});
+        let curved = [wave, line("f", [7.0, 0.0], [7.0, 10.0])];
+        let left = slab("n", [0.0, 7.0], [0.0, 10.0], 4.0);
+        let new = by_bodies("new_body", &curved, Vec::new(), vec![left]).unwrap();
+        assert!(new.len() == 2 && new.iter().all(|p| p[0] < 7.0), "{new:?}");
         // Changed along half the height only.
         let low = slab("l", [0.0, 10.0], [0.0, 10.0], 2.0);
         assert_eq!(by_bodies("cut", &[], vec![whole], vec![low]), None);
