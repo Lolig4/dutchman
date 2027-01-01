@@ -1979,7 +1979,7 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     assert_eq!(
         without_target_line(&stdout).join("\n"),
         format!(
-            "SolidWorks .sldprt: reads geometry\nconverted  {cube} -> {} (geometry without history)",
+            "SolidWorks .sldprt: reads geometry\nconverted  {cube} -> {} (geometry without history: the design carries no feature history)",
             output.display()
         )
     );

@@ -784,6 +784,11 @@ fn line_of(result: &Value) -> String {
                 }
                 _ => written.to_owned(),
             }
+        } else if let (Some("import"), Some(reason)) = (
+            result.get("mode").and_then(Value::as_str),
+            crate::present::flat_reason(result),
+        ) {
+            format!("{written}: {reason}")
         } else {
             written.to_owned()
         };

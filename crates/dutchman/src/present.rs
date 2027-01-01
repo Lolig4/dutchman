@@ -862,6 +862,18 @@ fn unchecked_missing(report: &Value) -> bool {
     !checked_geometry && !checked
 }
 
+/// Why a design was written without its history, where the conversion states it.
+pub(crate) fn flat_reason(report: &Value) -> Option<&str> {
+    report
+        .get("losses")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|loss| loss.get("subject").and_then(Value::as_str) == Some("history"))
+        .filter_map(|loss| loss.get("message").and_then(Value::as_str))
+        .find_map(|message| message.strip_prefix("flattened: "))
+}
+
 /// What was written, in a sentence.
 pub fn outcome(report: &Value) -> String {
     if crate::tool_library::is_report(report) {
@@ -870,15 +882,7 @@ pub fn outcome(report: &Value) -> String {
     let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
     if text == "Geometry without history." {
-        if let Some(reason) = report
-            .get("losses")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|loss| loss.get("subject").and_then(Value::as_str) == Some("history"))
-            .filter_map(|loss| loss.get("message").and_then(Value::as_str))
-            .find_map(|message| message.strip_prefix("flattened: "))
-        {
+        if let Some(reason) = flat_reason(report) {
             text = format!("Geometry without history: {reason}.");
         }
     }
