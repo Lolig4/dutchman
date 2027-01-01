@@ -551,6 +551,8 @@ pub(super) fn map(
             return Some(found);
         }
     }
+    // Why the recorded body did not give the profile.
+    let mut unread = None;
     if inferred_profile {
         if let Some(found) = recorded(
             feature,
@@ -561,6 +563,7 @@ pub(super) fn map(
             final_state,
             check,
             &mut answers,
+            &mut unread,
         ) {
             return Some(found);
         }
@@ -602,7 +605,7 @@ pub(super) fn map(
     }
     Some(Err(if tried > 0 {
         // What kept the last reading from being written says more than the reading that differs.
-        match mapping_failure.or(known) {
+        match mapping_failure.or(unread).or(known) {
             Some(why) => format!("{unconfirmed}: {why}"),
             None => unconfirmed.to_owned(),
         }
@@ -1235,6 +1238,7 @@ fn recorded(
     final_state: bool,
     check: &mut Check<'_>,
     answers: &mut Answers,
+    unread: &mut Option<String>,
 ) -> Option<Result<Mapped, String>> {
     if super::operation_kind(feature) != Some("extrude") {
         return None;
@@ -1312,7 +1316,11 @@ fn recorded(
     };
     let mut candidate = feature.clone();
     *candidate.pointer_mut(&path)? = json!({"kind": "native", "value": native});
-    let mut trial = Trial::map(&candidate, None, ctx, history, params, &mut failure)?;
+    let mut why = None;
+    let Some(mut trial) = Trial::map(&candidate, None, ctx, history, params, &mut why) else {
+        *unread = why;
+        return None;
+    };
     if trial.ctx.measured != Some(super::recovered_profile::KIND) {
         return None;
     }
