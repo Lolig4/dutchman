@@ -503,29 +503,40 @@ impl StateIndex<'_> {
     pub fn moved_bodies(&self) -> BTreeSet<String> {
         let mut moved: BTreeSet<String> = marked(self.ir, MOVED).map(str::to_owned).collect();
         for feature in &self.ir.design.features {
-            let operation = &feature.definition.operation;
-            if !matches!(operation, FeatureOperation::Stored { .. }) {
-                continue;
-            }
-            let Some(recorded) = self.recorded(feature.id.as_str()) else {
-                continue;
-            };
-            let only = |rows: &[RecordedBody], others: &[RecordedBody]| {
-                rows.iter()
-                    .filter(|row| others.iter().all(|other| other.id != row.id))
-                    .filter_map(|row| Some((row.id.clone(), shape(&row.records)?)))
-                    .collect::<Vec<_>>()
-            };
-            let mut new = only(&recorded.after, &recorded.before);
-            for (id, gone) in only(&recorded.before, &recorded.after) {
-                // Each new body accounts for one that is gone.
-                if let Some(at) = new.iter().position(|(_, shape)| *shape == gone) {
-                    new.swap_remove(at);
-                    moved.insert(id);
-                }
-            }
+            let moves = self.moves(feature.id.as_str());
+            moved.extend(moves.into_iter().map(|(gone, _)| gone));
         }
         moved
+    }
+
+    /// The bodies the base feature `feature` moves, each with the new one that is in its place.
+    pub fn moves(&self, feature: &str) -> Vec<(String, String)> {
+        let stored = |row: &&Feature| {
+            matches!(row.definition.operation, FeatureOperation::Stored { .. })
+        };
+        let mut rows = self.ir.design.features.iter();
+        let Some(recorded) = rows
+            .find(|row| row.id.as_str() == feature)
+            .filter(stored)
+            .and_then(|_| self.recorded(feature))
+        else {
+            return Vec::new();
+        };
+        let only = |rows: &[RecordedBody], others: &[RecordedBody]| {
+            rows.iter()
+                .filter(|row| others.iter().all(|other| other.id != row.id))
+                .filter_map(|row| Some((row.id.clone(), shape(&row.records)?)))
+                .collect::<Vec<_>>()
+        };
+        let mut new = only(&recorded.after, &recorded.before);
+        let mut moves = Vec::new();
+        for (id, gone) in only(&recorded.before, &recorded.after) {
+            // Each new body accounts for one that is gone.
+            if let Some(at) = new.iter().position(|(_, shape)| *shape == gone) {
+                moves.push((id, new.swap_remove(at).0));
+            }
+        }
+        moves
     }
 
     /// Whether two stored states hold the same bodies, whatever their components' poses.

@@ -43,6 +43,17 @@ pub(crate) fn recorded(model: &Model) -> Vec<RecordedBody> {
     last.into_values().collect()
 }
 
+/// Whether the history goes on with the moved body `id`: it gave the body's name to the id the
+/// source holds it under after the move as well.
+pub(crate) fn handed_on(named: &[(String, String)], id: &str) -> bool {
+    let mut names = named.iter().filter(|(known, _)| known == id);
+    names.any(|(_, name)| {
+        named
+            .iter()
+            .any(|(other, held)| other != id && held == name)
+    })
+}
+
 /// Which of the bodies `replayed` each of the `moved` ones is, by its source id and its measures.
 /// A name the history gave the id (`named`) counts where its body has the measures; otherwise the
 /// one body with them that the history does not know as another one. `Err` says why there is none

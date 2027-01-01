@@ -1180,7 +1180,8 @@ impl SolidCraftWriter {
         {
             return Ok(None);
         }
-        let recorded = moved::recorded(model);
+        let mut recorded = moved::recorded(model);
+        recorded.retain(|body| !moved::handed_on(&history.named_bodies, &body.id));
         if recorded.is_empty() {
             return Ok(None);
         }

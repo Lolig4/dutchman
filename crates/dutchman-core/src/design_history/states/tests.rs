@@ -1193,6 +1193,12 @@ fn a_body_a_base_feature_moves_elsewhere_is_marked_as_moved() {
         index.moved_bodies(),
         ["synthetic:earlier:body#0".to_owned()].into()
     );
+    let [(gone, new)] = &index.moves(&feature_id(2))[..] else {
+        panic!("one moved body")
+    };
+    assert_eq!(gone, "synthetic:earlier:body#0");
+    assert_eq!(new, "synthetic:moved:body#0");
+    assert!(index.moves(&feature_id(1)).is_empty());
     // A component's slice carries the mark, without the feature that moves.
     let mut slice = history(|_, _| Vec::new());
     super::mark_moved(&mut slice, &index.moved_bodies());

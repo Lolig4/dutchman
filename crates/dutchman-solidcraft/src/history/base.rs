@@ -44,6 +44,54 @@ pub(super) fn holds_none(definition: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
+/// Whether all a base feature does is hand on bodies this history holds, as one that cuts a body
+/// out and pastes it into the component the history is of: the source then holds each in the same
+/// shape under a new id, and nothing under the old one. The bodies stay as they were built and get
+/// the new ids, so edits of the earlier steps still reach them; an import would be a second body.
+pub(super) fn hands_on(feature: &Value, definition: &Value, ctx: &mut Context) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let moves = ctx
+        .states()
+        .map_or_else(Vec::new, |states| states.moves(id));
+    let outputs = feature.get("outputs");
+    let listed = [outputs, definition.pointer("/bodies/value/bodies")];
+    let mut listed = listed
+        .into_iter()
+        .filter_map(|ids| ids.and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str);
+    listed.all(|body| moves.iter().any(|(_, new)| new == body)) && hand_on(id, &moves, ctx)
+}
+
+/// Gives the bodies of `moves` (old id, new id) their new ids, where the history holds all of them
+/// and none of the new ones; whether it did.
+fn hand_on(by: &str, moves: &[(String, String)], ctx: &mut Context) -> bool {
+    let named = |ctx: &Context, body: &str| {
+        let mut rows = ctx.named_bodies.iter();
+        rows.find(|(id, _)| id == body)
+            .map(|(_, name)| name.clone())
+    };
+    let names: Option<Vec<(String, String)>> = moves
+        .iter()
+        .map(|(gone, new)| {
+            let name = named(ctx, gone).filter(|_| named(ctx, new).is_none())?;
+            Some((new.clone(), name))
+        })
+        .collect();
+    let Some(names) = names.filter(|names| !names.is_empty()) else {
+        return false;
+    };
+    for (new, name) in names {
+        ctx.body_aliases.insert(new.clone());
+        ctx.generated_bodies
+            .push(((by.to_owned(), new.clone()), name.clone()));
+        ctx.named_bodies.push((new, name));
+    }
+    true
+}
+
 /// Maps a base feature whose operation is `definition`.
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let bodies = definition.get("bodies").unwrap_or(&Value::Null);
@@ -950,6 +998,30 @@ pub(crate) fn store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_cut_out_and_pasted_stays_the_one_the_history_made() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("made".into(), "Body 1".into()));
+        let to = |gone: &str, new: &str| (gone.to_owned(), new.to_owned());
+        // One this history doesn't hold, alone or beside one it does, and no move at all.
+        assert!(!hand_on("paste", &[to("other", "pasted")], &mut ctx));
+        let both = [to("made", "pasted"), to("other", "second")];
+        assert!(!hand_on("paste", &both, &mut ctx));
+        assert!(!hand_on("paste", &[], &mut ctx));
+        assert_eq!(ctx.named_bodies.len(), 1);
+        assert!(!super::super::moved::handed_on(&ctx.named_bodies, "made"));
+
+        assert!(hand_on("paste", &[to("made", "pasted")], &mut ctx));
+        assert_eq!(ctx.named_bodies[1], to("pasted", "Body 1"));
+        assert!(!ctx.body_name_shared("made", "Body 1"));
+        assert!(!ctx.body_name_shared("pasted", "Body 1"));
+        // It isn't taken out at the end as a body that went to another component.
+        assert!(super::super::moved::handed_on(&ctx.named_bodies, "made"));
+        // A body that is already there is not made a second time.
+        assert!(!hand_on("paste", &[to("made", "pasted")], &mut ctx));
+    }
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
