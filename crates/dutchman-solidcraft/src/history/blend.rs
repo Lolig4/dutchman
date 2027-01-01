@@ -3000,11 +3000,19 @@ pub(crate) fn cuts(
                 }
                 return Ok(cut);
             }
-            let mut orders: Vec<Cut> = [(a, b), (b, a)]
-                .into_iter()
-                .filter_map(|(first, second)| unequal.cut(input, body, first, second))
-                .filter(|cut| cut.shown(unequal))
-                .collect();
+            let shown = |ways: &[(V3, V3)]| -> Vec<Cut> {
+                ways.iter()
+                    .filter_map(|&(first, second)| unequal.cut(input, body, first, second))
+                    .filter(|cut| cut.shown(unequal))
+                    .collect()
+            };
+            let mut orders = shown(&[(a, b), (b, a)]);
+            // Where a face has an inward corner at the edge's ends, as at the bottom of a notch in
+            // it, its next edges lie opposite to where it runs from the edge.
+            if orders.is_empty() && !unequal.fillet && input.circle.is_none() {
+                let [c, d] = [a, b].map(|side| scale(side, -1.0));
+                orders = shown(&[(a, d), (d, a), (c, b), (b, c), (c, d), (d, c)]);
+            }
             // Equal offsets put the same lines on the faces either way round.
             let equal = unequal.fillet
                 && matches!(unequal.second, Second::Distance(second)
@@ -7111,6 +7119,33 @@ mod tests {
         assert!(!super::cut_as(found.as_slice(), "A", &vec![cube("A", 0.0)]));
         let error = |faces| cuts(&unequal(two, faces)).unwrap_err();
         assert!(error(vec![]).contains("no chamfer face"));
+        // The edge as the bottom of a notch in the front face: that face's next edges run up from
+        // it, and the face itself down.
+        let (from, to) = input.ends;
+        let up = |at: [f64; 3]| line(at, [at[0], at[1], at[2] + 5.0]);
+        let back = |at: [f64; 3]| line(at, [at[0], at[1] + 5.0, at[2]]);
+        let notch = vec![line(from, to), up(from), up(to), back(from), back(to)];
+        let notched = |faces| {
+            let bodies = vec![("A".to_owned(), notch.clone())];
+            super::cuts(
+                &unequal(two, faces),
+                std::slice::from_ref(&input),
+                &bodies,
+                &[],
+            )
+        };
+        let found = notched(vec![top_first(0.0)]).unwrap();
+        assert!(
+            super::near(found[0].points[0], [5.0, 1.0, 10.0]),
+            "{found:?}"
+        );
+        assert!(
+            super::near(found[0].points[1], [5.0, 0.0, 7.0]),
+            "{found:?}"
+        );
+        assert!(notched(vec![]).unwrap_err().contains("no chamfer face"));
+        let both = notched(vec![top_first(0.0), front_first(0.0)]).unwrap_err();
+        assert!(both.contains("both ways round"));
         assert!(error(vec![top_first(0.0), front_first(0.0)]).contains("both ways round"));
         // Without the top face's edge at one end, the faces cannot be told apart there.
         let mut open = cube("A", 0.0);
