@@ -239,8 +239,9 @@ pub(super) fn inside_of(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> 
 }
 
 /// A point in each region that curves running on from `outline` divide its inside into. `None`
-/// where a curve inside it touches none of those: it can bound a hole the outline leaves out.
-pub(super) fn divided(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
+/// where a curve inside it touches none of those: it can bound a hole the outline leaves out,
+/// unless `all_holes` says that the outline has every hole.
+pub(super) fn divided(outline: &[Piece], curves: &[Piece], all_holes: bool) -> Option<Vec<P2>> {
     if outline.len() > CURVES || curves.len() > CURVES {
         return None;
     }
@@ -268,7 +269,7 @@ pub(super) fn divided(outline: &[Piece], curves: &[Piece]) -> Option<Vec<P2>> {
         (loose, from) = (rest, met);
     }
     let points = inside_of(outline, &near)?;
-    (inside_of(outline, &joined)?.len() == points.len()).then_some(points)
+    (all_holes || inside_of(outline, &joined)?.len() == points.len()).then_some(points)
 }
 
 /// Whether `p` lies inside the closed `outline`; false where that can't be told.

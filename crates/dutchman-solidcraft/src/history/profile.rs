@@ -1606,23 +1606,44 @@ fn region_points(
     let outlines: Vec<Option<Vec<super::crossing::Piece>>> = regions
         .iter()
         .map(|region| {
-            if region.get("kind")?.as_str()? != "trimmed" {
-                return None;
-            }
-            let holes = region.get("hole_boundaries").and_then(Value::as_array);
-            let rings = std::iter::once(region.get("outer_boundary")?)
-                .chain(holes.into_iter().flatten())
-                .map(|ring| super::crossing::boundary_pieces(ring.as_array()?, &entities))
-                .collect::<Option<Vec<_>>>()?;
+            let of = |key: &str| region.get(key).and_then(Value::as_array);
+            let rings = match region.get("kind")?.as_str()? {
+                "trimmed" => std::iter::once(region.get("outer_boundary")?)
+                    .chain(of("hole_boundaries").into_iter().flatten())
+                    .map(|ring| super::crossing::boundary_pieces(ring.as_array()?, &entities))
+                    .collect::<Option<Vec<_>>>()?,
+                "loops" => std::iter::once(region.get("outer")?)
+                    .chain(of("holes").into_iter().flatten())
+                    .map(|index| {
+                        let members = source_members(ctx, sketch, index).ok()?;
+                        let whole = |member: &Value| {
+                            let id = member.get("entity")?.as_str()?;
+                            let mut named = entities.iter();
+                            let is = |entity: &&&Value| {
+                                entity.get("id").and_then(Value::as_str) == Some(id)
+                            };
+                            super::crossing::Piece::of(named.find(is)?)
+                        };
+                        members.iter().map(whole).collect::<Option<Vec<_>>>()
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                _ => return None,
+            };
             Some(rings.into_iter().flatten().collect())
         })
         .collect();
     let parts: Vec<Vec<P2>> = outlines
         .iter()
-        .map(|outline| {
+        .zip(regions)
+        .map(|(outline, region)| {
+            // A source that states one hole of a region states them all.
+            let all_holes = ["hole_boundaries", "holes"].iter().any(|key| {
+                let holes = region.get(*key).and_then(Value::as_array);
+                holes.is_some_and(|holes| !holes.is_empty())
+            });
             outline
                 .as_ref()
-                .and_then(|outline| super::region_points::divided(outline, &curves))
+                .and_then(|outline| super::region_points::divided(outline, &curves, all_holes))
                 .unwrap_or_default()
         })
         .collect();
@@ -2401,6 +2422,11 @@ mod tests {
 
     /// A square of 10 cut across by a circle around its corner, and `more` circles.
     fn crossed_square(more: &[([f64; 2], f64)]) -> Value {
+        holed_square(more, json!([]))
+    }
+
+    /// [`crossed_square`] with the holes the source states.
+    fn holed_square(more: &[([f64; 2], f64)], holes: Value) -> Value {
         let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let (mut model, mut mapped) = crossing_circles();
         let mut entities: Vec<Value> = (0..4)
@@ -2440,7 +2466,7 @@ mod tests {
         selected(
             &model,
             mapped,
-            json!([{"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": []}]),
+            json!([{"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": holes}]),
         )
     }
 
@@ -2542,6 +2568,24 @@ mod tests {
             1,
             "{selection}"
         );
+    }
+
+    #[test]
+    fn a_loose_loop_beside_a_stated_hole_is_part_of_the_region() {
+        // The source states one hole, so the other circle was drawn into the region later.
+        let hole = json!([[{"entity": "round2", "reversed": true,
+            "parameter_range": [0.0, std::f64::consts::TAU]}]]);
+        let circles = [([3.0, 3.0], 1.0), ([3.0, 7.0], 1.0)];
+        let selection = holed_square(&circles, hole);
+        let points: Vec<[f64; 2]> = serde_json::from_value(selection["points"].clone()).unwrap();
+        let within = |c: [f64; 2]| {
+            let near = points
+                .iter()
+                .filter(|p| (p[0] - c[0]).hypot(p[1] - c[1]) < 1.0);
+            near.count()
+        };
+        assert_eq!(points.len(), 3, "{selection}");
+        assert_eq!((within([3.0, 3.0]), within([3.0, 7.0])), (1, 0));
     }
 
     #[test]

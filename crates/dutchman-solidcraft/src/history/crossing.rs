@@ -323,7 +323,7 @@ fn inner_curves(
                 pieces.iter().all(|(region, _)| {
                     let outline = bounds.get(*region).into_iter().flatten();
                     let outline: Vec<Piece> = outline.map(|(_, piece)| *piece).collect();
-                    super::region_points::divided(&outline, &curves)
+                    super::region_points::divided(&outline, &curves, false)
                         .is_some_and(|points| points.len() == 1)
                 })
             };
@@ -1887,6 +1887,15 @@ pub(super) fn boundary_pieces(uses: &[Value], entities: &[&Value]) -> Option<Vec
     if stated
         .as_ref()
         .is_some_and(|pieces| pieces.iter().all(|p| matches!(p, Piece::Line(..))))
+    {
+        return stated;
+    }
+    // A whole circle is the same one either way.
+    let whole =
+        |p: &Piece| matches!(p, Piece::Arc(_, _, _, sweep) if sweep + EPS >= std::f64::consts::TAU);
+    if stated
+        .as_ref()
+        .is_some_and(|pieces| matches!(&pieces[..], [p] if whole(p)))
     {
         return stated;
     }
