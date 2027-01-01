@@ -1283,6 +1283,7 @@ impl Builder {
             "nurbs" => match spline(geometry.get("curve")) {
                 Ok(Spline {
                     degree,
+                    knots,
                     pieces,
                     smooth,
                 }) => {
@@ -1309,8 +1310,11 @@ impl Builder {
                                 }
                             })
                             .collect();
-                        self.curve(source, "s", construction,
-                            json!({"type": "spline", "pts": points, "control": true, "degree": degree}), &[]);
+                        let mut row = json!({"type": "spline", "pts": points, "control": true, "degree": degree});
+                        if let (Some(knots), Some(fields)) = (&knots, row.as_object_mut()) {
+                            fields.insert("nurbs".to_owned(), json!({"knots": knots}));
+                        }
+                        self.curve(source, "s", construction, row, &[]);
                         previous_end = points.last().copied();
                         if let Some(Shape::Curve(curve)) =
                             source.and_then(|id| self.shapes.get_mut(id))
@@ -1812,12 +1816,15 @@ const EVEN: f64 = 1e-9;
 #[derive(Debug)]
 struct Spline {
     degree: u64,
+    /// The knots of the one piece, where they are not evenly spaced.
+    knots: Option<Vec<f64>>,
     pieces: Vec<Vec<P2>>,
     smooth: Vec<bool>,
 }
 
-/// A CADIR spline as one uniform control spline or exact Bézier pieces. Periodic
-/// curves are clamped first; nonuniform knots are inserted to full degree multiplicity.
+/// A CADIR spline as one control spline, or as exact Bézier pieces where it is periodic or has
+/// a corner. Periodic curves are clamped first; the knots of pieces are inserted to full degree
+/// multiplicity.
 fn spline(curve: Option<&Value>) -> Result<Spline, String> {
     spline_parts(curve, false)
 }
@@ -1917,6 +1924,7 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     if clamped && even && !bezier {
         return Ok(Spline {
             degree,
+            knots: None,
             pieces: vec![points],
             smooth: Vec::new(),
         });
@@ -1940,12 +1948,21 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
             *count += 1;
         }
     }
+    let degree_usize = order - 1;
+    // Without a corner it stays the one curve it is, and sweeps one face.
+    if !bezier && !periodic && interior.iter().all(|(_, count)| *count < degree_usize) {
+        return Ok(Spline {
+            degree,
+            knots: Some(knots),
+            pieces: vec![points],
+            smooth: Vec::new(),
+        });
+    }
     if interior.len() + 1 > 200 {
         return Err(
             "its spline needs more than 200 exact pieces; this is not supported yet".to_owned(),
         );
     }
-    let degree_usize = order - 1;
     let smooth = interior
         .iter()
         .map(|(_, multiplicity)| *multiplicity < degree_usize)
@@ -1966,6 +1983,7 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
         .collect();
     Ok(Spline {
         degree,
+        knots: None,
         pieces,
         smooth,
     })
@@ -2576,8 +2594,17 @@ mod tests {
         assert_eq!(spline(Some(&uniform)).unwrap().pieces, vec![five.to_vec()]);
         let bezier = nurbs(2, &[0.0, 0.0, 0.0, 2.0, 2.0, 2.0], &five[..3]);
         assert!(spline(Some(&bezier)).is_ok());
-        let uneven = nurbs(3, &[0.0, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0, 1.0], &five);
-        let Spline { pieces, smooth, .. } = spline(Some(&uneven)).unwrap();
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0, 1.0];
+        let uneven = nurbs(3, &knots, &five);
+        let whole = spline(Some(&uneven)).unwrap();
+        assert_eq!(whole.knots.as_deref(), Some(&knots[..]));
+        assert_eq!(whole.pieces, vec![five.to_vec()]);
+        let mut builder = Builder::default();
+        let source = json!({"id": "s", "geometry": {"kind": "nurbs", "curve": uneven}});
+        builder.entity(&source, &mut Report::default()).unwrap();
+        assert_eq!(builder.curves.len(), 1);
+        assert_eq!(builder.curves[0]["nurbs"], json!({"knots": knots}));
+        let Spline { pieces, smooth, .. } = spline_parts(Some(&uneven), true).unwrap();
         assert_eq!(smooth, vec![true]);
         assert_eq!(pieces.len(), 2);
         assert_eq!(pieces[0].last(), pieces[1].first());
@@ -2647,7 +2674,8 @@ mod tests {
         knots.extend((1..=200).map(|i| (i as f64 / 201.).powi(2)));
         knots.extend([1.; 4]);
         let curve = nurbs(3, &knots, &poles);
-        assert!(spline(Some(&curve))
+        assert_eq!(spline(Some(&curve)).unwrap().pieces.len(), 1);
+        assert!(spline_parts(Some(&curve), true)
             .unwrap_err()
             .contains("200 exact pieces"));
         let mut curve = nurbs(3, &[0., 0., 0., 0., 0.3, 1., 1., 1., 1.], &poles[..5]);
@@ -2659,7 +2687,7 @@ mod tests {
         for p in curve["poles"]["points"].as_array_mut().unwrap() {
             p["weight"] = json!(2.0);
         }
-        assert_eq!(spline(Some(&curve)).unwrap().pieces.len(), 2);
+        assert_eq!(spline_parts(Some(&curve), true).unwrap().pieces.len(), 2);
     }
 
     // Cox–de Boor basis evaluation, independent of the insertion implementation.
