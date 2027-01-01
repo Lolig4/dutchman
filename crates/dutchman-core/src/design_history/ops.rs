@@ -1623,6 +1623,8 @@ fn extrude(
     }
     if let Some(span) = operation.get("span") {
         let span = &extent::ending_on_datums(span, feature, plan);
+        let heights = plan.symmetric_heights.get(feature);
+        let span = &extent::measured(span, heights.map(Vec::as_slice), binder);
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;

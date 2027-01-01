@@ -1,5 +1,7 @@
 //! Spans and limits of extrusions and revolutions as the extents the mappers read.
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use super::json::{at_input, kind, payload, state_input_after};
@@ -186,6 +188,108 @@ pub(super) fn on_datum(construction: &Value, feature: &str, plan: &super::Plan) 
         Some(settled)
     };
     settled().unwrap_or_else(|| construction.clone())
+}
+
+/// How far apart two planes that count as one may lie, in millimetres.
+const SAME_HEIGHT: f64 = 1e-6;
+
+/// How far the flat faces `feature` made parallel to the face it starts on lie from that face,
+/// where `feature` is a symmetric extrude whose source leaves its measure open. A plane that
+/// held a face before is not counted.
+pub(super) fn new_heights(
+    feature: &Value,
+    states: &super::states::StateIndex<'_>,
+) -> Option<Vec<f64>> {
+    let operation = feature.pointer("/definition/operation")?;
+    let extrude = payload(operation);
+    let span = extrude.get("span").filter(|span| {
+        kind(span) == Some("symmetric")
+            && span.get("measure").is_none_or(Value::is_null)
+            && span.get("limit").is_none_or(Value::is_null)
+    });
+    let origin = extrude
+        .get("origin")
+        .filter(|origin| kind(origin) == Some("faces"));
+    if kind(operation) != Some("extrude") || span.is_none() {
+        return None;
+    }
+    let [pick] = origin?
+        .pointer("/value/faces/picks/value")?
+        .as_array()?
+        .as_slice()
+    else {
+        return None;
+    };
+    let start = pick.pointer("/witness/surface")?;
+    let start = (kind(start) == Some("plane")).then(|| flat(start))??;
+    let recorded = states.recorded(feature.get("id")?.as_str()?)?;
+    let heights = |bodies: &[super::states::RecordedBody], known: &BTreeSet<String>| {
+        let mut heights = Vec::new();
+        for body in bodies {
+            let faces = body.records.faces.iter();
+            for face in faces.filter(|face| !known.contains(face.id.as_str())) {
+                let mut surfaces = body.records.surfaces.iter();
+                let height = surfaces
+                    .find(|surface| surface.id == face.surface)
+                    .and_then(|surface| serde_json::to_value(&surface.geometry).ok())
+                    .and_then(|geometry| {
+                        let plane = geometry.get("value")?;
+                        let plane = (kind(plane) == Some("plane")).then(|| flat(plane))??;
+                        height(start, plane)
+                    });
+                heights.extend(height);
+            }
+        }
+        heights
+    };
+    let before = heights(&recorded.before, &BTreeSet::new());
+    let faces = recorded.before.iter().flat_map(|body| &body.records.faces);
+    let known = faces.map(|face| face.id.as_str().to_owned()).collect();
+    let mut made = heights(&recorded.after, &known);
+    made.retain(|height| before.iter().all(|old| (old - height).abs() > SAME_HEIGHT));
+    Some(made)
+}
+
+/// The origin and unit normal of a plane.
+fn flat(plane: &Value) -> Option<([f64; 3], [f64; 3])> {
+    let normal = super::json::vector(plane.get("normal")?)?;
+    let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+    let origin = super::json::vector(plane.get("origin")?)?;
+    (length > 0.0).then(|| (origin, normal.map(|n| n / length)))
+}
+
+/// How far `plane` lies from `start` along its normal, where the two are parallel.
+fn height(
+    (start, normal): ([f64; 3], [f64; 3]),
+    (origin, other): ([f64; 3], [f64; 3]),
+) -> Option<f64> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let [x, y, z] = start;
+    let [a, b, c] = origin;
+    let parallel = dot(normal, other).abs() >= 1.0 - 1e-12;
+    parallel.then(|| dot([a - x, b - y, c - z], normal))
+}
+
+/// `span` with what its symmetric amount measures, where only one of the two readings has a new
+/// face at its end. One end is enough: a cut has none where it leaves the body.
+pub(super) fn measured(span: &Value, heights: Option<&[f64]>, binder: &Binder<'_>) -> Value {
+    let mut span = span.clone();
+    let measure = heights.and_then(|heights| {
+        let amount = binder.number(span.get("amount")?).ok()?;
+        let ends_at = |half: f64| {
+            let mut heights = heights.iter();
+            heights.any(|height| (height.abs() - half).abs() <= SAME_HEIGHT)
+        };
+        match (ends_at(amount), ends_at(amount / 2.0)) {
+            (true, false) => Some("per_side"),
+            (false, true) => Some("total"),
+            _ => None,
+        }
+    });
+    if let (Some(measure), Some(fields)) = (measure, span.as_object_mut()) {
+        fields.insert("measure".to_owned(), json!(measure));
+    }
+    span
 }
 
 /// `span` with the planes it ends at read by [`on_datum`].
@@ -662,6 +766,35 @@ mod tests {
         let span = json!({"kind":"symmetric","measure":"half",
                           "amount":{"kind":"literal","value":f64::MAX}});
         assert!(total(&span, &binder).unwrap_err().contains("too large"));
+    }
+
+    #[test]
+    fn one_new_end_face_settles_what_a_symmetric_amount_measures() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"symmetric","amount":{"kind":"literal","value":4.0}});
+        let measure = |heights: Option<&[f64]>| {
+            let span = measured(&span, heights, &binder);
+            span.get("measure")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        assert_eq!(measure(Some(&[-4.0, 7.0])).as_deref(), Some("per_side"));
+        assert_eq!(measure(Some(&[2.0])).as_deref(), Some("total"));
+        // Faces at the end of both readings, or of none, leave it open.
+        for heights in [&[4.0, -2.0][..], &[3.0], &[]] {
+            assert_eq!(measure(Some(heights)), None);
+        }
+        assert_eq!(measure(None), None);
+        let plane = |x: f64, normal: [f64; 3]| ([x, 5.0, -1.0], normal);
+        assert_eq!(
+            height(plane(1.0, [1.0, 0.0, 0.0]), plane(3.0, [-1.0, 0.0, 0.0])),
+            Some(2.0)
+        );
+        assert_eq!(
+            height(plane(1.0, [1.0, 0.0, 0.0]), plane(3.0, [0.0, 1.0, 0.0])),
+            None
+        );
     }
 
     #[test]

@@ -429,6 +429,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    for id in &plan.order.members {
+        let extrude = plan.features.get(id);
+        if let Some(heights) = extrude.and_then(|row| extent::new_heights(row, &outputs_index)) {
+            plan.symmetric_heights.insert(id.clone(), heights);
+        }
+    }
     plan.effectless = plan
         .order
         .members
@@ -853,6 +859,9 @@ struct Plan {
     lost_targets: BTreeSet<String>,
     /// The bodies of the state stored before each combine whose result is stored too.
     combine_inputs: BTreeMap<String, BTreeSet<String>>,
+    /// How far the new flat faces of each symmetric extrude from a face lie from that face, where
+    /// the source leaves open whether its amount is the whole of the two sides or each of them.
+    symmetric_heights: BTreeMap<String, Vec<f64>>,
     /// The bodies other components make, where the design is a part cut out of a larger one.
     foreign_bodies: BTreeSet<String>,
     /// Delete Faces whose states before and after are stored.
@@ -1024,6 +1033,7 @@ impl Plan {
             effectless: BTreeSet::new(),
             lost_targets: BTreeSet::new(),
             combine_inputs: BTreeMap::new(),
+            symmetric_heights: BTreeMap::new(),
             foreign_bodies: BTreeSet::new(),
             recorded_deletes: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
