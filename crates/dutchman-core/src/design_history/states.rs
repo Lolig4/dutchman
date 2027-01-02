@@ -23,6 +23,7 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::geometry::procedural_surfaces::ProceduralSurfaceDefinition;
 use cadmpeg_ir::queries::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
@@ -30,10 +31,12 @@ use serde_json::{json, Value};
 pub mod measures;
 mod qualified;
 mod recorded;
+mod solved;
 pub(crate) use recorded::{
     foreign_marks, mark_elsewhere, mark_foreign, mark_held_elsewhere, mark_moved, mark_settled,
 };
 pub use recorded::{takes_from_elsewhere, Recorded, RecordedBody};
+pub use solved::solve_surfaces;
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1261,7 +1264,16 @@ fn sample_input(state: &StoredState, most: usize) -> Option<Value> {
     let entity_names = &state.names;
     let records = state.state.records();
     // Only the arenas read below: the points and curves of a state are most of it.
-    let rows = serde_json::to_value(Topology {
+    // The curves that surfaces are swept from, to read those surfaces by.
+    let swept: BTreeSet<&str> = records
+        .procedural_surfaces
+        .iter()
+        .filter_map(|made| match made.definition() {
+            ProceduralSurfaceDefinition::Extrusion(swept) => Some(swept.directrix().as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut rows = serde_json::to_value(Topology {
         bodies: records.bodies.clone(),
         regions: records.regions.clone(),
         shells: records.shells.clone(),
@@ -1270,9 +1282,17 @@ fn sample_input(state: &StoredState, most: usize) -> Option<Value> {
         coedges: records.coedges.clone(),
         edges: records.edges.clone(),
         surfaces: records.surfaces.clone(),
+        curves: records
+            .curves
+            .iter()
+            .filter(|curve| swept.contains(curve.id.as_str()))
+            .cloned()
+            .collect(),
+        procedural_surfaces: records.procedural_surfaces.clone(),
         ..Topology::default()
     })
     .ok()?;
+    solve_surfaces(&mut rows);
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
         rows.get(arena)
             .and_then(Value::as_array)

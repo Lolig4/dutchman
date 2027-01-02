@@ -35,92 +35,6 @@ fn slot_of_another(id: &str, after: &StoredStep) -> bool {
 /// turn from each other.
 const FLAT: f64 = 1e-6;
 
-/// Gives each surface of `topology` recorded as a spline swept along a straight way the spline
-/// surface that is: the spline's poles, and the same a whole sweep further.
-fn solve_extrusions(topology: &mut Value) {
-    let rows = |key: &str| {
-        let rows = topology.get(key).and_then(Value::as_array);
-        rows.into_iter().flatten()
-    };
-    let named = |key: &str, id: &str| {
-        rows(key).find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-    };
-    let solved: Vec<Option<Value>> = rows("surfaces")
-        .map(|surface| {
-            let geometry = surface.get("geometry")?;
-            if geometry.get("kind")?.as_str()? != "procedural" {
-                return None;
-            }
-            let made = geometry.pointer("/value/construction")?.as_str()?;
-            let made = named("procedural_surfaces", made)?.get("definition")?;
-            if made.get("kind")?.as_str()? != "extrusion" {
-                return None;
-            }
-            let curve = named("curves", made.get("directrix")?.as_str()?)?;
-            extruded(
-                curve.pointer("/geometry/value")?,
-                made.get("direction")?,
-                made.get("parameter_interval")?,
-            )
-        })
-        .collect();
-    let surfaces = topology.get_mut("surfaces").and_then(Value::as_array_mut);
-    for (surface, solved) in surfaces.into_iter().flatten().zip(solved) {
-        if let (Some(solved), Some(surface)) = (solved, surface.as_object_mut()) {
-            surface.insert("geometry".to_owned(), solved);
-        }
-    }
-}
-
-/// The spline surface that `curve`, over the whole of its `interval`, sweeps along `direction`.
-/// An interval of the negative parameters is the curve run backwards.
-fn extruded(curve: &Value, direction: &Value, interval: &Value) -> Option<Value> {
-    let number = |row: &Value, key: &str| row.get(key)?.as_f64();
-    let degree = curve.get("degree")?.as_u64()?;
-    let listed = curve.get("knots")?.as_array()?.iter().map(Value::as_f64);
-    let mut knots: Vec<f64> = listed.collect::<Option<_>>()?;
-    let poles = curve.get("poles")?;
-    let points = poles.get("points")?.as_array()?;
-    let domain = [
-        *knots.get(usize::try_from(degree).ok()?)?,
-        *knots.get(points.len())?,
-    ];
-    let periodic = curve.get("periodic").and_then(Value::as_bool) == Some(true);
-    let over = |[from, to]: [f64; 2]| *interval == json!([from, to]);
-    let backwards = over([-domain[1], -domain[0]]);
-    if periodic || !backwards && !over(domain) {
-        return None;
-    }
-    let moved = |p: &Value| {
-        let at = |key: &str| Some(number(p, key)? + number(direction, key)?);
-        Some(json!({"x": at("x")?, "y": at("y")?, "z": at("z")?}))
-    };
-    let mut rows = points
-        .iter()
-        .map(|pole| {
-            Some(match pole.get("point") {
-                Some(p) => json!([pole, {"point": moved(p)?, "weight": pole.get("weight")?}]),
-                None => json!([pole, moved(pole)?]),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if backwards {
-        rows.reverse();
-        knots = knots.iter().rev().map(|knot| -knot).collect();
-    }
-    Some(json!({"kind": "solved", "value": {
-        "kind": "nurbs",
-        "u_degree": degree,
-        "v_degree": 1,
-        "u_knots": knots,
-        "v_knots": [0.0, 0.0, 1.0, 1.0],
-        "u_periodic": false,
-        "v_periodic": false,
-        "normal_reversed": false,
-        "poles": {"kind": poles.get("kind")?, "rows": rows},
-    }}))
-}
-
 /// Gives each surface of `topology` recorded as a spline surface that is flat the plane it lies
 /// in: the source sweeps a straight line along a path into one, and the walls beside it are planes.
 fn flatten(topology: &mut Value) {
@@ -208,7 +122,7 @@ fn row(body: &RecordedBody, key: &str, feature: &str, ends: bool) -> Option<Valu
     let fields = topology.as_object_mut()?;
     let own = fields.remove("bodies")?.as_array()?.first()?.clone();
     fields.insert("body".to_owned(), own);
-    solve_extrusions(&mut topology);
+    dutchman_core::design_history::states::solve_surfaces(&mut topology);
     flatten(&mut topology);
     let mut row = json!({
         "id": format!("recorded:{key}:{feature}:{}", body.id),
@@ -401,53 +315,8 @@ pub(super) fn attach(
 
 #[cfg(test)]
 mod tests {
-    use super::{centers, flatten, lost_curves, slot, solve_extrusions};
+    use super::{centers, flatten, lost_curves, slot};
     use serde_json::json;
-
-    #[test]
-    fn a_spline_swept_along_a_straight_way_is_read_as_the_surface_it_makes() {
-        let at = |x: f64, y: f64| json!({"point": {"x": x, "y": y, "z": 0.0}, "weight": 1.0});
-        let topology = |interval: [f64; 2], kind: &str| {
-            json!({
-                "surfaces": [
-                    {"id": "flat", "geometry": {"kind": "solved", "value": {"kind": "plane"}}},
-                    {"id": "arch", "geometry": {"kind": "procedural",
-                        "value": {"construction": "made"}}}],
-                "curves": [{"id": "line", "geometry": {"kind": "solved", "value": {
-                    "kind": "nurbs", "degree": 2, "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                    "poles": {"kind": "rational",
-                        "points": [at(0.0, 0.0), at(1.0, 2.0), at(2.0, 0.0)]}}}}],
-                "procedural_surfaces": [{"id": "made", "surface": "arch", "definition": {
-                    "kind": kind, "directrix": "line", "parameter_interval": interval,
-                    "direction": {"x": 0.0, "y": 0.0, "z": 7.0}}}]
-            })
-        };
-        let mut read = topology([0.0, 1.0], "extrusion");
-        solve_extrusions(&mut read);
-        let arch = &read["surfaces"][1]["geometry"]["value"];
-        assert_eq!(
-            (&arch["u_degree"], &arch["v_degree"]),
-            (&json!(2), &json!(1))
-        );
-        assert_eq!(arch["poles"]["rows"][1][0], at(1.0, 2.0));
-        assert_eq!(arch["poles"]["rows"][1][1]["point"]["z"], 7.0);
-        assert_eq!(read["surfaces"][0], topology([0.0, 1.0], "")["surfaces"][0]);
-        let mut read = topology([-1.0, 0.0], "extrusion");
-        solve_extrusions(&mut read);
-        let arch = &read["surfaces"][1]["geometry"]["value"];
-        assert_eq!(arch["u_knots"], json!([-1.0, -1.0, -1.0, 0.0, 0.0, 0.0]));
-        assert_eq!(arch["poles"]["rows"][0][0], at(2.0, 0.0));
-        assert_eq!(arch["poles"]["rows"][2][0], at(0.0, 0.0));
-        // A part of the curve, and another way of making a surface.
-        for kept in [
-            topology([0.0, 0.5], "extrusion"),
-            topology([0.0, 1.0], "sweep"),
-        ] {
-            let mut read = kept.clone();
-            solve_extrusions(&mut read);
-            assert_eq!(read, kept);
-        }
-    }
 
     #[test]
     fn a_bodys_middle_is_that_of_the_box_it_reaches() {
