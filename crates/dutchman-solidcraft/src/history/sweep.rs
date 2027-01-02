@@ -219,6 +219,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             fields.insert("path_sketch".to_owned(), json!(0));
             fields.insert("path".to_owned(), json!([]));
             fields.insert("path_edges".to_owned(), json!(points));
+            // The replay of the whole history settles the body. Until then a replay of the
+            // steps so far needs one too, or it stops here.
+            if let Some(body) = path_owner(feature, definition.get("path"), ctx) {
+                fields.insert("path_body".to_owned(), json!(body));
+            }
             ctx.blends.push(super::blend::Pending {
                 feature: 0,
                 outcome: 0,
@@ -250,6 +255,28 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
     }
     Ok(out)
+}
+
+/// The name of the one body whose record before `feature` holds every edge of `path`.
+fn path_owner(feature: &Value, path: Option<&Value>, ctx: &Context) -> Option<String> {
+    let edges = path?.pointer("/value/edges")?.as_array()?;
+    let holds = |body: &Value| {
+        let held = body.pointer("/topology/edges").and_then(Value::as_array);
+        !edges.is_empty()
+            && held.is_some_and(|held| {
+                edges
+                    .iter()
+                    .all(|edge| held.iter().any(|row| row.get("id") == Some(edge)))
+            })
+    };
+    let mut owners = ctx.named_bodies.iter().filter(|(id, name)| {
+        ctx.named_bodies.iter().filter(|(_, n)| n == name).count() == 1
+            && super::recovered_pool::last_maker(ctx, feature, id).is_some_and(holds)
+    });
+    let ((_, name), None) = (owners.next()?, owners.next()) else {
+        return None;
+    };
+    Some(name.clone())
 }
 
 /// The SolidCraft sketch feature and curve ids a path of sketch curves uses; `what` names it
@@ -521,5 +548,32 @@ mod construction_tests {
             let result = spatial_curves(Some(&selection), &ctx, "path");
             assert_eq!(result.unwrap().1, vec!["w1"]);
         }
+    }
+
+    #[test]
+    fn the_body_of_a_path_is_the_one_whose_record_holds_its_edges() {
+        let body = |id: &str, edges: &[&str]| {
+            let edges: Vec<Value> = edges.iter().map(|id| json!({"id": id})).collect();
+            json!({"produced_by": "box", "topology": {"body": {"id": id}, "edges": edges}})
+        };
+        let source = json!({
+            "features": [{"id": "box"}, {"id": "sweep"}],
+            "history_bodies": [body("a", &["e1", "e2"]), body("b", &["e3"])],
+        });
+        let mut ctx = Context::testing(&source);
+        ctx.named_bodies = vec![("a".into(), "A".into()), ("b".into(), "B".into())];
+        let owner = |edges: Value, ctx: &Context| {
+            let path = json!({"kind": "historical_edges", "value": {"edges": edges}});
+            super::path_owner(&json!({"id": "sweep"}), Some(&path), ctx)
+        };
+        assert_eq!(owner(json!(["e1", "e2"]), &ctx).as_deref(), Some("A"));
+        assert_eq!(owner(json!(["e3"]), &ctx).as_deref(), Some("B"));
+        // Edges of two bodies, of none, and no edges at all name no body.
+        assert_eq!(owner(json!(["e1", "e3"]), &ctx), None);
+        assert_eq!(owner(json!(["e4"]), &ctx), None);
+        assert_eq!(owner(json!([]), &ctx), None);
+        // Nor does a name two bodies share.
+        ctx.named_bodies[1].1 = "A".into();
+        assert_eq!(owner(json!(["e1"]), &ctx), None);
     }
 }
