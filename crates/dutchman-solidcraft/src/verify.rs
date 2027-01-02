@@ -1730,7 +1730,10 @@ pub(crate) fn replay_named(
 ) -> (Outcome, Option<Vec<Placed>>, Option<Vec<String>>) {
     match evaluate(cli, timeout, "prefix", design) {
         Ok(Evaluation::Done(eval)) => match timeline_outcome(&eval) {
-            Some(outcome) => (outcome, None, None),
+            Some(outcome) => {
+                keep_refused(design);
+                (outcome, None, None)
+            }
             None => {
                 let (placed, names) = placed_bodies(&eval);
                 (Outcome::Matches, Some(placed), names)
@@ -1739,6 +1742,18 @@ pub(crate) fn replay_named(
         Ok(Evaluation::Failed(why)) => (Outcome::Unverified(why), None, None),
         Err(why) => (Outcome::Unverified(why), None, None),
     }
+}
+
+/// Keeps a `design` SolidCraft refuses in the folder `DUTCHMAN_REFUSED` names.
+pub(crate) fn keep_refused(design: &[u8]) {
+    use std::hash::{Hash, Hasher};
+    let Some(folder) = std::env::var_os("DUTCHMAN_REFUSED") else {
+        return;
+    };
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    design.hash(&mut hash);
+    let file = format!("{:016x}.sc", hash.finish());
+    let _ = std::fs::write(std::path::Path::new(&folder).join(file), design);
 }
 
 /// The bodies of an evaluation, and their names when it names every one.

@@ -1984,15 +1984,8 @@ impl SolidCraftWriter {
                 return Fit::Unknown;
             }
         }
-        // Keeps the design of a refused step in the folder the environment names.
         let refused = |why: String| {
-            if let Some(folder) = std::env::var_os("DUTCHMAN_REFUSED") {
-                use std::hash::{Hash, Hasher};
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                design.hash(&mut hash);
-                let file = format!("{:016x}.sc", hash.finish());
-                let _ = std::fs::write(std::path::Path::new(&folder).join(file), &design);
-            }
+            verify::keep_refused(&design);
             Fit::Differs(why)
         };
         match (outcome, bodies) {
