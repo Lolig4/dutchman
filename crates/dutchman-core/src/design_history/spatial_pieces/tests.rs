@@ -74,6 +74,77 @@ fn a_loop_of_line_pieces_is_one_planar_profile_with_a_piece_each() {
 }
 
 #[test]
+fn a_pick_without_an_interval_among_the_pieces_is_its_whole_curve() {
+    let (_, cut) = profile(&square(), &sides([false; 4])).unwrap().unwrap();
+    let entity = |id: &str| json!({"target":{"kind":"spatial_sketch_entity","value":id}});
+    let mut mixed = sides([false; 4]);
+    mixed[1] = entity("e1");
+    mixed[3] = entity("e3");
+    let (_, row) = profile(&square(), &mixed).unwrap().unwrap();
+    assert_eq!(row, cut);
+    // A whole arc runs between its own ends, and a whole spline over its own knots.
+    let arc = json!({"kind":"arc","start_angle":0.5,"end_angle":2.0});
+    assert_eq!(whole(&arc).unwrap(), [0.5, 2.0]);
+    let design = spline_and_line();
+    let (_, row) = profile(&design, &[entity("e"), pick("e1", [0.0, 10.0])])
+        .unwrap()
+        .unwrap();
+    assert_eq!(row["value"]["pieces"][0]["geometry"]["kind"], "nurbs");
+    // Another kind of domain is still refused.
+    mixed[1]["domain"] = json!({"kind":"whole","value":{}});
+    assert!(profile(&square(), &mixed)
+        .unwrap()
+        .unwrap_err()
+        .contains("not parameter intervals"));
+}
+
+#[test]
+fn pieces_of_several_loops_keep_their_loops_apart() {
+    let mut design = square();
+    let rows = design["spatial_sketch_entities"].as_array_mut().unwrap();
+    rows.push(
+        json!({"id":"hole","sketch":"s","construction":false,"roles":[],
+        "definition":{"kind":"free","value":{"kind":"bounded","value":{
+            "carrier":{"kind":"circle","center":xyz([5.0,5.0,0.0]),"axis":xyz([0.0,0.0,1.0]),
+                "ref_direction":xyz([1.0,0.0,0.0]),"radius":2.0},
+            "range":[0.0,std::f64::consts::TAU]}}}}),
+    );
+    rows.push(line("chord", [20.0, 2.0, 0.0], [20.0, -2.0, 0.0]));
+    rows.push(
+        json!({"id":"arc","sketch":"s","construction":false,"roles":[],
+        "definition":{"kind":"free","value":{"kind":"bounded","value":{
+            "carrier":{"kind":"circle","center":xyz([20.0,0.0,0.0]),"axis":xyz([0.0,0.0,1.0]),
+                "ref_direction":xyz([0.0,-1.0,0.0]),"radius":2.0},
+            "range":[0.0,std::f64::consts::PI]}}}}),
+    );
+    let entity = |id: &str| json!({"target":{"kind":"spatial_sketch_entity","value":id}});
+    let mut picks = vec![entity("hole")];
+    // The second side meets only the start of the first: the loop runs the other way round.
+    picks.extend(["e1", "e0", "e3", "e2", "chord", "arc"].map(entity));
+    picks.push(pick("e0", [0.0, 10.0]));
+    picks.extend(["e1", "e2", "e3"].map(entity));
+    let (_, row) = profile(&design, &picks).unwrap().unwrap();
+    let uses: Vec<(u64, bool)> = row["value"]["pieces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|piece| (piece["loop"].as_u64().unwrap(), piece["reversed"] == true))
+        .collect();
+    let same = |ring: u64, back: bool| [(ring, back); 4];
+    let mut expected = vec![(0, false)];
+    expected.extend(same(1, true));
+    expected.extend([(2, false), (2, false)]);
+    expected.extend(same(3, false));
+    assert_eq!(uses, expected);
+    // The last loop is left open.
+    picks.pop();
+    assert!(profile(&design, &picks)
+        .unwrap()
+        .unwrap_err()
+        .contains("do not close"));
+}
+
+#[test]
 fn pieces_that_do_not_meet_or_close_are_refused() {
     let mut short = sides([false; 4]);
     short[1] = pick("e1", [0.0, 9.0]);

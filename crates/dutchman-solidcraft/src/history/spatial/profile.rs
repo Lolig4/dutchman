@@ -421,7 +421,8 @@ fn pieces(value: &Value, ctx: &mut Context) -> Result<(String, Value), String> {
         y,
     };
     let mut entities = Vec::with_capacity(found.len());
-    let mut ring = Vec::with_capacity(found.len());
+    let mut rings: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut last = None;
     for (index, piece) in found.iter().enumerate() {
         let geometry = piece
             .get("geometry")
@@ -429,16 +430,21 @@ fn pieces(value: &Value, ctx: &mut Context) -> Result<(String, Value), String> {
         let (geometry, flipped) = frame.geometry(geometry)?;
         let key = format!("p{index}");
         entities.push(json!({"id":key,"construction":false,"geometry":geometry}));
-        ring.push((
-            key,
-            piece
-                .get("reversed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                ^ flipped,
-        ));
+        // The pieces of one loop follow one another.
+        let ring = piece.get("loop").and_then(Value::as_u64).unwrap_or(0);
+        if last != Some(ring) {
+            rings.push(Vec::new());
+            last = Some(ring);
+        }
+        let reversed = piece
+            .get("reversed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if let Some(pieces) = rings.last_mut() {
+            pieces.push((key, reversed ^ flipped));
+        }
     }
-    Planar::new(ctx, (origin, x, y), &entities, vec![ring])?.keep(ctx)
+    Planar::new(ctx, (origin, x, y), &entities, rings)?.keep(ctx)
 }
 
 #[cfg(test)]
@@ -511,13 +517,29 @@ mod tests {
         assert_eq!(selection["loops"][0].as_array().unwrap().len(), 4);
         let sketch = &ctx.extra[0];
         assert_eq!(sketch["plane"]["plane"]["origin"], json!([0.0, 0.0, 0.0]));
-        assert_eq!(ctx.sketches[&key].points.len(), 4);
+        // The four corners, each once, beside the origin every sketch has.
+        let corners_kept = ctx.sketches[&key]
+            .points
+            .iter()
+            .filter(|(id, _)| id != "origin")
+            .count();
+        assert_eq!(corners_kept, 4);
+        // Each loop is a boundary of its own.
+        let mut two = pieces(&corners);
+        let rows = two["value"]["pieces"].as_array_mut().unwrap();
+        let mut inner = pieces(&corners.map(|[x, y, z]| [x / 2.0 + 2.0, y / 2.0 + 2.0, z]))
+            ["value"]["pieces"]
+            .as_array()
+            .unwrap()
+            .clone();
+        inner.iter_mut().for_each(|piece| piece["loop"] = json!(1));
+        rows.extend(inner);
+        let (_, selection) = map(&two, &mut ctx).unwrap();
+        assert_eq!(selection["loops"].as_array().unwrap().len(), 2);
         // A piece that does not meet the one before it is no closed boundary.
-        let mut apart = corners;
-        apart[2] = [10.0, 9.0, 0.0];
-        assert!(map(&pieces(&apart), &mut ctx)
-            .unwrap_err()
-            .contains("not closed"));
+        let mut apart = pieces(&corners);
+        apart["value"]["pieces"][1]["geometry"]["end"] = xyz([10.0, 9.0, 0.0]);
+        assert!(map(&apart, &mut ctx).unwrap_err().contains("not closed"));
     }
 
     #[test]

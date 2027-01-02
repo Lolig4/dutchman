@@ -1611,6 +1611,15 @@ fn extrude(
     row.insert("start".to_owned(), json!({"kind": "unresolved"}));
     let mut reversed = match operation.get("direction") {
         None => None,
+        // Pieces of 3D sketch curves give a plane, not which of its two sides is the front; only
+        // the bodies stored on both sides of the step can tell a wrong one.
+        Some(direction)
+            if kind(direction) == Some("profile_normal")
+                && plan.spatial_profiles.states_no_side(feature)
+                && !plan.recorded_extrudes.contains(feature) =>
+        {
+            return Err("its direction is the normal of a 3D sketch profile that does not state which way it faces".into());
+        }
         Some(direction) if kind(direction) == Some("profile_normal") => {
             match direction.get("reversed").map(literal) {
                 None => Some(false),
@@ -1624,11 +1633,16 @@ fn extrude(
             }
         }
         Some(direction) if kind(direction) == Some("along") => {
-            // Resolve by sketch identity using the same frame as the profile mapper.
-            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
-            let normal = sketches
-                .normal(sketch)
-                .ok_or("its profile normal is not resolved")?;
+            // Resolve by sketch identity using the same frame as the profile mapper; a profile
+            // of 3D sketch curves has the plane it was read in.
+            let normal = match plan.spatial_profiles.normal(feature) {
+                Some(normal) => Some(normal),
+                None => {
+                    let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+                    sketches.normal(sketch)
+                }
+            }
+            .ok_or("its profile normal is not resolved")?;
             let travel = direction
                 .pointer("/direction/resolved")
                 .and_then(vector)

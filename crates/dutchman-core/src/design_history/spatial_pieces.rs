@@ -1,5 +1,6 @@
 //! A profile cut from pieces of 3D sketch curves: each pick is an interval of its curve's own
-//! parameter, and the pieces the source picks, in its order, bound one planar loop.
+//! parameter, or the whole curve where it states none, and the pieces the source picks, in its
+//! order, bound planar loops one after the other.
 //!
 //! SolidCraft extrudes a planar sketch, so the loop is written as a planar copy of those exact
 //! pieces. Nothing here infers a plane the source does not prove: an arc or circle states the
@@ -88,6 +89,30 @@ pub(super) fn profile(
     Some(read(design, selection, picks))
 }
 
+/// Whether the selection names curves of 3D sketches and nothing else.
+pub(super) fn names_curves(selection: &Value) -> bool {
+    selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            !picks.is_empty()
+                && picks.iter().all(|pick| {
+                    pick.pointer("/target/kind").and_then(Value::as_str)
+                        == Some("spatial_sketch_entity")
+                })
+        })
+}
+
+/// [`profile`] of a selection that may also name nothing but whole curves, which then lie in
+/// the plane they state themselves.
+pub(super) fn bounded(design: &Value, selection: &Value) -> Result<(String, Value), String> {
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    read(design, selection, picks)
+}
+
 fn read(design: &Value, selection: &Value, picks: &[Value]) -> Result<(String, Value), String> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
         || selection.get("native").is_some()
@@ -108,7 +133,9 @@ fn read(design: &Value, selection: &Value, picks: &[Value]) -> Result<(String, V
                 pick.keys()
                     .any(|key| !matches!(key.as_str(), "target" | "domain"))
             })
-            || pick.pointer("/domain/kind").and_then(Value::as_str) != Some("edge_interval")
+            || pick
+                .get("domain")
+                .is_some_and(|domain| kind(domain) != Some("edge_interval"))
         {
             return Err(
                 "its spatial profile pieces are not parameter intervals of 3D sketch curves".into(),
@@ -117,13 +144,15 @@ fn read(design: &Value, selection: &Value, picks: &[Value]) -> Result<(String, V
         let entity = payload(target)
             .as_str()
             .ok_or("its spatial profile piece identity is missing")?;
-        cut.push((
-            entity,
-            [
-                number(pick.pointer("/domain/value/start"))?,
-                number(pick.pointer("/domain/value/end"))?,
-            ],
-        ));
+        // A pick without an interval takes its whole curve.
+        let interval = match pick.get("domain") {
+            Some(domain) => Some([
+                number(domain.pointer("/value/start"))?,
+                number(domain.pointer("/value/end"))?,
+            ]),
+            None => None,
+        };
+        cut.push((entity, interval));
     }
     // Every piece is a curve of the one sketch the profile belongs to.
     let rows: BTreeMap<&str, &Value> = super::json::rows(design, "spatial_sketch_entities")
@@ -152,7 +181,11 @@ fn read(design: &Value, selection: &Value, picks: &[Value]) -> Result<(String, V
             .get(entity)
             .and_then(|row| row.get("geometry"))
             .ok_or_else(|| format!("its spatial profile curve {entity} has no geometry"))?;
-        pieces.push(piece(geometry, *interval)?);
+        let interval = match interval {
+            Some(interval) => *interval,
+            None => whole(geometry)?,
+        };
+        pieces.push(piece(geometry, interval)?);
     }
     let (origin, normal) = plane(&pieces)?;
     for piece in &pieces {
@@ -160,43 +193,14 @@ fn read(design: &Value, selection: &Value, picks: &[Value]) -> Result<(String, V
             return Err("its spatial profile pieces do not lie in one plane".into());
         }
     }
-    // The loop runs through the pieces in the source's order: each piece is turned whichever
-    // way makes it meet the piece before it. A closed loop has two directions, so the first
-    // piece keeps its own.
-    let mut reversed = vec![false; pieces.len()];
-    let mut running = pieces
-        .first()
-        .ok_or("its spatial profile has no pieces")?
-        .ends
-        .1;
-    for (index, piece) in pieces.iter().enumerate().skip(1) {
-        let (from, to) = piece.ends;
-        if distance(running, from) <= COINCIDENT {
-            running = to;
-        } else if distance(running, to) <= COINCIDENT {
-            reversed[index] = true;
-            running = from;
-        } else {
-            return Err(
-                "its spatial profile pieces do not join in the order the source picks them".into(),
-            );
-        }
-    }
-    let first = pieces
-        .first()
-        .ok_or("its spatial profile has no pieces")?
-        .ends
-        .0;
-    if distance(running, first) > COINCIDENT {
-        return Err("its spatial profile pieces do not close".into());
-    }
+    let uses = loops(&pieces)?;
     let u_axis = u_axis(&pieces, origin, normal)?;
     let pieces: Vec<Value> = pieces
         .iter()
-        .zip(reversed)
+        .zip(uses)
         .zip(&cut)
-        .map(|((piece, reversed), (entity, _))| {
-            json!({"entity":entity,"reversed":reversed,"geometry":piece.geometry})
+        .map(|((piece, (ring, reversed)), (entity, _))| {
+            json!({"entity":entity,"loop":ring,"reversed":reversed,"geometry":piece.geometry})
         })
         .collect();
     Ok((
@@ -206,6 +210,94 @@ fn read(design: &Value, selection: &Value, picks: &[Value]) -> Result<(String, V
             "plane":{"origin":xyz(origin),"normal":xyz(normal),"u_axis":xyz(u_axis)},
             "pieces":pieces}}),
     ))
+}
+
+/// The loop each piece belongs to, and whether that loop runs it backward. The loops run through
+/// the pieces in the source's order: each piece is turned whichever way makes it meet the piece
+/// before it, and the piece after the one that closes a loop begins the next. A closed loop has
+/// two directions; it takes the one its first piece has, unless the second only meets its start.
+fn loops(pieces: &[Piece]) -> Result<Vec<(usize, bool)>, String> {
+    let meets = |a: Point, b: Point| distance(a, b) <= COINCIDENT;
+    let mut uses = Vec::with_capacity(pieces.len());
+    let mut ring = 0;
+    // Where the open loop began, and where it has come to.
+    let mut open: Option<(Point, Point)> = None;
+    for (index, piece) in pieces.iter().enumerate() {
+        let (from, to) = piece.ends;
+        let (begin, reversed) = match open {
+            Some((begin, at)) if meets(at, from) => (begin, false),
+            Some((begin, at)) if meets(at, to) => (begin, true),
+            Some(_) => {
+                return Err(
+                    "its spatial profile pieces do not join in the order the source picks them"
+                        .into(),
+                )
+            }
+            None => {
+                let next = pieces.get(index + 1).map(|next| next.ends);
+                let joins = |at: Point| next.is_some_and(|(a, b)| meets(at, a) || meets(at, b));
+                let reversed = !meets(from, to) && !joins(to) && joins(from);
+                (if reversed { to } else { from }, reversed)
+            }
+        };
+        let end = if reversed { from } else { to };
+        uses.push((ring, reversed));
+        open = if meets(end, begin) {
+            ring += 1;
+            None
+        } else {
+            Some((begin, end))
+        };
+    }
+    match open {
+        None => Ok(uses),
+        Some(_) => Err("its spatial profile pieces do not close".into()),
+    }
+}
+
+/// The parameter interval a whole curve runs over.
+fn whole(geometry: &Value) -> Result<[f64; 2], String> {
+    match kind(geometry) {
+        Some("line") => Ok([
+            number(geometry.pointer("/range/0"))?,
+            number(geometry.pointer("/range/1"))?,
+        ]),
+        Some("arc") => Ok([
+            number(geometry.get("start_angle"))?,
+            number(geometry.get("end_angle"))?,
+        ]),
+        Some("circle") => Ok([0.0, std::f64::consts::TAU]),
+        Some("nurbs") => spline_interval(geometry),
+        other => Err(format!(
+            "a {} 3D sketch curve is not mapped as a profile piece",
+            other.unwrap_or("kindless")
+        )),
+    }
+}
+
+/// The parameter interval a spline states by its degree, knots and poles.
+fn spline_interval(geometry: &Value) -> Result<[f64; 2], String> {
+    let curve = geometry
+        .get("curve")
+        .ok_or("its 3D profile spline has no curve")?;
+    let degree = curve
+        .get("degree")
+        .and_then(Value::as_u64)
+        .and_then(|degree| usize::try_from(degree).ok())
+        .filter(|degree| *degree >= 1)
+        .ok_or("its 3D profile spline has no degree")?;
+    let knots: Vec<f64> = curve
+        .get("knots")
+        .and_then(Value::as_array)
+        .ok_or("its 3D profile spline has no knots")?
+        .iter()
+        .map(|knot| knot.as_f64().filter(|knot| knot.is_finite()))
+        .collect::<Option<_>>()
+        .ok_or("its 3D profile spline has a malformed knot")?;
+    match (knots.get(degree), knots.get(poles(geometry)?.len())) {
+        (Some(first), Some(second)) if first < second => Ok([*first, *second]),
+        _ => Err("its 3D profile spline has no stated parameter interval".into()),
+    }
 }
 
 /// One curve of the profile, cut from `interval` of its own parameter. The interval's own order
@@ -313,28 +405,8 @@ fn piece(geometry: &Value, [first, second]: [f64; 2]) -> Result<Piece, String> {
             })
         }
         Some("nurbs") => {
-            let curve = geometry
-                .get("curve")
-                .ok_or("its 3D profile spline has no curve")?;
-            let degree = curve
-                .get("degree")
-                .and_then(Value::as_u64)
-                .and_then(|degree| usize::try_from(degree).ok())
-                .filter(|degree| *degree >= 1)
-                .ok_or("its 3D profile spline has no degree")?;
-            let knots: Vec<f64> = curve
-                .get("knots")
-                .and_then(Value::as_array)
-                .ok_or("its 3D profile spline has no knots")?
-                .iter()
-                .map(|knot| knot.as_f64().filter(|knot| knot.is_finite()))
-                .collect::<Option<_>>()
-                .ok_or("its 3D profile spline has a malformed knot")?;
             let points = poles(geometry)?;
-            let domain = match (knots.get(degree), knots.get(points.len())) {
-                (Some(first), Some(second)) if first < second => [*first, *second],
-                _ => return Err("its 3D profile spline has no stated parameter interval".into()),
-            };
+            let domain = spline_interval(geometry)?;
             // A part of a spline is another spline: only the whole curve is its own piece.
             let whole = |value: f64, end: f64| (value - end).abs() <= COINCIDENT.max(PARALLEL);
             if !(whole(low, domain[0]) && whole(high, domain[1])) {

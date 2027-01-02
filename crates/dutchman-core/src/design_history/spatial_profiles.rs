@@ -1,5 +1,5 @@
 //! Spatial profile chains retain a source-stated frame, never an inferred plane.
-use super::json::{kind, payload, rows, text};
+use super::json::{kind, payload, rows, text, vector};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,7 +55,12 @@ impl Profiles {
             let Some(id) = text(feature, "id") else {
                 continue;
             };
-            if let Some(pieces) = super::spatial_pieces::profile(design, selection) {
+            // Whole curves without a plane of their own state the plane they lie in too.
+            let plane_stated = operation.get("origin").and_then(kind) == Some("plane");
+            let pieces = super::spatial_pieces::profile(design, selection).or_else(|| {
+                (!plane_stated).then(|| super::spatial_pieces::bounded(design, selection))
+            });
+            if let Some(pieces) = pieces {
                 let selected = pieces.and_then(|(sketch, value)| {
                     let owner = sketches
                         .get(sketch.as_str())
@@ -154,6 +159,26 @@ impl Profiles {
         }
         result
     }
+    /// The normal of the plane the feature's 3D sketch profile was read in.
+    pub(super) fn normal(&self, feature: &str) -> Option<[f64; 3]> {
+        let normal = match self.features.get(feature)?.as_ref().ok()? {
+            Selected::Profiles { sketch, index, .. } => {
+                self.sketches.get(sketch)?.get(*index)?.get("normal")
+            }
+            Selected::Pieces { value, .. } => value.pointer("/value/plane/normal"),
+        };
+        vector(normal?)
+    }
+
+    /// Whether the feature's profile is cut from pieces of 3D sketch curves: their plane is
+    /// worked out from them, and neither of its sides is the stated front.
+    pub(super) fn states_no_side(&self, feature: &str) -> bool {
+        matches!(
+            self.features.get(feature),
+            Some(Ok(Selected::Pieces { .. }))
+        )
+    }
+
     pub(super) fn selection(&self, feature: &str, plan: &super::Plan) -> Option<Projection> {
         self.features.get(feature).map(|selected| {
             let selected = selected.as_ref().map_err(Clone::clone)?;
@@ -252,5 +277,70 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// A square of four lines in a 3D sketch, picked side by side: two cut by an interval,
+    /// two whole.
+    fn pieces(direction: Value) -> Value {
+        let mut design = design();
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let point = |[x, y]: [f64; 2]| json!({"x":x,"y":y,"z":0.0});
+        design["spatial_sketch_entities"] = json!((0..4)
+            .map(|i| {
+                let (from, to) = (corners[i], corners[(i + 1) % 4]);
+                let along = [(to[0] - from[0]) / 10.0, (to[1] - from[1]) / 10.0];
+                json!({"id":format!("test:design:spatial-sketch-entity#{i}"),
+                    "sketch":"test:design:spatial-sketch#1","construction":false,"roles":[],
+                    "definition":{"kind":"free","value":{"kind":"bounded","value":{
+                        "carrier":{"kind":"line","origin":point(from),"direction":point(along)},
+                        "range":[0.0,10.0]}}}})
+            })
+            .collect::<Vec<_>>());
+        let op = &mut design["features"][1]["definition"]["operation"]["value"];
+        op["profile"]["picks"]["value"] = json!((0..4)
+            .map(|i| {
+                let mut pick = json!({"target":{"kind":"spatial_sketch_entity",
+                    "value":format!("test:design:spatial-sketch-entity#{i}")}});
+                if i % 2 == 0 {
+                    pick["domain"] =
+                        json!({"kind":"edge_interval","value":{"start":0.0,"end":10.0}});
+                }
+                pick
+            })
+            .collect::<Vec<_>>());
+        op["origin"] = json!({"kind":"profile_plane"});
+        op["direction"] = direction;
+        design
+    }
+
+    #[test]
+    fn an_extrude_of_3d_sketch_pieces_takes_its_side_from_the_stated_vector() {
+        let row = |design: &Value| {
+            let plan = super::super::Plan::new(design).unwrap();
+            let sketches = super::super::sketch::Sketches::new(design);
+            let binder = super::super::parameters::Binder::new(design);
+            let operation = &design["features"][1]["definition"]["operation"];
+            super::super::ops::project(operation, &feature_id(2), &plan, &sketches, &binder)
+        };
+        let along = |z: f64| {
+            json!({"kind":"along","direction":{"inputs":[],"after":[],"resolved_in":{},
+                "resolved":{"x":0.0,"y":0.0,"z":z}}})
+        };
+        for z in [1.0, -1.0] {
+            let design = pieces(along(z));
+            let normal = Profiles::new(&design).normal(&feature_id(2)).unwrap();
+            assert_eq!(normal[2].abs(), 1.0);
+            let projected = row(&design).unwrap();
+            let text = serde_json::to_string(&projected.0).unwrap();
+            assert!(text.contains("spatial_sketch_pieces"), "{text}");
+            assert_eq!(
+                text.contains("reversed_profile_normal"),
+                normal[2] != z,
+                "{text}"
+            );
+        }
+        // The plane of the pieces has two sides, and the source names neither.
+        let refusal = row(&pieces(json!({"kind":"profile_normal"}))).unwrap_err();
+        assert!(refusal.contains("which way it faces"), "{refusal}");
     }
 }
