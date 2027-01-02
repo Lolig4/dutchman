@@ -1236,7 +1236,12 @@ fn result_edges_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
     let state = index.resolve(evaluation)?;
     let most = most_sampled(index.ir.design.features.len());
     let records = state.state.records();
-    if records.edges.len() > most || records.faces.len() > most || records.bodies.len() > most {
+    // A state without a body is no body this feature left.
+    if records.bodies.is_empty()
+        || records.edges.len() > most
+        || records.faces.len() > most
+        || records.bodies.len() > most
+    {
         return None;
     }
     let sampled = state

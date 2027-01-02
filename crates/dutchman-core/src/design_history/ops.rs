@@ -2118,6 +2118,10 @@ fn blend(
         // The state stored after the blend keeps every tangent edge that goes on from these:
         // the blend takes only the edges its selection names.
         if runs_on == Some(false) {
+            // SolidCraft keeps a variable fillet's radius law on the whole tangent chain.
+            if group.pointer("/radius/kind").and_then(Value::as_str) == Some("variable") {
+                return Err("its variable radius runs along the tangent chain, so a blend of only the edges it names is not supported yet".to_owned());
+            }
             row.insert("tangent_chain".to_owned(), json!(false));
         }
         let key = if kind == "fillet" { "radius" } else { "spec" };
@@ -3529,12 +3533,42 @@ mod blend_tests {
             false
         );
         // It is gone: the blend ran on along the chain, which SolidCraft does by default.
+        let mut gone = after(json!(["other"]));
+        // An edge with a new id and no known course may be what is left of it.
+        assert!(read(Some(&gone))
+            .unwrap_err()
+            .contains("whether it extends"));
+        gone["edge_geometry"] = json!([line("other", 20., 25., "y", "z")]);
+        assert!(read(Some(&gone)).unwrap().get("tangent_chain").is_none());
+        // A state with no edges left is not the state this blend left.
         assert!(read(Some(&after(json!([]))))
-            .unwrap()
-            .get("tangent_chain")
-            .is_none());
+            .unwrap_err()
+            .contains("whether it extends"));
         // With nothing stored after it, whether the blend ran on stays open.
         assert!(read(None).unwrap_err().contains("whether it extends"));
+        // A variable radius keeps SolidCraft's tangent chain, so it cannot take only the edges
+        // its selection names.
+        let mut variable = operation.clone();
+        variable["groups"][0]["radius"] = json!({"kind": "variable", "stations": {
+            "points": [
+                {"at":{"kind":"parameter","value":{"along":{"kind":"chain"},
+                    "fraction":{"kind":"literal","value":0.0}}},
+                    "value":{"kind":"literal","value":2.0}},
+                {"at":{"kind":"parameter","value":{"along":{"kind":"chain"},
+                    "fraction":{"kind":"literal","value":1.0}}},
+                    "value":{"kind":"literal","value":5.0}}],
+            "law": {"kind": "linear"}}});
+        let refusal = blend(
+            "fillet",
+            &variable,
+            "blend",
+            std::slice::from_ref(&state),
+            Some(&after(json!(["b"]))),
+            false,
+            &Binder::new(&Value::Null),
+        )
+        .unwrap_err();
+        assert!(refusal.contains("tangent chain"), "{refusal}");
     }
 
     #[test]

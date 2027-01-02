@@ -153,6 +153,9 @@ pub(super) fn runs_on_from(
         .iter()
         .filter_map(Value::as_str)
         .collect();
+    if held.is_empty() {
+        return None;
+    }
     // A state that still holds an edge the blend takes is not the state this blend left.
     if !edges.iter().all(|edge| !held.contains(edge)) {
         return None;
