@@ -1802,10 +1802,12 @@ pub(super) fn split(
 ) -> Result<Mapped, String> {
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
+    let extras = ctx.extra.len();
     let mapped = split_every_body(source, definition, ctx);
     if mapped.is_err() {
         ctx.named_bodies = names;
         ctx.generated_bodies = generated;
+        ctx.extra.truncate(extras);
     }
     mapped
 }
@@ -2353,6 +2355,110 @@ mod tests {
                 .unwrap_err()
                 .contains("which piece they all cut from")
         );
+    }
+
+    /// A body recorded before the split `feature` cuts it, `size` big, its low corner at `at`.
+    fn recorded_block(feature: &str, id: &str, at: [f64; 3], size: [f64; 3]) -> Value {
+        let mut body =
+            super::super::recovered_profile::tests::block(feature, size[0], size[1], size[2]);
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert("id".to_owned(), json!(format!("body-{id}")));
+            fields.remove("produced_by");
+            fields.insert("consumed_by".to_owned(), json!(feature));
+        }
+        body["topology"]["body"]["id"] = json!(id);
+        for point in body["topology"]["points"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            for (axis, by) in ["x", "y", "z"].into_iter().zip(at) {
+                let moved = point["position"][axis].as_f64().unwrap_or(0.0) + by;
+                point["position"][axis] = json!(moved);
+            }
+        }
+        body
+    }
+
+    /// A split of the input `bodies` by the plane at `x`, the bodies recorded before it, and
+    /// `names` as the earlier features named them. Returns what the split mapped to and the
+    /// context it left.
+    fn split_both(
+        recorded: Vec<Value>,
+        bodies: &[&str],
+        names: &[(&str, &str)],
+        x: f64,
+    ) -> (Result<Mapped, String>, Vec<Value>) {
+        let state = json!({"id": "s", "input_of": "split", "bodies": bodies,
+            "faces": [], "edges": [], "vertices": [], "edge_geometry": []});
+        let model = json!({"history_bodies": recorded, "feature_input_topologies": [state]});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies = names
+            .iter()
+            .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+            .collect();
+        let definition = json!({
+            "targets": {"kind": "historical", "value": {"state": "s", "bodies": bodies}},
+            "tool": {"kind": "plane", "value": {"plane": {
+                "origin": {"x": x, "y": 0.0, "z": 0.0},
+                "normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}}});
+        let source = json!({"id": "split", "name": "Split", "outputs": []});
+        let mapped = split(&source, &definition, &mut ctx);
+        (mapped, ctx.extra)
+    }
+
+    #[test]
+    fn several_split_targets_become_one_feature_each() {
+        let recorded = vec![
+            recorded_block("split", "plate", [0.0, 0.0, 0.0], [10.0, 6.0, 4.0]),
+            recorded_block("split", "bar", [6.0, 0.0, 0.0], [10.0, 6.0, 4.0]),
+        ];
+        let both = [("plate", "Plate"), ("bar", "Bar")];
+        let (mapped, extras) = split_both(recorded, &["plate", "bar"], &both, 8.0);
+        let Mapped::Feature(last) = mapped.expect("not mapped") else {
+            panic!("no feature");
+        };
+        assert_eq!(last["body"], json!("Bar"));
+        let [first] = extras.as_slice() else {
+            panic!("{extras:?}");
+        };
+        assert_eq!(first["body"], json!("Plate"));
+        // The source's pieces are not told apart per target: SolidCraft names them.
+        for feature in [first, &last] {
+            assert!(feature.get("body_names").is_none(), "{feature}");
+        }
+    }
+
+    #[test]
+    fn a_split_target_the_plane_does_not_meet_stays_whole() {
+        let recorded = vec![
+            recorded_block("split", "plate", [0.0, 0.0, 0.0], [10.0, 6.0, 4.0]),
+            recorded_block("split", "bar", [6.0, 0.0, 0.0], [10.0, 6.0, 4.0]),
+        ];
+        // The plane lies past both bodies: each stays whole, and no feature is written.
+        let both = [("plate", "Plate"), ("bar", "Bar")];
+        let (mapped, extras) = split_both(recorded.clone(), &["plate", "bar"], &both, 40.0);
+        assert!(matches!(mapped, Ok(Mapped::Nothing)));
+        assert!(extras.is_empty(), "{extras:?}");
+        // It meets the second body only: the first is left whole, without a feature.
+        let (mapped, extras) = split_both(recorded, &["plate", "bar"], &both, 12.0);
+        let Mapped::Feature(last) = mapped.expect("not mapped") else {
+            panic!("no feature");
+        };
+        assert_eq!(last["body"], json!("Bar"));
+        assert!(extras.is_empty(), "{extras:?}");
+        assert!(last.get("body_names").is_none(), "{last}");
+    }
+
+    #[test]
+    fn a_split_target_an_earlier_feature_did_not_name_is_refused() {
+        let recorded = vec![
+            recorded_block("split", "plate", [0.0, 0.0, 0.0], [10.0, 6.0, 4.0]),
+            recorded_block("split", "bar", [6.0, 0.0, 0.0], [10.0, 6.0, 4.0]),
+        ];
+        let (mapped, extras) = split_both(recorded, &["plate", "bar"], &[("plate", "Plate")], 8.0);
+        assert!(mapped.err().is_some(), "it must not split an unnamed body");
+        assert!(extras.is_empty(), "{extras:?}");
     }
 
     #[test]
