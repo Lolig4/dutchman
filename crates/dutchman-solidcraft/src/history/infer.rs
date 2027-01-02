@@ -200,6 +200,26 @@ pub(crate) const MAX_CANDIDATES: usize = 24;
 pub(crate) const MEASURE_BUDGET: Duration = Duration::from_secs(120);
 pub(super) const EXTENT_PLANES: usize = 8;
 
+/// Where an extrude's row holds its direction.
+const DIRECTION: &str = "/definition/value/value/direction";
+
+/// The extrude run the other way, where the design layer says that the source does not state
+/// which side of its profile is the front.
+fn other_side(feature: &Value) -> Option<Value> {
+    let direction = feature.pointer(DIRECTION)?;
+    if direction.get("side").and_then(Value::as_str) != Some("unstated") {
+        return None;
+    }
+    let opposite = match direction.get("kind").and_then(Value::as_str)? {
+        "profile_normal" => "reversed_profile_normal",
+        "reversed_profile_normal" => "profile_normal",
+        _ => return None,
+    };
+    let mut turned = feature.clone();
+    *turned.pointer_mut(DIRECTION)? = json!({"kind": opposite});
+    Some(turned)
+}
+
 /// None means the ordinary mapping applies. Every trial has its own mapping state and
 /// report, so a refused candidate cannot leave names, parameters, or helper sketches behind.
 pub(super) fn map(
@@ -256,8 +276,11 @@ pub(super) fn map(
         }
     }
     let scope = body_scope(feature, ctx).filter(|_| final_state);
+    let turned = spatial.then(|| other_side(feature)).flatten();
     let first = if spatial {
-        vec![feature.clone()]
+        std::iter::once(feature.clone())
+            .chain(turned.clone())
+            .collect()
     } else {
         candidates(feature, ctx)
     };
@@ -349,7 +372,7 @@ pub(super) fn map(
     // strings. Use the same complete, current, local-state proof used when
     // retaining a checkpoint; do not infer from final-geometry alias caches.
     let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
-    if inferred_profile && !final_state {
+    if (inferred_profile || turned.is_some()) && !final_state {
         if let Some(centers) = stored.as_mut() {
             // Candidate admission precedes checkpoint insertion: load the stored
             // topology's measures here too, before the first fit can accept it.
@@ -407,6 +430,8 @@ pub(super) fn map(
     let mut mapping_failure = None;
     let mut tried = 0usize;
     let mut difference = None;
+    // How the step as the source states it differs from the recorded body.
+    let mut as_stated = None;
     // Only final-source comparison can establish every participant in a scope.
     let mut trials: std::collections::VecDeque<_> = scope
         .iter()
@@ -487,6 +512,9 @@ pub(super) fn map(
                 {
                     refused.push((candidate, targets));
                 }
+                if candidate == feature && as_stated.is_none() {
+                    as_stated = Some(why.clone());
+                }
                 difference = Some(why);
                 continue;
             }
@@ -507,6 +535,9 @@ pub(super) fn map(
             history.features = trial.preceding;
             report.append(trial.notes);
             report.push(Severity::Info, describe(feature), "its planar 3D sketch profile is written as a separate planar sketch; the source body check confirmed it");
+            if turned.as_ref() == Some(candidate) {
+                report.push(Severity::Info, describe(feature), "the source does not state which way its 3D sketch profile faces; the recorded body shows that it runs the other way");
+            }
             return Some(Ok(Mapped::Feature(trial.mapped)));
         }
         let stated = faced && candidate == feature;
@@ -552,6 +583,14 @@ pub(super) fn map(
         );
         }
         return Some(Ok(mapped));
+    }
+    // The recorded body settles neither side: the step is mapped as it is stated.
+    if turned.is_some() {
+        let mut sided = feature.clone();
+        if let Some(Value::Object(direction)) = sided.pointer_mut(DIRECTION) {
+            direction.remove("side");
+        }
+        return map(&sided, ctx, report, history, params, final_state, check);
     }
     // Scope trials cannot replace ordinary mapping without confirmation, and stated faces
     // that no trial confirms are mapped as they are.
@@ -618,7 +657,12 @@ pub(super) fn map(
     Some(Err(if tried > 0 {
         // What kept the last reading from being written says more than the reading that differs.
         match mapping_failure.or(unread).or(known) {
-            Some(why) => format!("{unconfirmed}: {why}"),
+            Some(why) => match as_stated.filter(|stated| *stated != why) {
+                Some(stated) => {
+                    format!("{unconfirmed}: {why}; as the source states it: {stated}")
+                }
+                None => format!("{unconfirmed}: {why}"),
+            },
             None => unconfirmed.to_owned(),
         }
     } else {
@@ -1218,7 +1262,10 @@ fn to_be_confirmed(feature: &Value) -> bool {
 
 /// The bodies the source records after `feature`, when at least one has a volume and a face
 /// count to hold a rebuilt body to.
-fn measured_result(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+pub(super) fn measured_result(
+    feature: &Value,
+    ctx: &Context,
+) -> Option<Vec<crate::verify::StoredBody>> {
     let mut stored = stored_body_centers(feature)?;
     super::stored_body_faces(feature, ctx, &mut stored);
     super::stored_body_volumes(feature, ctx, &mut stored);

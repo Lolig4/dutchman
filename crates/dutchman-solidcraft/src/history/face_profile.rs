@@ -741,8 +741,10 @@ fn points_on(
             // A curved face, or one bounded by curves the sampled reading does not take
             // (ellipses where cylinders meet, splines): find the point in the face's own
             // surface parameters from its edges' carriers.
-            Err(reason) if !planar_only => points
-                .push(super::curved_face::interior_point(feature, &one, ctx).map_err(|_| reason)?),
+            Err(reason) if !planar_only => points.push(
+                super::curved_face::interior_point(feature, &one, ctx)
+                    .map_err(|why| format!("{reason}: {why}"))?,
+            ),
             Err(reason) => return Err(reason),
         }
     }

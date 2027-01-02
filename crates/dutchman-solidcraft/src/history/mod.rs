@@ -725,17 +725,10 @@ pub(super) fn attach_recorded_result(
     ctx: &Context,
     centers: &mut [crate::verify::StoredBody],
 ) {
-    let property = feature
-        .pointer("/source_properties/body_centers")
-        .and_then(Value::as_str);
-    let (Some(id), Some(ids)) = (feature.get("id").and_then(Value::as_str), property) else {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
         return;
     };
-    let keys: Vec<&str> = ids
-        .split(';')
-        .filter(|entry| !entry.is_empty())
-        .filter_map(|entry| entry.rsplit_once(':').map(|(key, _)| key.trim()))
-        .collect();
+    let keys = listed_slots(feature);
     if keys.len() != centers.len() {
         return;
     }
@@ -3826,7 +3819,7 @@ fn map_into(
                         if !imported_body && measure_unread(feature, &mut centers, check) {
                             history.measured_alone.insert(out.len().saturating_sub(1));
                         }
-                        if changed_volumes_recorded(feature, &ctx) {
+                        if changed_volumes_recorded(feature, &ctx, &centers) {
                             history.changed_volumes.insert(id);
                         }
                         if new_piece::gone(feature, &ctx) == Some(true) {
@@ -4950,7 +4943,7 @@ pub(crate) fn prove_blends(
             .iter()
             .filter_map(|(_, _, id)| *id)
             .collect();
-        if no_final_surface(&fit) || refused_elsewhere(&fit, history, &proved) {
+        if leaves_open(&fit, history, &proved) {
             hold_to_recorded_bodies(history, &mut base_face_results);
         }
         let refusal = match fit {
@@ -4992,41 +4985,59 @@ pub(crate) fn prove_blends(
     }
 }
 
-/// Whether the source records a volume after `feature` for each body it changes.
-fn changed_volumes_recorded(feature: &Value, ctx: &Context) -> bool {
+/// Whether the volume of each body `feature` changes is known as the source recorded it: read
+/// from the record, or measured of the recorded body, which `stored` then holds.
+fn changed_volumes_recorded(
+    feature: &Value,
+    ctx: &Context,
+    stored: &[crate::verify::StoredBody],
+) -> bool {
     let Some(id) = feature.get("id").and_then(Value::as_str) else {
         return false;
     };
+    let keys = Some(listed_slots(feature))
+        .filter(|keys| keys.len() == stored.len())
+        .unwrap_or_default();
     feature
         .pointer("/source_properties/affected_bodies")
         .and_then(Value::as_str)
         .is_some_and(|slots| {
             slots.split(',').all(|slot| {
                 recovered_pool::measures(ctx, id, slot).is_some_and(|measures| measures.0.is_some())
+                    || keys
+                        .iter()
+                        .position(|key| *key == slot.trim())
+                        .and_then(|at| stored.get(at))
+                        .is_some_and(|body| body.volume.is_some())
             })
         })
 }
 
-/// Whether `fit` compared no surface with the source's final body: there is none to compare,
-/// or only the stored bodies were.
-fn no_final_surface(fit: &infer::Fit) -> bool {
+/// The slots of the bodies the source lists after `feature`, in its order.
+fn listed_slots(feature: &Value) -> Vec<&str> {
+    feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| entry.rsplit_once(':').map(|(key, _)| key.trim()))
+        .collect()
+}
+
+/// Whether `fit`, of the whole history with the source's final body, leaves open whether the
+/// steps `proved` are right: no surface was compared, or the bodies differ, which any other step
+/// can be the cause of. Not where SolidCraft refused one of them.
+fn leaves_open(fit: &infer::Fit, history: &History, proved: &[u64]) -> bool {
     match fit {
         infer::Fit::Unknown => true,
         infer::Fit::Matches(measure) => measure.deviation.is_none(),
-        infer::Fit::Differs(_) | infer::Fit::Exhausted(_) => false,
+        infer::Fit::Differs(why) => !history.features.iter().any(|step| {
+            let id = step.get("id").and_then(Value::as_u64);
+            id.is_some_and(|id| proved.contains(&id)) && infer::step_refused(step, why)
+        }),
+        infer::Fit::Exhausted(_) => false,
     }
-}
-
-/// Whether SolidCraft refused a step of `history` other than `proved`, so that no final body
-/// came out to compare: that says nothing about those.
-fn refused_elsewhere(fit: &infer::Fit, history: &History, proved: &[u64]) -> bool {
-    let infer::Fit::Differs(why) = fit else {
-        return false;
-    };
-    history.features.iter().any(|step| {
-        let id = step.get("id").and_then(Value::as_u64);
-        infer::step_refused(step, why) && id.is_some_and(|id| !proved.contains(&id))
-    })
 }
 
 /// A history that ends early, or that of a component, has no final body to compare. A face extrude the source recorded
@@ -8612,27 +8623,42 @@ mod tests {
     }
 
     #[test]
-    fn only_a_final_surface_comparison_stands_in_for_the_recorded_bodies() {
-        assert!(no_final_surface(&infer::Fit::Unknown));
-        assert!(!no_final_surface(&infer::Fit::Differs(
-            "elsewhere".to_owned()
-        )));
-        assert!(!no_final_surface(&infer::Fit::Exhausted("time".to_owned())));
-    }
-
-    #[test]
-    fn a_later_step_solidcraft_refuses_says_nothing_about_the_face_extrude_before_it() {
+    fn a_wrong_final_body_says_nothing_about_a_face_extrude_solidcraft_builds() {
         let mut history = History::default();
         history.features = vec![
             json!({"id": 1, "type": "extrude", "name": "Pad"}),
             json!({"id": 2, "type": "fillet", "name": "Round"}),
         ];
         let differs = |why: &str| infer::Fit::Differs(why.to_owned());
-        let refused = |fit: &infer::Fit| refused_elsewhere(fit, &history, &[1]);
-        assert!(refused(&differs("feature \"Round\" failed: too large")));
-        assert!(!refused(&differs("feature \"Pad\" failed: no face")));
-        assert!(!refused(&differs("the volumes differ")));
-        assert!(!refused(&infer::Fit::Unknown));
+        let open = |fit: &infer::Fit| leaves_open(fit, &history, &[1]);
+        assert!(open(&infer::Fit::Unknown));
+        assert!(open(&differs("feature \"Round\" failed: too large")));
+        assert!(open(&differs("the volumes differ")));
+        assert!(!open(&differs("feature \"Pad\" failed: no face")));
+        assert!(!open(&infer::Fit::Exhausted("time".to_owned())));
+    }
+
+    #[test]
+    fn a_volume_measured_of_the_recorded_body_counts_as_recorded() {
+        let feature = json!({"id": "f", "source_properties": {
+            "affected_bodies": "2", "body_centers": "1:0,0,0;2:5,0,0"}});
+        let body = |volume| crate::verify::StoredBody {
+            lengths: None,
+            center: [0.0; 3],
+            exact: true,
+            volume,
+            volume_bound: 0.0,
+            faces: Some(6),
+            merged: None,
+            complete: false,
+        };
+        let source = json!({});
+        let ctx = Context::testing(&source);
+        let recorded = |stored: &[_]| changed_volumes_recorded(&feature, &ctx, stored);
+        assert!(recorded(&[body(None), body(Some(8.0))]));
+        // Only the other body was measured, or the list is not the one the slots belong to.
+        assert!(!recorded(&[body(Some(8.0)), body(None)]));
+        assert!(!recorded(&[body(Some(8.0))]));
     }
 
     #[test]
