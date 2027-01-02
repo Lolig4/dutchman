@@ -48,6 +48,10 @@ pub(super) fn project(
             .pointer("/section/picks/kind")
             .and_then(Value::as_str)
             == Some("named")
+        // Curves of a 3D sketch bound their regions by themselves; `normalize` reads them.
+        && !operation
+            .get("section")
+            .is_some_and(super::spatial_pieces::names_curves)
     {
         // The kind of the section is not part of its selection.
         let mut selection = operation.get("section").cloned().unwrap_or_default();
@@ -502,6 +506,12 @@ fn normalize(op: &Value, selections: &Selections<'_>, plan: &Plan) -> Result<Val
         .get("section")
         .ok_or("its sweep section is not resolved")?;
     let section = match kind(section) {
+        // Regions between the curves of a 3D sketch: the curves around them, in their plane.
+        Some("profile") if super::spatial_pieces::names_curves(section) => {
+            let (sketch, profile) = super::spatial_pieces::bounded(&plan.design, section)?;
+            selections.available(&sketch, "section")?;
+            json!({"kind":"profile","value":profile})
+        }
         Some("profile") => {
             let profile = selections.read(section, "section").map_err(|reason| {
                 if reason.contains("is not resolved") {

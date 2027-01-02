@@ -60,6 +60,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 ctx,
                 None,
             )?
+        } else if reference
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(super::spatial::profile::takes)
+        {
+            super::spatial::profile::map(reference, ctx)?
         } else {
             profile(section.get("value"), ctx)?
         };
@@ -857,5 +863,40 @@ mod construction_tests {
         assert!(across_sketches(Some(&value), &ctx, "path")
             .unwrap_err()
             .contains("needs SolidCraft 0.64 or newer"));
+    }
+
+    #[test]
+    fn a_section_of_3d_sketch_curves_is_swept_as_a_planar_copy() {
+        let point = |[x, y, z]: [f64; 3]| json!({"x":x,"y":y,"z":z});
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let side = |i: usize| {
+            let at = |i: usize| point([corners[i % 4][0], corners[i % 4][1], 0.0]);
+            json!({"kind":"line","start":at(i),"end":at(i + 1)})
+        };
+        let mut entities: Vec<Value> = (0..4)
+            .map(|i| json!({"id":format!("e{i}"),"sketch":"b","geometry":side(i)}))
+            .collect();
+        entities.push(json!({"id":"a1","sketch":"a","geometry":{"kind":"line",
+            "start":point([0.0, 0.0, 0.0]),"end":point([0.0, 0.0, 30.0])}}));
+        let source = json!({"spatial_sketches":[{"id":"a"},{"id":"b","profiles":[]}],
+            "spatial_sketch_entities":entities});
+        let mut ctx = two_sketch_context(&source, "0.69.0");
+        let pieces: Vec<Value> = (0..4)
+            .map(|i| json!({"entity":format!("e{i}"),"loop":0,"reversed":false,"geometry":side(i)}))
+            .collect();
+        let section = json!({"kind":"profile","value":{"kind":"spatial_sketch_pieces","value":{
+            "sketch":"b","plane":{"origin":point([0.0, 0.0, 0.0]),
+                "normal":point([0.0, 0.0, 1.0]),"u_axis":point([1.0, 0.0, 0.0])},
+            "pieces":pieces}}});
+        let definition = json!({"kind":"sweep",
+            "shape":{"kind":"solid","section":section,"op":"new_body"},
+            "path":{"kind":"spatial_sketch_curves","value":{"sketch":"a","curves":["a1"]}}});
+        let row = map(&json!({"id":"f","name":"Rod"}), &definition, &mut ctx).unwrap();
+        // The copy of the boundary is the section; the path keeps its own 3D sketch.
+        let copy = &ctx.extra[0];
+        assert_eq!(row["sketch"], copy["id"], "{row}");
+        assert_eq!(row["profiles"]["loops"].as_array().map(Vec::len), Some(1));
+        assert_eq!(row["path_sketch"], 1);
+        assert_eq!(row["path"], json!(["w1"]));
     }
 }

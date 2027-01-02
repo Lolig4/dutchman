@@ -402,3 +402,126 @@ fn complete_named_sweep_targets_use_the_same_unscoped_proof() {
     .unwrap();
     assert_eq!(row["targets"]["value"], json!(bodies));
 }
+
+/// A line of the 3D sketch `sketch`, with the length from its start as its parameter.
+fn spatial_line(id: &str, sketch: &str, from: [f64; 3], along: [f64; 3], length: f64) -> Value {
+    let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+    json!({"id":id,"sketch":sketch,"construction":false,"roles":[],
+        "definition":{"kind":"free","value":{"kind":"bounded","value":{
+            "carrier":{"kind":"line","origin":point(from),"direction":point(along)},
+            "range":[0.0,length]}}}})
+}
+
+/// The square of the 3D sketch `square`, its sides picked one by one, along the line of `rail`.
+fn square_of_a_3d_sketch() -> Value {
+    let picks = |ids: &[&str]| {
+        let picks: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"target":{"kind":"spatial_sketch_entity","value":id}}))
+            .collect();
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+    };
+    let mut doc = document();
+    let design = &mut doc["design"];
+    design["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":"sk"},{"kind":"feature","value":"sk2"},
+        {"kind":"feature","value":"sw"}]);
+    design["features"] = json!([design["features"][0], {"id":"sk"}, {"id":"sk2"}]);
+    design["sketches"] = json!([]);
+    design["spatial_sketches"] = json!([
+        {"id":"test:model:spatial-sketch#square","owner":"sk","profiles":[]},{"id":"test:model:spatial-sketch#rail","owner":"sk2","profiles":[]}]);
+    design["spatial_sketch_entities"] = json!([
+        spatial_line(
+            "test:model:spatial-sketch-entity#e0",
+            "test:model:spatial-sketch#square",
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            10.0
+        ),
+        spatial_line(
+            "test:model:spatial-sketch-entity#e1",
+            "test:model:spatial-sketch#square",
+            [10.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            10.0
+        ),
+        spatial_line(
+            "test:model:spatial-sketch-entity#e2",
+            "test:model:spatial-sketch#square",
+            [10.0, 10.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            10.0
+        ),
+        spatial_line(
+            "test:model:spatial-sketch-entity#e3",
+            "test:model:spatial-sketch#square",
+            [0.0, 10.0, 0.0],
+            [0.0, -1.0, 0.0],
+            10.0
+        ),
+        spatial_line(
+            "test:model:spatial-sketch-entity#along",
+            "test:model:spatial-sketch#rail",
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            30.0
+        )
+    ]);
+    let operation = &mut design["features"][0]["definition"]["operation"]["value"];
+    operation["section"] = picks(&[
+        "test:model:spatial-sketch-entity#e0",
+        "test:model:spatial-sketch-entity#e1",
+        "test:model:spatial-sketch-entity#e2",
+        "test:model:spatial-sketch-entity#e3",
+    ]);
+    operation["section"]["kind"] = json!("profile");
+    operation["path"] = picks(&["test:model:spatial-sketch-entity#along"]);
+    doc
+}
+
+fn projected(doc: &Value) -> Result<(Value, Vec<String>), String> {
+    let design = &doc["design"];
+    let plan = Plan::new(design)?;
+    project(
+        &design["features"][0]["definition"]["operation"]["value"],
+        "sw",
+        &plan,
+        &Sketches::new(design),
+        &Binder::new(design),
+    )
+}
+
+#[test]
+fn a_section_of_3d_sketch_curves_is_the_region_they_bound() {
+    let doc = square_of_a_3d_sketch();
+    let (row, dependencies) = projected(&doc).unwrap();
+    let section = &row["value"]["shape"]["section"];
+    assert_eq!(section["kind"], "profile", "{row}");
+    assert_eq!(section["value"]["kind"], "spatial_sketch_pieces", "{row}");
+    assert_eq!(
+        section["value"]["value"]["sketch"],
+        "test:model:spatial-sketch#square"
+    );
+    assert_eq!(
+        section["value"]["value"]["pieces"].as_array().map(Vec::len),
+        Some(4)
+    );
+    assert_eq!(dependencies, ["sk", "sk2"]);
+    // Three sides bound no region.
+    let mut open = doc.clone();
+    open["design"]["features"][0]["definition"]["operation"]["value"]["section"]["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert!(projected(&open).is_err());
+    // A sketch built after the sweep gives no section.
+    let mut late = doc;
+    late["design"]["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":"sk2"},{"kind":"feature","value":"sw"},
+        {"kind":"feature","value":"sk"}]);
+    let refused = projected(&late).unwrap_err();
+    assert!(
+        refused.contains("section sketch is not available"),
+        "{refused}"
+    );
+}
