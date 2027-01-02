@@ -805,6 +805,25 @@ fn a_body_split_by_a_datum_plane_ignores_the_extension_of_the_plane() {
         );
     }
     assert!(split(extended(false), datum).is_err());
+    // A plane of the origin is no step of the design: it is given by its place.
+    for (entity, normal) in [
+        ("xy_plane", [0.0, 0.0, 1.0]),
+        ("xz_plane", [0.0, 1.0, 0.0]),
+        ("yz_plane", [1.0, 0.0, 0.0]),
+    ] {
+        let target = json!({"kind":"principal","value":{"entity":entity}});
+        let row = split(json!({}), target).unwrap();
+        assert_eq!(
+            row["value"]["tool"]["value"]["plane"],
+            json!({"origin": super::super::json::xyz([0.0; 3]), "normal": super::super::json::xyz(normal)})
+        );
+    }
+    for target in [
+        json!({"kind":"principal","value":{"entity":"z_axis"}}),
+        json!({"kind":"principal","value":{"entity":"xy_plane","container":"part"}}),
+    ] {
+        assert!(split(json!({}), target).is_err());
+    }
     let face = json!({"kind":"face","value":"f"});
     assert!(split(json!({}), face)
         .unwrap_err()

@@ -829,6 +829,20 @@ fn selection_kind(pick: &Value) -> Option<&Value> {
     }
 }
 
+/// The plane of the model's own origin that `target` names, by a point and its normal.
+fn origin_plane(target: &Value) -> Option<Value> {
+    if target.get("container").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let normal = match target.get("entity")?.as_str()? {
+        "xy_plane" => [0.0, 0.0, 1.0],
+        "xz_plane" => [0.0, 1.0, 0.0],
+        "yz_plane" => [1.0, 0.0, 0.0],
+        _ => return None,
+    };
+    Some(json!({"origin": super::json::xyz([0.0; 3]), "normal": super::json::xyz(normal)}))
+}
+
 fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
     // Split replay does not prove kept-side semantics. The writer uses stored
@@ -900,13 +914,19 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         // A typed pick needs no proof from the source's own record of it.
         let mut stated = tools.clone();
         if let Some(pick) = stated.pointer_mut("/inputs/0/reference/value/picks/value/0") {
-            if pick.pointer("/target/kind").and_then(Value::as_str) == Some("datum") {
+            if matches!(
+                pick.pointer("/target/kind").and_then(Value::as_str),
+                Some("datum" | "principal")
+            ) {
                 pick.as_object_mut().map(|fields| fields.remove("native"));
             }
         }
         let datum = super::datum::coincident_target(&stated)
-            .filter(|target| kind(target) == Some("datum"))
-            .and_then(|target| target.pointer("/value/feature"))
+            .and_then(|target| match kind(target)? {
+                "datum" => target.pointer("/value/feature").cloned(),
+                "principal" => origin_plane(payload(target)),
+                _ => None,
+            })
             .ok_or("its splitting plane is not one datum plane")?;
         return Ok(
             json!({"kind":label,"value":{"targets":targets,"extend":true,
