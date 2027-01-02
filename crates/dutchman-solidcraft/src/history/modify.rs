@@ -1833,7 +1833,10 @@ fn split_every_body(
         // written for them. SolidCraft refuses a split that cuts nothing off its body.
         return Ok(Mapped::Nothing);
     }
-    let last = ctx.extra.pop().ok_or("its splitting features are missing")?;
+    let last = ctx
+        .extra
+        .pop()
+        .ok_or("its splitting features are missing")?;
     Ok(Mapped::Feature(last))
 }
 
@@ -1908,7 +1911,12 @@ fn split_body(
     if tool.get("kind").and_then(Value::as_str) == Some("path") {
         return split_by_curves(source, definition, id, target, ctx).map(Some);
     }
-    let before = id.and_then(|body| recorded(source, body, true, ctx));
+    // The record of this step holds the bodies it changes alone; one it leaves as it was stands
+    // as the last step that made it left it.
+    let before = id.and_then(|body| {
+        recorded(source, body, true, ctx)
+            .or_else(|| super::recovered_pool::last_maker(ctx, source, body))
+    });
     let mut picked = None;
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => match tool.pointer("/value/plane") {
@@ -2038,8 +2046,10 @@ fn recorded<'c>(source: &Value, id: &str, consumed: bool, ctx: &Context<'c>) -> 
 
 /// The tool faces whose planes cut the body `before` the split. The source names a face with
 /// every other face that has its name, as the copies of a pattern do; a plane the whole body
-/// lies on one side of cuts nothing, whichever face it is of. Faces that are not flat, and all
-/// of them when the body is not recorded, stay.
+/// lies on one side of cuts nothing, whichever face it is of, and one that a piece of the
+/// result still goes through did not cut either. Where two pieces have a face each on one of
+/// the planes, it is the one they were cut apart by. Faces that are not flat otherwise stay,
+/// and all of them do when the body is not recorded.
 fn crossing_faces(source: &Value, value: &Value, before: Option<&Value>, ctx: &Context) -> Value {
     let mut out = value.clone();
     let faces = out
@@ -2048,21 +2058,92 @@ fn crossing_faces(source: &Value, value: &Value, before: Option<&Value>, ctx: &C
         .filter(|faces| faces.len() > 1);
     if let (Some(faces), Some(before)) = (faces, before) {
         let state = value.pointer("/value/state");
-        let mut left = faces.clone();
-        left.retain(|face| {
+        let pieces = source
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|id| super::recovered_pool::bodies(ctx, id, false))
+            .unwrap_or_default();
+        let plane = |face: &Value| -> Option<([f64; 3], [f64; 3])> {
             let one = json!({"state": state, "faces": [face]});
-            super::face_profile::planar_face(source, &one, ctx)
-                .ok()
-                .and_then(|(origin, normal)| Some((origin, unit(normal)?)))
-                .is_none_or(|(origin, normal)| {
-                    !super::recovered_profile::beside(before, origin, normal)
-                })
-        });
-        if !left.is_empty() {
-            *faces = left;
+            let (origin, normal) = super::face_profile::planar_face(source, &one, ctx).ok()?;
+            Some((origin, unit(normal)?))
+        };
+        let cuts = |face: &Value| {
+            plane(face).is_none_or(|(origin, normal)| {
+                !super::recovered_profile::beside(before, origin, normal)
+            })
+        };
+        let gone_through = |face: &Value| {
+            plane(face).is_none_or(|(origin, normal)| {
+                !pieces.iter().any(|piece| crossed(piece, origin, normal))
+            })
+        };
+        let parts = |face: &Value| {
+            plane(face).is_some_and(|(origin, normal)| {
+                let beside = pieces.iter().filter(|piece| ends_on(piece, origin, normal));
+                beside.count() > 1
+            })
+        };
+        let rules: [&dyn Fn(&Value) -> bool; 3] = [&cuts, &gone_through, &parts];
+        for rule in rules {
+            let mut left = faces.clone();
+            left.retain(rule);
+            if !left.is_empty() {
+                *faces = left;
+            }
         }
     }
     out
+}
+
+/// Whether the recorded `body` has a flat face in the plane through `origin` square to the unit
+/// `normal`.
+fn ends_on(body: &Value, origin: [f64; 3], normal: [f64; 3]) -> bool {
+    const NEAR: f64 = 1e-6;
+    let rows = |arena: &str| {
+        body.pointer(&format!("/topology/{arena}"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let used: std::collections::BTreeSet<&str> = rows("faces")
+        .filter_map(|face| face.get("surface")?.as_str())
+        .collect();
+    super::recovered_profile::unmoved(body.pointer("/topology/body/transform"))
+        && rows("surfaces")
+            .filter(|row| {
+                row.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| used.contains(id))
+            })
+            .filter_map(|row| row.pointer("/geometry/value"))
+            .filter(|surface| surface.get("kind").and_then(Value::as_str) == Some("plane"))
+            .any(|surface| {
+                let (Some([x, y, z]), Some(square)) = (
+                    v3(surface.get("origin")),
+                    v3(surface.get("normal")).and_then(unit),
+                ) else {
+                    return false;
+                };
+                let off = dot([x - origin[0], y - origin[1], z - origin[2]], normal);
+                let [a, b, c] = cross(square, normal);
+                off.abs() <= NEAR && a.hypot(b).hypot(c) <= NEAR
+            })
+}
+
+/// Whether the recorded `body` has corners on both sides of the plane through `origin` square to
+/// the unit `normal`.
+fn crossed(body: &Value, origin: [f64; 3], normal: [f64; 3]) -> bool {
+    const NEAR: f64 = 1e-6;
+    let placed = super::recovered_profile::unmoved(body.pointer("/topology/body/transform"));
+    let points = body.pointer("/topology/points").and_then(Value::as_array);
+    let heights: Vec<f64> = points
+        .into_iter()
+        .flatten()
+        .filter_map(|point| v3(point.get("position")))
+        .map(|[x, y, z]| dot([x - origin[0], y - origin[1], z - origin[2]], normal))
+        .collect();
+    placed && heights.iter().any(|h| *h > NEAR) && heights.iter().any(|h| *h < -NEAR)
 }
 
 /// The first of the tool faces as SolidCraft picks it, by its body and a point on it, so the
@@ -2272,6 +2353,91 @@ mod tests {
                 .unwrap_err()
                 .contains("which piece they all cut from")
         );
+    }
+
+    #[test]
+    fn a_split_leaves_a_target_out_that_its_plane_does_not_cut() {
+        let body = |id: &str, x: f64| {
+            let mut made = super::super::recovered_profile::tests::block("made", x, 6.0, 4.0);
+            made["topology"]["body"]["id"] = json!(id);
+            made
+        };
+        // The split changes neither record: both bodies are known from the step that made them.
+        let model = json!({
+            "features": [{"id": "made"}, {"id": "split"}],
+            "history_bodies": [body("long", 10.0), body("short", 3.0)],
+        });
+        let source = json!({"id": "split", "name": "Split"});
+        let definition = json!({"tool": {"kind": "plane", "value": {"plane": {
+            "origin": {"x": 5.0, "y": 0.0, "z": 0.0}, "normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}}});
+        let mut ctx = Context::testing(&model);
+        let mut cut =
+            |id: &str| split_body(&source, &definition, Some(id), id, false, &mut ctx).unwrap();
+        assert_eq!(cut("long").unwrap()["body"], "long");
+        assert!(cut("short").is_none());
+        // A body without any record is not decided, and SolidCraft judges the split.
+        assert!(cut("unknown").is_some());
+    }
+
+    #[test]
+    fn a_tool_face_a_piece_still_goes_through_did_not_cut() {
+        // A box 10 long cut at x = 3, where the source names three more faces with the tool: one
+        // at x = 8, which the longer piece goes through, one at the far end of the box, and one
+        // that is not flat.
+        let block = |x: f64, by: f64| {
+            let mut body = super::super::recovered_profile::tests::block("split", x, 6.0, 4.0);
+            let moved = |at: &mut Value| *at = json!(at.as_f64().unwrap() + by);
+            for point in body["topology"]["points"].as_array_mut().unwrap() {
+                moved(&mut point["position"]["x"]);
+            }
+            for surface in body["topology"]["surfaces"].as_array_mut().unwrap() {
+                moved(&mut surface["geometry"]["value"]["origin"]["x"]);
+            }
+            body
+        };
+        let before = block(10.0, 0.0);
+        let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let ring = [[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0]];
+        let mut rims = Vec::new();
+        for x in [3.0, 8.0, 10.0] {
+            for (k, ([y, z], [v, w])) in ring.iter().zip(ring.iter().cycle().skip(1)).enumerate() {
+                rims.push(
+                    json!({"edge": format!("{x}-{k}"), "faces": [format!("at {x}")],
+                    "start": at(x, *y, *z), "end": at(x, *v, *w),
+                    "interior": at(x, (y + v) / 2.0, (z + w) / 2.0),
+                    "tangent": at(0.0, (v - y).signum() * f64::from(v != y),
+                        (w - z).signum() * f64::from(w != z))}),
+                );
+            }
+        }
+        for (k, (a, b)) in [([0.0, 0.0], [6.0, 0.0]), ([6.0, 0.0], [0.0, 0.0])]
+            .into_iter()
+            .enumerate()
+        {
+            rims.push(json!({"edge": format!("bent-{k}"), "faces": ["bent"],
+                "start": at(5.0, a[0], a[1]), "end": at(5.0, b[0], b[1]),
+                "interior": at(4.0 + 2.0 * k as f64, 3.0, 1.0),
+                "tangent": at(0.0, 1.0, 0.0)}));
+        }
+        let all = json!(["at 3", "at 8", "at 10", "bent"]);
+        let tools = |pieces: Vec<Value>| {
+            let model = json!({"history_bodies": pieces, "feature_input_topologies": [{"id": "s",
+                "input_of": "split", "faces": all, "edge_geometry": rims}]});
+            let ctx = Context::testing(&model);
+            let value = json!({"kind": "historical", "value": {"state": "s", "faces": all}});
+            crossing_faces(&json!({"id": "split"}), &value, Some(&before), &ctx)["value"]["faces"]
+                .clone()
+        };
+        assert_eq!(
+            tools(vec![block(3.0, 0.0), block(7.0, 3.0)]),
+            json!(["at 3"])
+        );
+        // Three pieces were cut by both, and without the pieces either may have cut.
+        let both = json!(["at 3", "at 8"]);
+        let open = json!(["at 3", "at 8", "bent"]);
+        let three = vec![block(3.0, 0.0), block(5.0, 3.0), block(2.0, 8.0)];
+        assert_eq!(tools(three), both);
+        assert_eq!(tools(Vec::new()), open);
     }
 
     #[test]
