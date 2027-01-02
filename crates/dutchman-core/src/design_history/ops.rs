@@ -1745,6 +1745,14 @@ fn extrude(
             row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
         }
     }
+    // The writer tries both sides of such a plane against the recorded bodies.
+    if operation.get("direction").and_then(kind) == Some("profile_normal")
+        && plan.spatial_profiles.states_no_side(feature)
+    {
+        if let Some(Value::Object(direction)) = row.get_mut("direction") {
+            direction.insert("side".to_owned(), json!("unstated"));
+        }
+    }
     let op = match extrude_op(output, feature, plan) {
         Err(reason) if plan.recorded_extrudes.contains(feature) => {
             let op = partial_op(output, feature, plan, &mut row);

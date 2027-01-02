@@ -542,6 +542,93 @@ mod tests {
         assert!(map(&apart, &mut ctx).unwrap_err().contains("not closed"));
     }
 
+    /// Holds the recorded body to be the one an extrude running this way gives.
+    struct Recorded(&'static str);
+    impl crate::history::infer::Host for Recorded {
+        fn fit(
+            &mut self,
+            prefix: &crate::history::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> crate::history::infer::Fit {
+            use crate::history::infer::{Fit, Measure};
+            let way = &prefix.features.last().unwrap()["extent"]["direction"];
+            if way == self.0 {
+                return Fit::Matches(Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                });
+            }
+            Fit::Differs(format!("its volume is another one, {way}"))
+        }
+    }
+
+    #[test]
+    fn the_recorded_body_shows_which_way_a_profile_without_a_stated_side_runs() {
+        let xyz = |[x, y, z]: V3| json!({"x":x,"y":y,"z":z});
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        let line =
+            |i: usize| json!({"kind":"line","start":xyz(corners[i]),"end":xyz(corners[(i+1)%4])});
+        let source = json!({
+            "spatial_sketches":[{"id":"s","profiles":[]}],
+            "spatial_sketch_entities":(0..4).map(|i| json!({"id":format!("e{i}"),"sketch":"s",
+                "geometry":line(i)})).collect::<Vec<_>>()});
+        let run = |side: Option<&str>, recorded: &'static str| {
+            let mut direction = json!({"kind":"profile_normal"});
+            if let Some(side) = side {
+                direction["side"] = json!(side);
+            }
+            let feature = json!({"id":"x","name":"X","ordinal":1,"source_properties":{},
+                "definition":{"kind":"operation","value":{"kind":"extrude","value":{
+                    "op":"new_body","solid":true,"direction":direction,
+                    "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":2.0}}},
+                    "start":{"kind":"profile_plane"},
+                    "profile":{"kind":"spatial_sketch_pieces","value":{"sketch":"s",
+                        "plane":{"origin":xyz([0.0;3]),"normal":xyz([0.0,0.0,1.0]),
+                            "u_axis":xyz([1.0,0.0,0.0])},
+                        "pieces":(0..4).map(|i| json!({"entity":format!("e{i}"),"reversed":false,
+                            "geometry":line(i)})).collect::<Vec<_>>()}}}}}});
+            let mut ctx = Context::testing(&source);
+            ctx.target_version = crate::SolidCraftVersion::V0_44_0;
+            ctx.spatial.insert(
+                "s".to_owned(),
+                super::super::Mapped {
+                    feature: 1,
+                    wires: Default::default(),
+                },
+            );
+            let mapped = crate::history::infer::map(
+                &feature,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+                &mut crate::history::History::default(),
+                &[],
+                false,
+                &mut Recorded(recorded),
+            );
+            match mapped.unwrap() {
+                Ok(crate::history::Mapped::Feature(step)) => {
+                    Ok(step["extent"]["direction"].clone())
+                }
+                Ok(_) => panic!("one feature"),
+                Err(why) => Err(why),
+            }
+        };
+        for way in ["positive", "negative"] {
+            assert_eq!(run(Some("unstated"), way), Ok(json!(way)));
+        }
+        assert_eq!(run(None, "positive"), Ok(json!("positive")));
+        // A stated side is not turned, and a body neither side gives stays refused.
+        assert!(run(None, "negative").is_err());
+        assert!(run(Some("unstated"), "symmetric").is_err());
+    }
+
     #[test]
     fn profile_copy_bounds_repeated_entities_and_the_total_across_rows() {
         let repeated = |entities: Vec<Value>| {

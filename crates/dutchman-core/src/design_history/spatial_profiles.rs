@@ -315,13 +315,17 @@ mod tests {
 
     #[test]
     fn an_extrude_of_3d_sketch_pieces_takes_its_side_from_the_stated_vector() {
-        let row = |design: &Value| {
-            let plan = super::super::Plan::new(design).unwrap();
+        let projected = |design: &Value, recorded: bool| {
+            let mut plan = super::super::Plan::new(design).unwrap();
+            if recorded {
+                plan.recorded_extrudes.insert(feature_id(2));
+            }
             let sketches = super::super::sketch::Sketches::new(design);
             let binder = super::super::parameters::Binder::new(design);
             let operation = &design["features"][1]["definition"]["operation"];
             super::super::ops::project(operation, &feature_id(2), &plan, &sketches, &binder)
         };
+        let row = |design: &Value| projected(design, false);
         let along = |z: f64| {
             json!({"kind":"along","direction":{"inputs":[],"after":[],"resolved_in":{},
                 "resolved":{"x":0.0,"y":0.0,"z":z}}})
@@ -333,6 +337,7 @@ mod tests {
             let projected = row(&design).unwrap();
             let text = serde_json::to_string(&projected.0).unwrap();
             assert!(text.contains("spatial_sketch_pieces"), "{text}");
+            assert!(!text.contains("unstated"), "{text}");
             assert_eq!(
                 text.contains("reversed_profile_normal"),
                 normal[2] != z,
@@ -342,5 +347,9 @@ mod tests {
         // The plane of the pieces has two sides, and the source names neither.
         let refusal = row(&pieces(json!({"kind":"profile_normal"}))).unwrap_err();
         assert!(refusal.contains("which way it faces"), "{refusal}");
+        // Recorded bodies can tell, so the row says that the side is open.
+        let open = projected(&pieces(json!({"kind":"profile_normal"})), true).unwrap();
+        let text = serde_json::to_string(&open.0).unwrap();
+        assert!(text.contains(r#""side":"unstated""#), "{text}");
     }
 }
