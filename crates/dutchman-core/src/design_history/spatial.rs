@@ -576,18 +576,25 @@ fn curve(curve: &Value) -> Result<Value, String> {
                         .and_then(vector)
                         .ok_or("a spatial line direction is missing")?;
                     let range = range.ok_or("a spatial line interval is missing")?;
-                    let at = |i| -> Result<Value, String> {
-                        let t = range
+                    let bound = |i: usize| -> Result<f64, String> {
+                        range
                             .get(i)
                             .and_then(Value::as_f64)
-                            .ok_or("a spatial line bound is missing")?;
-                        Ok(xyz([
+                            .filter(|t| t.is_finite())
+                            .ok_or_else(|| "a spatial line bound is missing".to_owned())
+                    };
+                    let [from, to] = [bound(0)?, bound(1)?];
+                    let at = |t: f64| {
+                        xyz([
                             origin[0] + t * direction[0],
                             origin[1] + t * direction[1],
                             origin[2] + t * direction[2],
-                        ]))
+                        ])
                     };
-                    Ok(json!({"kind":"line","start":at(0)?,"end":at(1)?}))
+                    // A piece picked inside the line is an interval of the parameter the
+                    // carrier measures from its origin: the length along the line.
+                    Ok(json!({"kind":"line","start":at(from),"end":at(to),
+                        "range":[from,to]}))
                 }
                 Some("circle") => {
                     let mut row = json!({"kind":"circle","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?,

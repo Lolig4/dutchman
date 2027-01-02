@@ -64,6 +64,7 @@ mod sheet;
 mod sketch;
 mod sketch_text;
 mod spatial;
+mod spatial_pieces;
 mod spatial_profiles;
 pub mod states;
 mod sweep;

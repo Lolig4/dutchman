@@ -62,6 +62,68 @@ fn projects_source_operands_and_refuses_unknown_options() {
     assert!(operand(&doc).is_err());
 }
 
+/// Two sketches of one curve each, the second built after the first, and the sweep after both.
+fn two_sketches() -> (Value, Value, Value, Value) {
+    let sketch = |id: &str, owner: &str| json!({"id":id,"owner":owner});
+    let curve = |sketch: &str, id: &str| json!({"id":id,"sketch":sketch});
+    (
+        sketch("s1", "one"),
+        sketch("s2", "two"),
+        curve("s1", "e1"),
+        curve("s2", "e2"),
+    )
+}
+
+fn across(kind: &str) -> Value {
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":kind,"value":"e2"}},
+        {"target":{"kind":kind,"value":"e1"}}]}})
+}
+
+#[test]
+fn a_path_over_several_3d_sketches_states_each_curve_with_its_sketch() {
+    let (first, second, a, b) = two_sketches();
+    let sketches = BTreeMap::from([("s1", &first), ("s2", &second)]);
+    let entities = BTreeMap::from([("e1", &a), ("e2", &b)]);
+    let positions = BTreeMap::from([("one", 0usize), ("two", 1), ("sweep", 2)]);
+    let reader = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sweep",
+        topologies: &[],
+    };
+    let path = reader
+        .read(&across("spatial_sketch_entity"), "path")
+        .unwrap();
+    assert_eq!(path["kind"], "spatial_sketch_curves_across_sketches");
+    assert_eq!(
+        path["value"]["curves"],
+        json!([{"sketch":"s2","entity":"e2"},{"sketch":"s1","entity":"e1"}])
+    );
+    // Only curves drawn in one position space are proven to meet across sketches, and a
+    // guide rail follows one sketch.
+    let planar = reader.read(&across("sketch_entity"), "path").unwrap_err();
+    assert!(planar.contains("only for 3D sketch curves"), "{planar}");
+    let rail = reader
+        .read(&across("spatial_sketch_entity"), "guide rail")
+        .unwrap_err();
+    assert!(rail.contains("spans several sketches"), "{rail}");
+    // A sketch built after the sweep gives no path.
+    let positions = BTreeMap::from([("one", 0usize), ("sweep", 1), ("two", 2)]);
+    let later = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sweep",
+        topologies: &[],
+    };
+    assert!(later
+        .read(&across("spatial_sketch_entity"), "path")
+        .unwrap_err()
+        .contains("not available at input"));
+}
+
 #[test]
 fn native_edge_picks_require_unique_members_of_the_captured_input() {
     let sketches = BTreeMap::new();

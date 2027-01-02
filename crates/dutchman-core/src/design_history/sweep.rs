@@ -247,6 +247,27 @@ impl Selections<'_> {
             "edges":edges,"native":"design input edges"}}))
     }
 
+    /// Whether the sketch `id` is built by a feature before the sweep that reads it.
+    fn available(&self, id: &str, what: &str) -> Result<(), String> {
+        let sketch = self
+            .sketches
+            .get(id)
+            .ok_or_else(|| format!("its {what} sketch is missing"))?;
+        let owner = text(sketch, "owner").ok_or("a sweep sketch has no owner")?;
+        let producer = self
+            .positions
+            .get(owner)
+            .ok_or("a sweep sketch owner is outside the scope")?;
+        let consumer = self
+            .positions
+            .get(self.consumer)
+            .ok_or("a sweep is outside the scope")?;
+        if producer >= consumer {
+            return Err(format!("its {what} sketch is not available at input"));
+        }
+        Ok(())
+    }
+
     fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
         if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
             || selection.get("native").is_some()
@@ -279,9 +300,10 @@ impl Selections<'_> {
         {
             return Err(format!("its {what} uses native selection records, which are not supported yet; select resolved sketch curves"));
         }
-        let mut sketch_id = None;
-        let mut curves = Vec::new();
-        let mut spatial = false;
+        // Each picked curve with the sketch it is drawn in, in the source's order.
+        let mut carriers: Vec<&str> = Vec::new();
+        let mut entries: Vec<(&str, &str)> = Vec::new();
+        let mut spatial = true;
         for pick in picks {
             let target = pick
                 .get("target")
@@ -308,41 +330,51 @@ impl Selections<'_> {
             let sketch = match kind(target) {
                 Some("sketch") if picks.len() == 1 => id,
                 Some("sketch_entity" | "spatial_sketch_entity") => {
-                    spatial = kind(target) == Some("spatial_sketch_entity");
+                    spatial &= kind(target) == Some("spatial_sketch_entity");
                     let entity = self
                         .entities
                         .get(id)
                         .ok_or_else(|| format!("its {what} curve is missing"))?;
-                    curves.push(id);
-                    text(entity, "sketch").ok_or("a sweep curve has no sketch")?
+                    let sketch = text(entity, "sketch").ok_or("a sweep curve has no sketch")?;
+                    entries.push((sketch, id));
+                    sketch
                 }
                 _ => return Err(format!("its {what} selection is not supported yet")),
             };
-            if sketch_id.is_some_and(|s| s != sketch) {
-                return Err(format!("its {what} spans several sketches"));
+            if !carriers.contains(&sketch) {
+                carriers.push(sketch);
             }
-            sketch_id = Some(sketch);
         }
-        let id = sketch_id.ok_or_else(|| format!("its {what} is not resolved"))?;
-        let sketch = self
-            .sketches
-            .get(id)
-            .ok_or_else(|| format!("its {what} sketch is missing"))?;
-        let owner = text(sketch, "owner").ok_or("a sweep sketch has no owner")?;
-        let producer = self
-            .positions
-            .get(owner)
-            .ok_or("a sweep sketch owner is outside the scope")?;
-        let consumer = self
-            .positions
-            .get(self.consumer)
-            .ok_or("a sweep is outside the scope")?;
-        if producer >= consumer {
-            return Err(format!("its {what} sketch is not available at input"));
+        let id = carriers
+            .first()
+            .copied()
+            .ok_or_else(|| format!("its {what} is not resolved"))?;
+        for carrier in &carriers {
+            self.available(carrier, what)?;
         }
-        if curves.is_empty() {
+        if carriers.len() > 1 {
+            // A SolidCraft path may join the curves of several sketches. Only the curves of 3D
+            // sketches are drawn in one position space, where the mapper proves they meet.
+            if what != "path" {
+                return Err(format!(
+                    "its {what} spans several sketches, which is not mapped yet"
+                ));
+            }
+            if entries.len() != picks.len() || !spatial {
+                return Err(
+                    "its path spans several sketches, which is mapped only for 3D sketch curves"
+                        .into(),
+                );
+            }
+            return Ok(
+                json!({"kind":"spatial_sketch_curves_across_sketches","value":{
+                "curves":entries.iter().map(|(sketch, entity)| json!({"sketch":sketch,"entity":entity})).collect::<Vec<_>>()}}),
+            );
+        }
+        if entries.is_empty() {
             return Ok(json!({"kind":"sketch","value":id}));
         }
+        let curves: Vec<&str> = entries.iter().map(|(_, entity)| *entity).collect();
         Ok(
             json!({"kind":if spatial {"spatial_sketch_curves"} else {"sketch_curves"},
             "value":{"sketch":id,"curves":curves}}),

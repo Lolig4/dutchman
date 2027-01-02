@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 
 use super::extrude::{body_names, operation};
 use super::profile::profile;
-use super::sketch::number;
+use super::sketch::{cross, number, unit, v3, COINCIDENT, V3};
 use super::{name, Context};
 
 /// How far from the whole path (as a fraction of it) a sweep's extent may be and still be it.
@@ -79,7 +79,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         let (inputs, points) = super::blend::historical(feature, selection, ctx)?;
         super::blend::connected(&inputs)?;
         if let Some((sketch, path)) = super::edge_path::sketch(feature, selection, &inputs, ctx)? {
-            (Some(sketch), path, None)
+            (
+                Some(sketch),
+                path.into_iter().map(Value::from).collect(),
+                None,
+            )
         } else {
             (None, Vec::new(), Some((inputs, points)))
         }
@@ -279,13 +283,14 @@ fn path_owner(feature: &Value, path: Option<&Value>, ctx: &Context) -> Option<St
     Some(name.clone())
 }
 
-/// The SolidCraft sketch feature and curve ids a path of sketch curves uses; `what` names it
-/// in the reason when it cannot be mapped.
+/// The SolidCraft sketch feature and path entries a path of sketch curves uses; `what` names it
+/// in the reason when it cannot be mapped. An entry is a curve id alone, or the curve with its
+/// own sketch where the path joins the curves of several sketches.
 pub(super) fn curves(
     path: Option<&Value>,
     ctx: &Context,
     what: &str,
-) -> Result<(u64, Vec<String>), String> {
+) -> Result<(u64, Vec<Value>), String> {
     let path = path.ok_or_else(|| format!("it has no {what}"))?;
     // A whole sketch with one non-construction curve has an unambiguous path. For
     // several curves, the sketch's entity table does not establish traversal order.
@@ -316,11 +321,17 @@ pub(super) fn curves(
             .and_then(Value::as_str)
             .and_then(|id| mapped.curve(id))
             .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))?;
-        return Ok((mapped.feature, curve.ids()));
+        return Ok((
+            mapped.feature,
+            curve.ids().into_iter().map(Value::from).collect(),
+        ));
     }
     match path.get("kind").and_then(Value::as_str) {
         Some("sketch_curves") => {}
         Some("spatial_sketch_curves") => return spatial_curves(path.get("value"), ctx, what),
+        Some("spatial_sketch_curves_across_sketches") => {
+            return across_sketches(path.get("value"), ctx, what)
+        }
         Some("spatial_sketch_selection") => {
             return Err(format!(
                 "a {what} in a 3D sketch given by native selection records is not mapped yet"
@@ -365,7 +376,13 @@ pub(super) fn curves(
                 .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((mapped.feature, ids.into_iter().flatten().collect()))
+    Ok((
+        mapped.feature,
+        ids.into_iter()
+            .flatten()
+            .map(Value::from)
+            .collect::<Vec<_>>(),
+    ))
 }
 
 /// The SolidCraft sketch feature and wire ids of curves picked in a 3D sketch.
@@ -373,7 +390,7 @@ fn spatial_curves(
     value: Option<&Value>,
     ctx: &Context,
     what: &str,
-) -> Result<(u64, Vec<String>), String> {
+) -> Result<(u64, Vec<Value>), String> {
     let value = value.unwrap_or(&Value::Null);
     let sketch = value
         .get("sketch")
@@ -416,7 +433,215 @@ fn spatial_curves(
             .ok_or_else(|| format!("its {what} uses a curve the 3D sketch does not carry"))?;
         ids.extend(wires.iter().cloned());
     }
-    Ok((mapped.feature, ids))
+    Ok((
+        mapped.feature,
+        ids.into_iter().map(Value::from).collect::<Vec<_>>(),
+    ))
+}
+
+/// The most curves a path may join, as SolidCraft's own path accepts them.
+const MAX_PATH: usize = 1000;
+
+/// A path of curves from several 3D sketches: each curve saved with its own sketch, in the
+/// source's order, proven to meet the curve before it end to start.
+fn across_sketches(
+    value: Option<&Value>,
+    ctx: &Context,
+    what: &str,
+) -> Result<(u64, Vec<Value>), String> {
+    let value = value.unwrap_or(&Value::Null);
+    let entries = value
+        .get("curves")
+        .and_then(Value::as_array)
+        .filter(|entries| entries.len() >= 2 && entries.len() <= MAX_PATH)
+        .ok_or_else(|| format!("its {what} is malformed"))?;
+    if !crate::VersionGate::SweepPathAcrossSketches.supported(ctx.target_version) {
+        return Err(format!(
+            "a {what} across several sketches needs SolidCraft 0.64 or newer; choose a newer target to keep this feature editable"
+        ));
+    }
+    let mut features = Vec::new();
+    let mut ids = Vec::new();
+    let mut rows = Vec::new();
+    for entry in entries {
+        let sketch = entry
+            .get("sketch")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("its {what} is malformed"))?;
+        let entity = entry
+            .get("entity")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("its {what} is malformed"))?;
+        let mapped = ctx
+            .spatial
+            .get(sketch)
+            .ok_or_else(|| format!("its {what} sketch is not an earlier mapped 3D sketch"))?;
+        let row = ctx
+            .row("spatial_sketch_entities", entity)
+            .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch))
+            .ok_or_else(|| format!("its {what} uses a missing 3D sketch curve"))?;
+        let wires = mapped
+            .wires
+            .get(entity)
+            .ok_or_else(|| format!("its {what} uses a curve the 3D sketch does not carry"))?;
+        if !features.contains(&mapped.feature) {
+            features.push(mapped.feature);
+        }
+        // A curve of the first sketch keeps the plain form the path has always used.
+        let first = features.first().copied() == Some(mapped.feature);
+        for wire in wires {
+            ids.push(if first {
+                Value::from(wire.as_str())
+            } else {
+                json!({"sketch": mapped.feature, "curve": wire})
+            });
+        }
+        rows.push(row);
+    }
+    if rows.iter().any(|row| {
+        ctx.row(
+            "spatial_sketches",
+            row.get("sketch").and_then(Value::as_str).unwrap_or(""),
+        )
+        .and_then(|sketch| sketch.get("construction_stated"))
+        .and_then(Value::as_bool)
+            == Some(false)
+    }) {
+        unstated_chain(&rows, what)?;
+    }
+    joins(&rows, what)?;
+    // A curve written as several wires, a circle as two half arcs, counts each of them.
+    if ids.len() > MAX_PATH {
+        return Err(format!(
+            "its {what} has more curves than SolidCraft follows"
+        ));
+    }
+    let feature = features
+        .first()
+        .copied()
+        .ok_or_else(|| format!("its {what} is malformed"))?;
+    Ok((feature, ids))
+}
+
+/// Proves that each curve of the path begins where the curve before it ends.
+fn joins(rows: &[&Value], what: &str) -> Result<(), String> {
+    let mut previous = None;
+    for row in rows {
+        let geometry = row
+            .get("geometry")
+            .ok_or_else(|| format!("its {what} curve has no geometry"))?;
+        let (start, end) = ends(geometry)?;
+        if let Some(at) = previous {
+            if apart(at, start) > COINCIDENT {
+                return Err(format!(
+                    "its {what} curves do not meet end to start in the order the source picks them"
+                ));
+            }
+        }
+        previous = Some(end);
+    }
+    Ok(())
+}
+
+/// How far apart two points in model space are.
+fn apart(a: V3, b: V3) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (a - b) * (a - b))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Where a 3D sketch curve begins and ends, from its projected geometry. A curve whose ends
+/// are not its stored ends (an unclamped spline) has no stated end to join.
+fn ends(geometry: &Value) -> Result<(V3, V3), String> {
+    let missing = |what: &str| format!("its path curve has no {what}");
+    let kind = geometry.get("kind").and_then(Value::as_str);
+    match kind {
+        Some("line") => Ok((
+            v3(geometry.get("start")).ok_or_else(|| missing("start"))?,
+            v3(geometry.get("end")).ok_or_else(|| missing("end"))?,
+        )),
+        Some("circle" | "arc") => {
+            let center = v3(geometry.get("center")).ok_or_else(|| missing("center"))?;
+            let normal = v3(geometry.get("normal"))
+                .and_then(unit)
+                .ok_or_else(|| missing("normal"))?;
+            let x = v3(geometry.get("reference_direction"))
+                .and_then(unit)
+                .ok_or_else(|| missing("reference direction"))?;
+            let y = unit(cross(normal, x)).ok_or_else(|| missing("plane"))?;
+            let radius = number(geometry.get("radius"))
+                .filter(|radius| *radius > 0.0)
+                .ok_or_else(|| missing("radius"))?;
+            let at = |angle: f64| -> V3 {
+                let (sin, cos) = angle.sin_cos();
+                [0, 1, 2].map(|i| {
+                    center.get(i).copied().unwrap_or(0.0)
+                        + radius
+                            * (cos * x.get(i).copied().unwrap_or(0.0)
+                                + sin * y.get(i).copied().unwrap_or(0.0))
+                })
+            };
+            // A whole circle begins and ends at its reference direction.
+            let interval = |axis: &str| number(geometry.get(axis)).ok_or_else(|| missing(axis));
+            let (start, end) = if kind == Some("circle") {
+                (0.0, std::f64::consts::TAU)
+            } else {
+                (interval("start_angle")?, interval("end_angle")?)
+            };
+            Ok((at(start), at(end)))
+        }
+        Some("nurbs") => {
+            let curve = geometry.get("curve").ok_or_else(|| missing("curve"))?;
+            let degree = curve
+                .get("degree")
+                .and_then(Value::as_u64)
+                .and_then(|degree| usize::try_from(degree).ok())
+                .filter(|degree| *degree >= 1)
+                .ok_or_else(|| missing("degree"))?;
+            let knots = curve
+                .get("knots")
+                .and_then(Value::as_array)
+                .ok_or_else(|| missing("knots"))?;
+            let poles = curve
+                .pointer("/poles/points")
+                .and_then(Value::as_array)
+                .filter(|poles| poles.len() > degree)
+                .ok_or_else(|| missing("poles"))?;
+            // Only an unclamped spline draws past them, so its ends are not its poles.
+            let clamped = |row: &[Value]| {
+                row.len() > degree
+                    && row
+                        .first()
+                        .is_some_and(|first| row.iter().take(degree + 1).all(|k| k == first))
+            };
+            if knots.len() != poles.len() + degree + 1
+                || !clamped(knots)
+                || !knots
+                    .len()
+                    .checked_sub(degree + 1)
+                    .and_then(|last| knots.get(last..))
+                    .is_some_and(clamped)
+            {
+                return Err("its path runs along a spline whose ends are inside it, which is not mapped yet".into());
+            }
+            let at = |pole: &Value| {
+                v3(if pole.get("point").is_some() {
+                    pole.get("point")
+                } else {
+                    Some(pole)
+                })
+                .ok_or_else(|| missing("pole"))
+            };
+            let (Some(first), Some(last)) = (poles.first(), poles.last()) else {
+                return Err(missing("poles"));
+            };
+            Ok((at(first)?, at(last)?))
+        }
+        Some(other) => Err(format!("a {other} 3D sketch curve is not mapped as a path")),
+        None => Err("its path curve has no kind".into()),
+    }
 }
 
 /// Without construction provenance, never choose a branch or omit extra curves.
@@ -546,7 +771,7 @@ mod construction_tests {
             );
             let selection = json!({"sketch":"s","curves":["e"]});
             let result = spatial_curves(Some(&selection), &ctx, "path");
-            assert_eq!(result.unwrap().1, vec!["w1"]);
+            assert_eq!(result.unwrap().1, vec![json!("w1")]);
         }
     }
 
@@ -575,5 +800,62 @@ mod construction_tests {
         // Nor does a name two bodies share.
         ctx.named_bodies[1].1 = "A".into();
         assert_eq!(owner(json!(["e1"]), &ctx), None);
+    }
+
+    /// Two 3D sketches whose curves meet at `join`: a line up Z in the first, then a line
+    /// along X in the second.
+    fn two_sketches(join: f64) -> Value {
+        json!({"spatial_sketches":[{"id":"a"},{"id":"b"}],
+            "spatial_sketch_entities":[
+                {"id":"a1","sketch":"a","geometry":{"kind":"line",
+                    "start":{"x":0.0,"y":0.0,"z":0.0},"end":{"x":0.0,"y":0.0,"z":10.0}}},
+                {"id":"b1","sketch":"b","geometry":{"kind":"line",
+                    "start":{"x":0.0,"y":0.0,"z":join},"end":{"x":10.0,"y":0.0,"z":join}}}]})
+    }
+
+    fn two_sketch_context<'a>(source: &'a Value, version: &str) -> Context<'a> {
+        let mut ctx = Context::testing(source);
+        ctx.target_version = version.parse().unwrap();
+        for (sketch, feature, entity, wire) in [("a", 1, "a1", "w1"), ("b", 2, "b1", "w2")] {
+            ctx.spatial.insert(
+                sketch.into(),
+                super::super::spatial::Mapped {
+                    feature,
+                    wires: std::collections::BTreeMap::from([(
+                        entity.to_owned(),
+                        vec![wire.to_owned()],
+                    )]),
+                },
+            );
+        }
+        ctx
+    }
+
+    #[test]
+    fn a_path_across_two_3d_sketches_saves_each_curve_with_its_sketch() {
+        let source = two_sketches(10.0);
+        let ctx = two_sketch_context(&source, "0.69.0");
+        let value = json!({"curves":[
+            {"sketch":"a","entity":"a1"},{"sketch":"b","entity":"b1"}]});
+        let (sketch, path) = across_sketches(Some(&value), &ctx, "path").unwrap();
+        assert_eq!(sketch, 1);
+        assert_eq!(path, vec![json!("w1"), json!({"sketch":2,"curve":"w2"})]);
+        // A gap between the curves is no chain to follow.
+        let apart = two_sketches(11.0);
+        let ctx = two_sketch_context(&apart, "0.69.0");
+        assert!(across_sketches(Some(&value), &ctx, "path")
+            .unwrap_err()
+            .contains("do not meet end to start"));
+    }
+
+    #[test]
+    fn a_path_across_sketches_needs_a_release_that_saves_it() {
+        let source = two_sketches(10.0);
+        let ctx = two_sketch_context(&source, "0.60.0");
+        let value = json!({"curves":[
+            {"sketch":"a","entity":"a1"},{"sketch":"b","entity":"b1"}]});
+        assert!(across_sketches(Some(&value), &ctx, "path")
+            .unwrap_err()
+            .contains("needs SolidCraft 0.64 or newer"));
     }
 }

@@ -1102,6 +1102,75 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "source_settings",
 ];
 
+/// The one native pick of a profile that resolves to a face, with the source's own record of
+/// the profile beside it. Neither the record nor a witness adds to that resolved identity.
+fn native_face_pick(selection: &Value) -> Option<&Value> {
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.get("native").is_some()
+    {
+        return None;
+    }
+    let picks = selection.get("picks")?;
+    if kind(picks) != Some("named") {
+        return None;
+    }
+    let [pick] = payload(picks).as_array()?.as_slice() else {
+        return None;
+    };
+    if pick.pointer("/target/kind").and_then(Value::as_str) != Some("native") {
+        return None;
+    }
+    let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
+        return None;
+    };
+    (kind(face) == Some("face")).then_some(pick)
+}
+
+/// The boundary of the one face a native profile pick resolves to, which is the profile. The
+/// recorded surface of that face proves it is a plane: a profile is a planar region of the
+/// state before the feature.
+fn native_face_profile(pick: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+    let face = pick
+        .pointer("/resolved/0/value")
+        .and_then(Value::as_str)
+        .filter(|face| !face.is_empty())
+        .ok_or("its profile face identity is missing")?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|state| text(state, "input_of") == Some(feature));
+    let state = states.next().ok_or("its input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    let held = state
+        .get("faces")
+        .and_then(Value::as_array)
+        .ok_or("its input faces are missing")?;
+    if !held.iter().any(|id| id.as_str() == Some(face)) {
+        return Err("its profile face is not resolved in its input topology".into());
+    }
+    let surface = state
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("face").and_then(Value::as_str) == Some(face))
+        })
+        .and_then(|row| row.get("surface"))
+        .ok_or("its profile face has no recorded surface, so its shape is not proven")?;
+    if kind(surface) != Some("plane") {
+        return Err(format!(
+            "its profile face is a {}, not a plane, so its boundary is no planar profile",
+            kind(surface).unwrap_or("unknown").replace('_', " ")
+        ));
+    }
+    Ok(
+        json!({"kind":"historical","value":{"state":state.get("id"),"faces":[face],"native":"design input faces"}}),
+    )
+}
+
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.
 // Preserve an explicitly native profile as a refusal operand, rather than losing
 // the entire extrude and the stored-body fallback diagnostics with it.
@@ -1271,6 +1340,9 @@ pub(super) fn swept_profile(
             json!({"kind":"feature","value":producer}),
             vec![producer.to_owned()],
         ));
+    }
+    if let Some(pick) = selection.and_then(native_face_pick) {
+        return Ok((native_face_profile(pick, feature, plan)?, Vec::new()));
     }
     if let Some(native) = selection.and_then(native_profile) {
         // The bodies stored on both sides of the step can tell which region of the sketch it is.
@@ -1525,7 +1597,10 @@ fn extrude(
         // Spatial sections must reach the writer's source-body confirmation
         // path as spatial operands. A planar wrapper hides that requirement
         // from history admission even though the extrude mapper unwraps it.
-        if kind(&selected) == Some("spatial_sketch_profiles") {
+        if matches!(
+            kind(&selected),
+            Some("spatial_sketch_profiles" | "spatial_sketch_pieces")
+        ) {
             selected
         } else {
             json!({"kind": "planar", "value": selected})
@@ -4192,6 +4267,103 @@ mod native_profile_tests {
         );
         selection["picks"]["value"][0]["instance"] = json!("unresolved");
         assert!(native_profile(&selection).is_none());
+    }
+}
+
+#[cfg(test)]
+mod native_face_profile_tests {
+    use super::*;
+
+    fn plane() -> Value {
+        json!({"kind":"plane","value":{"origin":{"x":0.0,"y":0.0,"z":10.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0}}})
+    }
+
+    /// The input state of `consumer` with its top face on `surface`.
+    fn plan(surface: Value) -> Plan {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies = vec![json!({
+            "id":"synthetic:model:state#input","input_of":"consumer",
+            "faces":["synthetic:model:face#top"],
+            "face_geometry":[{"face":"synthetic:model:face#top","surface":surface,
+                "reversed":false}]})];
+        plan
+    }
+
+    fn selection() -> Value {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "resolved":[{"kind":"face","value":"synthetic:model:face#top"}],
+            "witness":{"surface":plane()}}]}})
+    }
+
+    fn read(plan: &Plan, selection: &Value) -> Result<Value, String> {
+        let design = json!({});
+        swept_profile(
+            Some(selection),
+            "consumer",
+            plan,
+            &Sketches::new(&design),
+            true,
+        )
+        .map(|(profile, _)| profile)
+    }
+
+    #[test]
+    fn a_native_profile_that_resolves_to_one_planar_face_is_that_face() {
+        let profile = read(&plan(plane()), &selection()).unwrap();
+        assert_eq!(profile["kind"], "historical");
+        assert_eq!(
+            profile["value"]["faces"],
+            json!(["synthetic:model:face#top"])
+        );
+        assert_eq!(profile["value"]["state"], "synthetic:model:state#input");
+        // The face's own recorded surface is what proves the profile is planar.
+        assert!(
+            read(&plan(json!({"kind":"cylinder","value":{}})), &selection())
+                .unwrap_err()
+                .contains("not a plane")
+        );
+        let mut unknown = plan(plane());
+        unknown.input_topologies[0]["face_geometry"] = json!([]);
+        assert!(read(&unknown, &selection())
+            .unwrap_err()
+            .contains("no recorded surface"));
+        let mut elsewhere = plan(plane());
+        elsewhere.input_topologies[0]["faces"] = json!(["synthetic:model:face#side"]);
+        assert!(read(&elsewhere, &selection())
+            .unwrap_err()
+            .contains("not resolved in its input topology"));
+        let mut absent = plan(plane());
+        absent.input_topologies.clear();
+        assert!(read(&absent, &selection())
+            .unwrap_err()
+            .contains("input topology"));
+    }
+
+    #[test]
+    fn a_native_profile_that_names_no_single_face_is_not_one_face() {
+        let mut two = selection();
+        two["picks"]["value"][0]["resolved"] = json!([
+            {"kind":"face","value":"synthetic:model:face#top"},
+            {"kind":"face","value":"synthetic:model:face#side"}]);
+        assert!(native_face_pick(&two).is_none());
+        let mut edge = selection();
+        edge["picks"]["value"][0]["resolved"] =
+            json!([{"kind":"edge","value":"synthetic:model:edge#1"}]);
+        assert!(native_face_pick(&edge).is_none());
+        let mut outside = selection();
+        outside["at"]["kind"] = json!("output");
+        assert!(native_face_pick(&outside).is_none());
+        // A stated operand beside the pick is not silently dropped.
+        let mut stated = selection();
+        stated["picks"]["value"][0]["context"] = json!({"kind":"body"});
+        assert!(read(&plan(plane()), &stated)
+            .unwrap_err()
+            .contains("context"));
     }
 }
 

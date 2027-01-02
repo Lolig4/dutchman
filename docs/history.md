@@ -509,9 +509,18 @@ links to model edges and vertices, construction styling, surfaces, and source-na
 are not carried; each is reported with the sketch, and a curve that cannot be written leaves
 out only that curve. A sweep path or guide rail picked from the sketch's curves resolves to
 its wires; one given by native selection records is reported and keeps the original geometry.
+A path that joins the curves of several 3D sketches keeps the source's order, each curve saved
+in its own sketch, once the curves are proven to meet end to start; a gap, an unclamped spline's
+end, or a target older than 0.64 keeps the original geometry with a named reason. An extrusion
+whose profile picks are parameter intervals of one 3D sketch's curves keeps the 3D sketch and
+writes a planar copy of exactly those trimmed lines, arcs, circles, and whole splines, once the
+pieces are proven to lie in one plane and to close. A part of a spline, a piece past the end of
+its curve, and pieces that do not meet stay refused by name.
 
-Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
-sketch containing a single non-construction curve, for their path and optional guide rail. Taper, explicit right or round corners,
+Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch, including one
+path across the curves of several 3D sketches), or a whole sketch containing a single
+non-construction curve, for their path and optional guide rail. Taper, explicit right or round
+corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
 geometry and report the unsupported option. Twist, end scale, and the supported orientations
 remain editable; a guide rail requires the default orientation without twist or scale.
@@ -855,6 +864,13 @@ existing picks.
 An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
 retains the original geometry with `history/terminal-cylinder-axis`.
 Older targets preserve the original geometry with a named version reason.
+
+A profile the source states only as a native reference is still a face where its pick resolves
+to exactly one face of the feature's input state and that face's recorded surface is a plane:
+the face's boundary is the profile of an extrusion or a sweep. A face that is not a plane, a
+pick that resolves to several faces, or a face the recorded state does not place is refused by
+name. Without a resolved face a sweep's profile stays unmapped: a sweep's recorded bodies do
+not say which boundary was swept along which path, so there is nothing to recover it from.
 
 A planar face profile is matched to a rebuilt face by its outline, not by how its
 edges are split: consecutive collinear straight pieces are joined on both sides

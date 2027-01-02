@@ -3,12 +3,24 @@ use super::json::{kind, payload, rows, text};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Selected = Result<(String, String, usize), String>;
+/// What an extrude's picks state: one of a 3D sketch's own profiles, or a boundary the picks
+/// cut from its curves.
+enum Selected {
+    Profiles {
+        sketch: String,
+        owner: String,
+        index: usize,
+    },
+    Pieces {
+        owner: String,
+        value: Value,
+    },
+}
 type Projection = Result<(Value, Vec<String>), String>;
 #[derive(Default)]
 pub(super) struct Profiles {
     pub(super) sketches: BTreeMap<String, Vec<Value>>,
-    features: BTreeMap<String, Selected>,
+    features: BTreeMap<String, Result<Selected, String>>,
     uses: usize,
 }
 impl Profiles {
@@ -43,6 +55,20 @@ impl Profiles {
             let Some(id) = text(feature, "id") else {
                 continue;
             };
+            if let Some(pieces) = super::spatial_pieces::profile(design, selection) {
+                let selected = pieces.and_then(|(sketch, value)| {
+                    let owner = sketches
+                        .get(sketch.as_str())
+                        .and_then(|s| text(s, "owner"))
+                        .ok_or("its spatial profile owner is missing")?;
+                    Ok(Selected::Pieces {
+                        owner: owner.to_owned(),
+                        value,
+                    })
+                });
+                result.features.insert(id.to_owned(), selected);
+                continue;
+            }
             let parsed = (|| -> Result<_, String> {
                 if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
                     || selection.get("native").is_some()
@@ -118,7 +144,11 @@ impl Profiles {
                     result.uses = total;
                     profiles.push(row);
                 }
-                Ok((sketch, owner, index))
+                Ok(Selected::Profiles {
+                    sketch,
+                    owner,
+                    index,
+                })
             });
             result.features.insert(id.to_owned(), selected);
         }
@@ -126,11 +156,19 @@ impl Profiles {
     }
     pub(super) fn selection(&self, feature: &str, plan: &super::Plan) -> Option<Projection> {
         self.features.get(feature).map(|selected| {
-            let (sketch,owner,index) = selected.as_ref().map_err(Clone::clone)?;
-            if plan.positions.get(owner).zip(plan.positions.get(feature))
+            let selected = selected.as_ref().map_err(Clone::clone)?;
+            let owner = match &selected {
+                Selected::Profiles { owner, .. } | Selected::Pieces { owner, .. } => owner,
+            };
+            if plan.positions.get(owner.as_str()).zip(plan.positions.get(feature))
                 .is_none_or(|(a,b)| a >= b) || plan.owners.get(owner) != plan.owners.get(feature)
             { return Err("its spatial sketch is not available before the extrude".into()); }
-            Ok((json!({"kind":"spatial_sketch_profiles","value":{"sketch":sketch,"profiles":[index]}}),vec![owner.clone()]))
+            let value = match selected {
+                Selected::Profiles { sketch, index, .. } =>
+                    json!({"kind":"spatial_sketch_profiles","value":{"sketch":sketch,"profiles":[index]}}),
+                Selected::Pieces { value, .. } => value.clone(),
+            };
+            Ok((value, vec![owner.clone()]))
         })
     }
 }

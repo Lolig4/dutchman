@@ -727,6 +727,11 @@ pub enum VersionGate {
     ThinExtrude,
     /// Sweep paths selected from proven input edges.
     TopologicalEdges,
+    /// A sweep path that joins the curves of several 3D sketches, each saved with its own
+    /// sketch. SolidCraft saved such a path long before the support window (design format 63),
+    /// and a build before that refuses the whole design, so the gate names the oldest release
+    /// of the window.
+    SweepPathAcrossSketches,
     /// Explicit flat tips compensate for changed entry-recess angle handling.
     EntryRecessTip,
     /// Editable sketch-profile coils.
@@ -831,6 +836,7 @@ impl VersionGate {
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
+            Self::SweepPathAcrossSketches => SolidCraftVersion::V0_64_0,
             Self::EntryRecessTip => SolidCraftVersion::V0_22_1,
             Self::ConePrimitive => SolidCraftVersion::V0_24_1,
             Self::HistoryBody | Self::SplitFaces => SolidCraftVersion::V0_40_0,
@@ -970,6 +976,8 @@ impl SolidCraftVersion {
     /// The default target since 0.60 left the release window; history added after that starts
     /// here.
     pub const V0_69_0: Self = Self([0, 69, 0]);
+    /// The oldest release of the support window.
+    pub const V0_64_0: Self = Self(WINDOW_OLDEST);
 
     /// First release proven to read the 3D sketch relations added after the first dimensional
     /// ones: a midpoint, a radius and a diameter of a drawn 3D arc, held in design formats 99

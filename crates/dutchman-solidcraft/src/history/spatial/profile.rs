@@ -119,6 +119,12 @@ impl Frame {
     }
 }
 
+/// Whether a profile reference is one this mapper takes: a 3D sketch's own profile, or a
+/// boundary the source cuts from its curves by parameter intervals.
+pub(in crate::history) fn takes(kind: &str) -> bool {
+    matches!(kind, "spatial_sketch_profiles" | "spatial_sketch_pieces")
+}
+
 /// SolidCraft extrudes planar sketch curves, so keep the 3D source and make an exact planar
 /// profile copy. Its body must pass the existing source comparison before it is retained.
 pub(in crate::history) fn map(
@@ -140,6 +146,9 @@ fn map_limited(
     let value = reference
         .get("value")
         .ok_or("its 3D profile selection is missing")?;
+    if reference.get("kind").and_then(Value::as_str) == Some("spatial_sketch_pieces") {
+        return pieces(value, ctx);
+    }
     let sketch = value
         .get("sketch")
         .and_then(Value::as_str)
@@ -220,39 +229,8 @@ fn map_limited(
         }
         rings.push(boundary);
     }
-    let id = ctx.id();
-    let (mut feature, mapped) =
-        synthesized(id, "3D sketch extrude profile", (origin, x, y), &entities)?;
-    // Check the source traversal after exact curve conversion, including chains of spline pieces.
-    for ring in &rings {
-        let mut first = None;
-        let mut previous = None;
-        for (entity, reversed) in ring {
-            let curve = mapped
-                .curve(entity)
-                .ok_or("its 3D profile curve cannot be expressed exactly")?;
-            if curve.kind == "circle" && ring.len() == 1 {
-                continue;
-            }
-            let (a, b) = curve
-                .start
-                .zip(curve.end)
-                .and_then(|(a, b)| mapped.points.get(a).zip(mapped.points.get(b)))
-                .ok_or("its 3D profile curve has no resolved ends")?;
-            let (from, to) = if *reversed { (b.1, a.1) } else { (a.1, b.1) };
-            if previous.is_some_and(|p| distance(from, p) > COINCIDENT) {
-                return Err("its 3D profile boundary is not closed".to_owned());
-            }
-            first.get_or_insert(from);
-            previous = Some(to);
-        }
-        if first
-            .zip(previous)
-            .is_some_and(|(a, b)| distance(a, b) > COINCIDENT)
-        {
-            return Err("its 3D profile boundary is not closed".to_owned());
-        }
-    }
+    let mut planar = Planar::new(ctx, (origin, x, y), &entities, rings)?;
+    let mapped = &planar.mapped;
     let mut constraints = Vec::new();
     for row in ctx
         .arena("spatial_sketch_constraints")
@@ -325,19 +303,142 @@ fn map_limited(
             fields.insert("id".to_owned(), json!(format!("k{}", index + 1)));
         }
     }
-    if let Some(sketch) = feature.get_mut("sketch").and_then(Value::as_object_mut) {
+    if let Some(sketch) = planar
+        .feature
+        .get_mut("sketch")
+        .and_then(Value::as_object_mut)
+    {
         sketch.insert("constraints".to_owned(), json!(constraints));
     }
-    let loops = mapped.boundaries(
-        rings
-            .into_iter()
-            .map(|ring| ring.into_iter().map(|(entity, _)| entity).collect())
-            .collect(),
-    )?;
-    let key = format!("spatial-profile-{id}");
-    ctx.extra.push(feature);
-    ctx.sketches.insert(key.clone(), mapped);
-    Ok((key, json!({"type": "curves", "loops": loops})))
+    planar.keep(ctx)
+}
+
+/// A planar copy of a 3D boundary: the sketch feature it becomes, held until its relations are
+/// settled, and the curves the boundary used.
+struct Planar {
+    id: u64,
+    feature: Value,
+    mapped: super::super::sketch::Mapped,
+    rings: Vec<Vec<(String, bool)>>,
+}
+
+impl Planar {
+    /// Synthesizes `rings` of `entities` in `frame`, and proves the traversal closes after the
+    /// exact conversion, chains of spline pieces included.
+    fn new(
+        ctx: &mut Context,
+        frame: (V3, V3, V3),
+        entities: &[Value],
+        rings: Vec<Vec<(String, bool)>>,
+    ) -> Result<Self, String> {
+        let id = ctx.id();
+        let (feature, mapped) = synthesized(id, "3D sketch extrude profile", frame, entities)?;
+        for ring in &rings {
+            let mut first = None;
+            let mut previous = None;
+            for (entity, reversed) in ring {
+                let curve = mapped
+                    .curve(entity)
+                    .ok_or("its 3D profile curve cannot be expressed exactly")?;
+                if curve.kind == "circle" && ring.len() == 1 {
+                    continue;
+                }
+                let (a, b) = curve
+                    .start
+                    .zip(curve.end)
+                    .and_then(|(a, b)| mapped.points.get(a).zip(mapped.points.get(b)))
+                    .ok_or("its 3D profile curve has no resolved ends")?;
+                let (from, to) = if *reversed { (b.1, a.1) } else { (a.1, b.1) };
+                if previous.is_some_and(|p| distance(from, p) > COINCIDENT) {
+                    return Err("its 3D profile boundary is not closed".to_owned());
+                }
+                first.get_or_insert(from);
+                previous = Some(to);
+            }
+            if first
+                .zip(previous)
+                .is_some_and(|(a, b)| distance(a, b) > COINCIDENT)
+            {
+                return Err("its 3D profile boundary is not closed".to_owned());
+            }
+        }
+        Ok(Self {
+            id,
+            feature,
+            mapped,
+            rings,
+        })
+    }
+
+    /// Keeps the copy in `ctx` for the history, and names the profile selection it bounds.
+    fn keep(self, ctx: &mut Context) -> Result<(String, Value), String> {
+        let loops = self.mapped.boundaries(
+            self.rings
+                .into_iter()
+                .map(|ring| ring.into_iter().map(|(entity, _)| entity).collect())
+                .collect(),
+        )?;
+        let key = format!("spatial-profile-{}", self.id);
+        ctx.extra.push(self.feature);
+        ctx.sketches.insert(key.clone(), self.mapped);
+        Ok((key, json!({"type": "curves", "loops": loops})))
+    }
+}
+
+/// A profile the source cuts from the curves of one 3D sketch by their parameter intervals: the
+/// design layer proved the pieces planar and closed, and wrote each one exactly, so this makes
+/// the same planar copy of them. Pieces name their own curve each, since one curve can give two
+/// pieces, so their relation intervals are not carried: a trimmed line's length is not the
+/// dimension of the curve it was cut from.
+fn pieces(value: &Value, ctx: &mut Context) -> Result<(String, Value), String> {
+    let sketch = value
+        .get("sketch")
+        .and_then(Value::as_str)
+        .ok_or("its 3D profile sketch is missing")?;
+    if !ctx.spatial.contains_key(sketch) {
+        return Err("its sketch is not an earlier mapped 3D sketch".to_owned());
+    }
+    let plane = value
+        .get("plane")
+        .ok_or("its 3D profile plane is missing")?;
+    let origin = v3(plane.get("origin")).ok_or("its 3D profile origin is missing")?;
+    let normal = v3(plane.get("normal"))
+        .and_then(unit)
+        .ok_or("its 3D profile normal is missing")?;
+    let x = v3(plane.get("u_axis"))
+        .and_then(unit)
+        .ok_or("its 3D profile axis is missing")?;
+    let y = unit(cross(normal, x)).ok_or("its 3D profile axes are parallel")?;
+    let found = value
+        .get("pieces")
+        .and_then(Value::as_array)
+        .filter(|pieces| !pieces.is_empty() && pieces.len() <= 2000)
+        .ok_or("its 3D profile pieces are empty or exceed the profile limit")?;
+    let frame = Frame {
+        origin,
+        normal,
+        x,
+        y,
+    };
+    let mut entities = Vec::with_capacity(found.len());
+    let mut ring = Vec::with_capacity(found.len());
+    for (index, piece) in found.iter().enumerate() {
+        let geometry = piece
+            .get("geometry")
+            .ok_or("its 3D profile piece has no geometry")?;
+        let (geometry, flipped) = frame.geometry(geometry)?;
+        let key = format!("p{index}");
+        entities.push(json!({"id":key,"construction":false,"geometry":geometry}));
+        ring.push((
+            key,
+            piece
+                .get("reversed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                ^ flipped,
+        ));
+    }
+    Planar::new(ctx, (origin, x, y), &entities, vec![ring])?.keep(ctx)
 }
 
 #[cfg(test)]
@@ -371,6 +472,52 @@ mod tests {
             }})).collect::<Vec<_>>(),
             "spatial_sketch_constraints":relations
         })
+    }
+
+    #[test]
+    fn profile_pieces_become_one_planar_copy_of_their_own_curves() {
+        let xyz = |[x, y, z]: V3| json!({"x":x,"y":y,"z":z});
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        let source = json!({
+            "spatial_sketches":[{"id":"s","profiles":[]}],
+            "spatial_sketch_entities":(0..4).map(|i| json!({"id":format!("e{i}"),"sketch":"s",
+                "geometry":{"kind":"line","start":xyz(corners[i]),"end":xyz(corners[(i+1)%4])}}))
+                .collect::<Vec<_>>()});
+        let pieces = |corners: &[[f64; 3]; 4]| {
+            json!({"kind":"spatial_sketch_pieces","value":{"sketch":"s",
+                "plane":{"origin":xyz([0.0,0.0,0.0]),"normal":xyz([0.0,0.0,1.0]),
+                    "u_axis":xyz([1.0,0.0,0.0])},
+                "pieces":(0..4).map(|i| json!({"entity":format!("e{i}"),"reversed":false,
+                    "geometry":{"kind":"line","start":xyz(corners[i]),"end":xyz(corners[(i+1)%4])}}))
+                    .collect::<Vec<_>>()}})
+        };
+        let mut ctx = Context::testing(&source);
+        ctx.target_version = crate::SolidCraftVersion::V0_44_0;
+        ctx.spatial.insert(
+            "s".to_owned(),
+            super::super::Mapped {
+                feature: 1,
+                wires: Default::default(),
+            },
+        );
+        let (key, selection) = map(&pieces(&corners), &mut ctx).unwrap();
+        assert_eq!(selection["type"], "curves");
+        assert_eq!(selection["loops"].as_array().unwrap().len(), 1);
+        assert_eq!(selection["loops"][0].as_array().unwrap().len(), 4);
+        let sketch = &ctx.extra[0];
+        assert_eq!(sketch["plane"]["plane"]["origin"], json!([0.0, 0.0, 0.0]));
+        assert_eq!(ctx.sketches[&key].points.len(), 4);
+        // A piece that does not meet the one before it is no closed boundary.
+        let mut apart = corners;
+        apart[2] = [10.0, 9.0, 0.0];
+        assert!(map(&pieces(&apart), &mut ctx)
+            .unwrap_err()
+            .contains("not closed"));
     }
 
     #[test]

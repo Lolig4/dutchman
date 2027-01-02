@@ -227,7 +227,7 @@ pub(super) fn map(
         && super::operation(feature)
             .pointer("/profile/kind")
             .and_then(Value::as_str)
-            == Some("spatial_sketch_profiles");
+            .is_some_and(super::spatial::profile::takes);
     // A join that leaves the source with as many bodies as before merged nothing into its
     // output: the extrude targets exactly that body, as the source's body list shows. Without
     // the target, SolidCraft joins every body the profile touches.

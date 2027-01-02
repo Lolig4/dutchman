@@ -97,7 +97,7 @@ pub(crate) fn map(
     let spatial_profile = reference
         .and_then(|r| r.get("kind"))
         .and_then(Value::as_str)
-        == Some("spatial_sketch_profiles")
+        .is_some_and(super::spatial::profile::takes)
         && ctx.target_version >= crate::SolidCraftVersion::V0_44_0;
     let (sketch_id, mut profiles) = if let Some(thin) = &thin {
         (thin.sketch.clone(), json!({"type":"all"}))

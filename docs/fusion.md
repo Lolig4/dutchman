@@ -1038,8 +1038,11 @@ for the progress bar. The pinned decoder's observer is installed on the decoding
 
 ### Spatial sketch profiles on SolidCraft 0.44
 
-An explicitly selected closed planar loop in a 3D sketch can supply an extrude.
-Lines, circles, arcs, and NURBS with an exact planar representation are supported.
+An explicitly selected closed planar loop in a 3D sketch can supply an extrude, and so can a
+loop picked piece by piece: picks that are parameter intervals of the sketch's curves are cut
+exactly at their ends, copied into the planar profile sketch, and must be proven planar and
+closed. Lines, circles, arcs, and NURBS with an exact planar representation are supported; a
+part of a spline is not mapped yet.
 Dutchman keeps the 3D sketch and writes a separate planar profile sketch in CADIR's
 resolved profile frame. Its source body check must confirm the extrusion before it
 is retained. Skew loops, curves with no exact planar representation and native selections without
