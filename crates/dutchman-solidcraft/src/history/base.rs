@@ -57,12 +57,19 @@ pub(super) fn hands_on(feature: &Value, definition: &Value, ctx: &mut Context) -
         .map_or_else(Vec::new, |states| states.moves(id));
     let outputs = feature.get("outputs");
     let listed = [outputs, definition.pointer("/bodies/value/bodies")];
-    let mut listed = listed
+    let listed: Vec<&Value> = listed
         .into_iter()
         .filter_map(|ids| ids.and_then(Value::as_array))
         .flatten()
-        .filter_map(Value::as_str);
-    listed.all(|body| moves.iter().any(|(_, new)| new == body)) && hand_on(id, &moves, ctx)
+        .collect();
+    // One that lists no body leaves open what else it holds.
+    !listed.is_empty()
+        && listed.iter().all(|body| {
+            moves
+                .iter()
+                .any(|(_, new)| body.as_str() == Some(new.as_str()))
+        })
+        && hand_on(id, &moves, ctx)
 }
 
 /// Gives the bodies of `moves` (old id, new id) their new ids, where the history holds all of them
@@ -716,6 +723,11 @@ pub(super) fn import_recorded_slot(
     // imported as it is, then moved there.
     let placed = match own {
         Some(body) if placed_apart(body) => {
+            if !crate::VersionGate::MoveBody.supported(ctx.target_version) {
+                return Err(format!(
+                    "its recorded body of slot {slot} is placed by a transform of its own, which needs SolidCraft 0.45 or newer"
+                ));
+            }
             let matrix = serde_json::to_value(body.transform.take()).unwrap_or_default();
             let motion = dutchman_core::design_history::fixed_motion(&matrix);
             Some(motion.map_err(|why| {
@@ -1019,6 +1031,8 @@ mod tests {
         assert!(!ctx.body_name_shared("pasted", "Body 1"));
         // It isn't taken out at the end as a body that went to another component.
         assert!(super::super::moved::handed_on(&ctx.named_bodies, "made"));
+        // The one it goes on as can still go there.
+        assert!(!super::super::moved::handed_on(&ctx.named_bodies, "pasted"));
         // A body that is already there is not made a second time.
         assert!(!hand_on("paste", &[to("made", "pasted")], &mut ctx));
     }

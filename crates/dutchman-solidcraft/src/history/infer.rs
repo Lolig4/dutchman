@@ -104,6 +104,12 @@ pub(crate) trait Host {
         Vec::new()
     }
 
+    /// The recorded body `_id` after the source feature `_feature` as SolidCraft holds it,
+    /// imported alone.
+    fn recorded_body(&mut self, _feature: &str, _id: &str) -> Option<crate::verify::Placed> {
+        None
+    }
+
     /// Whether an earlier replay showed that the profile given for the source feature `id` does
     /// not rebuild the body recorded after it.
     fn contradicted(&self, _id: &str) -> bool {
@@ -638,7 +644,7 @@ impl Answers {
 }
 
 /// Whether `why` is SolidCraft's refusal to build the written step itself.
-fn step_refused(mapped: &Value, why: &str) -> bool {
+pub(super) fn step_refused(mapped: &Value, why: &str) -> bool {
     mapped
         .get("name")
         .and_then(Value::as_str)
@@ -1780,7 +1786,21 @@ pub(super) fn name_bodies(
     let (ids, stored): (Vec<String>, Vec<crate::verify::StoredBody>) = ids
         .into_iter()
         .filter_map(|id| {
-            let body = super::recovered_pool::last_stored(ctx, feature, &id)?;
+            // Where the record does not tell the place of a body, SolidCraft's own measure does.
+            let body = super::recovered_pool::last_stored(ctx, feature, &id).or_else(|| {
+                let maker = super::recovered_pool::last_maker(ctx, feature, &id)?;
+                let placed = check.recorded_body(maker.get("produced_by")?.as_str()?, &id)?;
+                Some(crate::verify::StoredBody {
+                    lengths: None,
+                    center: placed.center?,
+                    exact: true,
+                    volume: Some(placed.volume?),
+                    volume_bound: 0.0,
+                    faces: None,
+                    merged: None,
+                    complete: false,
+                })
+            })?;
             Some((id, body))
         })
         .unzip();

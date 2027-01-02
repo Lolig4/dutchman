@@ -11,10 +11,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{
-    has_face_count, replayed_edge, replayed_face, within, Placed, ReplayedEdge, ReplayedFace,
-    StoredBody, VOLUME_TOLERANCE,
-};
+use super::{replayed_edge, replayed_face, Placed, ReplayedEdge, ReplayedFace, StoredBody};
 use crate::evaluator::transport_stop;
 use crate::tolerances::{FACE_DIRECTION, FACE_POSITION_MM};
 use crate::SolidCraftEvaluator;

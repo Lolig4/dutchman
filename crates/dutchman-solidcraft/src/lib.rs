@@ -1453,6 +1453,17 @@ impl SolidCraftWriter {
             .collect()
     }
 
+    /// The recorded body `id` after the source feature `feature` as SolidCraft holds it, imported
+    /// alone.
+    fn recorded_body(&self, model: &Model, feature: &str, id: &str) -> Option<verify::Placed> {
+        let cli = self.selected_evaluator(&self.verification).ok()?;
+        let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+        let nests = states.bodies_after(feature)?;
+        let nest = nests.iter().find(|nest| nest.id == id)?;
+        let text = history::base::recorded_alone(model, nest)?;
+        self.measure_alone(model, cli.as_ref(), &text)
+    }
+
     /// Takes the source's own state after each step as what the replay has to match. A body
     /// the reader cannot place, such as one with free-form faces, is measured by SolidCraft from
     /// the state's own shape, imported alone, as the replayed one is measured.
@@ -3799,6 +3810,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.recorded_bodies(feature)
     }
 
+    fn recorded_body(&mut self, feature: &str, id: &str) -> Option<verify::Placed> {
+        self.0.recorded_body(feature, id)
+    }
+
     fn bodies(
         &mut self,
         prefix: &history::History,
@@ -3897,6 +3912,20 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn refused(&mut self) -> Option<String> {
         self.refusal.take()
+    }
+
+    fn recorded_body(&mut self, feature: &str, id: &str) -> Option<verify::Placed> {
+        let (writer, model) = (self.writer, self.model);
+        self.recorded
+            .entry(format!("{feature}\n{id}"))
+            .or_insert_with(|| {
+                writer
+                    .recorded_body(model, feature, id)
+                    .into_iter()
+                    .collect()
+            })
+            .first()
+            .copied()
     }
 
     fn recorded_bodies(&mut self, feature: &str) -> Vec<verify::Placed> {

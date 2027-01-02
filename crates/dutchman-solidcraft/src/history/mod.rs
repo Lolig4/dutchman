@@ -953,7 +953,12 @@ impl History {
                     let measured = stored
                         .iter()
                         .filter(|body| body.volume.is_some() && body.faces.is_some());
-                    made != Some(0) && measured.count() >= needed
+                    // A recovered profile is held to every body whose faces are recorded.
+                    let unread = self.measured.get(&id) == Some(&recovered_profile::KIND)
+                        && stored
+                            .iter()
+                            .any(|body| body.volume.is_none() && body.faces.is_some());
+                    made != Some(0) && !unread && measured.count() >= needed
                 });
                 // An edit with no recorded bodies around it has nothing to be checked against
                 // and stays as it is; a recovered profile without them is refused.
@@ -4867,7 +4872,11 @@ pub(crate) fn prove_blends(
         } else {
             infer::Fit::Unknown
         };
-        if no_final_surface(&fit) {
+        let proved: Vec<u64> = base_face_results
+            .iter()
+            .filter_map(|(_, _, id)| *id)
+            .collect();
+        if no_final_surface(&fit) || refused_elsewhere(&fit, history, &proved) {
             hold_to_recorded_bodies(history, &mut base_face_results);
         }
         let refusal = match fit {
@@ -4932,6 +4941,18 @@ fn no_final_surface(fit: &infer::Fit) -> bool {
         infer::Fit::Matches(measure) => measure.deviation.is_none(),
         infer::Fit::Differs(_) | infer::Fit::Exhausted(_) => false,
     }
+}
+
+/// Whether SolidCraft refused a step of `history` other than `proved`, so that no final body
+/// came out to compare: that says nothing about those.
+fn refused_elsewhere(fit: &infer::Fit, history: &History, proved: &[u64]) -> bool {
+    let infer::Fit::Differs(why) = fit else {
+        return false;
+    };
+    history.features.iter().any(|step| {
+        let id = step.get("id").and_then(Value::as_u64);
+        infer::step_refused(step, why) && id.is_some_and(|id| !proved.contains(&id))
+    })
 }
 
 /// A history that ends early, or that of a component, has no final body to compare. A face extrude the source recorded
@@ -8512,6 +8533,21 @@ mod tests {
             "elsewhere".to_owned()
         )));
         assert!(!no_final_surface(&infer::Fit::Exhausted("time".to_owned())));
+    }
+
+    #[test]
+    fn a_later_step_solidcraft_refuses_says_nothing_about_the_face_extrude_before_it() {
+        let mut history = History::default();
+        history.features = vec![
+            json!({"id": 1, "type": "extrude", "name": "Pad"}),
+            json!({"id": 2, "type": "fillet", "name": "Round"}),
+        ];
+        let differs = |why: &str| infer::Fit::Differs(why.to_owned());
+        let refused = |fit: &infer::Fit| refused_elsewhere(fit, &history, &[1]);
+        assert!(refused(&differs("feature \"Round\" failed: too large")));
+        assert!(!refused(&differs("feature \"Pad\" failed: no face")));
+        assert!(!refused(&differs("the volumes differ")));
+        assert!(!refused(&infer::Fit::Unknown));
     }
 
     #[test]

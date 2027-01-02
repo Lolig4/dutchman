@@ -125,15 +125,19 @@ pub(super) fn last_stored(
     feature: &Value,
     id: &str,
 ) -> Option<crate::verify::StoredBody> {
-    let maker = ctx
-        .arena("features")
+    let maker = last_maker(ctx, feature, id)?;
+    stored(ctx, maker.pointer("/state/identifier")?, slot(maker)?)
+}
+
+/// The recorded body `id` of the last feature before `feature` that changed it.
+pub(super) fn last_maker<'a>(ctx: &Context<'a>, feature: &Value, id: &str) -> Option<&'a Value> {
+    ctx.arena("features")
         .iter()
         .take_while(|row| row.get("id") != feature.get("id"))
         .filter_map(|row| row.get("id")?.as_str())
         .flat_map(|row| bodies(ctx, row, false))
         .filter(|body| body.pointer("/topology/body/id").and_then(Value::as_str) == Some(id))
-        .last()?;
-    stored(ctx, maker.pointer("/state/identifier")?, slot(maker)?)
+        .last()
 }
 
 /// The volume and face count of the recorded body of the slot `key` that `feature` made, for

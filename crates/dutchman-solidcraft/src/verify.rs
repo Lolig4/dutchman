@@ -5921,8 +5921,10 @@ mod cli_tests {
     #[test]
     fn only_an_edge_along_its_chord_is_straight() {
         let edge = |mid, end, length| {
-            edge_fields(&serde_json::json!({"start": [0, 0, 0], "mid": mid, "end": end,
-                "length": length}))
+            edge_fields(
+                &serde_json::json!({"start": [0, 0, 0], "mid": mid, "end": end,
+                "length": length}),
+            )
             .unwrap()
             .is_straight()
         };

@@ -44,14 +44,14 @@ pub(crate) fn recorded(model: &Model) -> Vec<RecordedBody> {
 }
 
 /// Whether the history goes on with the moved body `id`: it gave the body's name to the id the
-/// source holds it under after the move as well.
+/// source holds it under after the move as well, later in `named`.
 pub(crate) fn handed_on(named: &[(String, String)], id: &str) -> bool {
-    let mut names = named.iter().filter(|(known, _)| known == id);
-    names.any(|(_, name)| {
-        named
-            .iter()
-            .any(|(other, held)| other != id && held == name)
-    })
+    let Some(at) = named.iter().rposition(|(known, _)| known == id) else {
+        return false;
+    };
+    let mut later = named.iter().skip(at);
+    let name = later.next().map(|(_, name)| name);
+    later.any(|(_, held)| Some(held) == name)
 }
 
 /// Which of the bodies `replayed` each of the `moved` ones is, by its source id and its measures.

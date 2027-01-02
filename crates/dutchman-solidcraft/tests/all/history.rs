@@ -9116,24 +9116,19 @@ fn nonuniform_spline_profiles_keep_one_closed_loop_and_extrude() {
         );
         let sketch = &document["features"][0]["sketch"];
         let curves = sketch["curves"].as_array().unwrap();
-        assert_eq!(curves.len(), 3);
-        let first = curves[0]["pts"].as_array().unwrap();
-        let second = curves[1]["pts"].as_array().unwrap();
-        assert_eq!(first.last(), second.first());
-        assert_eq!(first.first().unwrap(), &curves[2]["b"]);
-        assert_eq!(second.last().unwrap(), &curves[2]["a"]);
-        assert!(sketch["constraints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["type"] == "tangent" && c["a"] == 0 && c["b"] == 1));
+        assert_eq!(curves.len(), 2);
+        let points = curves[0]["pts"].as_array().unwrap();
+        assert_eq!(points.len(), 5);
+        assert_eq!(curves[0]["nurbs"]["knots"][4], 0.3);
+        assert_eq!(points.first().unwrap(), &curves[1]["b"]);
+        assert_eq!(points.last().unwrap(), &curves[1]["a"]);
         assert_eq!(document["features"][1]["type"], "extrude");
         let selection = &document["features"][1]["profiles"];
         assert!(
             selection == &json!({"type": "all"})
-                || selection == &json!({"type": "curves", "loops": [["s1", "s2", "l1"]]})
+                || selection == &json!({"type": "curves", "loops": [["s1", "l1"]]})
                 || selection
-                    == &json!({"type": "whole_boundaries", "profiles": [{"outer": ["l1", "s1", "s2"], "holes": []}]}),
+                    == &json!({"type": "whole_boundaries", "profiles": [{"outer": ["l1", "s1"], "holes": []}]}),
             "{selection}"
         );
         if let Some(cli) = solidcraft() {
@@ -9178,12 +9173,12 @@ fn nonuniform_spline_sweep_paths_expand_the_source_curve() {
             .iter()
             .find(|f| f["type"] == "sweep")
             .unwrap();
-        assert_eq!(sweep["path"], json!(["s1", "s2"]));
+        assert_eq!(sweep["path"], json!(["s1"]));
     }
 }
 
 #[test]
-fn nonuniform_spline_constraints_follow_chain_endpoints_and_fixed_pieces() {
+fn nonuniform_spline_constraints_follow_its_endpoints_and_hold_it() {
     let _integration_test = crate::parallel_test();
     let mut model = bounded_conic_history(nonuniform_spline_geometry(), [0., 0.], [10., 0.]);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -9222,7 +9217,6 @@ fn nonuniform_spline_constraints_follow_chain_endpoints_and_fixed_pieces() {
         .as_array()
         .unwrap();
     assert_eq!(curves[0]["fixed"], true);
-    assert_eq!(curves[1]["fixed"], true);
     let constraints = document["features"][0]["sketch"]["constraints"]
         .as_array()
         .unwrap();
@@ -9230,21 +9224,15 @@ fn nonuniform_spline_constraints_follow_chain_endpoints_and_fixed_pieces() {
         assert!(
             constraints
                 .iter()
-                .any(|c| c["type"] == kind && c["a"] == 1 && c["b"] == 3),
+                .any(|c| c["type"] == kind && c["a"] == 0 && c["b"] == 2),
             "{constraints:?}"
         );
     }
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.severity == dutchman_core::Severity::Info
-            && loss
-                .detail
-                .contains("a constraint on an exact spline chain is not carried")));
-    assert!(!report
-        .losses()
-        .iter()
-        .any(|loss| loss.detail.contains("constraints not carried")));
+    // The distance names the curve alone, which has none.
+    assert!(report.losses().iter().any(|loss| {
+        loss.severity == dutchman_core::Severity::Degraded
+            && loss.detail.contains("1 of 5 constraints not carried")
+    }));
 }
 
 #[test]
@@ -9281,33 +9269,11 @@ fn nonuniform_spline_projected_copies_keep_every_control_point() {
         report.losses()
     );
     let sketch = &document["features"][0]["sketch"];
-    assert_eq!(sketch["curves"].as_array().unwrap().len(), 5);
-    assert_eq!(sketch["curves"][3]["construction"], true);
-    assert_eq!(sketch["curves"][4]["construction"], true);
-    let source: Vec<_> = sketch["curves"][0]["pts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(
-            sketch["curves"][1]["pts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .skip(1),
-        )
-        .collect();
-    let result: Vec<_> = sketch["curves"][3]["pts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(
-            sketch["curves"][4]["pts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .skip(1),
-        )
-        .collect();
+    assert_eq!(sketch["curves"].as_array().unwrap().len(), 3);
+    assert_eq!(sketch["curves"][2]["construction"], true);
+    let source = sketch["curves"][0]["pts"].as_array().unwrap();
+    let result = sketch["curves"][2]["pts"].as_array().unwrap();
+    assert_eq!((source.len(), result.len()), (5, 5));
     let constraints = sketch["constraints"].as_array().unwrap();
     for (p, q) in source.into_iter().zip(result) {
         assert!(
@@ -22791,13 +22757,19 @@ fn a_delete_in_a_body_another_history_made_works_on_its_recorded_import() {
 }
 
 #[test]
-fn a_recorded_body_placed_by_its_own_transform_is_not_imported_and_a_body_is_imported_once() {
+fn a_recorded_body_is_imported_where_its_own_transform_places_it_and_only_once() {
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let imports = |model: &Model| {
         let (doc, report) = convert(model, &writer);
         let features = doc["features"].as_array().cloned().unwrap_or_default();
         let count = |kind: &str| features.iter().filter(|f| f["type"] == kind).count();
         (count("import"), count("delete_face"), history_line(&report))
+    };
+    let moves = |model: &Model| {
+        let (doc, _) = convert(model, &writer);
+        let features = doc["features"].as_array().cloned().unwrap_or_default();
+        let moves = features.iter().filter(|f| f["type"] == "move");
+        moves.map(|f| f["translate"].clone()).collect::<Vec<_>>()
     };
     let placed = |x: f64| {
         delete_in_a_body_of_another_history(true, false, |wire| {
@@ -22808,14 +22780,14 @@ fn a_recorded_body_placed_by_its_own_transform_is_not_imported_and_a_body_is_imp
             ]);
         })
     };
-    // Another place than the model's own: no way to say where this history holds the body.
-    let (_, deletes, line) = imports(&placed(5.0));
-    assert_eq!(deletes, 0, "{line}");
-    assert!(line.contains("placed by a transform of its own"), "{line}");
-    // The identity places it where the model is.
     let (before, _, _) = imports(&delete_in_a_body_of_another_history(false, false, |_| {}));
-    let (imported, deletes, line) = imports(&placed(0.0));
-    assert_eq!((imported, deletes), (before + 1, 1), "{line}");
+    // Another place than the model's own: imported, then moved there. The identity moves nothing.
+    for (x, moved) in [(5.0, vec![json!(["5 mm", "0 mm", "0 mm"])]), (0.0, vec![])] {
+        let model = placed(x);
+        let (imported, deletes, line) = imports(&model);
+        assert_eq!((imported, deletes), (before + 1, 1), "{line}");
+        assert_eq!(moves(&model), moved);
+    }
     // A second feature on the same slot edits the one import: no body is imported twice.
     let twice = delete_in_a_body_of_another_history(true, false, |wire| {
         let features = wire["model"]["features"].as_array_mut().unwrap();
