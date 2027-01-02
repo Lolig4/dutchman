@@ -2427,6 +2427,20 @@ pub(crate) struct Mapping {
     keep_sketches: bool,
 }
 
+impl Mapping {
+    /// No history, and why.
+    pub(crate) fn none(why: &str) -> Self {
+        Self {
+            notes: Report::default(),
+            result: Err(why.to_owned()),
+            features: Vec::new(),
+            causes: BTreeMap::new(),
+            references: History::default(),
+            keep_sketches: false,
+        }
+    }
+}
+
 /// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
 fn empty_sketch_reason(mapped: &Value) -> Option<String> {
     if mapped.get("type").and_then(Value::as_str) != Some("sketch") {
@@ -3283,7 +3297,13 @@ fn map_into(
             .get("id")
             .and_then(Value::as_str)
             .and_then(|id| bridges.get(id));
-        let mapped = if let Some(bridge) = bridge {
+        let skipped = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| check.left_out().is_some_and(|left| left.contains(id)));
+        let mapped = if skipped {
+            Err("left out of the survey: neither the step nor its recorded result fits".to_owned())
+        } else if let Some(bridge) = bridge {
             bridge::map(feature, &mut ctx, &history, &params, check)
                 .map(Mapped::Feature)
                 .map_err(|why| {
@@ -3384,6 +3404,51 @@ fn map_into(
             imported_body = true;
             Ok(Mapped::Feature(imported))
         });
+        // A survey goes on with the recorded bodies. What the runs behind this one may still
+        // read in another way stays a stop first.
+        let surveying = check.left_out().is_some()
+            && (bridge.is_some()
+                || skipped
+                || !mapped.as_ref().is_err_and(|reason| {
+                    reason.starts_with(CONTRADICTED)
+                        || kind(feature) == "fillet" && !check.merges_fillets()
+                }));
+        let mut stand_in = None;
+        let mapped = match mapped {
+            Err(reason)
+                if surveying
+                    && bridge.is_none()
+                    && !skipped
+                    && operation_kind(feature) != Some("split_face") =>
+            {
+                ctx.builds = builds;
+                ctx.named_bodies.truncate(named_bodies);
+                ctx.unnamed_bodies = unnamed_bodies;
+                ctx.extra.clear();
+                ctx.imported_slots.truncate(imported_slots);
+                ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
+                history.features.truncate(before);
+                ctx.profile_unverified = false;
+                ctx.profile_mismatch = false;
+                ctx.inferred = None;
+                ctx.measured = None;
+                let cause = bridge::Cause::Incomplete;
+                match bridge::map(feature, &mut ctx, &history, &params, check) {
+                    Ok(row) => {
+                        stand_in = Some(bridge::Bridge {
+                            at: position,
+                            reason: format!("not mapped: {reason}"),
+                            cause,
+                        });
+                        Ok(Mapped::Feature(row))
+                    }
+                    Err(why) => Err(format!("{reason}; and its result can't be imported: {why}")),
+                }
+            }
+            other => other,
+        };
+        let bridge = bridge.or(stand_in.as_ref());
         match mapped {
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
@@ -3646,8 +3711,12 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
-                blocked.get_or_insert_with(|| format!("{}: {reason}", describe(feature)));
-                out.push(outcome(FeatureStatus::Blocked, Some(reason)));
+                if surveying {
+                    out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
+                } else {
+                    blocked.get_or_insert_with(|| format!("{}: {reason}", describe(feature)));
+                    out.push(outcome(FeatureStatus::Blocked, Some(reason)));
+                }
             }
         }
         let mut measured = ctx.measured.take();

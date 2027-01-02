@@ -971,7 +971,6 @@ fn prepare_history(
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
     let (writer, replays) = writer.remembering();
-    let first = prepare_rebuilt(&writer, design, part, step, source_losses, progress)?;
     let losses = own_losses(&part.name, source_losses);
     let own;
     let stored = if part.ir.fragment {
@@ -980,6 +979,17 @@ fn prepare_history(
         own = DesignStates::new(part, source_losses, false);
         &own
     };
+    if writer.surveyed(part, step, &losses, stored, progress)? {
+        return Ok(PreparedHistory {
+            unmapped: None,
+            mapping: history::Mapping::none("the history was only surveyed"),
+            report: Report::default(),
+            checked: None,
+            partial_check: None,
+            evaluator: writer.evaluator.clone(),
+        });
+    }
+    let first = prepare_rebuilt(&writer, design, part, step, source_losses, progress)?;
     let recorded = history::bridge::recorded(part, stored);
     let kept = history::bridge::run(
         &recorded,
@@ -1193,6 +1203,14 @@ fn prepare_own(
     };
     let (writer, replays) = writer.remembering();
     let losses = own_losses(&part.name, source_losses);
+    if writer.surveyed(part, "", &losses, stored, progress)? {
+        return Ok(crate::bridged::Own {
+            mapping: history::Mapping::none("the history was only surveyed"),
+            report: Report::default(),
+            check: None,
+            unmapped: None,
+        });
+    }
     let first = writer.own_attempt(part, &losses, stored, progress)?;
     let kept = history::bridge::run(
         &history::bridge::recorded(part, stored),

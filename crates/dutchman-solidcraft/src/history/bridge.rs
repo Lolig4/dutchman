@@ -90,7 +90,7 @@ pub(crate) const AS_STATED: usize = usize::MAX;
 impl Retries {
     /// Bridges the step, and forgets the bridges after it: they were chosen behind a step that
     /// did not give the recorded body, and may be rebuildable now.
-    fn bridge(&mut self, id: String, bridge: Bridge) {
+    pub(crate) fn bridge(&mut self, id: String, bridge: Bridge) {
         self.bridges.retain(|_, later| later.at < bridge.at);
         if let Some(arranged) = self.arranged.get_mut(&id) {
             *arranged = AS_STATED;

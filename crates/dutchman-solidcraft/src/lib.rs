@@ -50,6 +50,7 @@ mod replay;
 mod session;
 mod source_params;
 mod step;
+mod survey;
 mod tolerances;
 pub use tolerances::report as verification_tolerances;
 #[cfg(test)]
@@ -167,6 +168,8 @@ pub struct SolidCraftWriter {
     arranged: std::collections::BTreeMap<String, usize>,
     /// The source features whose recorded result is imported in their place.
     bridges: std::sync::Arc<std::collections::BTreeMap<String, history::bridge::Bridge>>,
+    /// Every step that can't be rebuilt is looked for, not only the first.
+    survey: Option<survey::Survey>,
 }
 
 impl Default for SolidCraftWriter {
@@ -204,6 +207,7 @@ impl Default for SolidCraftWriter {
             unchained: Default::default(),
             arranged: Default::default(),
             bridges: Default::default(),
+            survey: None,
         }
     }
 }
@@ -3790,6 +3794,10 @@ impl<H: history::infer::Host> history::infer::Host for MeasuringStored<H> {
         self.0.bridges()
     }
 
+    fn left_out(&self) -> Option<&std::collections::BTreeSet<String>> {
+        self.0.left_out()
+    }
+
     fn unchains(&self, id: &str) -> bool {
         self.0.unchains(id)
     }
@@ -3880,6 +3888,10 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn bridges(&self) -> std::collections::BTreeMap<String, history::bridge::Bridge> {
         self.writer.bridges.as_ref().clone()
+    }
+
+    fn left_out(&self) -> Option<&std::collections::BTreeSet<String>> {
+        Some(&self.writer.survey.as_ref()?.left_out)
     }
 
     fn merges_fillets(&self) -> bool {
@@ -5229,6 +5241,9 @@ impl SolidCraftWriter {
         } else {
             let losses = report.losses().to_vec();
             let stored = DesignStates::new(model, &losses, true);
+            if self.surveyed(model, &step, &losses, &stored, progress)? {
+                return self.import_design(model, &step, None, report);
+            }
             let (writer, replays) = self.remembering();
             let first = writer.single_attempt(model, &step, &losses, &stored, progress)?;
             let bridged::Tried {

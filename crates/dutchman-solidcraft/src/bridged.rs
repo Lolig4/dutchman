@@ -240,6 +240,9 @@ impl SolidCraftWriter {
             return Ok(None);
         }
         let (mapping, unmapped) = self.probe_mapping(model, step, losses, stored, progress)?;
+        if let Some(survey) = &self.survey {
+            survey.note(&mapping, None);
+        }
         let tried = Retries {
             bridges: self.bridges.as_ref().clone(),
             contradicted: self.contradicted.clone(),
@@ -251,7 +254,7 @@ impl SolidCraftWriter {
             let Some(row) = mapping.features.get(at) else {
                 return Ok(None);
             };
-            return Ok(bridge::next_for(
+            let next = bridge::next_for(
                 row,
                 at,
                 mapping
@@ -284,7 +287,17 @@ impl SolidCraftWriter {
                         0
                     }
                 },
-            ));
+            );
+            return Ok(next.or_else(|| {
+                // A survey goes on behind every stop.
+                self.survey.as_ref()?;
+                let reason = row.reason.clone().unwrap_or_default();
+                let cause = bridge::Cause::Incomplete;
+                Some(Next::Bridge(
+                    row.source_id.clone()?,
+                    Bridge { at, reason, cause },
+                ))
+            }));
         }
         // Every step passed its own proofs: the replay of the whole may still refuse one.
         let Ok(history) = &mapping.result else {
@@ -294,8 +307,15 @@ impl SolidCraftWriter {
             return Ok(None);
         };
         let design = self.history_design(model, history, step, Live::History, false)?;
-        let verify::Outcome::Differs(why) = verify::replay(cli.as_ref(), self.timeout, &design).0
-        else {
+        let whole = verify::replay(cli.as_ref(), self.timeout, &design).0;
+        if let Some(survey) = &self.survey {
+            let said = match &whole {
+                verify::Outcome::Matches => "matches",
+                verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) => why,
+            };
+            survey.note(&mapping, Some(said));
+        }
+        let verify::Outcome::Differs(why) = whole else {
             return Ok(None);
         };
         Ok(bridge::refused(&mapping, &why).and_then(|at| {

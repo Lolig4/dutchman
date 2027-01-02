@@ -121,6 +121,12 @@ pub(crate) trait Host {
         Default::default()
     }
 
+    /// The steps to leave out, when every step that can't be rebuilt is looked for
+    /// ([`crate::survey`]).
+    fn left_out(&self) -> Option<&std::collections::BTreeSet<String>> {
+        None
+    }
+
     /// Whether the source fillet `id` is written without tangent chain.
     fn unchains(&self, _id: &str) -> bool {
         false
