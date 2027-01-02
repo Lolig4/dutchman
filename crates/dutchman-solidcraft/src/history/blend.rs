@@ -42,8 +42,9 @@
 //! records right after the step has it (the final body where the step's states are not
 //! recorded): for a straight edge, its face on a planar face of that body, between that face's
 //! boundary edges, looked for at the middle of the edge and a quarter of it either way, since
-//! another blend may meet the edge there; for a full circle between a plane square to its axis
-//! and a coaxial cylinder, its two edges on circles of that body. SolidCraft takes the face
+//! another blend may meet the edge there; for a circle or an arc between a plane square to its
+//! axis and a coaxial cylinder, its two edges on circles of that body; any other open curved
+//! edge only where it runs on from a straight one, whose order it takes. SolidCraft takes the face
 //! facing up most first unless the chamfer is flipped, so the history then replays each body's
 //! chamfer and keeps whichever way puts its edges there, on that body and along its input edges
 //! ([`cut_as`]).
@@ -222,8 +223,8 @@ impl Pending {
             || (self.angle_chamfer
                 && self.square_faces
                 && self.edges.iter().any(|input| !input.straight))
-            || ((self.angle_chamfer || self.unequal.is_some())
-                && self.edges.iter().any(|input| input.circle.is_some()))
+            || (self.angle_chamfer && self.edges.iter().any(|input| input.circle.is_some()))
+            || (self.unequal.is_some() && self.edges.iter().any(|input| input.ring().is_some()))
     }
 
     /// Whether SolidCraft's faces may prove it where its edges alone cannot: a 45-degree chamfer
@@ -316,6 +317,23 @@ pub(super) struct Input {
 impl Input {
     pub(super) fn is_closed(&self) -> bool {
         self.circle.is_some()
+    }
+
+    /// The circle it runs along: its own full one, or the one through an open arc's ends and
+    /// midpoint. `None` for a straight edge, an ellipse or a free curve.
+    fn ring(&self) -> Option<CutCircle> {
+        if let Some((circle, _)) = &self.circle {
+            return Some(CutCircle::from(circle));
+        }
+        if self.straight || self.recorded.is_some() {
+            return None;
+        }
+        let (centre, axis) = circle_through(self.point, self.ends)?;
+        Some(CutCircle {
+            centre,
+            axis,
+            radius: distance(self.point, centre),
+        })
     }
 
     /// An entire line or arc of the already mapped owning sketch, in model coordinates.
@@ -1199,8 +1217,8 @@ fn group(
     }
     let (proof_ctx, body) = result_context(feature, ctx)?;
     let unequal = match setbacks {
-        Some(_) if !two_offsets && inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
-            "unequal chamfers on curved input edges other than full circles are not supported yet"
+        Some(_) if !two_offsets && !runs_on_from_straight(&inputs) && inputs.iter().any(|input| !input.straight && input.ring().is_none()) => return Err(
+            "unequal chamfers on curved input edges other than circles and arcs, and what runs on from a straight edge, are not supported yet"
                 .to_owned(),
         ),
         Some((distance, second)) => {
@@ -1212,7 +1230,7 @@ fn group(
                 } else {
                     Vec::new()
                 },
-                circles: if inputs.iter().any(|input| input.circle.is_some()) {
+                circles: if inputs.iter().any(|input| input.ring().is_some()) {
                     proof_ctx.iter().map(source_circles).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()
                 } else {
                     Vec::new()
@@ -3090,15 +3108,14 @@ pub(crate) fn cuts(
 ) -> Result<Vec<Cut>, String> {
     let through = |input: &Input, edge: &ReplayedEdge| match &input.circle {
         Some((circle, _)) => circle.interval(edge).is_some(),
-        None => straight(edge) && on_segment(input.point, (edge.start, edge.end)),
+        None if input.straight => straight(edge) && on_segment(input.point, (edge.start, edge.end)),
+        None => !straight(edge) && (near(input.point, edge.mid) || measured_open_arc(input, edge)),
     };
+    // Open curved edges take the order of the straight edge they run on from.
+    let run_on = unequal.fillet || runs_on_from_straight(inputs);
     inputs
         .iter()
-        // A two-offset fillet's open curved edges take the order of the straight edge they run
-        // on from ([`runs_on_from_straight`]).
-        .filter(|input| {
-            !unequal.fillet || input.straight || input.circle.is_some() || input.is_closed()
-        })
+        .filter(|input| !run_on || input.straight || input.is_closed())
         .map(|input| {
             let (index, body, edge, edges) = bodies
                 .iter()
@@ -3115,9 +3132,8 @@ pub(crate) fn cuts(
                     Some((index, body, edge, edges.as_slice()))
                 })
                 .ok_or(INPUT)?;
-            let [a, b] = match &input.circle {
-                Some((circle, _)) => {
-                    let circle = CutCircle::from(circle);
+            let [a, b] = match input.ring() {
+                Some(circle) => {
                     let faces = faces.get(index).map_or(&[][..], Vec::as_slice);
                     circle_sides(circle, input.point, edge, faces).ok_or(RING_SIDES)?
                 }
@@ -3212,7 +3228,9 @@ pub(crate) fn cuts(
                 return picked;
             }
             // Where a face has an inward corner at the edge's ends, as at the bottom of a notch in
-            // it, its next edges lie opposite to where it runs from the edge.
+            // it, its next edges lie opposite to where it runs from the edge. And the point
+            // SolidCraft gives on the plane beside an arc can lie nearer the axis than the arc
+            // although the plane runs outward from it, or the other way round.
             if !unequal.fillet && input.circle.is_none() {
                 let [c, d] = [a, b].map(|side| scale(side, -1.0));
                 if let Some(picked) = pick(&[(a, d), (d, a), (c, b), (b, c), (c, d), (d, c)]) {
@@ -3270,9 +3288,13 @@ pub(crate) fn cut_as(cuts: &[Cut], body: &str, bodies: &ReplayedBodies) -> bool 
     cuts.iter().filter(|cut| cut.body == body).all(|cut| {
         cut.points.iter().all(|&point| match cut.around {
             None => edges().any(|edge| straight(edge) && cut.runs((edge.start, edge.end), point)),
-            Some((circle, outward)) => circle
-                .ring(point, outward)
-                .is_some_and(|ring| ring.carrier(outward).prove(bodies, Some(body)).is_ok()),
+            Some((circle, outward)) => circle.ring(point, outward).is_some_and(|ring| {
+                if near(cut.span.0, cut.span.1) {
+                    ring.carrier(outward).prove(bodies, Some(body)).is_ok()
+                } else {
+                    edges().any(|edge| ring.passes(edge, outward, cut.span))
+                }
+            }),
         })
     })
 }
@@ -3364,18 +3386,8 @@ fn square(
         return right_angle(edge, edges)
             || (square_planes(edge, faces) && chain_square(edge, edges, faces));
     }
-    let circle = match &input.circle {
-        Some((circle, _)) => CutCircle::from(circle),
-        None => {
-            let Some((centre, axis)) = circle_through(input.point, input.ends) else {
-                return false;
-            };
-            CutCircle {
-                centre,
-                axis,
-                radius: distance(input.point, centre),
-            }
-        }
+    let Some(circle) = input.ring() else {
+        return false;
     };
     circle_sides(circle, input.point, edge, faces).is_some() && chain_square(edge, edges, faces)
 }
@@ -3546,10 +3558,9 @@ impl Unequal {
                 at
             }
         };
-        let around = input.circle.as_ref().and_then(|(circle, _)| {
-            let circle = CutCircle::from(circle);
-            Some((circle, circle.outward(point)?))
-        });
+        let around = input
+            .ring()
+            .and_then(|circle| Some((circle, circle.outward(point)?)));
         Some(Cut {
             body: body.to_owned(),
             along,
@@ -3618,6 +3629,29 @@ impl CutCircle {
             axis: self.axis,
             radius,
         })
+    }
+
+    /// Whether the open `edge` runs along this circle and over some of the arc between the ends
+    /// of `span`, whose middle lies `outward` from the axis.
+    fn passes(&self, edge: &ReplayedEdge, outward: V3, span: Segment) -> bool {
+        let on = |at: V3| {
+            let off = sub(at, self.centre);
+            dot(off, self.axis).abs() <= PLANE
+                && (dot(off, off).sqrt() - self.radius).abs() <= PLANE
+        };
+        // How far round from `outward` a point lies, either way, in radians.
+        let turned = |at: V3, from: V3| {
+            let to = self.outward(at);
+            to.map_or(f64::INFINITY, |to| dot(to, from).clamp(-1.0, 1.0).acos())
+        };
+        let Some(middle) = self.outward(edge.mid) else {
+            return false;
+        };
+        let half = turned(span.0, outward).max(turned(span.1, outward));
+        let reach = turned(edge.start, middle).max(turned(edge.end, middle));
+        !straight(edge)
+            && [edge.start, edge.mid, edge.end].into_iter().all(on)
+            && (turned(edge.mid, outward) - half - reach) * self.radius < -PLANE
     }
 
     /// Whether `other` is the same circle within `tolerance`.
@@ -7806,6 +7840,87 @@ mod tests {
             cylinder.radius = 3.0;
         }
         assert!(super::prove(&pending, &bodies, &[wider]).is_err());
+    }
+
+    /// The arc of `circle(z, radius)` a tenth of a turn either way of the side towards -X.
+    fn arc(z: f64, radius: f64, name: &str) -> crate::verify::ReplayedEdge {
+        let at = |turn: f64| {
+            let angle = std::f64::consts::PI + turn * TAU;
+            [5.0 + radius * angle.cos(), 5.0 + radius * angle.sin(), z]
+        };
+        let mut edge = ring(z, radius, 0.0, name);
+        (edge.start, edge.mid, edge.end) = (at(-0.1), at(0.0), at(0.1));
+        edge.length = 0.2 * TAU * radius;
+        edge.circle = None;
+        edge
+    }
+
+    #[test]
+    fn unequal_chamfers_on_an_open_arc_take_the_order_the_source_circles_show() {
+        let after = |edges: &[crate::verify::ReplayedEdge]| {
+            let mut body = cube("A", 0.0);
+            body.1.extend_from_slice(edges);
+            vec![body]
+        };
+        let top = arc(10.0, 2.5, "top|wall");
+        let mut input = hole_top();
+        input.circle = None;
+        input.ends = (top.start, top.end);
+        input.length = top.length;
+        let mut faces = hole_faces();
+        let cuts = |circles, inputs: &[super::Input], faces: &[crate::verify::ReplayedFace]| {
+            let unequal = super::Unequal {
+                circles,
+                ..unequal(super::Second::Distance(2.0), Vec::new())
+            };
+            super::cuts(
+                &unequal,
+                inputs,
+                &after(std::slice::from_ref(&top)),
+                &[faces.to_vec()],
+            )
+        };
+        let one = std::slice::from_ref(&input);
+        // 1 mm out across the top, 2 mm down the wall, or the other way round.
+        let top_first = vec![circle(10.0, 3.5), circle(8.0, 2.5)];
+        let wall_first = vec![circle(10.0, 4.5), circle(9.0, 2.5)];
+        let found = cuts(top_first.clone(), one, &faces).unwrap();
+        assert!(
+            super::near(found[0].points[0], [1.5, 5.0, 10.0]),
+            "{found:?}"
+        );
+        assert!(
+            super::near(found[0].points[1], [2.5, 5.0, 8.0]),
+            "{found:?}"
+        );
+        let other = cuts(wall_first, one, &faces).unwrap();
+        assert!(
+            super::near(other[0].points[0], [2.5, 5.0, 9.0]),
+            "{other:?}"
+        );
+        assert!(cuts(Vec::new(), one, &faces).is_err());
+        // SolidCraft's cut is proven by the arcs over this one, not by any on the same circles.
+        let cut = [arc(10.0, 3.5, "a"), arc(8.0, 2.5, "b")];
+        assert!(super::cut_as(&found, "A", &after(&cut)));
+        assert!(!super::cut_as(&other, "A", &after(&cut)));
+        let opposite = cut.map(|mut edge| {
+            for at in [&mut edge.start, &mut edge.mid, &mut edge.end] {
+                at[0] = 10.0 - at[0];
+            }
+            edge
+        });
+        assert!(!super::cut_as(&found, "A", &after(&opposite)));
+        // The point given on the top may lie nearer the axis than the arc.
+        for face in &mut faces {
+            if face.normal.is_some() {
+                face.point = [5.0, 4.0, 10.0];
+            }
+        }
+        let found = cuts(top_first, one, &faces).unwrap();
+        assert!(
+            super::near(found[0].points[0], [1.5, 5.0, 10.0]),
+            "{found:?}"
+        );
     }
 
     #[test]
