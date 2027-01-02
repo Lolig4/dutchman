@@ -114,7 +114,7 @@ impl SolidCraftWriter {
             .contradicted
             .extend(retries.contradicted.iter().cloned());
         writer.merge_fillets |= retries.merge_fillets;
-        writer.unchained.extend(retries.unchained.iter().cloned());
+        writer.unchained.extend(retries.unchained.clone());
         writer.arranged.extend(retries.arranged.clone());
         writer
     }

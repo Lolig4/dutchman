@@ -128,7 +128,7 @@ impl SolidCraftWriter {
                     retries.merge_fillets = true;
                     None
                 }
-                Next::Unchain(id) => (!retries.unchained.insert(id.clone())).then_some(id),
+                Next::Unchain(id, stated) => (!retries.unchain(id.clone(), stated)).then_some(id),
                 Next::Arrange(id, way) => {
                     (retries.arranged.insert(id.clone(), way) == Some(way)).then_some(id)
                 }

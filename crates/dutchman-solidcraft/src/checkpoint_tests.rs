@@ -1596,7 +1596,7 @@ fn a_fillet_whose_chain_gives_another_body_is_tried_without_it() {
         || false,
         || 0,
     );
-    assert_eq!(next, Some(Next::Unchain("f1".to_owned())));
+    assert!(matches!(next, Some(Next::Unchain(id, _)) if id == "f1"));
     // Written so, the recorded body confirms it.
     let mut unchained = history.clone();
     assert!(history::unchain_recorded(&mut unchained, 3, 2));

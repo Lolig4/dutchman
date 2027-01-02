@@ -78,7 +78,9 @@ pub(crate) struct Retries {
     /// Whether the edge groups of one size of a fillet are read as one.
     pub(crate) merge_fillets: bool,
     /// The source fillets to write without tangent chain: only the picked edges are rounded.
-    pub(crate) unchained: BTreeSet<String>,
+    /// Each with what stopped it as the source states it, the reason to give when no other way
+    /// of writing it builds either.
+    pub(crate) unchained: BTreeMap<String, Bridge>,
     /// The arrangement to write a source fillet's edge sets in, by id
     /// ([`super::blend::arranged`]); [`AS_STATED`] once every one was tried.
     pub(crate) arranged: BTreeMap<String, usize>,
@@ -91,11 +93,23 @@ impl Retries {
     /// Bridges the step, and forgets the bridges after it: they were chosen behind a step that
     /// did not give the recorded body, and may be rebuildable now.
     pub(crate) fn bridge(&mut self, id: String, bridge: Bridge) {
+        // What stops a fillet written in another way says little about the source's own.
+        let bridge = match self.unchained.get(&id) {
+            Some(stated) if stated.at == bridge.at => stated.clone(),
+            _ => bridge,
+        };
         self.bridges.retain(|_, later| later.at < bridge.at);
         if let Some(arranged) = self.arranged.get_mut(&id) {
             *arranged = AS_STATED;
         }
         self.bridges.insert(id, bridge);
+    }
+
+    /// Writes the fillet without its tangent chain, which `stated` stopped. Whether that is new.
+    pub(crate) fn unchain(&mut self, id: String, stated: Bridge) -> bool {
+        let new = !self.unchained.contains_key(&id);
+        self.unchained.entry(id).or_insert(stated);
+        new
     }
 }
 
@@ -107,7 +121,7 @@ pub(crate) enum Next {
     /// Read a fillet's edge groups of one size as one.
     MergeFillets,
     /// Round only the picked edges of this source fillet, not those tangent to them.
-    Unchain(String),
+    Unchain(String, Bridge),
     /// Write this source fillet's edge sets in this arrangement, with its chain.
     Arrange(String, usize),
     /// Nothing else rebuilds the step.
@@ -140,8 +154,8 @@ pub(crate) fn next_for(
     let cause = cause
         .filter(|cause| Cause::bridged(Some(*cause)))
         .or(again)?;
-    if row.kind == "fillet" && !tried.unchained.contains(&id) {
-        return Some(Next::Unchain(id));
+    if row.kind == "fillet" && !tried.unchained.contains_key(&id) {
+        return Some(Next::Unchain(id, Bridge { at, reason, cause }));
     }
     if row.kind == "fillet" && arranged != AS_STATED && arranged < arrangements() {
         return Some(Next::Arrange(id, arranged.saturating_add(1)));
@@ -301,19 +315,17 @@ pub(crate) fn run<T: Attempt, E>(
         }
         // A whole run has had every retry for its first stop.
         // Except a fillet's tangent chain, which is switched off before anything is imported.
-        if !(row.kind == "fillet" && retries.unchained.insert(id.clone())) {
+        let bridge = Bridge {
+            at,
+            reason: row.reason.clone().unwrap_or_default(),
+            cause,
+        };
+        if !(row.kind == "fillet" && retries.unchain(id.clone(), bridge.clone())) {
             eprintln!(
                 "bridge: step {at} (\"{}\"): 0 probes",
                 row.name.as_deref().unwrap_or("?")
             );
-            retries.bridge(
-                id,
-                Bridge {
-                    at,
-                    reason: row.reason.clone().unwrap_or_default(),
-                    cause,
-                },
-            );
+            retries.bridge(id, bridge);
         }
         while retries.bridges.len() < MOST {
             let found = probe(&retries)?;
@@ -329,7 +341,7 @@ pub(crate) fn run<T: Attempt, E>(
             match found {
                 Some(Next::Contradicted(id)) if retries.contradicted.insert(id.clone()) => {}
                 Some(Next::MergeFillets) if !retries.merge_fillets => retries.merge_fillets = true,
-                Some(Next::Unchain(id)) if retries.unchained.insert(id.clone()) => {}
+                Some(Next::Unchain(id, stated)) if retries.unchain(id.clone(), stated.clone()) => {}
                 Some(Next::Arrange(id, way)) if retries.arranged.get(&id) != Some(&way) => {
                     retries.arranged.insert(id, way);
                 }

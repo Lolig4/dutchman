@@ -163,7 +163,7 @@ pub struct SolidCraftWriter {
     /// Read the edge groups of one size of a fillet as one ([`fillet_merge`]).
     merge_fillets: bool,
     /// The source fillets to write without tangent chain.
-    unchained: std::collections::BTreeSet<String>,
+    unchained: std::collections::BTreeMap<String, history::bridge::Bridge>,
     /// The arrangement of the edge sets of these source fillets.
     arranged: std::collections::BTreeMap<String, usize>,
     /// The source features whose recorded result is imported in their place.
@@ -3899,7 +3899,7 @@ impl history::infer::Host for Measuring<'_, '_> {
     }
 
     fn unchains(&self, id: &str) -> bool {
-        self.writer.unchained.contains(id) && self.arrangement(id).is_none()
+        self.writer.unchained.contains_key(id) && self.arrangement(id).is_none()
     }
 
     fn arrangement(&self, id: &str) -> Option<usize> {

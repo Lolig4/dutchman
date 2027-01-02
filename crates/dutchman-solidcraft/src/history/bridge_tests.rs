@@ -135,7 +135,7 @@ fn looped(
 fn a_fillet_is_tried_without_its_chain_before_it_is_imported() {
     // Step 1 is a fillet that rebuilds only without its chain.
     let replayed = |retries: &Retries| {
-        let mut found = mapping(if retries.unchained.contains("f1") {
+        let mut found = mapping(if retries.unchained.contains_key("f1") {
             "mmm"
         } else {
             "mxx"
@@ -444,11 +444,13 @@ fn every_other_reading_is_tried_before_a_bridge() {
         Some(Next::MergeFillets)
     );
     read.merge_fillets = true;
-    assert_eq!(
-        next_for(&blocked, 0, refused, &read, || true, || 0),
-        Some(Next::Unchain("f0".into()))
-    );
-    read.unchained.insert("f0".into());
+    let Some(Next::Unchain(id, stated)) = next_for(&blocked, 0, refused, &read, || true, || 0)
+    else {
+        panic!("the chain is switched off before anything else");
+    };
+    assert_eq!(id, "f0");
+    assert!(read.unchain(id.clone(), stated.clone()));
+    assert!(!read.unchain(id.clone(), stated.clone()));
     assert_eq!(
         next_for(&blocked, 0, refused, &read, || true, || 1),
         Some(Next::Arrange("f0".into(), 1))
@@ -463,6 +465,14 @@ fn every_other_reading_is_tried_before_a_bridge() {
         next_for(&blocked, 0, refused, &read, || true, || 1),
         Some(Next::Bridge(..))
     ));
+    // The import gives what stopped the fillet as stated, not what stopped the last way tried.
+    let last = Bridge {
+        at: 0,
+        reason: "the last arrangement took the edge away".into(),
+        cause: Cause::Refused,
+    };
+    read.bridge(id.clone(), last);
+    assert_eq!(read.bridges.get(&id), Some(&stated));
 }
 
 #[test]
