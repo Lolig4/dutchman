@@ -7,7 +7,9 @@
 //! their solved positions. A NURBS curve becomes a dense polyline of the exact curve with fit
 //! points along it. Relations to model edges and vertices, unsupported constraints, surfaces and
 //! source-native geometry are not carried. Targets from 0.44 also carry the neutral relations
-//! supported by the wire solver; older targets retain the solved-geometry representation.
+//! supported by the wire solver, and from 0.74 a midpoint, a radius and a diameter; older
+//! targets retain the solved-geometry representation. A relation the target has no form for is
+//! left out and reported, never a reason to drop the sketch.
 
 mod constraints;
 pub(super) mod profile;

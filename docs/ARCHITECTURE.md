@@ -708,7 +708,10 @@ do not read it. The running-step GUI screenshot case uses injected snapshots at 
 61 s, 120 s, and 121 s through the normal card renderer in both themes.
 
 For target 0.44 and newer, the spatial sketch mapper writes `wire_constraints`
-for the neutral relations the pinned CADIR exposes and SolidCraft can solve.
+for the neutral relations the pinned CADIR exposes and SolidCraft can solve; from
+0.74 it also writes a midpoint, a radius and a diameter. A relation the target has
+no form for is left out and counted in one report line per sketch, never a reason
+to drop the sketch: the geometry is written at its solved positions either way.
 Endpoint proximity alone never creates a relation.
 Assembly relocation renames their dimension parameters alongside planar ones;
 replay recovery clears both constraint lists before retrying solved geometry.

@@ -39,38 +39,219 @@ fn refuses_regions_and_unresolved_include() {
     }
 }
 
+/// The relations one design states, the entities they name, and the parameter they drive.
+fn stated(rows: Value) -> Value {
+    let mut design = design();
+    let mut second = design["spatial_sketch_entities"][0].clone();
+    second["id"] = json!("f");
+    design["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    design["spatial_sketch_constraints"] = rows;
+    design
+}
+
+fn ids() -> BTreeSet<&'static str> {
+    BTreeSet::from(["e", "f"])
+}
+
+fn carried(row: &Value) -> Carried {
+    constraint_row(row, "s", &ids()).unwrap()
+}
+
+fn definition(row: &Value) -> Value {
+    match carried(row) {
+        Carried::Definition(row) => row["definition"].clone(),
+        Carried::Uncarried(why) => panic!("left out: {why}"),
+        Carried::Inactive => panic!("inactive"),
+    }
+}
+
+fn why(row: &Value) -> String {
+    match carried(row) {
+        Carried::Uncarried(why) => why,
+        _ => panic!("carried"),
+    }
+}
+
+const PARAMETER: &str = "test:design:parameter#1";
+
 #[test]
 fn parameter_dimensions_keep_their_spatial_operands() {
-    let ids = BTreeSet::from([
-        "test:design:spatial-sketch-entity#1",
-        "test:design:spatial-sketch-entity#2",
-    ]);
-    let a = "test:design:spatial-sketch-entity#1";
-    let b = "test:design:spatial-sketch-entity#2";
-    let parameter = json!({"kind":"parameter","value":"test:design:parameter#1"});
+    let parameter = || json!({"kind":"parameter","value":PARAMETER});
+    let entity = |id: &str| json!({"kind":"entity","value":id});
     for (relation, family) in [
         (
-            json!({"kind":"length","value":{"of":[a],"value":parameter}}),
+            json!({"kind":"length","value":{"of":["e"],"value":parameter()}}),
             "line_length",
         ),
         (
-            json!({"kind":"distance","value":{"a":{"kind":"entity","value":a},"b":{"kind":"entity","value":b},"value":parameter}}),
+            json!({"kind":"distance","value":{"a":entity("e"),"b":entity("f"),
+                "along":{"kind":"aligned"},"value":parameter()}}),
             "point_distance",
+        ),
+        (
+            json!({"kind":"radial","value":{"of":"e","measure":"radius","value":parameter()}}),
+            "radius",
+        ),
+        (
+            json!({"kind":"radial","value":{"of":"e","measure":"diameter","value":parameter()}}),
+            "diameter",
+        ),
+        (
+            json!({"kind":"midpoint","value":{"point":entity("e"),"of":entity("f")}}),
+            "midpoint",
         ),
     ] {
         let row = json!({"id":"test:design:constraint#1","relation":relation});
-        let projected = constraint_row(&row, "test:design:sketch#1", &ids).unwrap();
-        assert_eq!(projected["definition"]["kind"], family);
-        assert_eq!(
-            projected["definition"]["parameter"],
-            "test:design:parameter#1"
-        );
-        let mut directed = row.clone();
-        directed["relation"]["value"]["along"] = json!({"kind":"native"});
-        if family == "point_distance" {
-            assert!(constraint_row(&directed, "test:design:sketch#1", &ids).is_err());
+        let projected = definition(&row);
+        assert_eq!(projected["kind"], family);
+        if family != "midpoint" {
+            assert_eq!(projected["parameter"], PARAMETER);
         }
     }
+}
+
+#[test]
+fn a_directed_distance_and_an_ellipse_radius_are_left_out() {
+    let parameter = || json!({"kind":"parameter","value":PARAMETER});
+    let entity = |id: &str| json!({"kind":"entity","value":id});
+    for (relation, reason) in [
+        (
+            json!({"kind":"distance","value":{"a":entity("e"),"b":entity("f"),
+                "along":{"kind":"horizontal"},"value":parameter()}}),
+            "distance: a distance along an axis is not supported yet",
+        ),
+        (
+            json!({"kind":"distance","value":{"a":entity("e"),"b":entity("f"),
+                "along":{"kind":"aligned"},"doubled":true,"value":parameter()}}),
+            "distance: a distance measured across a centerline is not supported yet",
+        ),
+        (
+            json!({"kind":"radial","value":{"of":"e","measure":"major_radius","value":parameter()}}),
+            "radial: an ellipse's major or minor radius is not supported yet",
+        ),
+        (
+            json!({"kind":"concentric","value":{"a":entity("e"),"b":entity("f")}}),
+            "concentric: not supported yet",
+        ),
+        (
+            json!({"kind":"length","value":{"of":["e","f"],"value":parameter()}}),
+            "length: the total length of several curves is not supported yet",
+        ),
+    ] {
+        let row = json!({"id":"test:design:constraint#1","relation":relation});
+        assert_eq!(why(&row), reason);
+    }
+}
+
+#[test]
+fn native_forms_and_their_options_leave_the_relation_out_not_the_sketch() {
+    let row = |relation: Value, options: Value| {
+        json!({"id":"test:design:constraint#1","relation":relation,
+            "native_options":options,"source_settings":{}})
+    };
+    let native = |kind: &str| {
+        json!({"kind":"native","value":{"kind":kind,
+            "operands":[{"kind":"entity","value":"e"}],"values":[]}})
+    };
+    assert_eq!(
+        why(&row(native("f3d:parallel_to_direction"), json!({}))),
+        "native \"f3d:parallel_to_direction\": not supported yet"
+    );
+    assert_eq!(
+        why(&row(
+            native("f3d:Linear Dimension"),
+            json!({"f3d:native_state":1})
+        )),
+        "native \"f3d:Linear Dimension\": its source options are not read"
+    );
+    assert_eq!(
+        why(&row(
+            json!({"kind":"coincident","value":{"a":{"kind":"entity","value":"e"},
+                "b":{"kind":"entity","value":"f"}}}),
+            json!({"f3d:operand.0.field":1})
+        )),
+        "coincident: its source options are not read"
+    );
+}
+
+#[test]
+fn the_sketch_reports_once_how_many_relations_it_lost() {
+    let entity = |id: &str| json!({"kind":"entity","value":id});
+    let source = stated(json!([
+        {"id":"test:design:constraint#1","sketch":"s",
+            "relation":{"kind":"coincident","value":{"a":entity("e"),"b":entity("f")}},
+            "native_options":{},"source_settings":{}},
+        {"id":"test:design:constraint#2","sketch":"s","name":"height",
+            "relation":{"kind":"native","value":{"kind":"f3d:Linear Dimension",
+                "operands":[],"values":[]}},"native_options":{"f3d:native_state":1},"source_settings":{}},
+        {"id":"test:design:constraint#3","sketch":"s",
+            "relation":{"kind":"concentric","value":{"a":entity("e"),"b":entity("f")}},
+            "native_options":{},"source_settings":{}},
+        {"id":"test:design:constraint#4","sketch":"s",
+            "relation":{"kind":"distance","value":{"a":entity("e"),"b":entity("f"),
+                "along":{"kind":"aligned"},"value":{"kind":"parameter","value":PARAMETER}}},
+            "native_options":{},"source_settings":{}},
+    ]));
+    let (sketch, _, constraints) = project(&source, "s").unwrap();
+    assert_eq!(
+        sketch["constraint_loss"],
+        json!(
+            "2 of 4 constraints not carried (concentric: not supported yet [#3], \
+         native \"f3d:Linear Dimension\": its source options are not read [#2 \"height\"]); \
+         its solved geometry is exact"
+        )
+    );
+    assert_eq!(constraints.len(), 2);
+    assert_eq!(constraints[1]["definition"]["kind"], "point_distance");
+}
+
+#[test]
+fn a_constraint_on_an_entity_the_sketch_does_not_have_still_stops_the_sketch() {
+    let entity = |id: &str| json!({"kind":"entity","value":id});
+    for relation in [
+        json!({"kind":"coincident","value":{"a":entity("e"),"b":entity("missing")}}),
+        json!({"kind":"midpoint","value":{"point":entity("e"),"of":entity("missing")}}),
+        json!({"kind":"parallel","value":{"a":entity("missing"),
+            "b":{"kind":"model","value":{}}}}),
+        json!({"kind":"radial","value":{"of":"missing","measure":"radius",
+            "value":{"kind":"parameter","value":PARAMETER}}}),
+        json!({"kind":"length","value":{"of":["missing"],
+            "value":{"kind":"parameter","value":PARAMETER}}}),
+        json!({"kind":"native","value":{"kind":"f3d:Linear Dimension",
+            "operands":[{"kind":"entity","value":"missing"}],"values":[]}}),
+    ] {
+        let row = json!({"id":"test:design:constraint#1","sketch":"s",
+            "relation":relation.clone()});
+        assert!(constraint_row(&row, "s", &ids()).is_err(), "{relation}");
+        let source = stated(json!([row]));
+        assert!(project(&source, "s").is_err(), "{relation}");
+    }
+}
+
+#[test]
+fn a_constraint_the_source_switched_off_states_nothing() {
+    let relation = json!({"kind":"coincident","value":{"a":{"kind":"entity","value":"e"},
+        "b":{"kind":"entity","value":"f"}}});
+    for (active, kept) in [
+        (json!({"kind":"literal","value":false}), false),
+        (json!({"kind":"literal","value":true}), true),
+    ] {
+        let row = json!({"id":"test:design:constraint#1","sketch":"s",
+            "relation":relation.clone(),"active":active,"native_options":{},"source_settings":{}});
+        let source = stated(json!([row]));
+        let (sketch, _, constraints) = project(&source, "s").unwrap();
+        assert_eq!(!constraints.is_empty(), kept);
+        assert!(sketch.get("constraint_loss").is_none());
+    }
+    let row = json!({"id":"test:design:constraint#1","relation":relation,
+        "active":{"kind":"parameter","value":PARAMETER},"native_options":{},"source_settings":{}});
+    assert_eq!(
+        why(&row),
+        "coincident: its activity is not a stated on or off"
+    );
 }
 
 #[test]

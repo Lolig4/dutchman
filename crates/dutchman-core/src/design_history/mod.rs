@@ -729,6 +729,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             Ok((mut row, entities, constraints)) => {
                 if let Some(fields) = row.as_object_mut() {
                     fields.remove("construction_notes");
+                    if let Some(loss) = fields
+                        .remove("constraint_loss")
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                    {
+                        report.push(Severity::Degraded, text(record, "name").unwrap_or(id), loss);
+                    }
                     if let Some(profiles) = plan.spatial_profiles.sketches.get(id) {
                         fields.insert("profiles".into(), json!(profiles));
                     }
@@ -1244,6 +1250,13 @@ impl Plan {
                         for note in notes.iter().filter_map(Value::as_str) {
                             report.push(Severity::Info, &header.name, note);
                         }
+                    }
+                    if let Some(loss) = sketch
+                        .as_object_mut()
+                        .and_then(|s| s.remove("constraint_loss"))
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                    {
+                        report.push(Severity::Degraded, &header.name, loss);
                     }
                     if let Some(profiles) = payload(operation)
                         .as_str()

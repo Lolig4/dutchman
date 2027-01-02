@@ -1558,13 +1558,15 @@ and **File a GitHub issue ↗** (a public issue under the user’s GitHub name).
 Meeting 3D curve endpoints do not create relations without a decoded source relation.
 
 Decoded 3D sketches retain supported neutral joins, dimensions, axis directions
-and endpoint tangencies on SolidCraft 0.44 and newer; dimensions keep their
-parameters. Other relations are reported as not carried. A selected planar line
-loop can supply an extrude through a separate planar profile sketch only after
-the source body check confirms it. A message saying its planar 3D sketch profile
-has not been confirmed means the original shape is retained. Earlier targets
-keep their existing output. See [Fusion conversion](fusion.md) for the
-remaining spatial constraints and profile limits.
+and endpoint tangencies on SolidCraft 0.44 and newer, and midpoints, radii and
+diameters on 0.74 and newer; dimensions keep their parameters. A relation with no
+counterpart in the target is left out and reported with its kind and count, and
+the sketch keeps its solved geometry instead of the history stopping there. A
+selected planar line loop can supply an extrude through a separate planar profile
+sketch only after the source body check confirms it. A message saying its planar 3D
+sketch profile has not been confirmed means the original shape is retained.
+Earlier targets keep their existing output. See [Fusion conversion](fusion.md)
+for the remaining spatial constraints and profile limits.
 
 A planar 3D sketch profile copy carries at most 400,000 constraints, including
 repeated line occurrences across all relations. If it exceeds that copy limit,

@@ -75,6 +75,15 @@ impl Mapper<'_, '_> {
 
     fn distance(&self, a: Value, b: Value, parameter: &Value) -> Option<Value> {
         let value = separation(self.at(&a)?, self.at(&b)?);
+        self.dimension(
+            value,
+            parameter,
+            json!({"type": "distance", "a": a, "b": b}),
+        )
+    }
+
+    /// A dimension whose value the solved geometry already has, bound to its parameter.
+    fn dimension(&self, value: f64, parameter: &Value, mut constraint: Value) -> Option<Value> {
         // SolidCraft's published wire dimension range, in mm.
         if !(1e-6..=1e6).contains(&value) {
             return None;
@@ -89,7 +98,50 @@ impl Mapper<'_, '_> {
             return None;
         }
         let param = self.ctx.params.get(parameter)?;
-        Some(json!({"type": "distance", "a": a, "b": b, "value": value, "param": param}))
+        let fields = constraint.as_object_mut()?;
+        fields.insert("value".to_owned(), json!(value));
+        fields.insert("param".to_owned(), json!(param));
+        Some(constraint)
+    }
+
+    /// A point held at the middle of a drawn line, once the solved points are already there.
+    fn midpoint(&self, point: &Value, of: &Value) -> Option<Value> {
+        let line = self.line(of)?;
+        let point = self.point(point)?;
+        let fit = line.get("fit")?.as_array()?;
+        let (a, b) = (position(fit.first()?)?, position(fit.get(1)?)?);
+        let middle = std::array::from_fn(|i| {
+            (a.get(i).copied().unwrap_or_default() + b.get(i).copied().unwrap_or_default()) / 2.0
+        });
+        (separation(self.at(&point)?, middle) <= COINCIDENT)
+            .then(|| json!({"type": "midpoint", "p": point, "line": line.get("id")}))
+    }
+
+    /// A radius or diameter of a drawn arc, once the solved arc has exactly that value. A full
+    /// circle is drawn as two half arcs of one circle, so either of them states its radius.
+    fn radial(&self, kind: &str, entity: &Value, parameter: &Value) -> Option<Value> {
+        let wires = self.builder.shapes.get(entity.as_str()?)?;
+        let wire = wires
+            .iter()
+            .filter_map(|id| self.builder.wire_by_id(id))
+            .find(|wire| wire.get("arc").is_some())?;
+        let radius = number(wire.pointer("/arc/radius"))?;
+        let value = if kind == "diameter" {
+            2.0 * radius
+        } else {
+            radius
+        };
+        self.dimension(
+            value,
+            parameter,
+            json!({"type": kind, "arc": wire.get("id")}),
+        )
+    }
+
+    /// Whether the target's wire solver reads the relations added for 0.74. Older releases warn
+    /// about the newer design and drop what they cannot read, which would lose the relation.
+    fn reads_relations(&self) -> bool {
+        self.ctx.target_version >= crate::SolidCraftVersion::V0_74_0
     }
 
     fn length(&self, entity: &Value, parameter: &Value) -> Option<Value> {
@@ -170,7 +222,8 @@ impl Mapper<'_, '_> {
 
     fn limited(&self, definition: &Value, remaining: usize) -> Option<Vec<Value>> {
         let field = |key: &str| definition.get(key).unwrap_or(&Value::Null);
-        match field("kind").as_str()? {
+        let kind = field("kind").as_str()?;
+        match kind {
             "coincident" => {
                 let (a, b) = (self.point(field("first"))?, self.point(field("second"))?);
                 (separation(self.at(&a)?, self.at(&b)?) <= COINCIDENT)
@@ -179,6 +232,16 @@ impl Mapper<'_, '_> {
             "point_distance" => Some(vec![self.distance(
                 self.point(field("first"))?,
                 self.point(field("second"))?,
+                field("parameter"),
+            )?]),
+            // Older targets keep the solved geometry alone: their wire solver has no such
+            // relation, and a design that names one would not open there.
+            "midpoint" if self.reads_relations() => {
+                Some(vec![self.midpoint(field("point"), field("of"))?])
+            }
+            "radius" | "diameter" if self.reads_relations() => Some(vec![self.radial(
+                kind,
+                field("entity"),
                 field("parameter"),
             )?]),
             "line_length" => Some(vec![self.length(field("entity"), field("parameter"))?]),
@@ -506,6 +569,100 @@ mod tests {
         b.wire("next", &[[3.0, 4.0, 0.0], [6.0, 7.0, 8.0]], &[], None);
         let mut report = Report::default();
         assert!(map("s", "sketch", &b, &ctx, &mut report).is_empty());
+        assert!(report.losses().is_empty());
+    }
+
+    /// A line, its middle and a point beside it, an arc of radius 4, and the parameters two
+    /// dimensions on the arc would drive.
+    fn solved_relations() -> (Builder, Value) {
+        let mut b = Builder::default();
+        b.wire("line", &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], &[], None);
+        b.point("middle", [5.0, 0.0, 0.0]);
+        b.point("beside", [6.0, 0.0, 0.0]);
+        b.wire(
+            "arc",
+            &[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [-4.0, 0.0, 0.0]],
+            &[],
+            Some(json!({"radius": 4.0})),
+        );
+        let source = json!({"parameters":[
+            {"id":"radius","value":{"kind":"length","value":4.0}},
+            {"id":"diameter","value":{"kind":"length","value":8.0}}
+        ]});
+        (b, source)
+    }
+
+    fn newer(source: &Value) -> Context<'_> {
+        let mut ctx = Context::testing(source);
+        ctx.target_version = crate::SolidCraftVersion::V0_74_0;
+        ctx.params.insert("radius".to_owned(), "radius".to_owned());
+        ctx.params
+            .insert("diameter".to_owned(), "diameter".to_owned());
+        ctx
+    }
+
+    #[test]
+    fn midpoints_and_radii_follow_the_solved_geometry() {
+        let (b, source) = solved_relations();
+        let ctx = newer(&source);
+        let m = Mapper {
+            builder: &b,
+            ctx: &ctx,
+        };
+        assert_eq!(
+            m.map(&json!({"kind":"midpoint","point":"middle","of":"line"}))
+                .unwrap(),
+            vec![json!({"type":"midpoint","p":{"wire":"q1","index":0},"line":"w1"})]
+        );
+        assert!(m
+            .map(&json!({"kind":"midpoint","point":"beside","of":"line"}))
+            .is_none());
+        // The wire solver's midpoint holds a point on a straight line, not on an arc.
+        assert!(m
+            .map(&json!({"kind":"midpoint","point":"middle","of":"arc"}))
+            .is_none());
+        assert_eq!(
+            m.map(&json!({"kind":"radius","entity":"arc","parameter":"radius"}))
+                .unwrap(),
+            vec![json!({"type":"radius","arc":"w2","value":4.0,"param":"radius"})]
+        );
+        assert_eq!(
+            m.map(&json!({"kind":"diameter","entity":"arc","parameter":"diameter"}))
+                .unwrap(),
+            vec![json!({"type":"diameter","arc":"w2","value":8.0,"param":"diameter"})]
+        );
+        assert!(m
+            .map(&json!({"kind":"radius","entity":"line","parameter":"radius"}))
+            .is_none());
+        // A parameter that says another value than the solved arc is not carried.
+        assert!(m
+            .map(&json!({"kind":"radius","entity":"arc","parameter":"diameter"}))
+            .is_none());
+    }
+
+    #[test]
+    fn relations_only_newer_releases_read_keep_the_solved_geometry() {
+        let (b, mut source) = solved_relations();
+        source["spatial_sketch_constraints"] = json!([
+            {"sketch":"s","definition":{"kind":"midpoint","point":"middle","of":"line"}},
+            {"sketch":"s","definition":{"kind":"diameter","entity":"arc","parameter":"diameter"}}
+        ]);
+        let ctx = newer(&source);
+        let mut report = Report::default();
+        let older = Context::testing(&source);
+        assert!(map("s", "sketch", &b, &older, &mut report).is_empty());
+        let dropped = report
+            .losses()
+            .iter()
+            .map(|l| l.detail.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert!(
+            dropped.iter().all(|detail| detail.contains("not carried")),
+            "{dropped:?}"
+        );
+        let mut report = Report::default();
+        assert_eq!(map("s", "sketch", &b, &ctx, &mut report).len(), 2);
         assert!(report.losses().is_empty());
     }
 

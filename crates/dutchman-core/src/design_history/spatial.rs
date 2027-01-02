@@ -1,7 +1,7 @@
 //! Spatial sketch rows, retaining solved host coordinates and ordered Include selections.
 use super::json::{kind, payload, text, vector, xyz};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Vec<Value>), String> {
     let matches: Vec<_> = super::json::rows(design, "spatial_sketches")
@@ -47,12 +47,39 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         .iter()
         .map(|e| entity_row(e, id, &ids, unused(e)))
         .collect::<Result<Vec<_>, _>>()?;
-    let constraints = super::json::rows(design, "spatial_sketch_constraints")
+    // The solved geometry is exact without any relation, so a form the neutral layer has no
+    // definition for leaves that relation out and is counted for the report; only a row that
+    // names geometry the sketch does not have stops the sketch.
+    let mut constraints = Vec::new();
+    let mut uncarried: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut total = 0usize;
+    let stated = super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
-        .map(|r| constraint_row(r, id, &ids))
-        .collect::<Result<Vec<_>, _>>()?;
+        .enumerate();
+    for (index, constraint) in stated {
+        match constraint_row(constraint, id, &ids)? {
+            Carried::Definition(constraint) => {
+                total += 1;
+                constraints.push(constraint);
+            }
+            Carried::Uncarried(why) => {
+                total += 1;
+                uncarried
+                    .entry(why)
+                    .or_default()
+                    .push(constraint_label(index + 1, constraint));
+            }
+            Carried::Inactive => {}
+        }
+    }
     let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
     let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
+    if !uncarried.is_empty() {
+        let loss = constraint_loss(&uncarried, total);
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("constraint_loss".into(), json!(loss));
+        }
+    }
     if entities
         .iter()
         .any(|e| !unused(e) && e.get("construction").and_then(Value::as_bool).is_none())
@@ -218,38 +245,74 @@ fn ordered_selection(source: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
+/// What became of one constraint row.
+enum Carried {
+    /// A neutral definition, as the writer reads it.
+    Definition(Value),
+    /// The source says the constraint is off: it states nothing and loses nothing.
+    Inactive,
+    /// A relation with no neutral definition, and the reason a report gives for leaving it out.
+    Uncarried(String),
+}
+
+fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Carried, String> {
     let id = text(row, "id").ok_or("a spatial constraint has no id")?;
-    for field in ["native_options", "source_settings"] {
-        if row
-            .get(field)
-            .is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty()))
-        {
-            return Err(format!("spatial constraint {field} are not supported yet"));
-        }
-    }
     let relation = row
         .get("relation")
         .ok_or("a spatial constraint relation is missing")?;
     let family = kind(relation).ok_or("a spatial constraint family is missing")?;
     let body = payload(relation);
-    let operand = |field| -> Result<&str, String> {
-        let value = body
-            .get(field)
-            .ok_or_else(|| format!("spatial {family} operand {field} is missing"))?;
-        if kind(value) != Some("entity") {
-            return Err(format!("spatial {family} operand is not supported yet"));
-        }
-        let id = payload(value)
-            .as_str()
-            .ok_or("a spatial constraint entity id is missing")?;
-        if !entities.contains(id) {
-            return Err(format!("spatial {family} operand {id} is missing"));
-        }
-        Ok(id)
+    // The form a report names this row by: a native relation by its source's own kind.
+    let form = match family {
+        "native" => match text(body, "kind") {
+            Some(native) => format!("native \"{}\"", native.replace('"', "'")),
+            None => "native".to_string(),
+        },
+        family => family.replace('_', " "),
     };
-    if body.get("contact").is_some() {
-        return Err("spatial constraint contact operands are not supported yet".into());
+    let uncarried = |why: &str| Carried::Uncarried(format!("{form}: {why}"));
+    let entity = |field| operand(body, field, &form, entities);
+    let stated = |field| dimension(body, field);
+    if family == "native" {
+        // Its operands are the places it names, whatever its relation means.
+        for place in body
+            .get("operands")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|place| kind(place) == Some("entity"))
+        {
+            let id = payload(place)
+                .as_str()
+                .ok_or("a spatial constraint entity id is missing")?;
+            if !entities.contains(id) {
+                return Err(format!("spatial {form} operand {id} is missing"));
+            }
+        }
+    }
+    // A row can be left out whatever its relation says: its own options stand for meanings the
+    // neutral layer has not established, and a constraint the source switched off states nothing.
+    for field in ["native_options", "source_settings"] {
+        if row
+            .get(field)
+            .is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty()))
+        {
+            return Ok(uncarried(match field {
+                "native_options" => "its source options are not read",
+                _ => "its source settings are not read",
+            }));
+        }
+    }
+    let active = match row.get("active") {
+        None => None,
+        Some(active) if kind(active) == Some("literal") && payload(active).is_boolean() => {
+            Some(payload(active).clone())
+        }
+        Some(_) => return Ok(uncarried("its activity is not a stated on or off")),
+    };
+    if active == Some(Value::Bool(false)) {
+        return Ok(Carried::Inactive);
     }
     let definition = match family {
         "length" => {
@@ -259,84 +322,217 @@ fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Resul
                 .map(Vec::as_slice)
                 .ok_or("spatial length curves are missing")?
             else {
-                return Err("spatial length of several curves is not supported yet".into());
+                return Ok(uncarried(
+                    "the total length of several curves is not supported yet",
+                ));
             };
             let entity = entity
                 .as_str()
                 .filter(|id| entities.contains(id))
                 .ok_or("a spatial constraint entity is missing")?;
-            let dimension = body.get("value").ok_or("a spatial dimension is missing")?;
-            if kind(dimension) != Some("parameter") {
-                return Err("spatial length without a parameter is not supported yet".into());
-            }
-            json!({"kind":"line_length","entity":entity,"parameter":payload(dimension)})
+            let Some(parameter) = stated("value")? else {
+                return Ok(uncarried(
+                    "a dimension without a parameter is not supported yet",
+                ));
+            };
+            json!({"kind":"line_length","entity":entity,"parameter":parameter})
         }
         "distance" => {
-            if body.get("along").is_some() || body.get("doubled").is_some() {
-                return Err("directed spatial distances are not supported yet".into());
+            // Aligned is the Euclidean distance between the points, which SolidCraft's wire
+            // solver has; a distance along an axis is another relation.
+            if body
+                .get("along")
+                .is_some_and(|along| kind(along) != Some("aligned"))
+            {
+                return Ok(uncarried("a distance along an axis is not supported yet"));
             }
-            let dimension = body.get("value").ok_or("a spatial dimension is missing")?;
-            if kind(dimension) != Some("parameter") {
-                return Err("spatial distance without a parameter is not supported yet".into());
+            if body.get("doubled").is_some() {
+                return Ok(uncarried(
+                    "a distance measured across a centerline is not supported yet",
+                ));
             }
-            json!({"kind":"point_distance","first":operand("a")?,"second":operand("b")?,"parameter":payload(dimension)})
+            let (Some(first), Some(second)) = (entity("a")?, entity("b")?) else {
+                return Ok(uncarried("its operands are not sketch entities"));
+            };
+            let Some(parameter) = stated("value")? else {
+                return Ok(uncarried(
+                    "a dimension without a parameter is not supported yet",
+                ));
+            };
+            json!({"kind":"point_distance","first":first,"second":second,"parameter":parameter})
+        }
+        "midpoint" => {
+            let (Some(point), Some(of)) = (entity("point")?, entity("of")?) else {
+                return Ok(uncarried("its operands are not sketch entities"));
+            };
+            json!({"kind":"midpoint","point":point,"of":of})
+        }
+        "radial" => {
+            let of = body
+                .get("of")
+                .and_then(Value::as_str)
+                .ok_or("a spatial radial operand is missing")?;
+            if !entities.contains(of) {
+                return Err(format!("spatial {form} operand {of} is missing"));
+            }
+            let Some(measure) = text(body, "measure") else {
+                return Ok(uncarried("its measure is not stated"));
+            };
+            if !matches!(measure, "radius" | "diameter") {
+                return Ok(uncarried(
+                    "an ellipse's major or minor radius is not supported yet",
+                ));
+            }
+            let Some(parameter) = stated("value")? else {
+                return Ok(uncarried(
+                    "a dimension without a parameter is not supported yet",
+                ));
+            };
+            json!({"kind":measure,"entity":of,"parameter":parameter})
         }
         "parallel" if body.pointer("/b/kind").and_then(Value::as_str) == Some("model") => {
-            let selection = body
-                .pointer("/b/value")
-                .ok_or("its spatial axis is missing")?;
-            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-                || selection.as_object().is_none_or(|o| o.len() != 2)
-                || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-            {
-                return Err("its spatial axis is not an input principal axis".into());
-            }
-            let picks = selection
-                .pointer("/picks/value")
-                .and_then(Value::as_array)
-                .ok_or("its spatial axis pick is missing")?;
-            let [pick] = picks.as_slice() else {
-                return Err("its spatial axis pick is ambiguous".into());
+            let Some(line) = entity("a")? else {
+                return Ok(uncarried("its operands are not sketch entities"));
             };
-            let target = pick
-                .get("target")
-                .ok_or("its spatial axis target is missing")?;
-            if pick.as_object().is_none_or(|o| o.len() != 1)
-                || kind(target) != Some("principal")
-                || payload(target).get("container").is_some()
-            {
-                return Err("its spatial axis is not a definition principal axis".into());
-            }
-            let direction = match text(payload(target), "entity") {
-                Some("x_axis") => [1.0, 0.0, 0.0],
-                Some("y_axis") => [0.0, 1.0, 0.0],
-                Some("z_axis") => [0.0, 0.0, 1.0],
-                _ => return Err("its spatial principal pick is not an axis".into()),
+            let Some(axis) = principal_axis(body)? else {
+                return Ok(uncarried("its axis is not a principal axis of the design"));
             };
-            json!({"kind":"parallel_to_direction","entity":operand("a")?,"direction":xyz(direction)})
+            json!({"kind":"parallel_to_direction","entity":line,"direction":xyz(axis)})
         }
         "coincident" | "parallel" | "perpendicular" | "collinear" | "tangent" => {
-            json!({"kind":family,"first":operand("a")?,"second":operand("b")?})
+            if body.get("contact").is_some() {
+                return Ok(uncarried("a stated contact point is not supported yet"));
+            }
+            let (Some(first), Some(second)) = (entity("a")?, entity("b")?) else {
+                return Ok(uncarried("its operands are not sketch entities"));
+            };
+            json!({"kind":family,"first":first,"second":second})
         }
-        _ => {
-            return Err(format!(
-                "spatial {family} constraints are not supported yet"
-            ))
-        }
+        _ => return Ok(uncarried("not supported yet")),
     };
     let mut out = json!({"id":id,"sketch":sketch,"definition":definition});
     if let Some(fields) = out.as_object_mut() {
         if let Some(name) = row.get("name") {
             fields.insert("name".into(), name.clone());
         }
-        if let Some(active) = row.get("active") {
-            if kind(active) != Some("literal") || !payload(active).is_boolean() {
-                return Err("spatial constraint activity is not supported yet".into());
-            }
-            fields.insert("active".into(), payload(active).clone());
+        if let Some(active) = active {
+            fields.insert("active".into(), active);
         }
     }
-    Ok(out)
+    Ok(Carried::Definition(out))
+}
+
+/// The sketch entity a relation's operand names, or `None` when it names something else: an axis
+/// or host geometry, which this layer has no definition for. A relation that names an entity the
+/// sketch does not have stops the sketch instead.
+fn operand<'a>(
+    body: &'a Value,
+    field: &str,
+    form: &str,
+    entities: &BTreeSet<&str>,
+) -> Result<Option<&'a str>, String> {
+    let value = body
+        .get(field)
+        .ok_or_else(|| format!("spatial {form} operand {field} is missing"))?;
+    if kind(value) != Some("entity") {
+        return Ok(None);
+    }
+    let id = payload(value)
+        .as_str()
+        .ok_or("a spatial constraint entity id is missing")?;
+    if !entities.contains(id) {
+        return Err(format!("spatial {form} operand {id} is missing"));
+    }
+    Ok(Some(id))
+}
+
+/// The dimension a relation states, or `None` when no parameter holds it.
+fn dimension<'a>(body: &'a Value, field: &str) -> Result<Option<&'a Value>, String> {
+    let value = body.get(field).ok_or("a spatial dimension is missing")?;
+    Ok(match kind(value) {
+        Some("parameter") => Some(payload(value)),
+        _ => None,
+    })
+}
+
+/// The direction of the principal axis a `model` operand picks, when it picks one. Such an
+/// operand names host geometry rather than a sketch entity, so it is not checked against them.
+fn principal_axis(body: &Value) -> Result<Option<[f64; 3]>, String> {
+    let selection = body
+        .pointer("/b/value")
+        .ok_or("its spatial axis is missing")?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.as_object().is_none_or(|o| o.len() != 2)
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return Ok(None);
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its spatial axis pick is missing")?;
+    let [pick] = picks.as_slice() else {
+        return Ok(None);
+    };
+    let target = pick
+        .get("target")
+        .ok_or("its spatial axis target is missing")?;
+    if pick.as_object().is_none_or(|o| o.len() != 1)
+        || kind(target) != Some("principal")
+        || payload(target).get("container").is_some()
+    {
+        return Ok(None);
+    }
+    Ok(match text(payload(target), "entity") {
+        Some("x_axis") => Some([1.0, 0.0, 0.0]),
+        Some("y_axis") => Some([0.0, 1.0, 0.0]),
+        Some("z_axis") => Some([0.0, 0.0, 1.0]),
+        _ => None,
+    })
+}
+
+/// Names a constraint for a person: its position among the sketch's constraints, then the
+/// source's own name for it in double quotes when it has one.
+fn constraint_label(position: usize, row: &Value) -> String {
+    match text(row, "name")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        Some(name) => format!("#{position} \"{}\"", name.replace('"', "'")),
+        None => format!("#{position}"),
+    }
+}
+
+/// How many dropped constraints a reason names before it says how many more there are.
+const LISTED: usize = 8;
+
+/// One message for a sketch: how many constraints it lost, of which kinds, and that the
+/// geometry it keeps is the solved one.
+fn constraint_loss(uncarried: &BTreeMap<String, Vec<String>>, total: usize) -> String {
+    let count: usize = uncarried.values().map(Vec::len).sum();
+    let kinds: Vec<String> = uncarried
+        .iter()
+        .map(|(why, labels)| {
+            let shown = labels
+                .iter()
+                .take(LISTED)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let listed = match labels.len().saturating_sub(LISTED) {
+                0 => shown,
+                more => format!("{shown} and {more} more"),
+            };
+            match labels.len() {
+                1 => format!("{why} [{listed}]"),
+                n => format!("{why} ×{n} [{listed}]"),
+            }
+        })
+        .collect();
+    format!(
+        "{count} of {total} constraints not carried ({}); its solved geometry is exact",
+        kinds.join(", ")
+    )
 }
 
 fn point(body: &Value, field: &str) -> Result<Value, String> {

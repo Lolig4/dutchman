@@ -971,6 +971,11 @@ impl SolidCraftVersion {
     /// here.
     pub const V0_69_0: Self = Self([0, 69, 0]);
 
+    /// First release proven to read the 3D sketch relations added after the first dimensional
+    /// ones: a midpoint, a radius and a diameter of a drawn 3D arc, held in design formats 99
+    /// and 102, which 0.74's format 103 contains.
+    pub const V0_74_0: Self = Self([0, 74, 0]);
+
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
