@@ -5,7 +5,8 @@
 //! face (its ends, the point halfway along its carrier and the tangent there), and each
 //! edge's faces. So the face is rebuilt from its boundary:
 //!
-//! - Every edge must be a straight line, a circular arc or a full circle, all in one plane.
+//! - Every edge must be a straight line, a circular arc, a full circle, or a spline or a part of an
+//!   ellipse whose exact curve is stated, all in one plane.
 //!   The plane comes from the boundary's points, never from the final model.
 //! - The edges must chain into closed loops. Loops inside loops are holes, as SolidCraft's
 //!   own profile rule has them.
@@ -25,6 +26,7 @@
 
 use serde_json::{json, Value};
 
+use super::recovered_profile::free::Curve;
 use super::sketch::{cross, dot, synthesized, unit, v3, V3};
 use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
@@ -62,6 +64,8 @@ pub(super) enum Edge {
         radius: f64,
         axis: V3,
     },
+    /// A spline, from the exact curve the edge runs on; a part of an ellipse is one too.
+    Free(Curve),
 }
 
 impl Edge {
@@ -69,6 +73,41 @@ impl Edge {
         match self {
             Edge::Line { start, end } | Edge::Arc { start, end, .. } => (*start, *end),
             Edge::Circle { start, .. } => (*start, *start),
+            Edge::Free(curve) => curve.ends(),
+        }
+    }
+
+    /// Its ends and middle; a spline has no carrier to tell the rest of it, so all its points.
+    fn points(&self) -> Vec<V3> {
+        match self {
+            Edge::Line { start, end } => vec![*start, scale(add(*start, *end), 0.5), *end],
+            Edge::Arc {
+                start, mid, end, ..
+            } => vec![*start, *mid, *end],
+            Edge::Circle { start, mid, .. } => vec![*start, *mid, *start],
+            Edge::Free(curve) => curve.along.clone(),
+        }
+    }
+
+    /// How far the lines [`planar_rings`] draws for the edge lie from it, at most.
+    fn chord_error(&self) -> f64 {
+        match self {
+            Edge::Line { .. } => 0.0,
+            Edge::Arc { radius, .. } => {
+                radius * (1.0 - (edge_sweep(self).abs() / f64::from(ARC_STEPS) / 2.0).cos())
+            }
+            Edge::Circle { radius, .. } => {
+                radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
+            }
+            // Lines over two steps are off by more than those over one.
+            Edge::Free(curve) => curve
+                .along
+                .windows(3)
+                .filter_map(|three| match three {
+                    [a, p, b] => Some(beside(*p, *a, *b).1),
+                    _ => None,
+                })
+                .fold(0.0, f64::max),
         }
     }
 
@@ -90,6 +129,7 @@ impl Edge {
                 radius * (first + second)
             }
             Edge::Circle { radius, .. } => TAU * radius,
+            Edge::Free(curve) => run(curve),
         }
     }
 }
@@ -160,14 +200,7 @@ pub(super) fn map(
     let points: Vec<V3> = faces
         .iter()
         .flat_map(|face| &face.edges)
-        .flat_map(|edge| {
-            let (start, end) = edge.ends();
-            let mid = match edge {
-                Edge::Line { start, end } => scale(add(*start, *end), 0.5),
-                Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
-            };
-            [start, mid, end]
-        })
+        .flat_map(Edge::points)
         .collect();
     let (origin, mut normal) = plane(&faces, &points)?;
     // The sketch starts on the face's outward side where the source states its surface. Until
@@ -256,6 +289,7 @@ fn face_regions(
                         start, mid, end, ..
                     } => vec![(start, 0.0), (mid, 0.0), (end, 0.0)],
                     Edge::Circle { center, radius, .. } => vec![(center, *radius)],
+                    Edge::Free(curve) => curve.along.iter().map(|p| (p, 0.0)).collect(),
                 };
                 for (point, around) in points {
                     let at = [dot(*point, x), dot(*point, y)];
@@ -484,6 +518,7 @@ impl Proof {
                         "end_angle": end,
                     })
                 }
+                Edge::Free(curve) => curve.entity(at),
             };
             entities.push(json!({
                 "id": format!("face-edge-{k}"),
@@ -528,6 +563,7 @@ pub(super) fn bounds_by(ctx: &Context, at: impl Fn(V3) -> f64) -> Option<(f64, f
                     take(probe);
                 }
             }
+            Edge::Free(curve) => curve.along.iter().for_each(|p| take(at(*p))),
         }
     }
     (low.is_finite() && high.is_finite()).then_some((low, high))
@@ -947,6 +983,11 @@ fn next_coverage(
                     // A ball encloses the whole carrier, regardless of trim or axis.
                     include(&mut bounds, *center, radius * (1.0 + ANGLE) + NEAR)?;
                 }
+                Edge::Free(curve) => {
+                    for p in &curve.along {
+                        include(&mut bounds, *p, edge.chord_error() + NEAR)?;
+                    }
+                }
             }
         }
         let [other_u, other_v, other_w] = bounds;
@@ -1137,23 +1178,7 @@ fn entry_face(
     let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
     let y = unit(cross(normal, x)).ok_or("its face has no plane")?;
     let rings = planar_rings(face, origin, normal, x, y)?;
-    let sagitta = face
-        .edges
-        .iter()
-        .map(|edge| match edge {
-            Edge::Line { .. } => 0.0,
-            Edge::Arc { radius, .. } => {
-                radius
-                    * (2.0
-                        * (edge_sweep(edge) / (4.0 * f64::from(ARC_STEPS)))
-                            .sin()
-                            .powi(2))
-            }
-            Edge::Circle { radius, .. } => {
-                radius * (2.0 * (TAU / (4.0 * f64::from(CIRCLE_STEPS))).sin().powi(2))
-            }
-        })
-        .fold(0.0, f64::max);
+    let sagitta = face.edges.iter().map(Edge::chord_error).fold(0.0, f64::max);
     face.area = area(face, origin, x, y)?;
     Ok(Some(EntryFace {
         point: origin,
@@ -1201,33 +1226,12 @@ impl Proof {
 
 /// The ends and middle of every boundary edge of `face`.
 fn samples(face: &Boundary) -> Vec<V3> {
-    face.edges
-        .iter()
-        .flat_map(|edge| {
-            let (start, end) = edge.ends();
-            let mid = match edge {
-                Edge::Line { start, end } => scale(add(*start, *end), 0.5),
-                Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
-            };
-            [start, mid, end]
-        })
-        .collect()
+    face.edges.iter().flat_map(Edge::points).collect()
 }
 
 /// A point on one face: planar when its boundary is flat, else the cylinder it is part of.
 fn point_in(face: &Boundary, planar_only: bool, deep: bool) -> Result<V3, String> {
-    let samples: Vec<V3> = face
-        .edges
-        .iter()
-        .flat_map(|edge| {
-            let (start, end) = edge.ends();
-            let mid = match edge {
-                Edge::Line { start, end } => scale(add(*start, *end), 0.5),
-                Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
-            };
-            [start, mid, end]
-        })
-        .collect();
+    let samples: Vec<V3> = face.edges.iter().flat_map(Edge::points).collect();
     match plane(std::slice::from_ref(face), &samples) {
         Ok((origin, normal)) => planar_point_with_clearance(face, origin, normal, deep),
         Err(_) if planar_only => Err("a face that is not planar cannot be moved yet".to_owned()),
@@ -1285,18 +1289,10 @@ fn planar_point_with_clearance(
             .fold(f64::INFINITY, f64::min)
     };
     let mut best: Option<([f64; 2], f64)> = None;
-    let chord_error = face.edges.iter().fold(0.0_f64, |error, edge| {
-        let sagitta = match edge {
-            Edge::Line { .. } => 0.0,
-            Edge::Arc { radius, .. } => {
-                radius * (1.0 - (edge_sweep(edge).abs() / f64::from(ARC_STEPS) / 2.0).cos())
-            }
-            Edge::Circle { radius, .. } => {
-                radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
-            }
-        };
-        error.max(sagitta)
-    });
+    let chord_error = face
+        .edges
+        .iter()
+        .fold(0.0_f64, |error, edge| error.max(edge.chord_error()));
     for ring in &rings {
         let n = ring.len();
         for i in 0..n {
@@ -1386,6 +1382,7 @@ fn planar_rings(
                         polygon.push([c[0] + radius * at.cos(), c[1] + radius * at.sin()]);
                     }
                 }
+                Edge::Free(curve) => polygon.extend(inner(curve, forward).map(flat)),
             }
         }
         rings.push(polygon);
@@ -1471,6 +1468,9 @@ fn cylinder_of(face: &Boundary) -> Result<Cylinder, String> {
 }
 
 fn cylinder_carrier(face: &Boundary, require_seam: bool) -> Result<Cylinder, String> {
+    if face.edges.iter().any(|edge| matches!(edge, Edge::Free(_))) {
+        return Err(NOT_ROUND.to_owned());
+    }
     let curved: Vec<(V3, f64, V3, bool)> = face
         .edges
         .iter()
@@ -1487,7 +1487,7 @@ fn cylinder_carrier(face: &Boundary, require_seam: bool) -> Result<Cylinder, Str
                 radius,
                 ..
             } => Some((*center, *radius, *start, true)),
-            Edge::Line { .. } => None,
+            Edge::Line { .. } | Edge::Free(_) => None,
         })
         .collect();
     let (first, rest) = curved.split_first().ok_or(NOT_ROUND)?;
@@ -1758,8 +1758,141 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
 
 const BAD: &str = "a boundary edge of its face is malformed";
 
-/// One sampled edge as a line, an arc or a circle.
+/// One edge as a line, an arc or a circle, or as the spline it runs on where it is neither.
 fn edge(row: &Value) -> Result<Edge, String> {
+    let sampled = sampled(row);
+    let Some(curve) = spline(row) else {
+        return sampled;
+    };
+    match sampled {
+        // Three points of a spline can lie on a line or an arc the spline itself leaves.
+        Ok(edge) if curve.along.iter().all(|p| on_carrier(&edge, *p)) => Ok(edge),
+        _ => Ok(Edge::Free(curve)),
+    }
+}
+
+/// Whether `p` lies on the line or the circle the edge runs on.
+fn on_carrier(edge: &Edge, p: V3) -> bool {
+    match edge {
+        Edge::Line { start, end } => beside(p, *start, *end).1 <= NEAR,
+        Edge::Arc {
+            center,
+            radius,
+            axis,
+            ..
+        }
+        | Edge::Circle {
+            center,
+            radius,
+            axis,
+            ..
+        } => {
+            let arm = sub(p, *center);
+            (norm(arm) - radius).abs() <= NEAR && dot(arm, *axis).abs() <= NEAR
+        }
+        Edge::Free(_) => false,
+    }
+}
+
+/// The spline a sampled edge runs on, when its exact curve is one or an ellipse, and it meets
+/// the edge's ends.
+fn spline(row: &Value) -> Option<Curve> {
+    let curve = row.pointer("/carrier/curve")?;
+    let range = row.pointer("/carrier/range")?.as_array()?;
+    let [from, to] = range.as_slice() else {
+        return None;
+    };
+    let (from, to) = (from.as_f64()?, to.as_f64()?);
+    let curve = match curve.get("kind")?.as_str()? {
+        "nurbs" => Curve::read(curve, [from, to])?,
+        "ellipse" => {
+            let axis = v3(curve.get("axis")).and_then(unit)?;
+            let along = v3(curve.get("major_direction")).and_then(unit)?;
+            let radius = |key: &str| curve.get(key)?.as_f64().filter(|r| *r > 0.0);
+            let major = scale(along, radius("major_radius")?);
+            let minor = scale(cross(axis, along), radius("minor_radius")?);
+            Curve::elliptical(v3(curve.get("center"))?, (major, minor), (from, to))?
+        }
+        _ => return None,
+    };
+    let (start, end) = (v3(row.get("start"))?, v3(row.get("end"))?);
+    let (first, last) = curve.ends();
+    (close(first, start) && close(last, end) || close(first, end) && close(last, start))
+        .then_some(curve)
+}
+
+/// The points along a spline between its ends, from its start or from its end.
+fn inner(curve: &Curve, forward: bool) -> impl Iterator<Item = V3> + '_ {
+    let points = curve.along.get(1..curve.along.len() - 1).unwrap_or(&[]);
+    (0..points.len()).filter_map(move |k| {
+        let k = if forward { k } else { points.len() - 1 - k };
+        points.get(k).copied()
+    })
+}
+
+/// How far along the segment from `a` to `b` the place nearest to `p` is, and how far `p` is
+/// from it.
+fn beside(p: V3, a: V3, b: V3) -> (f64, f64) {
+    let along = sub(b, a);
+    let size = dot(along, along);
+    let t = if size > 0.0 {
+        (dot(sub(p, a), along) / size).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (t * size.sqrt(), norm(sub(p, add(a, scale(along, t)))))
+}
+
+/// The length of the lines through a spline's points.
+fn run(curve: &Curve) -> f64 {
+    let steps = curve.along.iter().zip(curve.along.iter().skip(1));
+    steps.map(|(a, b)| norm(sub(*b, *a))).sum()
+}
+
+/// How far along a spline the place nearest to `p` is, and how far `p` is from it.
+fn place_on(curve: &Curve, p: V3) -> (f64, f64) {
+    let (mut before, mut best) = (0.0, (0.0, f64::INFINITY));
+    for (a, b) in curve.along.iter().zip(curve.along.iter().skip(1)) {
+        let (at, off) = beside(p, *a, *b);
+        if off < best.1 {
+            best = (before + at, off);
+        }
+        before += norm(sub(*b, *a));
+    }
+    best
+}
+
+/// The length of a spline one rebuilt piece of it covers: from its start through its midpoint
+/// to its end. Each half takes the short way round on a closed spline. `None` where the piece
+/// does not lie on it; the midpoint of a piece measured as a chord lies inside the curve.
+fn piece_run(curve: &Curve, rebuilt: &ReplayedEdge) -> Option<f64> {
+    let (start, mid, end) = (
+        place_on(curve, rebuilt.start),
+        place_on(curve, rebuilt.mid),
+        place_on(curve, rebuilt.end),
+    );
+    let (first, last) = curve.ends();
+    let (whole, around) = (run(curve), close(first, last));
+    let between = |a: f64, b: f64| {
+        let way = (a - b).abs();
+        if around {
+            way.min(whole - way)
+        } else {
+            way
+        }
+    };
+    let piece = between(start.0, mid.0) + between(mid.0, end.0);
+    let error = Edge::Free(curve.clone()).chord_error() + 2.0 * NEAR;
+    (start.1 <= error && end.1 <= error && mid.1 <= error + MID_SHARE * piece).then_some(piece)
+}
+
+/// How far the midpoint of a rebuilt piece may lie beside its spline, by the piece's length.
+const MID_SHARE: f64 = 0.02;
+/// How far the rebuilt pieces of a spline may leave its length, by that length.
+const RUN_SHARE: f64 = 0.01;
+
+/// One sampled edge as a line, an arc or a circle.
+fn sampled(row: &Value) -> Result<Edge, String> {
     let mid = v3(row.get("interior")).ok_or(BAD)?;
     let start = v3(row.get("start")).ok_or("a boundary edge of its face has no end position")?;
     let end = v3(row.get("end")).ok_or("a boundary edge of its face has no end position")?;
@@ -1857,7 +1990,7 @@ fn plane(faces: &[Boundary], points: &[V3]) -> Result<(V3, V3), String> {
             .flat_map(|face| &face.edges)
             .find_map(|edge| match edge {
                 Edge::Arc { axis, .. } | Edge::Circle { axis, .. } => Some(*axis),
-                Edge::Line { .. } => None,
+                Edge::Line { .. } | Edge::Free(_) => None,
             }),
     }
     .ok_or("its face boundary does not span a plane")?;
@@ -1882,7 +2015,7 @@ fn plane(faces: &[Boundary], points: &[V3]) -> Result<(V3, V3), String> {
             Edge::Arc { axis, .. } | Edge::Circle { axis, .. } => {
                 norm(cross(*axis, normal)) > ANGLE
             }
-            Edge::Line { .. } => false,
+            Edge::Line { .. } | Edge::Free(_) => false,
         })
     {
         return Err(
@@ -1940,6 +2073,15 @@ fn area(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<f64, String> {
                         polygon.push([c[0] + radius * at.cos(), c[1] + radius * at.sin()]);
                     }
                 }
+                Edge::Free(curve) => {
+                    let mut last = p;
+                    for at in inner(curve, forward).map(flat) {
+                        twice += last[0] * at[1] - last[1] * at[0];
+                        polygon.push(at);
+                        last = at;
+                    }
+                    twice += last[0] * q[1] - last[1] * q[0];
+                }
             }
         }
         rings.push((twice.abs() / 2.0, polygon));
@@ -1989,7 +2131,8 @@ fn loops(edges: &[Edge]) -> Result<Vec<Vec<(usize, bool)>>, String> {
     let mut left: Vec<usize> = Vec::new();
     let mut out = Vec::new();
     for (index, edge) in edges.iter().enumerate() {
-        if matches!(edge, Edge::Circle { .. }) {
+        let (start, end) = edge.ends();
+        if matches!(edge, Edge::Circle { .. } | Edge::Free(_)) && close(start, end) {
             out.push(vec![(index, true)]);
         } else {
             left.push(index);
@@ -2364,15 +2507,7 @@ fn contains_hole_face(
     let sagitta = boundary
         .edges
         .iter()
-        .map(|edge| match edge {
-            Edge::Line { .. } => 0.0,
-            Edge::Arc { radius, .. } => {
-                radius * (1.0 - (edge_sweep(edge).abs() / f64::from(ARC_STEPS) / 2.0).cos())
-            }
-            Edge::Circle { radius, .. } => {
-                radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
-            }
-        })
+        .map(Edge::chord_error)
         .fold(0.0, f64::max);
     let entry = EntryFace {
         point: proof.origin,
@@ -2419,6 +2554,7 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
                     Edge::Line { .. } => "line",
                     Edge::Arc { .. } => "arc",
                     Edge::Circle { .. } => "circle",
+                    Edge::Free(_) => "spline",
                 };
                 format!("{kind} {}-{} long {:.4}", shown(a), shown(b), edge.length())
             });
@@ -2631,6 +2767,7 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
         };
         let part = match edge {
             Edge::Line { .. } => rebuilt.length,
+            Edge::Free(curve) => piece_run(curve, rebuilt).unwrap_or(0.0),
             _ => piece_turn(edge, rebuilt).unwrap_or(0.0),
         };
         if let Some(total) = covered.get_mut(k) {
@@ -2644,6 +2781,7 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
             Edge::Line { .. } => *total == 0.0,
             Edge::Arc { .. } => (total - edge_sweep(edge).abs()).abs() <= TURN_SLACK,
             Edge::Circle { .. } => (total - TAU).abs() <= TURN_SLACK,
+            Edge::Free(curve) => (total - run(curve)).abs() <= RUN_SHARE * run(curve),
         })
 }
 
@@ -2653,7 +2791,7 @@ const TURN_SLACK: f64 = crate::tolerances::FACE_TURN_RAD;
 /// The center, radius and axis of a curved edge.
 fn carrier(edge: &Edge) -> Option<(V3, f64, V3)> {
     match edge {
-        Edge::Line { .. } => None,
+        Edge::Line { .. } | Edge::Free(_) => None,
         Edge::Arc {
             center,
             radius,
@@ -2687,6 +2825,7 @@ fn lies_on(edge: &Edge, rebuilt: &ReplayedEdge) -> bool {
         Edge::Line { start, end } => [rebuilt.start, rebuilt.mid, rebuilt.end]
             .into_iter()
             .all(|p| on_segment(p, *start, *end)),
+        Edge::Free(curve) => piece_run(curve, rebuilt).is_some(),
         Edge::Arc { .. } | Edge::Circle { .. } => {
             let Some((center, radius, axis)) = carrier(edge) else {
                 return false;
@@ -2783,6 +2922,73 @@ mod tests {
             map(&json!({"id": "extrude"}), &value, &mut ctx, None).unwrap();
             let normal = ctx.sketches.values().next().unwrap().normal;
             assert_eq!(normal, [0.0, 0.0, z]);
+        }
+    }
+
+    #[test]
+    fn a_face_with_elliptical_and_spline_edges_is_drawn_and_found_by_its_exact_curves() {
+        // Half an ellipse over the line from (-6, 0) to (6, 0), and the same outline closed by a
+        // spline instead: three points of either lie on no circle.
+        let edge = |start: (f64, f64), end: (f64, f64), mid: (f64, f64), carrier: Value| {
+            json!({"edge": format!("{start:?}"), "faces": ["f"], "start": point(start.0, start.1),
+                "end": point(end.0, end.1), "interior": point(mid.0, mid.1),
+                "tangent": {"x": 1.0, "y": 0.0, "z": 0.0}, "carrier": carrier})
+        };
+        let line = edge((-6.0, 0.0), (6.0, 0.0), (0.0, 0.0), Value::Null);
+        let half = edge(
+            (6.0, 0.0),
+            (-6.0, 0.0),
+            (0.0, 2.0),
+            json!({"range": [0.0, TAU / 2.0],
+            "curve": {"kind": "ellipse", "center": point(0.0, 0.0), "axis": {"x": 0.0, "y": 0.0,
+                "z": 1.0}, "major_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "major_radius": 6.0, "minor_radius": 2.0}}),
+        );
+        let spline = edge(
+            (6.0, 0.0),
+            (-6.0, 0.0),
+            (0.0, 2.0),
+            json!({"range": [0.0, 1.0],
+            "curve": {"kind": "nurbs", "degree": 2, "periodic": false,
+                "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "poles": {"kind": "non_rational",
+                    "points": [point(6.0, 0.0), point(0.0, 4.0), point(-6.0, 0.0)]}}}),
+        );
+        for (curved, size, drawn) in [
+            (half, 6.0 * TAU / 2.0, vec!["line", "conic", "conic"]),
+            (spline, 16.0, vec!["line", "spline"]),
+        ] {
+            let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
+                "faces": ["f"], "edge_geometry": [line, curved]}]});
+            let mut ctx = Context::testing(&model);
+            let value = json!({"state": "state", "faces": ["f"]});
+            map(&json!({"id": "extrude"}), &value, &mut ctx, None).unwrap();
+            let curves = ctx.extra[0]["sketch"]["curves"].as_array().unwrap();
+            let kinds: Vec<_> = curves.iter().map(|c| c["type"].as_str().unwrap()).collect();
+            assert_eq!(kinds, drawn);
+            let face = ctx.blends[0].face.as_ref().unwrap().faces[0].clone();
+            assert!((face.area - size).abs() < 1e-3, "{}", face.area);
+            // The rebuilt curve in two pieces bounds the face; the flat half of it does not.
+            let Some(Edge::Free(curve)) = face.edges.get(1) else {
+                panic!("the curved edge is read as it is")
+            };
+            let (n, along) = (curve.along.len() - 1, &curve.along);
+            let rebuilt = |[start, mid, end]: [V3; 3], length: f64| ReplayedEdge {
+                start,
+                end,
+                mid,
+                length,
+                name: String::new(),
+                index: None,
+                circle: None,
+            };
+            let piece = |from: usize, to: usize| {
+                let ends = [from, usize::midpoint(from, to), to];
+                rebuilt(ends.map(|at| along[at]), run(curve) / 2.0)
+            };
+            let straight = rebuilt([[-6.0, 0.0, 0.0], [0.0; 3], [6.0, 0.0, 0.0]], 12.0);
+            let (one, two) = (piece(0, n / 2), piece(n / 2, n));
+            assert!(bounds(&face, &[&straight, &one, &two]));
+            assert!(!bounds(&face, &[&straight, &one]));
         }
     }
 
@@ -3525,11 +3731,8 @@ mod tests {
             .iter()
             .map(|edge| {
                 let (a, b) = edge.ends();
-                let middle = match edge {
-                    Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => (mid[0], mid[1]),
-                    Edge::Line { .. } => ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0),
-                };
-                rebuilt((a[0], a[1]), middle, (b[0], b[1]))
+                let middle = edge.points()[1];
+                rebuilt((a[0], a[1]), (middle[0], middle[1]), (b[0], b[1]))
             })
             .collect();
         let face = Boundary {
@@ -4152,18 +4355,7 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                     let sagitta = boundary
                         .edges
                         .iter()
-                        .map(|edge| match edge {
-                            Edge::Line { .. } => 0.0,
-                            Edge::Arc { radius, .. } => {
-                                radius
-                                    * (1.0
-                                        - (edge_sweep(edge).abs() / f64::from(ARC_STEPS) / 2.0)
-                                            .cos())
-                            }
-                            Edge::Circle { radius, .. } => {
-                                radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
-                            }
-                        })
+                        .map(Edge::chord_error)
                         .fold(0.0, f64::max);
                     let entry = EntryFace {
                         point: face.point,
@@ -4482,15 +4674,7 @@ fn cylinder_drills_inward(
         let slack = boundary
             .edges
             .iter()
-            .map(|e| match e {
-                Edge::Line { .. } => 0.0,
-                Edge::Circle { radius, .. } => {
-                    radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
-                }
-                Edge::Arc { radius, .. } => {
-                    radius * (1.0 - (edge_sweep(e).abs() / f64::from(ARC_STEPS) / 2.0).cos())
-                }
-            })
+            .map(Edge::chord_error)
             .fold(0.0, f64::max)
             + NEAR;
         for p in &proof.placements {

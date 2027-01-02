@@ -272,9 +272,15 @@ pub(super) fn divided(outline: &[Piece], curves: &[Piece], all_holes: bool) -> O
     (all_holes || inside_of(outline, &joined)?.len() == points.len()).then_some(points)
 }
 
-/// Whether `p` lies inside the closed `outline`; false where that can't be told.
-pub(super) fn covers(outline: &[Piece], p: P2) -> bool {
-    inside(p, outline) == Some(true)
+/// Whether `p` lies inside the first of `rings` and in none of the others, its holes, which may
+/// overlap. `None` where that can't be told.
+pub(super) fn within(rings: &[Vec<Piece>], p: P2) -> Option<bool> {
+    let (outer, holes) = rings.split_first()?;
+    let mut held = inside(p, outer)?;
+    for hole in holes {
+        held &= !inside(p, hole)?;
+    }
+    Some(held)
 }
 
 /// Whether the inside of the closed `outline` is one region of a sketch that also draws

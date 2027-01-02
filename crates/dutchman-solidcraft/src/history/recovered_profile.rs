@@ -40,7 +40,8 @@
 //!
 //! None of this is taken on trust. [`volume`] measures the recorded body, and the writer keeps
 //! the feature only when SolidCraft's replay up to it gives that body
-//! (`SolidCraftWriter::confirm_recovered`). A body whose volume cannot be read is refused here.
+//! (`SolidCraftWriter::confirm_recovered`). Where the volume cannot be read from the record,
+//! SolidCraft measures the recorded body itself; without either the feature is refused there.
 
 use dutchman_core::design_history::profile_curves::{self, ProfileCurves};
 use serde_json::{json, Value};
@@ -96,6 +97,8 @@ fn rows<'a>(
 /// A face as the profile search sees it.
 struct Face<'a> {
     row: &'a Value,
+    /// Its surface as recorded.
+    recorded: &'a Value,
     /// Outward unit normal and a point of the plane, when planar.
     plane: Option<(V3, V3)>,
     /// Axis, when a cylinder.
@@ -532,11 +535,6 @@ pub(super) fn map(
     let result = find(false)?
         .ok_or("its profile sketch is gone and cadmpeg stored no result body of the feature to recover it from")?;
     let tables = Tables::new(&result, WHY)?;
-    if volume(&result).is_none() {
-        return Err(format!(
-            "{WHY}: the body has faces whose volume cannot be read, so the result could not be checked against it"
-        ));
-    }
     let faces = tables.faces(WHY)?;
     // Where the profile lies, which way the extrude travels, and the cap whose boundary it is.
     let assumed = std::cell::Cell::new(false);
@@ -1581,6 +1579,20 @@ fn twin(face: &Face, edges: &[Edge], others: &[Face], other_edges: &[Vec<Edge>])
         .any(|(other, theirs)| face.continues(other) && same_boundary(edges, theirs))
 }
 
+/// Whether `others` hold `face` itself, with the same boundary. A face of a kind that is not
+/// compared by its surface is the same where the source records the very same surface for it.
+fn stays(face: &Face, edges: &[Edge], others: &[Face], other_edges: &[Vec<Edge>]) -> bool {
+    let compared = face.plane.is_some() || face.cylinder.is_some();
+    twin(face, edges, others, other_edges)
+        || !compared
+            && others.iter().zip(other_edges).any(|(other, theirs)| {
+                let sense = |face: &Face| face.row.get("sense").cloned();
+                face.recorded == other.recorded
+                    && sense(face) == sense(other)
+                    && same_boundary(edges, theirs)
+            })
+}
+
 /// Whether the bodies cadmpeg recorded before and after `feature` hold the same faces with
 /// the same boundaries: the feature changed nothing of the body, and no profile can be read
 /// from it, nor is any needed to rebuild it. A face other than a plane or a cylinder is not
@@ -1788,7 +1800,7 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     let kept = tables.face_slots();
     let mut changed: Vec<(&Face, &[Edge], Change)> = Vec::new();
     for (face, edges) in faces.iter().zip(&after_edges) {
-        if twin(face, edges, before_faces, &before_edges) {
+        if stays(face, edges, before_faces, &before_edges) {
             continue;
         }
         let known = slot(face.row).is_some_and(|slot| held.contains(&slot));
@@ -1804,7 +1816,7 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     }
     for (face, edges) in before_faces.iter().zip(&before_edges) {
         let known = slot(face.row).is_some_and(|slot| kept.contains(&slot));
-        if !known && !twin(face, edges, faces, &after_edges) {
+        if !known && !stays(face, edges, faces, &after_edges) {
             changed.push((face, edges.as_slice(), Change::Gone));
         }
     }
@@ -3399,6 +3411,7 @@ impl<'a> Tables<'a> {
                         let origin = v3(surface.get("origin")).ok_or(why.to_owned())?;
                         Ok(Face {
                             row,
+                            recorded: surface,
                             plane: Some((scale(normal, sign), origin)),
                             cylinder: None,
                             round: None,
@@ -3408,6 +3421,7 @@ impl<'a> Tables<'a> {
                     }
                     Some("cylinder") => Ok(Face {
                         row,
+                        recorded: surface,
                         plane: None,
                         cylinder: Some(
                             v3(surface.get("axis"))
@@ -3421,6 +3435,7 @@ impl<'a> Tables<'a> {
                     }),
                     kind => Ok(Face {
                         row,
+                        recorded: surface,
                         plane: None,
                         cylinder: None,
                         round: ball(surface),
@@ -3916,7 +3931,7 @@ fn boundary(
     face: &Value,
     (loops, coedges, edges, curves, vertices, points): (&Rows, &Rows, &Rows, &Rows, &Rows, &Rows),
 ) -> Result<Vec<(Edge, bool)>, String> {
-    const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines, circular arcs, elliptical arcs and unweighted splines";
+    const BAD: &str = "its recorded result body has a cap boundary cadmpeg cannot read as lines, circular arcs, elliptical arcs and splines";
     let mut out = Vec::new();
     let ids = face
         .pointer("/loops/loops")
@@ -4251,7 +4266,7 @@ fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
 }
 
 mod classify;
-mod free;
+pub(in crate::history) mod free;
 pub(super) use free::chords;
 pub(super) mod volume;
 
@@ -4266,6 +4281,36 @@ pub(in crate::history) mod tests {
     use super::*;
 
     mod pool_tests;
+
+    #[test]
+    fn a_round_face_recorded_the_same_twice_stays() {
+        fn face<'a>(row: &'a Value, recorded: &'a Value) -> Face<'a> {
+            Face {
+                row,
+                recorded,
+                plane: None,
+                cylinder: None,
+                round: None,
+                conical: false,
+                swept: None,
+            }
+        }
+        let ring = |radius: f64| json!({"kind": "torus", "minor_radius": radius});
+        let (one, two, other) = (ring(1.0), ring(1.0), ring(2.0));
+        let (row, turned) = (json!({"sense": "forward"}), json!({"sense": "reversed"}));
+        let side = |x: f64| {
+            vec![Edge::Line {
+                start: [0.0; 3],
+                end: [x, 0.0, 0.0],
+            }]
+        };
+        let (was, along) = ([face(&row, &one)], [side(1.0)]);
+        let held = |now: Face, edges: &[Edge]| stays(&now, edges, &was, &along);
+        assert!(held(face(&row, &two), &side(1.0)));
+        assert!(!held(face(&row, &other), &side(1.0)));
+        assert!(!held(face(&turned, &two), &side(1.0)));
+        assert!(!held(face(&row, &two), &side(2.0)));
+    }
 
     /// The straight edges round the corners given in the plane z = 0.
     fn outline(corners: &[[f64; 2]]) -> Vec<Edge> {
@@ -6252,6 +6297,7 @@ pub(in crate::history) mod tests {
         let row = json!(null);
         let wall = Face {
             row: &row,
+            recorded: &row,
             plane: Some(([0.0, -1.0, 0.0], [0.0; 3])),
             cylinder: None,
             round: None,
@@ -6888,6 +6934,7 @@ pub(in crate::history) mod tests {
         let row = json!({});
         let face = Face {
             row: &row,
+            recorded: &row,
             plane: Some((axis, [0.0; 3])),
             cylinder: None,
             round: None,
@@ -6906,6 +6953,7 @@ pub(in crate::history) mod tests {
         // Faces on a surface the body already had count only where they are asked for.
         let old = [Face {
             row: &row,
+            recorded: &row,
             plane: Some((axis, [0.0; 3])),
             cylinder: None,
             round: None,

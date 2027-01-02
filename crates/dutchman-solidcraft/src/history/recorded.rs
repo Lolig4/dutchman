@@ -31,6 +31,176 @@ fn slot_of_another(id: &str, after: &StoredStep) -> bool {
             .any(|body| number.is_some() && slot(&body.id) == number)
 }
 
+/// How far from its plane a flat spline surface may be, in millimetres, and how far its parts may
+/// turn from each other.
+const FLAT: f64 = 1e-6;
+
+/// Gives each surface of `topology` recorded as a spline swept along a straight way the spline
+/// surface that is: the spline's poles, and the same a whole sweep further.
+fn solve_extrusions(topology: &mut Value) {
+    let rows = |key: &str| {
+        let rows = topology.get(key).and_then(Value::as_array);
+        rows.into_iter().flatten()
+    };
+    let named = |key: &str, id: &str| {
+        rows(key).find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+    };
+    let solved: Vec<Option<Value>> = rows("surfaces")
+        .map(|surface| {
+            let geometry = surface.get("geometry")?;
+            if geometry.get("kind")?.as_str()? != "procedural" {
+                return None;
+            }
+            let made = geometry.pointer("/value/construction")?.as_str()?;
+            let made = named("procedural_surfaces", made)?.get("definition")?;
+            if made.get("kind")?.as_str()? != "extrusion" {
+                return None;
+            }
+            let curve = named("curves", made.get("directrix")?.as_str()?)?;
+            extruded(
+                curve.pointer("/geometry/value")?,
+                made.get("direction")?,
+                made.get("parameter_interval")?,
+            )
+        })
+        .collect();
+    let surfaces = topology.get_mut("surfaces").and_then(Value::as_array_mut);
+    for (surface, solved) in surfaces.into_iter().flatten().zip(solved) {
+        if let (Some(solved), Some(surface)) = (solved, surface.as_object_mut()) {
+            surface.insert("geometry".to_owned(), solved);
+        }
+    }
+}
+
+/// The spline surface that `curve`, over the whole of its `interval`, sweeps along `direction`.
+/// An interval of the negative parameters is the curve run backwards.
+fn extruded(curve: &Value, direction: &Value, interval: &Value) -> Option<Value> {
+    let number = |row: &Value, key: &str| row.get(key)?.as_f64();
+    let degree = curve.get("degree")?.as_u64()?;
+    let listed = curve.get("knots")?.as_array()?.iter().map(Value::as_f64);
+    let mut knots: Vec<f64> = listed.collect::<Option<_>>()?;
+    let poles = curve.get("poles")?;
+    let points = poles.get("points")?.as_array()?;
+    let domain = [
+        *knots.get(usize::try_from(degree).ok()?)?,
+        *knots.get(points.len())?,
+    ];
+    let periodic = curve.get("periodic").and_then(Value::as_bool) == Some(true);
+    let over = |[from, to]: [f64; 2]| *interval == json!([from, to]);
+    let backwards = over([-domain[1], -domain[0]]);
+    if periodic || !backwards && !over(domain) {
+        return None;
+    }
+    let moved = |p: &Value| {
+        let at = |key: &str| Some(number(p, key)? + number(direction, key)?);
+        Some(json!({"x": at("x")?, "y": at("y")?, "z": at("z")?}))
+    };
+    let mut rows = points
+        .iter()
+        .map(|pole| {
+            Some(match pole.get("point") {
+                Some(p) => json!([pole, {"point": moved(p)?, "weight": pole.get("weight")?}]),
+                None => json!([pole, moved(pole)?]),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if backwards {
+        rows.reverse();
+        knots = knots.iter().rev().map(|knot| -knot).collect();
+    }
+    Some(json!({"kind": "solved", "value": {
+        "kind": "nurbs",
+        "u_degree": degree,
+        "v_degree": 1,
+        "u_knots": knots,
+        "v_knots": [0.0, 0.0, 1.0, 1.0],
+        "u_periodic": false,
+        "v_periodic": false,
+        "normal_reversed": false,
+        "poles": {"kind": poles.get("kind")?, "rows": rows},
+    }}))
+}
+
+/// Gives each surface of `topology` recorded as a spline surface that is flat the plane it lies
+/// in: the source sweeps a straight line along a path into one, and the walls beside it are planes.
+fn flatten(topology: &mut Value) {
+    let surfaces = topology.get_mut("surfaces").and_then(Value::as_array_mut);
+    for surface in surfaces.into_iter().flatten() {
+        let flat = surface.pointer("/geometry/value").and_then(plane_of);
+        if let (Some(flat), Some(surface)) = (flat, surface.as_object_mut()) {
+            surface.insert("geometry".to_owned(), flat);
+        }
+    }
+}
+
+/// The plane the spline surface `value` lies in, with its normal, when all its poles do.
+fn plane_of(value: &Value) -> Option<Value> {
+    type V3 = [f64; 3];
+    let pair = |f: fn(f64, f64) -> f64, [a, b, c]: V3, [d, e, g]: V3| [f(a, d), f(b, e), f(c, g)];
+    let minus = |a: V3, b: V3| pair(|a, b| a - b, a, b);
+    let dot = |a: V3, b: V3| pair(|a, b| a * b, a, b).iter().sum::<f64>();
+    let cross = |[a, b, c]: V3, [d, e, f]: V3| [b * f - c * e, c * d - a * f, a * e - b * d];
+    let unit = |a: V3| {
+        let size = dot(a, a).sqrt();
+        (size > FLAT).then(|| a.map(|part| part / size))
+    };
+    if value.get("kind")?.as_str()? != "nurbs" {
+        return None;
+    }
+    let pole = |pole: &Value| -> Option<V3> {
+        // A pole of no or of negative weight can lie in the plane of a surface that leaves it.
+        if pole
+            .get("weight")
+            .is_some_and(|weight| weight.as_f64().is_none_or(|weight| weight <= 0.0))
+        {
+            return None;
+        }
+        let at = pole.get("point").unwrap_or(pole);
+        Some([
+            at.get("x")?.as_f64()?,
+            at.get("y")?.as_f64()?,
+            at.get("z")?.as_f64()?,
+        ])
+    };
+    let rows = value.pointer("/poles/rows")?.as_array()?;
+    let net: Vec<Vec<V3>> = rows
+        .iter()
+        .map(|row| row.as_array()?.iter().map(pole).collect())
+        .collect::<Option<_>>()?;
+    // The cells of the net add up to the area it covers, turned as the surface is.
+    let mut area = [0.0; 3];
+    let mut size = 0.0;
+    for (row, next) in net.iter().zip(net.iter().skip(1)) {
+        let cells = row.windows(2).zip(next.windows(2));
+        for (near, far) in cells {
+            let ([a, b], [c, d]) = (near, far) else {
+                return None;
+            };
+            let cell = cross(minus(*d, *a), minus(*b, *c));
+            area = pair(|a, b| a + b, area, cell);
+            size += dot(cell, cell).sqrt();
+        }
+    }
+    // One folded over itself has no side of its own.
+    if dot(area, area).sqrt() < (1.0 - FLAT) * size {
+        return None;
+    }
+    let mut normal = unit(area)?;
+    let origin = *net.first()?.first()?;
+    let mut poles = net.iter().flatten();
+    if !poles.all(|p| dot(minus(*p, origin), normal).abs() <= FLAT) {
+        return None;
+    }
+    if value.get("normal_reversed").and_then(Value::as_bool) == Some(true) {
+        normal = normal.map(|part| -part);
+    }
+    let mut ways = net.iter().flatten().map(|p| minus(*p, origin));
+    let along = unit(ways.find(|way| dot(*way, *way).sqrt() > FLAT)?)?;
+    let row = |[x, y, z]: V3| json!({"x": x, "y": y, "z": z});
+    Some(json!({"kind": "solved", "value": {
+        "kind": "plane", "origin": row(origin), "normal": row(normal), "u_axis": row(along)}}))
+}
+
 /// One recorded body as a row of `history_bodies`: `key` names the feature that `produced_by`
 /// or `consumed_by` it.
 fn row(body: &RecordedBody, key: &str, feature: &str, ends: bool) -> Option<Value> {
@@ -38,6 +208,8 @@ fn row(body: &RecordedBody, key: &str, feature: &str, ends: bool) -> Option<Valu
     let fields = topology.as_object_mut()?;
     let own = fields.remove("bodies")?.as_array()?.first()?.clone();
     fields.insert("body".to_owned(), own);
+    solve_extrusions(&mut topology);
+    flatten(&mut topology);
     let mut row = json!({
         "id": format!("recorded:{key}:{feature}:{}", body.id),
         "state": {"identifier": body.state},
@@ -78,7 +250,9 @@ fn centers(step: &StoredStep) -> Option<(String, String)> {
     for body in &step.bodies {
         let slot = slot(&body.id)?;
         let bounds = body.bounds.as_ref()?;
-        let (low, high) = bounds.outer;
+        // The box that is known to contain the body can be far larger than it: the body's middle
+        // is that of the box it reaches.
+        let (low, high) = bounds.inner.unwrap_or(bounds.outer);
         let at: Vec<String> = low
             .iter()
             .zip(high)
@@ -227,8 +401,112 @@ pub(super) fn attach(
 
 #[cfg(test)]
 mod tests {
-    use super::{lost_curves, slot};
+    use super::{centers, flatten, lost_curves, slot, solve_extrusions};
     use serde_json::json;
+
+    #[test]
+    fn a_spline_swept_along_a_straight_way_is_read_as_the_surface_it_makes() {
+        let at = |x: f64, y: f64| json!({"point": {"x": x, "y": y, "z": 0.0}, "weight": 1.0});
+        let topology = |interval: [f64; 2], kind: &str| {
+            json!({
+                "surfaces": [
+                    {"id": "flat", "geometry": {"kind": "solved", "value": {"kind": "plane"}}},
+                    {"id": "arch", "geometry": {"kind": "procedural",
+                        "value": {"construction": "made"}}}],
+                "curves": [{"id": "line", "geometry": {"kind": "solved", "value": {
+                    "kind": "nurbs", "degree": 2, "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    "poles": {"kind": "rational",
+                        "points": [at(0.0, 0.0), at(1.0, 2.0), at(2.0, 0.0)]}}}}],
+                "procedural_surfaces": [{"id": "made", "surface": "arch", "definition": {
+                    "kind": kind, "directrix": "line", "parameter_interval": interval,
+                    "direction": {"x": 0.0, "y": 0.0, "z": 7.0}}}]
+            })
+        };
+        let mut read = topology([0.0, 1.0], "extrusion");
+        solve_extrusions(&mut read);
+        let arch = &read["surfaces"][1]["geometry"]["value"];
+        assert_eq!(
+            (&arch["u_degree"], &arch["v_degree"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(arch["poles"]["rows"][1][0], at(1.0, 2.0));
+        assert_eq!(arch["poles"]["rows"][1][1]["point"]["z"], 7.0);
+        assert_eq!(read["surfaces"][0], topology([0.0, 1.0], "")["surfaces"][0]);
+        let mut read = topology([-1.0, 0.0], "extrusion");
+        solve_extrusions(&mut read);
+        let arch = &read["surfaces"][1]["geometry"]["value"];
+        assert_eq!(arch["u_knots"], json!([-1.0, -1.0, -1.0, 0.0, 0.0, 0.0]));
+        assert_eq!(arch["poles"]["rows"][0][0], at(2.0, 0.0));
+        assert_eq!(arch["poles"]["rows"][2][0], at(0.0, 0.0));
+        // A part of the curve, and another way of making a surface.
+        for kept in [
+            topology([0.0, 0.5], "extrusion"),
+            topology([0.0, 1.0], "sweep"),
+        ] {
+            let mut read = kept.clone();
+            solve_extrusions(&mut read);
+            assert_eq!(read, kept);
+        }
+    }
+
+    #[test]
+    fn a_bodys_middle_is_that_of_the_box_it_reaches() {
+        use dutchman_core::design_history::states::measures::{
+            MeasuredBody, StoredBox, StoredStep,
+        };
+        let of = |outer, inner| {
+            centers(&StoredStep {
+                bodies: vec![MeasuredBody {
+                    id: "recorded:body#4".to_owned(),
+                    bounds: Some(StoredBox { outer, inner }),
+                    faces: None,
+                    shown: None,
+                    volume: None,
+                    centroid: None,
+                    pieces: 1,
+                    as_it_ends: false,
+                }],
+                ..StoredStep::default()
+            })
+            .unwrap()
+        };
+        let body = ([0.0; 3], [10.0, 20.0, 30.0]);
+        let loose = ([0.0; 3], [10.0, 60.0, 30.0]);
+        let slot = slot("recorded:body#4").unwrap();
+        let (middle, far) = (format!("{slot}:5,10,15"), format!("{slot}:5,30,15"));
+        assert_eq!(of(body, Some(body)), (middle.clone(), slot.to_string()));
+        assert_eq!(of(loose, Some(body)), (middle, String::new()));
+        assert_eq!(of(loose, None), (far, String::new()));
+    }
+
+    #[test]
+    fn a_flat_spline_surface_is_read_as_its_plane() {
+        // A strip that bends within the plane z = y, and one pole of it lifted out by `off`.
+        let strip = |off: f64, reversed: bool, weight: f64| {
+            let at = |x: f64, y: f64, off: f64| json!({"point": {"x": x, "y": y, "z": y + off}, "weight": weight});
+            json!({"surfaces": [{"id": "strip", "geometry": {"kind": "solved", "value": {
+                "kind": "nurbs", "u_degree": 2, "v_degree": 1, "normal_reversed": reversed,
+                "poles": {"kind": "rational", "rows": [
+                    [at(0.0, 0.0, 0.0), at(0.0, 2.0, 0.0)],
+                    [at(3.0, 1.0, off), at(3.0, 3.0, 0.0)],
+                    [at(6.0, 0.0, 0.0), at(6.0, 2.0, 0.0)]]}}}}]})
+        };
+        for (reversed, side) in [(false, 1.0), (true, -1.0)] {
+            let mut read = strip(0.0, reversed, 1.0);
+            flatten(&mut read);
+            let plane = &read["surfaces"][0]["geometry"]["value"];
+            assert_eq!(plane["kind"], "plane");
+            let part = |key: &str| plane["normal"][key].as_f64().unwrap() * side;
+            let half = 0.5f64.sqrt();
+            assert!((part("y") + half).abs() < 1e-12 && (part("z") - half).abs() < 1e-12);
+            assert!(part("x").abs() < 1e-12);
+        }
+        for kept in [strip(1e-3, false, 1.0), strip(0.0, false, -1.0)] {
+            let mut read = kept.clone();
+            flatten(&mut read);
+            assert_eq!(read, kept);
+        }
+    }
 
     #[test]
     fn a_body_of_another_file_does_not_stand_for_the_one_with_its_number() {

@@ -1,5 +1,6 @@
 //! Free curves in the boundary of a recorded face, and the side faces they were swept into.
 use super::*;
+use std::f64::consts::FRAC_PI_2;
 
 /// The nearest (mm) a line of sight comes to a free curve and still tells its two sides apart:
 /// far more than the chords between the points of one lie off it.
@@ -10,14 +11,16 @@ const MOST_POINTS: usize = 16_384;
 /// Lines taken for a whole spline at most.
 const MOST_CHORDS: usize = 512;
 
-/// An unweighted spline with clamped ends.
+/// A spline with clamped ends.
 #[derive(Clone, Debug)]
-pub(super) struct Curve {
+pub(in crate::history) struct Curve {
     degree: usize,
     knots: Vec<f64>,
     pub(super) poles: Vec<V3>,
+    /// The weight of each pole, where they are not all the same.
+    weights: Option<Vec<f64>>,
     /// Points along the curve, from its one end to its other.
-    pub(super) along: Vec<V3>,
+    pub(in crate::history) along: Vec<V3>,
 }
 
 /// The poles of a curve or of one row of a surface, when their weights are all the same.
@@ -37,12 +40,23 @@ fn poles(rows: &Value, rational: bool) -> Option<Vec<V3>> {
         .collect()
 }
 
+/// The poles of a curve with the weight of each; all weights are positive.
+fn weighted(rows: &Value) -> Option<(Vec<V3>, Vec<f64>)> {
+    rows.as_array()?
+        .iter()
+        .map(|row| {
+            let weight = row.get("weight")?.as_f64().filter(|weight| *weight > 0.0)?;
+            Some((v3(row.get("point"))?, weight))
+        })
+        .collect()
+}
+
 fn is_rational(poles: &Value) -> bool {
     poles.get("kind").and_then(Value::as_str) == Some("rational")
 }
 
 /// The way a free curve was swept to make the recorded `surface`: its poles then lie in pairs
-/// one and the same step apart.
+/// one and the same step apart, each pair of one weight.
 pub(super) fn swept(surface: &Value) -> Option<V3> {
     if surface.get("kind")?.as_str()? != "nurbs" {
         return None;
@@ -53,15 +67,22 @@ pub(super) fn swept(surface: &Value) -> Option<V3> {
         .get("rows")?
         .as_array()?
         .iter()
-        .map(|row| poles(row, rational))
-        .collect::<Option<Vec<_>>>()?;
+        .map(|row| match poles(row, rational) {
+            // Rows are compared with each other, so their weights stay beside them.
+            Some(poles) if !rational => Some(poles.into_iter().map(|p| (p, 1.0)).collect()),
+            _ => weighted(row).map(|(poles, weights)| poles.into_iter().zip(weights).collect()),
+        })
+        .collect::<Option<Vec<Vec<(V3, f64)>>>>()?;
     let degree = |key: &str| surface.get(key).and_then(Value::as_u64);
+    let step = |((a, v), (b, w)): (&(V3, f64), &(V3, f64))| {
+        ((v - w).abs() <= 1e-12 * v.max(*w)).then(|| sub(*b, *a))
+    };
     let steps: Vec<V3> = if degree("v_degree") == Some(1) && rows.iter().all(|row| row.len() == 2) {
         rows.iter()
-            .filter_map(|row| Some(sub(*row.get(1)?, *row.first()?)))
-            .collect()
+            .map(|row| step((row.first()?, row.get(1)?)))
+            .collect::<Option<_>>()?
     } else if let (Some(1), [first, second]) = (degree("u_degree"), rows.as_slice()) {
-        first.iter().zip(second).map(|(a, b)| sub(*b, *a)).collect()
+        first.iter().zip(second).map(step).collect::<Option<_>>()?
     } else {
         return None;
     };
@@ -75,7 +96,7 @@ pub(super) fn swept(surface: &Value) -> Option<V3> {
 
 impl Curve {
     /// The part of the recorded `curve` over `range`.
-    pub(super) fn read(curve: &Value, [from, to]: [f64; 2]) -> Option<Self> {
+    pub(in crate::history) fn read(curve: &Value, [from, to]: [f64; 2]) -> Option<Self> {
         if curve.get("periodic").and_then(Value::as_bool) == Some(true) {
             return None;
         }
@@ -87,7 +108,11 @@ impl Curve {
             .map(Value::as_f64)
             .collect::<Option<_>>()?;
         let list = curve.get("poles")?;
-        let poles = poles(list.get("points")?, is_rational(list))?;
+        let rows = list.get("points")?;
+        let (poles, weights) = match poles(rows, is_rational(list)) {
+            Some(poles) => (poles, None),
+            None => weighted(rows).map(|(poles, weights)| (poles, Some(weights)))?,
+        };
         if degree == 0 || poles.len() <= degree || knots.len() != poles.len() + degree + 1 {
             return None;
         }
@@ -100,32 +125,79 @@ impl Curve {
                 .find(|end| (t - end).abs() <= slack)
                 .unwrap_or(t)
         };
+        // A weighted spline is a plain one in the poles times their weights, beside the weights.
         // Two coordinates at a time: the planar spline code does the rest.
-        let part = |pick: fn(&V3) -> [f64; 2]| {
+        let whole = weights.unwrap_or_else(|| vec![1.0; poles.len()]);
+        let rational = whole.iter().any(|weight| *weight != 1.0);
+        let part = |pick: fn(V3, f64) -> [f64; 2]| {
+            let rows = poles.iter().zip(&whole);
             crate::history::sketch::clamped_between(
                 degree,
                 knots.clone(),
-                poles.iter().map(pick).collect(),
+                rows.map(|(p, w)| pick(scale(*p, *w), *w)).collect(),
                 [seat(from), seat(to)],
             )
         };
-        let (knots, flat) = part(|[x, y, _]| [*x, *y])?;
-        let (_, rest) = part(|[_, _, z]| [*z, 0.0])?;
-        let poles: Vec<V3> = flat
+        let (knots, flat) = part(|[x, y, _], _| [x, y])?;
+        let (_, rest) = part(|[_, _, z], w| [z, w])?;
+        let (poles, weights): (Vec<V3>, Vec<f64>) = flat
             .into_iter()
             .zip(rest)
-            .map(|([x, y], [z, _])| [x, y, z])
-            .collect();
-        let along = along(degree, &knots, &poles)?;
+            .map(|([x, y], [z, w])| {
+                if rational {
+                    (scale([x, y, z], 1.0 / w), w)
+                } else {
+                    ([x, y, z], 1.0)
+                }
+            })
+            .unzip();
+        let weights = rational.then_some(weights);
+        let along = along(degree, &knots, &poles, weights.as_deref())?;
         Some(Self {
             degree,
             knots,
             poles,
+            weights,
             along,
         })
     }
 
-    pub(super) fn ends(&self) -> (V3, V3) {
+    /// The elliptical arc `center + major cos t + minor sin t` from the parameter `from` to `to`:
+    /// one weighted piece for each quarter turn or less.
+    pub(in crate::history) fn elliptical(
+        center: V3,
+        (major, minor): (V3, V3),
+        (from, to): (f64, f64),
+    ) -> Option<Self> {
+        let sweep = to - from;
+        if !(sweep > 0.0 && sweep <= TAU + 1e-9) {
+            return None;
+        }
+        let pieces = (1..=4).find(|n| sweep <= FRAC_PI_2 * f64::from(*n) + 1e-9)?;
+        let step = sweep / f64::from(pieces);
+        let weight = (step / 2.0).cos();
+        let at = |t: f64| add(scale(major, t.cos()), scale(minor, t.sin()));
+        let (mut knots, mut poles, mut weights) =
+            (vec![0.0; 3], vec![add(center, at(from))], vec![1.0]);
+        for piece in 1..=pieces {
+            let end = from + step * f64::from(piece);
+            let corner = scale(at(end - step / 2.0), 1.0 / weight);
+            poles.extend([add(center, corner), add(center, at(end))]);
+            weights.extend([weight, 1.0]);
+            knots.extend([f64::from(piece); 2]);
+        }
+        knots.push(f64::from(pieces));
+        let along = along(2, &knots, &poles, Some(&weights))?;
+        Some(Self {
+            degree: 2,
+            knots,
+            poles,
+            weights: Some(weights),
+            along,
+        })
+    }
+
+    pub(in crate::history) fn ends(&self) -> (V3, V3) {
         let end = |p: Option<&V3>| p.copied().unwrap_or_default();
         (end(self.poles.first()), end(self.poles.last()))
     }
@@ -181,22 +253,42 @@ impl Curve {
                 .zip(&shares(other, turned))
                 .all(|(a, b)| (a - b).abs() <= 1e-9)
         };
+        // Weights by their share of the first one, from either end.
+        let weights = |curve: &Self, turned: bool| -> Vec<f64> {
+            let mut row = curve.weights.clone().unwrap_or_default();
+            if turned {
+                row.reverse();
+            }
+            let first = row.first().copied().unwrap_or(1.0);
+            row.iter().map(|weight| weight / first).collect()
+        };
+        let weighed = |turned: bool| {
+            let (one, two) = (weights(self, false), weights(other, turned));
+            one.len() == two.len() && one.iter().zip(&two).all(|(a, b)| (a - b).abs() <= 1e-9)
+        };
+        let with = |turned: bool| alike(turned) && weighed(turned);
         self.degree == other.degree
             && self.poles.len() == other.poles.len()
-            && (alike(false) && self.poles.iter().zip(&other.poles).all(near)
-                || alike(true) && self.poles.iter().zip(other.poles.iter().rev()).all(near))
+            && (with(false) && self.poles.iter().zip(&other.poles).all(near)
+                || with(true) && self.poles.iter().zip(other.poles.iter().rev()).all(near))
     }
 
     /// The sketch entity of the curve, with `at` giving the place of a point in the sketch.
-    pub(super) fn entity(&self, at: impl Fn(V3) -> Value) -> Value {
+    pub(in crate::history) fn entity(&self, at: impl Fn(V3) -> Value) -> Value {
+        let points = self.poles.iter().map(|p| at(*p));
+        let poles = match &self.weights {
+            None => json!({"kind": "non_rational", "points": points.collect::<Vec<_>>()}),
+            Some(weights) => {
+                let rows = points.zip(weights);
+                let rows = rows.map(|(point, weight)| json!({"point": point, "weight": weight}));
+                json!({"kind": "rational", "points": rows.collect::<Vec<_>>()})
+            }
+        };
         json!({"kind": "nurbs", "curve": {
             "degree": self.degree,
             "periodic": false,
             "knots": self.knots,
-            "poles": {
-                "kind": "non_rational",
-                "points": self.poles.iter().map(|p| at(*p)).collect::<Vec<_>>(),
-            },
+            "poles": poles,
         }})
     }
 
@@ -340,14 +432,29 @@ fn on_span(degree: usize, knots: &[f64], poles: &[V3], span: usize, t: f64) -> O
 }
 
 /// Points along a clamped spline, evenly over each of its spans.
-fn along(degree: usize, knots: &[f64], poles: &[V3]) -> Option<Vec<V3>> {
+fn along(degree: usize, knots: &[f64], poles: &[V3], weights: Option<&[f64]>) -> Option<Vec<V3>> {
+    // The poles times their weights, and the weights, each as a spline of its own.
+    let parts = weights.map(|weights| {
+        let rows = poles.iter().zip(weights);
+        let scaled: Vec<V3> = rows.map(|(p, w)| scale(*p, *w)).collect();
+        let weights: Vec<V3> = weights.iter().map(|w| [*w, 0.0, 0.0]).collect();
+        (scaled, weights)
+    });
+    let at = |span: usize, t: f64| match &parts {
+        None => on_span(degree, knots, poles, span, t),
+        Some((scaled, weights)) => {
+            let [weight, ..] = on_span(degree, knots, weights, span, t)?;
+            let p = on_span(degree, knots, scaled, span, t)?;
+            (weight > 0.0).then(|| scale(p, 1.0 / weight))
+        }
+    };
     let spans = filled(degree, knots, poles);
     let each = SPAN_POINTS.min(MOST_POINTS / spans.len().max(1)).max(4) & !1;
     let mut out = vec![*poles.first()?];
     for (span, from, to) in spans {
         for step in 1..=each {
             let t = from + (to - from) * step as f64 / each as f64;
-            out.push(on_span(degree, knots, poles, span, t)?);
+            out.push(at(span, t)?);
         }
     }
     Some(out)
@@ -356,6 +463,23 @@ fn along(degree: usize, knots: &[f64], poles: &[V3]) -> Option<Vec<V3>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_elliptical_arc_is_a_weighted_spline_along_it() {
+        let (center, major, minor) = ([1.0, 2.0, 3.0], [6.0, 0.0, 0.0], [0.0, 0.0, 2.0]);
+        for (from, to, poles) in [(0.3, 0.9, 3), (-1.0, 2.5, 7), (0.0, TAU, 9)] {
+            let arc = Curve::elliptical(center, (major, minor), (from, to)).unwrap();
+            assert_eq!((arc.poles.len(), arc.knots.len()), (poles, poles + 3));
+            for p in &arc.along {
+                let [x, y, z] = sub(*p, center);
+                assert!(((x / 6.0).hypot(z / 2.0) - 1.0).abs() < 1e-12 && y.abs() < 1e-12);
+            }
+            let (start, end) = arc.ends();
+            let on = |t: f64| [1.0 + 6.0 * t.cos(), 2.0, 3.0 + 2.0 * t.sin()];
+            assert!(norm(sub(start, on(from))) < 1e-12 && norm(sub(end, on(to))) < 1e-12);
+        }
+        assert!(Curve::elliptical(center, (major, minor), (1.0, 1.0)).is_none());
+    }
 
     fn arch(knots: Value, range: [f64; 2]) -> Option<Curve> {
         let pole = |x: f64, y: f64| json!({"point": {"x": x, "y": y, "z": 3.0}, "weight": 1.0});
@@ -374,6 +498,33 @@ mod tests {
         assert!(norm(sub(half.ends().1, [0.0, 2.0, 3.0])) < 1e-12);
         assert_eq!(half.poles.len(), 3);
         assert!(arch(json!([0, 0, 0, 1, 1, 1]), [0.0, 1.5]).is_none());
+    }
+
+    #[test]
+    fn a_weighted_free_edge_is_read_with_its_weights() {
+        // A quarter of a circle of radius 2 round the origin, as its weights make it.
+        let pole =
+            |x: f64, y: f64, w: f64| json!({"point": {"x": x, "y": y, "z": 3.0}, "weight": w});
+        let quarter = |range: [f64; 2]| {
+            let half = std::f64::consts::FRAC_1_SQRT_2;
+            Curve::read(
+                &json!({"kind": "nurbs", "degree": 2, "knots": [0, 0, 0, 1, 1, 1],
+                    "poles": {"kind": "rational", "points":
+                        [pole(2.0, 0.0, 1.0), pole(2.0, 2.0, half), pole(0.0, 2.0, 1.0)]}}),
+                range,
+            )
+            .unwrap()
+        };
+        for curve in [quarter([0.0, 1.0]), quarter([0.25, 0.5])] {
+            let round =
+                |p: &V3| (p[0].hypot(p[1]) - 2.0).abs() < 1e-12 && (p[2] - 3.0).abs() < 1e-12;
+            assert!(curve.along.iter().all(round));
+            let entity = curve.entity(|[x, y, _]| json!({"u": x, "v": y}));
+            assert_eq!(entity["curve"]["poles"]["kind"], "rational");
+        }
+        assert!(quarter([0.0, 1.0]).same(&quarter([0.0, 1.0])));
+        let plain = arch(json!([0, 0, 0, 1, 1, 1]), [0.0, 1.0]).unwrap();
+        assert!(plain.weights.is_none());
     }
 
     #[test]
@@ -456,5 +607,17 @@ mod tests {
         };
         assert_eq!(swept(&surface(5.0)), Some([0.0, 0.0, 1.0]));
         assert_eq!(swept(&surface(6.0)), None);
+        // A weighted arc: each pair of poles has one weight of its own.
+        let arc = |second: f64| {
+            let row = |x: f64, y: f64, w: [f64; 2]| {
+                let at = |z: f64, w: f64| json!({"point": {"x": x, "y": y, "z": z}, "weight": w});
+                json!([at(0.0, w[0]), at(5.0, w[1])])
+            };
+            json!({"kind": "nurbs", "u_degree": 2, "v_degree": 1, "poles": {"kind": "rational",
+                "rows": [row(-2.0, 0.0, [1.0; 2]), row(0.0, 4.0, [0.5, second]),
+                    row(2.0, 0.0, [1.0; 2])]}})
+        };
+        assert_eq!(swept(&arc(0.5)), Some([0.0, 0.0, 1.0]));
+        assert_eq!(swept(&arc(0.6)), None);
     }
 }

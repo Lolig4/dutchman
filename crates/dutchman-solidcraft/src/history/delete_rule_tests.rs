@@ -320,3 +320,20 @@ fn faces_are_gone_only_where_the_step_made_none() {
     assert_eq!(vanished(&before, &before), None);
     assert_eq!(vanished(&after, &before), None);
 }
+
+#[test]
+fn a_spline_is_a_line_where_all_its_poles_are_on_it() {
+    let ends = ([0.0; 3], [4.0, 0.0, 0.0]);
+    let at = |x: f64, y: f64| json!({"x": x, "y": y, "z": 0.0});
+    let plain = |middle| json!({"poles": {"points": [at(0.0, 0.0), middle, at(4.0, 0.0)]}});
+    assert_eq!(straight(&plain(at(1.0, 0.0)), ends), Some(true));
+    assert_eq!(straight(&plain(at(1.0, 0.5)), ends), Some(false));
+    // Past its end it runs there and back.
+    assert_eq!(straight(&plain(at(5.0, 0.0)), ends), Some(false));
+    let weighted = |weight: f64| {
+        let pole = |x: f64, weight: f64| json!({"point": at(x, 0.0), "weight": weight});
+        json!({"poles": {"points": [pole(0.0, 1.0), pole(2.0, weight), pole(4.0, 1.0)]}})
+    };
+    assert_eq!(straight(&weighted(0.5), ends), Some(true));
+    assert_eq!(straight(&weighted(-0.5), ends), Some(false));
+}

@@ -220,7 +220,14 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                             ctx.arena("features"),
                             true,
                         );
-                        if !demoted.stray.is_empty() || !demoted.crossing.is_empty() {
+                        if (!demoted.stray.is_empty() || !demoted.crossing.is_empty())
+                            && !others_stay(
+                                source_members(ctx, sketch, only)?,
+                                &entities,
+                                &demoted,
+                                mapped,
+                            )
+                        {
                             return Ok((sketch.to_owned(), json!({"type": "all"})));
                         }
                     }
@@ -299,27 +306,13 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 // curved arrangements split_loop cannot enumerate. Taking `all` would
                 // revolve or extrude those extra regions without proving the native pick.
                 let members = source_members(ctx, sketch, &json!(0))?;
-                let own: BTreeSet<&str> = members
-                    .iter()
-                    .filter_map(|member| member.get("entity").and_then(Value::as_str))
-                    .collect();
                 let demoted = super::crossing::demoted(
                     source,
                     &entities,
                     ctx.arena("features"),
                     crate::VersionGate::PinchedRegion.supported(ctx.target_version),
                 );
-                if entities.iter().any(|entity| {
-                    entity.get("construction").and_then(Value::as_bool) != Some(true)
-                        && entity.pointer("/geometry/kind").and_then(Value::as_str)
-                            != Some("reference_line")
-                        && entity.get("id").and_then(Value::as_str).is_some_and(|id| {
-                            !own.contains(id)
-                                && !demoted.crossing.contains(id)
-                                && !demoted.stray.contains(id)
-                                && matches!(mapped.shapes.get(id), Some(Shape::Curve(_)))
-                        })
-                }) {
+                if others_stay(members, &entities, &demoted, mapped) {
                     return Err(
                         "its unresolved profile region cannot be proven from the sketch's one \
                          stored loop yet: other solid curves remain"
@@ -351,6 +344,30 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         other => return Err(format!("{other} profiles are not mapped yet")),
     };
     Ok((sketch.to_owned(), selection))
+}
+
+/// Whether the sketch keeps a solid curve besides the `members` of one loop: every profile of it
+/// is then more than that loop.
+fn others_stay(
+    members: &[Value],
+    entities: &[&Value],
+    demoted: &super::crossing::Demoted,
+    mapped: &Mapped,
+) -> bool {
+    let own: BTreeSet<&str> = members
+        .iter()
+        .filter_map(|member| member.get("entity").and_then(Value::as_str))
+        .collect();
+    entities.iter().any(|entity| {
+        entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("reference_line")
+            && entity.get("id").and_then(Value::as_str).is_some_and(|id| {
+                !own.contains(id)
+                    && !demoted.crossing.contains(id)
+                    && !demoted.stray.contains(id)
+                    && matches!(mapped.shapes.get(id), Some(Shape::Curve(_)))
+            })
+    })
 }
 
 /// A whole source region may span subdivisions needed by another feature's trimmed picks:
@@ -1603,15 +1620,16 @@ fn region_points(
     let (Some(curves), Some(frame)) = (curves, frame) else {
         return Some(points);
     };
-    let outlines: Vec<Option<Vec<super::crossing::Piece>>> = regions
+    // Each region's outer ring, then its holes.
+    let rings: Vec<Option<Vec<Vec<super::crossing::Piece>>>> = regions
         .iter()
         .map(|region| {
             let of = |key: &str| region.get(key).and_then(Value::as_array);
-            let rings = match region.get("kind")?.as_str()? {
+            match region.get("kind")?.as_str()? {
                 "trimmed" => std::iter::once(region.get("outer_boundary")?)
                     .chain(of("hole_boundaries").into_iter().flatten())
                     .map(|ring| super::crossing::boundary_pieces(ring.as_array()?, &entities))
-                    .collect::<Option<Vec<_>>>()?,
+                    .collect(),
                 "loops" => std::iter::once(region.get("outer")?)
                     .chain(of("holes").into_iter().flatten())
                     .map(|index| {
@@ -1626,25 +1644,30 @@ fn region_points(
                         };
                         members.iter().map(whole).collect::<Option<Vec<_>>>()
                     })
-                    .collect::<Option<Vec<_>>>()?,
-                _ => return None,
-            };
-            Some(rings.into_iter().flatten().collect())
+                    .collect(),
+                _ => None,
+            }
         })
         .collect();
-    let parts: Vec<Vec<P2>> = outlines
+    let parts: Vec<Vec<P2>> = rings
         .iter()
-        .zip(regions)
-        .map(|(outline, region)| {
-            // A source that states one hole of a region states them all.
-            let all_holes = ["hole_boundaries", "holes"].iter().any(|key| {
-                let holes = region.get(*key).and_then(Value::as_array);
-                holes.is_some_and(|holes| !holes.is_empty())
-            });
-            outline
-                .as_ref()
-                .and_then(|outline| super::region_points::divided(outline, &curves, all_holes))
-                .unwrap_or_default()
+        .map(|rings| {
+            let parts = || {
+                let rings = rings.as_ref()?;
+                // A source that states one hole of a region states them all.
+                let all_holes = rings.len() > 1;
+                let parts = super::region_points::divided(&rings.concat(), &curves, all_holes)?;
+                // Where two holes overlap, the rings taken together enclose what both take out.
+                let kept = parts.into_iter().filter_map(|p| {
+                    match super::region_points::within(rings, p) {
+                        Some(false) => None,
+                        Some(true) => Some(Some(p)),
+                        None => Some(None),
+                    }
+                });
+                kept.collect::<Option<Vec<P2>>>()
+            };
+            parts().unwrap_or_default()
         })
         .collect();
     // Regions that only a curve written as construction divides are one, named once.
@@ -1666,11 +1689,12 @@ fn region_points(
         }
         // Where regions overlap, a part of both would be named twice.
         let others = || {
-            let rest = outlines.iter().enumerate();
+            let rest = rings.iter().enumerate();
             rest.filter(move |(other, _)| *other != index)
-                .filter_map(|(_, outline)| outline.as_ref())
+                .filter_map(|(_, rings)| rings.as_ref())
         };
-        let shared = |p: &P2| others().any(|other| super::region_points::covers(other, *p));
+        let shared =
+            |p: &P2| others().any(|other| super::region_points::within(other, *p) == Some(true));
         if parts.len() < 2 || parts.iter().any(shared) {
             all.push(*point);
         } else {
@@ -2509,6 +2533,34 @@ mod tests {
         let copy = whole_region_sketch(&feature, "s", &mut written, &mut ctx, &[row]);
         assert_eq!(copy.is_some(), !ctx.extra.is_empty());
         (written, ctx.extra.len())
+    }
+
+    #[test]
+    fn a_loop_is_every_profile_only_where_no_other_curve_stays_solid() {
+        // A circle, and two lines beside it: no profile of the source's.
+        let members = [json!({"entity": "e2", "reversed": false})];
+        let points = [[0.0, 0.0], [5.0, 0.0], [9.0, 0.0], [5.0, 3.0], [9.0, 3.0]];
+        let mapped = drawn(
+            &points,
+            &[
+                ("l1", "line", 1, 2, None),
+                ("l2", "line", 3, 4, None),
+                ("c1", "circle", 0, 0, Some(0)),
+            ],
+        );
+        let stays = |demoted: &[&str], construction: bool| {
+            let entities = [("e0", false), ("e1", construction), ("e2", false)]
+                .map(|(id, c)| json!({"id": id, "construction": c, "geometry": {"kind": "line"}}));
+            let demoted = super::super::crossing::Demoted {
+                crossing: BTreeSet::new(),
+                stray: demoted.iter().map(|id| (*id).to_owned()).collect(),
+                inner: BTreeSet::new(),
+            };
+            others_stay(&members, &entities.each_ref(), &demoted, &mapped)
+        };
+        assert!(stays(&["e0"], false));
+        assert!(!stays(&["e0", "e1"], false));
+        assert!(!stays(&["e0"], true));
     }
 
     #[test]

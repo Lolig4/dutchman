@@ -189,6 +189,21 @@ fn only_the_body_without_a_readable_volume_is_measured() {
 }
 
 #[test]
+fn a_recovered_profile_is_held_to_every_body_with_recorded_faces() {
+    for (measures, held) in [(Part::new().measures, true), (Vec::new(), false)] {
+        let mut history = part(&mut Part {
+            measures,
+            ..Part::new()
+        });
+        let stored = |history: &History| history.recovered()[0].stored.is_some();
+        history.measured.insert(1, super::EDIT_KIND);
+        assert!(stored(&history));
+        history.measured.insert(1, super::recovered_profile::KIND);
+        assert_eq!(stored(&history), held);
+    }
+}
+
+#[test]
 fn a_trial_counts_against_its_step_only_where_that_step_itself_fails() {
     // The fillet before it is refused: it is settled, and the step tried again.
     let (fit, chained, notes) = trial(Part::new());

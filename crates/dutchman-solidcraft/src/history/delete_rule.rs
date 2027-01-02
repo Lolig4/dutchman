@@ -571,6 +571,22 @@ fn table<'a>(topology: &'a Value, kind: &str) -> BTreeMap<&'a str, &'a Value> {
         .collect()
 }
 
+/// Whether the spline `curve` is the straight line between its `ends`: all its poles then lie on
+/// that line, and a curve stays between its poles.
+fn straight(curve: &Value, (start, end): (V3, V3)) -> Option<bool> {
+    let line = Curve::Line { start, end };
+    let poles = curve.pointer("/poles/points")?.as_array()?;
+    let on_line = |pole: &Value| {
+        let weight = pole.get("weight").map_or(Some(1.0), Value::as_f64)?;
+        let at = vector(pole.get("point").unwrap_or(pole))?;
+        Some(weight > 0.0 && distance(at, &line) <= NEAR)
+    };
+    poles
+        .iter()
+        .map(on_line)
+        .try_fold(true, |all, on| Some(all && on?))
+}
+
 struct Tables<'a> {
     loops: BTreeMap<&'a str, &'a Value>,
     coedges: BTreeMap<&'a str, &'a Value>,
@@ -652,10 +668,15 @@ impl<'a> Tables<'a> {
                 range?.get(1).and_then(Value::as_f64)?,
             ))
         };
+        let ends = || Some((self.end(edge, "/ends/start")?, self.end(edge, "/ends/end")?));
         Some(match value.get("kind").and_then(Value::as_str) {
-            Some("line") => Curve::Line {
-                start: self.end(edge, "/ends/start")?,
-                end: self.end(edge, "/ends/end")?,
+            Some("line") => {
+                let (start, end) = ends()?;
+                Curve::Line { start, end }
+            }
+            Some("nurbs") => match ends().filter(|ends| straight(value, *ends) == Some(true)) {
+                Some((start, end)) => Curve::Line { start, end },
+                None => other(),
             },
             Some(kind @ ("circle" | "ellipse")) => {
                 let (from, to) = span()?;
