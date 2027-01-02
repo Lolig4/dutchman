@@ -300,11 +300,7 @@ impl Mapper<'_, '_> {
             "fixed" => match self.shape(field("entity")).cloned() {
                 Some(Shape::Point(p)) => Some(vec![json!({"type": "fix", "p": p})]),
                 Some(Shape::Curve(c)) => {
-                    let count = if c.kind == "compound_conic" {
-                        4
-                    } else {
-                        c.pieces.len().max(1)
-                    };
+                    let count = c.pieces.len().max(1);
                     (c.index..c.index + count)
                         .map(|index| self.builder.fix_curve(index))
                         .collect::<Option<Vec<_>>>()

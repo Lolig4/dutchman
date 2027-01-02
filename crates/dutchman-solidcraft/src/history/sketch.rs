@@ -24,6 +24,8 @@ pub(super) const PARALLEL: f64 = 1e-9;
 
 /// A 2D point in sketch coordinates.
 pub(crate) type P2 = [f64; 2];
+/// A conic: its start, the point its end tangents meet in, its end and its rho.
+type Conic = (P2, P2, P2, f64);
 
 /// A 3D vector.
 pub(crate) type V3 = [f64; 3];
@@ -987,6 +989,53 @@ impl Builder {
         self.positions.len() - 1
     }
 
+    /// Adds the conics `parts`, each from the end of the one before, as the one curve the source
+    /// `entity` became. `ends` are the references of its two ends.
+    fn conic_chain(
+        &mut self,
+        entity: Option<&str>,
+        construction: bool,
+        parts: &[Conic],
+        ends: &[&str],
+        center: Option<P2>,
+    ) {
+        let first = self.curves.len();
+        let mut pieces = Vec::with_capacity(parts.len());
+        for (k, (start, apex, end, rho)) in parts.iter().enumerate() {
+            let reference = |at: usize, here: bool| ends.get(at).copied().filter(|_| here);
+            let a = self.point(*start, reference(0, k == 0));
+            let b = self.point(*end, reference(1, k + 1 == parts.len()));
+            let apex = self.own_point(*apex);
+            let index = self.curves.len();
+            let kind = json!({"type": "conic", "a": a, "b": b, "apex": apex, "rho": rho});
+            self.curve(None, "q", construction, kind, &[]);
+            let id = self.curves.last().and_then(|curve| curve.get("id"));
+            let id = id.and_then(Value::as_str).unwrap_or_default().to_owned();
+            pieces.push(Curve {
+                pieces: Vec::new(),
+                index,
+                id,
+                kind: "conic",
+                start: Some(a),
+                end: Some(b),
+                center: None,
+            });
+        }
+        let center = center.map(|at| self.point(at, None));
+        if let (Some(entity), Some(one), Some(last)) = (entity, pieces.first(), pieces.last()) {
+            let whole = Curve {
+                index: first,
+                id: one.id.clone(),
+                kind: "compound_conic",
+                start: one.start,
+                end: last.end,
+                center,
+                pieces: pieces.clone(),
+            };
+            self.shapes.insert(entity.to_owned(), Shape::Curve(whole));
+        }
+    }
+
     /// Adds a curve, recording it as the one the source `entity` became. Its start, end and
     /// center are the `a`, `b` and `c` points of `kind`.
     pub(crate) fn curve(
@@ -1280,6 +1329,11 @@ impl Builder {
                     &[],
                 );
             }
+            "nurbs" if rational_conics(geometry.get("curve")).is_some() => {
+                let parts = rational_conics(geometry.get("curve"))
+                    .ok_or("its rational quadratic cannot be expressed by SolidCraft conics")?;
+                self.conic_chain(source, construction, &parts, &refs, None);
+            }
             "nurbs" => match spline(geometry.get("curve")) {
                 Ok(Spline {
                     degree,
@@ -1414,10 +1468,7 @@ impl Builder {
                 // Keep every exact piece under the source curve's identity so a region
                 // selects the whole arc, rather than just its first conic.
                 let count = 4usize;
-                let index = self.curves.len();
-                let mut ends = None;
-                let mut id = String::new();
-                let mut pieces = Vec::with_capacity(count);
+                let mut parts = Vec::with_capacity(count);
                 for piece in 0..count {
                     let start = first + span * piece as f64 / count as f64;
                     let end = first + span * (piece + 1) as f64 / count as f64;
@@ -1425,76 +1476,10 @@ impl Builder {
                     part.as_object_mut()
                         .ok_or_else(bad)?
                         .insert("bounds".to_owned(), json!([start, end]));
-                    let (start, apex, end, rho) = conic(&part)?;
-                    let a = self.point(
-                        start,
-                        if piece == 0 {
-                            refs.first().copied()
-                        } else {
-                            None
-                        },
-                    );
-                    let b = self.point(
-                        end,
-                        if piece + 1 == count {
-                            refs.get(1).copied()
-                        } else {
-                            None
-                        },
-                    );
-                    let apex = self.own_point(apex);
-                    self.curve(
-                        None,
-                        "q",
-                        construction,
-                        json!({"type": "conic", "a": a, "b": b, "apex": apex, "rho": rho}),
-                        &[],
-                    );
-                    let piece_index = self.curves.len().saturating_sub(1);
-                    let piece_id = self
-                        .curves
-                        .get(piece_index)
-                        .and_then(|c| c.get("id"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(bad)?
-                        .to_owned();
-                    pieces.push(Curve {
-                        pieces: Vec::new(),
-                        index: piece_index,
-                        id: piece_id,
-                        kind: "conic",
-                        start: Some(a),
-                        end: Some(b),
-                        center: None,
-                    });
-                    if piece == 0 {
-                        id = self
-                            .curves
-                            .get(index)
-                            .and_then(|curve| curve.get("id"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
-                        ends = Some((a, b));
-                    } else if let Some((_, end)) = &mut ends {
-                        *end = b;
-                    }
+                    parts.push(conic(&part)?);
                 }
-                let center = self.point(p2(geometry.get("center")).ok_or_else(bad)?, None);
-                if let (Some(source), Some((start, end))) = (source, ends) {
-                    self.shapes.insert(
-                        source.to_owned(),
-                        Shape::Curve(Curve {
-                            pieces,
-                            index,
-                            id,
-                            kind: "compound_conic",
-                            start: Some(start),
-                            end: Some(end),
-                            center: Some(center),
-                        }),
-                    );
-                }
+                let center = p2(geometry.get("center")).ok_or_else(bad)?;
+                self.conic_chain(source, construction, &parts, &refs, Some(center));
             }
             "ellipse" | "hyperbola" | "parabola" => match conic(geometry) {
                 Ok((start, apex, end, rho)) => {
@@ -1668,56 +1653,78 @@ fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, Str
 /// A single rational quadratic Bézier has the same locus after normalizing its
 /// endpoint weights to one. Other weighted splines need knots or weights that
 /// SolidCraft's control spline does not store.
-fn rational_conic(curve: Option<&Value>) -> Option<(P2, P2, P2, f64)> {
+fn rational_conic(curve: Option<&Value>) -> Option<Conic> {
+    match rational_conics(curve)?.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+/// The pieces of a rational quadratic spline that is a chain of Béziers: every knot between
+/// them counts twice.
+fn rational_conics(curve: Option<&Value>) -> Option<Vec<Conic>> {
     let curve = curve?;
     if curve.get("degree")?.as_u64()? != 2 || curve.get("periodic")?.as_bool()? {
         return None;
     }
     let knots = curve.get("knots")?.as_array()?;
-    if knots.len() != 6 {
-        return None;
-    }
-    let first = number(knots.first())?;
-    let last = number(knots.last())?;
-    if last <= first
-        || !knots.iter().take(3).all(|k| number(Some(k)) == Some(first))
-        || !knots.iter().skip(3).all(|k| number(Some(k)) == Some(last))
-    {
-        return None;
-    }
+    let knots: Vec<f64> = knots
+        .iter()
+        .map(|k| number(Some(k)))
+        .collect::<Option<_>>()?;
     let poles = curve.get("poles")?;
     if poles.get("kind")?.as_str()? != "rational" {
         return None;
     }
     let points = poles.get("points")?.as_array()?;
-    if points.len() != 3 {
+    let pieces = points.len().checked_sub(1)? / 2;
+    if pieces == 0 || points.len() != 2 * pieces + 1 || knots.len() != points.len() + 3 {
         return None;
     }
-    let [a, apex, b] = [points.first()?, points.get(1)?, points.get(2)?];
-    let [w0, w1, w2] = [
-        number(a.get("weight"))?,
-        number(apex.get("weight"))?,
-        number(b.get("weight"))?,
-    ];
-    if w0.signum() != w1.signum() || w0.signum() != w2.signum() {
+    // All but the outermost two knots are in pairs, one pair at each end of a piece.
+    let pairs = knots.get(1..knots.len() - 1)?.chunks(2);
+    let ends: Vec<f64> = pairs
+        .map(|pair| match pair {
+            [a, b] if a == b => Some(*a),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    if !ends.windows(2).all(|two| two.first() < two.get(1))
+        || knots.first() != ends.first()
+        || knots.last() != ends.last()
+    {
         return None;
     }
-    let weight = (w1.abs() / w0.abs().sqrt()) / w2.abs().sqrt();
-    let rho = weight / (1.0 + weight);
-    if !(1e-6..1.0 - 1e-6).contains(&rho) || rho == 1e-6 {
-        return None;
-    }
-    Some((
-        p2(a.get("point"))?,
-        p2(apex.get("point"))?,
-        p2(b.get("point"))?,
-        rho,
-    ))
+    (0..pieces)
+        .map(|piece| {
+            let pole = |k: usize| points.get(2 * piece + k);
+            let (a, apex, b) = (pole(0)?, pole(1)?, pole(2)?);
+            let [w0, w1, w2] = [
+                number(a.get("weight"))?,
+                number(apex.get("weight"))?,
+                number(b.get("weight"))?,
+            ];
+            if w0.signum() != w1.signum() || w0.signum() != w2.signum() {
+                return None;
+            }
+            let weight = (w1.abs() / w0.abs().sqrt()) / w2.abs().sqrt();
+            let rho = weight / (1.0 + weight);
+            if !(1e-6..1.0 - 1e-6).contains(&rho) || rho == 1e-6 {
+                return None;
+            }
+            Some((
+                p2(a.get("point"))?,
+                p2(apex.get("point"))?,
+                p2(b.get("point"))?,
+                rho,
+            ))
+        })
+        .collect()
 }
 
 /// A bounded analytic conic as a rational quadratic Bézier. The middle pole is
 /// the intersection of the endpoint tangents; its weight determines SolidCraft's rho.
-fn conic(geometry: &Value) -> Result<(P2, P2, P2, f64), String> {
+fn conic(geometry: &Value) -> Result<Conic, String> {
     let kind = geometry.get("kind").and_then(Value::as_str).unwrap_or("");
     let bounds = geometry
         .get("bounds")
@@ -3060,6 +3067,45 @@ mod tests {
         }
         assert_eq!(pretty, std::fs::read_to_string(&golden).unwrap());
     }
+    #[test]
+    fn a_chain_of_weighted_quadratics_keeps_every_piece() {
+        let pole =
+            |u: f64, v: f64, weight: f64| json!({"point": {"u": u, "v": v}, "weight": weight});
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        // Half an ellipse in two quarters.
+        let row = |knots: [f64; 8]| {
+            let mut row = entity(
+                json!({"kind": "nurbs", "curve": {"degree": 2, "periodic": false,
+                "knots": knots, "poles": {"kind": "rational", "points": [pole(6.0, 0.0, 1.0),
+                    pole(6.0, 2.0, half), pole(0.0, 2.0, 1.0), pole(-6.0, 2.0, half),
+                    pole(-6.0, 0.0, 1.0)]}}}),
+            );
+            row["id"] = json!("half");
+            row
+        };
+        let mut builder = Builder::default();
+        let whole = row([0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
+        builder.entity(&whole, &mut Report::default()).unwrap();
+        let Some(Shape::Curve(curve)) = builder.shapes.get("half") else {
+            panic!("the chain is one curve")
+        };
+        assert_eq!((curve.kind, curve.ids().len()), ("compound_conic", 2));
+        let [first, last] = curve.pieces.as_slice() else {
+            panic!("a piece per quadratic")
+        };
+        assert_eq!(
+            (curve.start, first.end, curve.end),
+            (first.start, last.start, last.end)
+        );
+        for conic in &builder.curves {
+            assert_eq!(conic["type"], "conic");
+            assert!((conic["rho"].as_f64().unwrap() - half / (1.0 + half)).abs() < 1e-12);
+        }
+        // Single inner knots make it one smooth spline with weights, which has no such pieces.
+        let smooth = row([0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]);
+        assert!(builder.entity(&smooth, &mut Report::default()).is_err());
+    }
+
     #[test]
     fn long_elliptical_arcs_keep_every_exact_piece_for_profile_selection() {
         let mut builder = Builder::default();
