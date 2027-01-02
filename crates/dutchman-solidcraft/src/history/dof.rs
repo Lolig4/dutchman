@@ -522,8 +522,8 @@ fn step(at: &mut [f64], rows: Vec<Vec<f64>>, off: Vec<f64>) {
         space.add(row, -gap);
     }
     for (unit, along) in &space.0 {
-        for (value, part) in at.iter_mut().zip(unit) {
-            *value += along * part;
+        for &(k, part) in unit {
+            at[k] += along * part;
         }
     }
 }
@@ -558,69 +558,78 @@ fn find_implied(points: &[Value], curves: &[Value], constraints: &[Value]) -> Ve
         .iter()
         .filter(|c| !dimension(c) && !driven(c))
         .collect();
-    // The drawn positions, then two moved ones; each with the row space of what is before.
-    let mut places = Vec::new();
-    for seed in [None, Some(1), Some(2)] {
-        let at = match seed {
-            None => Some(sketch.start.clone()),
-            Some(seed) => moved(&sketch, &before, seed),
-        };
-        let Some(at) = at else {
-            return Vec::new();
-        };
-        let Some((rows, _)) = equations(&sketch, &before, &at) else {
-            return Vec::new();
-        };
-        let mut space = RowSpace::default();
-        for row in rows {
-            space.add(row, 0.0);
-        }
-        places.push((at, space));
-    }
+    let Some(mut drawn) = Place::new(&sketch, &before, sketch.start.clone()) else {
+        return Vec::new();
+    };
+    // Two moved positions that satisfy `before`. Finding them solves the whole sketch, so they
+    // are only looked for once a dimension adds nothing as drawn, and kept while `before` stays.
+    let mut moves: Option<Vec<Place>> = None;
     let mut out = Vec::new();
     for (place, constraint) in constraints.iter().enumerate() {
         if !dimension(constraint) || driven(constraint) {
             continue;
         }
-        let adds: Option<Vec<bool>> = places
-            .iter()
-            .map(|(at, space)| {
-                let rows = derivative(&sketch, constraint, at)?;
-                Some(rows.into_iter().any(|row| space.clone().add(row, 0.0)))
-            })
-            .collect();
         // A kind of dimension this analysis does not model leaves the rest unjudged.
-        let Some(adds) = adds else {
+        let Some(rows) = derivative(&sketch, constraint, &drawn.at) else {
             break;
         };
-        if adds.iter().all(|adds| !adds) && states_what_is_drawn(&sketch, constraint) {
-            out.push(place);
-            continue;
+        if !drawn.grows(&rows) && states_what_is_drawn(&sketch, constraint) {
+            let places = match moves.take() {
+                Some(places) => places,
+                None => {
+                    let found: Option<Vec<Place>> = [1, 2]
+                        .into_iter()
+                        .map(|seed| Place::new(&sketch, &before, moved(&sketch, &before, seed)?))
+                        .collect();
+                    let Some(found) = found else {
+                        break;
+                    };
+                    found
+                }
+            };
+            let adds: Option<Vec<bool>> = places
+                .iter()
+                .map(|place| Some(place.grows(&derivative(&sketch, constraint, &place.at)?)))
+                .collect();
+            let Some(adds) = adds else {
+                break;
+            };
+            if adds.iter().all(|adds| !adds) {
+                moves = Some(places);
+                out.push(place);
+                continue;
+            }
         }
         before.push(constraint);
-        // A moved position need not satisfy the new dimension's drawn value: it only has to
-        // satisfy what is before the next one.
-        for (seed, (at, space)) in places.iter_mut().enumerate() {
-            if seed > 0 {
-                let Some(next) = moved(&sketch, &before, seed as u64) else {
-                    return out;
-                };
-                *at = next;
-                let Some((rows, _)) = equations(&sketch, &before, at) else {
-                    return out;
-                };
-                *space = RowSpace::default();
-                for row in rows {
-                    space.add(row, 0.0);
-                }
-            } else if let Some(rows) = derivative(&sketch, constraint, at) {
-                for row in rows {
-                    space.add(row, 0.0);
-                }
-            }
+        moves = None;
+        for row in rows {
+            drawn.space.add(row, 0.0);
         }
     }
     out
+}
+
+/// A position of the unknowns, and the row space of the equations there.
+struct Place {
+    at: Vec<f64>,
+    space: RowSpace,
+}
+
+impl Place {
+    fn new(sketch: &Sketch, constraints: &[&Value], at: Vec<f64>) -> Option<Place> {
+        let (rows, _) = equations(sketch, constraints, &at)?;
+        let mut space = RowSpace::default();
+        for row in rows {
+            space.add(row, 0.0);
+        }
+        Some(Place { at, space })
+    }
+
+    /// Whether one of `rows` adds to the space.
+    fn grows(&self, rows: &[Vec<f64>]) -> bool {
+        rows.iter()
+            .any(|row| self.space.rest(row.clone(), 0.0).is_some())
+    }
 }
 
 /// Whether the value of a length or size dimension is the one drawn.
@@ -641,37 +650,69 @@ fn states_what_is_drawn(sketch: &Sketch, constraint: &Value) -> bool {
     }) == Some(true)
 }
 
-/// The rows of an orthonormal basis, each with the right side that goes with it.
-#[derive(Clone, Default)]
-struct RowSpace(Vec<(Vec<f64>, f64)>);
+/// The rows of an orthonormal basis, each with the right side that goes with it. A row holds
+/// only its cells other than zero: most equations touch a handful of the unknowns.
+#[derive(Default)]
+struct RowSpace(Vec<(Vec<(usize, f64)>, f64)>);
 
 impl RowSpace {
-    /// Takes `row = right` in; whether the row adds to the space.
-    fn add(&mut self, mut row: Vec<f64>, mut right: f64) -> bool {
+    /// What is left of `row = right` across the basis, at unit length; `None` when nothing is.
+    fn rest(&self, mut row: Vec<f64>, mut right: f64) -> Option<(Vec<(usize, f64)>, f64)> {
         let size = |row: &[f64]| row.iter().map(|x| x * x).sum::<f64>().sqrt();
         let whole = size(&row);
         // Twice, so that rounding leaves no part along the basis.
         for _ in 0..2 {
             for (unit, value) in &self.0 {
-                let along: f64 = row.iter().zip(unit).map(|(a, b)| a * b).sum();
+                let along: f64 = unit.iter().map(|&(k, cell)| row[k] * cell).sum();
                 if along != 0.0 {
-                    for (cell, from) in row.iter_mut().zip(unit) {
-                        *cell -= along * from;
+                    for &(k, cell) in unit {
+                        row[k] -= along * cell;
                     }
                     right -= along * value;
                 }
             }
         }
         let rest = size(&row);
-        if rest <= PIVOT * whole.max(1.0) {
-            return false;
-        }
-        for cell in &mut row {
-            *cell /= rest;
-        }
-        self.0.push((row, right / rest));
-        true
+        (rest > PIVOT * whole.max(1.0)).then(|| {
+            let cells = row.into_iter().enumerate().filter(|(_, cell)| *cell != 0.0);
+            (
+                cells.map(|(k, cell)| (k, cell / rest)).collect(),
+                right / rest,
+            )
+        })
     }
+
+    /// Takes `row = right` in; whether the row adds to the space.
+    fn add(&mut self, row: Vec<f64>, right: f64) -> bool {
+        let rest = self.rest(row, right);
+        let adds = rest.is_some();
+        self.0.extend(rest);
+        adds
+    }
+}
+
+/// The unknowns the residuals of `constraint` read: the others leave them as they are.
+fn touched(sketch: &Sketch, constraint: &Value) -> Vec<usize> {
+    let mut points: Vec<usize> = ["p", "q"]
+        .into_iter()
+        .filter_map(|key| index(constraint, key))
+        .collect();
+    let mut out = Vec::new();
+    for key in ["a", "b", "c", "l"] {
+        match index(constraint, key).and_then(|curve| sketch.shape(curve)) {
+            Some(Shape::Line(a, b)) => points.extend([a, b]),
+            Some(Shape::Circle(c, r)) => {
+                points.push(c);
+                out.push(r);
+            }
+            Some(Shape::Arc(c, a, b)) => points.extend([c, a, b]),
+            None => {}
+        }
+    }
+    out.extend(points.into_iter().flat_map(|p| [2 * p, 2 * p + 1]));
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The derivative of one constraint's residuals at `at`.
@@ -679,8 +720,8 @@ fn derivative(sketch: &Sketch, constraint: &Value, at: &[f64]) -> Option<Vec<Vec
     let count = residuals(sketch, constraint, at)?.len();
     let mut v = at.to_vec();
     let mut rows = vec![vec![0.0; v.len()]; count];
-    for k in 0..v.len() {
-        let was = v[k];
+    for k in touched(sketch, constraint) {
+        let was = *v.get(k)?;
         v[k] = was + STEP;
         let up = residuals(sketch, constraint, &v)?;
         v[k] = was - STEP;
@@ -715,14 +756,14 @@ fn equations(
             };
             let mut v = at.to_vec();
             let mut row = vec![0.0; v.len()];
-            for (k, cell) in row.iter_mut().enumerate() {
+            for k in [c, a, b].into_iter().flat_map(|p| [2 * p, 2 * p + 1]) {
                 let was = v[k];
                 v[k] = was + STEP;
                 let up = gap(&v);
                 v[k] = was - STEP;
                 let down = gap(&v);
                 v[k] = was;
-                *cell = (up - down) / (2.0 * STEP);
+                row[k] = (up - down) / (2.0 * STEP);
             }
             off.push(gap(at) - gap(&sketch.start));
             rows.push(row);
