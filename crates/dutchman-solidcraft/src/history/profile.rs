@@ -1177,8 +1177,8 @@ fn curve_ids(
     mapped: &Mapped,
     reversed: bool,
 ) -> Result<Vec<String>, String> {
+    let entity = entity.and_then(Value::as_str);
     entity
-        .and_then(Value::as_str)
         .and_then(|entity| mapped.curve(entity))
         .map(|curve| {
             let mut ids = curve.ids();
@@ -1187,7 +1187,11 @@ fn curve_ids(
             }
             ids
         })
-        .ok_or_else(|| "its profile uses a curve the sketch does not carry".to_owned())
+        .ok_or_else(|| {
+            entity
+                .and_then(|entity| mapped.cannot_pick(entity))
+                .unwrap_or_else(|| "its profile uses a curve the sketch does not carry".to_owned())
+        })
 }
 
 /// Opt-in categorical diagnostics; never emit source identifiers or coordinates.
@@ -2047,9 +2051,11 @@ fn groups(entities: Option<&Value>, mapped: &Mapped) -> Result<Vec<Chain>, Strin
         let id = entity
             .as_str()
             .ok_or("its profile entities are malformed")?;
-        let curve = mapped
-            .curve(id)
-            .ok_or("its profile uses a curve the sketch does not carry")?;
+        let curve = mapped.curve(id).ok_or_else(|| {
+            mapped
+                .cannot_pick(id)
+                .unwrap_or_else(|| "its profile uses a curve the sketch does not carry".to_owned())
+        })?;
         let points: Vec<usize> = [curve.start, curve.end].into_iter().flatten().collect();
         // The curve joins the first group it touches; any other group it touches joins that
         // one too. Curves keep their selection order.

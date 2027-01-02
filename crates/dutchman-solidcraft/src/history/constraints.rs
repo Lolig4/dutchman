@@ -2071,7 +2071,7 @@ mod tests {
         json!({"kind": kind, "value": entity})
     }
 
-    /// A rectangle plus a construction line `z` whose ends are both at (40, 0), where `b` ends.
+    /// A rectangle plus a line `z` whose ends are both at (40, 0), where `b` ends.
     fn zero_line_sketch(construction: bool) -> (Builder, Report, Result<(), String>) {
         let mut builder = Builder::default();
         let mut report = Report::default();
@@ -2083,49 +2083,95 @@ mod tests {
                 outcome = Err(why);
             }
         }
+        builder.left_out("sketch \"Base\"", &mut report);
         (builder, report, outcome)
     }
 
     #[test]
-    fn a_zero_length_construction_line_is_left_out_and_its_ends_move_to_its_point() {
-        let (mut builder, mut report, outcome) = zero_line_sketch(true);
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(builder.curve_count(), 4);
-        let losses: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
-        assert_eq!(losses.len(), 1, "{losses:?}");
-        assert!(losses[0].contains("\"z\"") && losses[0].contains("zero length"));
-        let rows: Vec<Value> = [
-            json!({"kind": "coincident_loci", "loci": [locus("end", "z"), locus("end", "b")]}),
-            json!({"kind": "point_on_object", "point": locus("start", "z"), "entity": "r"}),
-            json!({"kind": "horizontal", "entity": "z"}),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, definition)| {
-            json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
-                   "definition": definition})
-        })
-        .collect();
-        let model = json!({"sketch_constraints": rows});
-        let ctx = Context::testing(&model);
-        let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
-        // The end-to-end coincidence is already true (one point); the end on `r` becomes a
-        // point on that curve; the constraint on the line itself is dropped and named.
-        let types: Vec<&str> = out.iter().map(|c| c["type"].as_str().unwrap()).collect();
-        assert_eq!(types, ["point_on_curve"], "{out:?}");
-        let losses = report.losses();
-        assert_eq!(losses.len(), 2, "{losses:?}");
-        assert!(losses[1].detail.contains("#3"), "{:?}", losses[1].detail);
+    fn a_zero_length_line_is_left_out_and_its_ends_move_to_its_point() {
+        // A construction line and a profile line of no length are left out alike: the whole
+        // sketch no longer stops over one.
+        for construction in [true, false] {
+            let (mut builder, mut report, outcome) = zero_line_sketch(construction);
+            assert_eq!(outcome, Ok(()), "{construction}");
+            assert_eq!(builder.curve_count(), 4);
+            let losses: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+            assert_eq!(losses.len(), 1, "{losses:?}");
+            assert!(losses[0].contains("1 sketch curve"), "{losses:?}");
+            assert!(
+                losses[0].contains("\"z\"") && losses[0].contains("no length"),
+                "{losses:?}"
+            );
+            let rows: Vec<Value> = [
+                json!({"kind": "coincident_loci", "loci": [locus("end", "z"), locus("end", "b")]}),
+                json!({"kind": "point_on_object", "point": locus("start", "z"), "entity": "r"}),
+                json!({"kind": "horizontal", "entity": "z"}),
+                json!({"kind": "distance", "entities": ["z"], "parameter": "f3d:model:parameter#1"}),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, definition)| {
+                json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
+                       "definition": definition})
+            })
+            .collect();
+            let model = json!({"sketch_constraints": rows,
+                "parameters": [{"id": "f3d:model:parameter#1",
+                    "value": {"kind": "length", "value": 30.0}}]});
+            let mut ctx = Context::testing(&model);
+            ctx.params
+                .insert("f3d:model:parameter#1".to_owned(), "width".to_owned());
+            let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
+            // The end-to-end coincidence is already true (one point); the end on `r` becomes a
+            // point on that curve; the constraints that name the line itself are dropped and
+            // counted.
+            let types: Vec<&str> = out.iter().map(|c| c["type"].as_str().unwrap()).collect();
+            assert_eq!(types, ["point_on_curve"], "{out:?}");
+            let losses = report.losses();
+            assert_eq!(losses.len(), 2, "{losses:?}");
+            assert!(
+                losses[1].detail.contains("2 of 4"),
+                "{:?}",
+                losses[1].detail
+            );
+        }
     }
 
     #[test]
-    fn a_zero_length_profile_line_still_refuses_and_says_zero_length() {
-        let (_, _, outcome) = zero_line_sketch(false);
-        let why = outcome.unwrap_err();
-        assert!(
-            why.contains("zero length") && !why.contains("malformed"),
-            "{why}"
+    fn a_zero_size_circle_or_arc_is_left_out_like_a_zero_length_line() {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let circle = entity(
+            "zc",
+            json!({"kind": "circle", "center": {"u": 3.0, "v": 4.0}, "radius": 0.0}),
         );
+        let arc = entity(
+            "za",
+            json!({"kind": "arc", "center": {"u": 3.0, "v": 4.0}, "radius": 0.0,
+                   "start_angle": 0.4, "end_angle": 1.2}),
+        );
+        let sweep = entity(
+            "zs",
+            json!({"kind": "arc", "center": {"u": 3.0, "v": 4.0}, "radius": 5.0,
+                   "start_angle": 1.0, "end_angle": 1.0}),
+        );
+        for row in [&circle, &arc, &sweep] {
+            builder.entity(row, &mut report).unwrap();
+        }
+        assert_eq!(builder.curve_count(), 0);
+        builder.left_out("sketch \"Base\"", &mut report);
+        let losses: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].starts_with("3 sketch curves"), "{losses:?}");
+        for named in ["circle \"zc\"", "arc \"za\"", "arc \"zs\""] {
+            assert!(losses[0].contains(named), "{losses:?}");
+        }
+        // A negative radius is a broken curve, not a small one.
+        let negative = entity(
+            "zn",
+            json!({"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": -2.0}),
+        );
+        assert!(builder.entity(&negative, &mut report).is_err());
     }
 
     #[test]
@@ -2140,10 +2186,13 @@ mod tests {
         arc["construction"] = json!(true);
         builder.entity(&arc, &mut report).unwrap();
         assert_eq!(builder.curve_count(), 0);
+        builder.left_out("sketch \"Base\"", &mut report);
         assert_eq!(report.losses().len(), 1);
+        // A profile arc of no sweep is left out alike.
         arc["construction"] = json!(false);
         arc["id"] = json!("zb");
-        assert!(builder.entity(&arc, &mut report).is_err());
+        assert!(builder.entity(&arc, &mut report).is_ok());
+        assert_eq!(builder.curve_count(), 0);
     }
 
     #[test]

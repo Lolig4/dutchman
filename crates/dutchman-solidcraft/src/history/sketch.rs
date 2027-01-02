@@ -22,6 +22,9 @@ const GAP: f64 = 1e-4;
 /// Directions closer than this are the same axis.
 pub(super) const PARALLEL: f64 = 1e-9;
 
+/// How many curves of zero size a report names before it says how many more there are.
+const LISTED: usize = 4;
+
 /// A 2D point in sketch coordinates.
 pub(crate) type P2 = [f64; 2];
 /// A conic: its start, the point its end tangents meet in, its end and its rho.
@@ -62,7 +65,9 @@ impl Mapped {
                 ring.into_iter()
                     .map(|entity| {
                         self.curve(&entity).map(Curve::ids).ok_or_else(|| {
-                            "its profile uses a curve the sketch does not carry".to_owned()
+                            self.cannot_pick(&entity).unwrap_or_else(|| {
+                                "its profile uses a curve the sketch does not carry".to_owned()
+                            })
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -83,6 +88,16 @@ impl Mapped {
 }
 
 impl Mapped {
+    /// Why the source entity `entity` cannot be picked: the sketch left it out for its zero
+    /// size. `None` when it is not such a curve.
+    pub(crate) fn cannot_pick(&self, entity: &str) -> Option<String> {
+        matches!(self.shapes.get(entity), Some(Shape::Collapsed(_))).then(|| {
+            format!(
+                "\"{entity}\" has no length, sweep or radius and was left out of the sketch, so it cannot be picked; give it a size, or remove it, before converting"
+            )
+        })
+    }
+
     /// The SolidCraft curve the source entity `entity` became.
     pub(crate) fn curve(&self, entity: &str) -> Option<&Curve> {
         match self.shapes.get(entity)? {
@@ -187,6 +202,7 @@ pub(crate) fn map(
     let name = name(feature)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Sketch{id}"));
+    builder.left_out(&format!("sketch \"{name}\""), report);
     if builder.point_displacement > 0.0 {
         report.push(
             Severity::Degraded,
@@ -424,6 +440,9 @@ pub(crate) fn synthesized(
     let mut report = Report::default();
     for entity in entities {
         builder.entity(entity, &mut report)?;
+    }
+    if !builder.collapsed.is_empty() {
+        return Err("its sketch of the picked curves has one of zero size, whose geometry cannot be written".to_owned());
     }
     let mapped = Mapped {
         feature: id,
@@ -810,7 +829,7 @@ pub(crate) enum Shape {
     Point(usize),
     /// A curve.
     Curve(Curve),
-    /// A construction curve of no length or sweep that was left out: both ends are this point.
+    /// A curve of no length, sweep or radius that was left out: both ends are this point.
     Collapsed(usize),
 }
 
@@ -862,6 +881,8 @@ pub(crate) struct Builder {
     pub(crate) point_displacement: f64,
     /// What each source entity became, by its id.
     pub(crate) shapes: BTreeMap<String, Shape>,
+    /// The curves of zero size it left out, each as `kind "id"`, for the sketch's report.
+    collapsed: Vec<String>,
 }
 
 impl Default for Builder {
@@ -877,6 +898,7 @@ impl Default for Builder {
             counters: BTreeMap::new(),
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
+            collapsed: Vec::new(),
         }
     }
 }
@@ -1144,16 +1166,46 @@ impl Builder {
         self.curves.len()
     }
 
-    /// Leaves out the construction `kind` entity `id` whose ends are both `point`, and says so.
-    /// A constraint on one of its ends moves to `point`; any other constraint on it is dropped
+    /// Leaves out the `kind` entity `source` of zero size, whose ends are both `point`. A
+    /// constraint on one of its ends moves to `point`; any other constraint on it is dropped
     /// with its own loss.
-    fn collapse(&mut self, id: &str, point: usize, kind: &str, report: &mut Report) {
+    fn collapse(&mut self, source: Option<&str>, point: usize, kind: &str) {
+        let id = source.unwrap_or("unnamed");
         self.shapes.insert(id.to_owned(), Shape::Collapsed(point));
+        self.collapsed.push(format!("{kind} \"{id}\""));
+    }
+
+    /// Says in `report`, under `label`, which curves of zero size it left out and how many.
+    pub(crate) fn left_out(&self, label: &str, report: &mut Report) {
+        let count = self.collapsed.len();
+        if count == 0 {
+            return;
+        }
+        let named = self
+            .collapsed
+            .iter()
+            .take(LISTED)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = count.saturating_sub(LISTED);
+        let listed = match more {
+            0 => named,
+            more => format!("{named}, and {more} more"),
+        };
+        let (verb, ends) = match count {
+            1 => ("was", "its ends use the point where it sits"),
+            _ => ("were", "their ends use the point where they sit"),
+        };
         report.push(
             Severity::Degraded,
-            "sketch",
+            label,
             format!(
-                "construction {kind} \"{id}\" has zero length and is left out; constraints on its ends use the point where it sits"
+                "{count} sketch {} with no length, sweep or radius {verb} left out ({listed}); constraints on {ends}",
+                match count {
+                    1 => "curve",
+                    _ => "curves",
+                }
             ),
         );
     }
@@ -1198,14 +1250,10 @@ impl Builder {
                 let mut a = self.point(start, refs.first().copied());
                 let mut b = self.point(end, refs.get(1).copied());
                 if a == b {
+                    // A line of no length has no curve to write: it is left out and said so, and
+                    // a later feature that picks it is refused there.
                     if distance(start, end) <= COINCIDENT {
-                        let Some(id) = source.filter(|_| construction) else {
-                            return Err(
-                                "its line has zero length; give it a length or remove it before converting"
-                                    .to_owned(),
-                            );
-                        };
-                        self.collapse(id, a, "line", report);
+                        self.collapse(source, a, "line");
                         return Ok(());
                     }
                     // A line shorter than the sharing gap still has two ends: the shared
@@ -1254,10 +1302,14 @@ impl Builder {
             "circle" => {
                 let center = p2(geometry.get("center")).ok_or_else(bad)?;
                 let radius = number(geometry.get("radius")).ok_or_else(bad)?;
-                if radius <= 0.0 {
-                    return Err("a sketch circle has no positive radius; repair the circle before converting".to_owned());
+                if radius < 0.0 {
+                    return Err("a sketch circle has a negative radius; repair the circle before converting".to_owned());
                 }
                 let c = self.point(center, middle);
+                if radius <= COINCIDENT {
+                    self.collapse(source, c, "circle");
+                    return Ok(());
+                }
                 self.curve(
                     source,
                     "c",
@@ -1272,20 +1324,26 @@ impl Builder {
                 let start = number(geometry.get("start_angle")).ok_or_else(bad)?;
                 let end = number(geometry.get("end_angle")).ok_or_else(bad)?;
                 let sweep = (end - start).abs();
-                if construction && radius > 0.0 && sweep <= PARALLEL {
-                    if let Some(id) = source {
-                        let here = [
-                            center[0] + radius * start.cos(),
-                            center[1] + radius * start.sin(),
-                        ];
-                        let a = self.point(here, refs.first().copied());
-                        self.point(here, refs.get(1).copied());
-                        self.collapse(id, a, "arc", report);
-                        return Ok(());
-                    }
+                if radius < 0.0 {
+                    return Err(
+                        "a sketch arc has a negative radius; repair the arc before converting"
+                            .to_owned(),
+                    );
                 }
-                if radius <= 0.0 || sweep <= PARALLEL || sweep >= std::f64::consts::TAU {
-                    return Err("a sketch arc has a nonpositive radius, zero sweep, or at least one full turn; this arc is not supported yet, use a circle for a full turn".to_owned());
+                // An arc of no radius or no sweep has no curve to write, as a line of no length:
+                // it is left out and said so, and a later feature that picks it is refused there.
+                if radius <= COINCIDENT || sweep <= PARALLEL {
+                    let here = [
+                        center[0] + radius * start.cos(),
+                        center[1] + radius * start.sin(),
+                    ];
+                    let a = self.point(here, refs.first().copied());
+                    self.point(here, refs.get(1).copied());
+                    self.collapse(source, a, "arc");
+                    return Ok(());
+                }
+                if sweep >= std::f64::consts::TAU {
+                    return Err("a sketch arc of at least one full turn is not supported yet, use a circle for a full turn".to_owned());
                 }
                 let at = |angle: f64| {
                     [
@@ -2332,13 +2390,16 @@ mod tests {
 
     #[test]
     fn arcs_that_endpoint_output_cannot_preserve_are_refused() {
-        for (radius, sweep) in [
-            (0.0, 1.0),
-            (-2.0, 1.0),
-            (2.0, 0.0),
-            (2.0, std::f64::consts::TAU),
-            (2.0, -7.0),
-        ] {
+        // An arc of no radius or no sweep is left out like a line of no length.
+        for (radius, sweep) in [(0.0, 1.0), (2.0, 0.0)] {
+            let mut builder = Builder::default();
+            let mut arc = entity(json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0},
+                "radius": radius, "start_angle": 0.0, "end_angle": sweep}));
+            arc["id"] = json!("thin");
+            assert!(builder.entity(&arc, &mut Report::default()).is_ok());
+            assert!(builder.curves.is_empty());
+        }
+        for (radius, sweep) in [(-2.0, 1.0), (2.0, std::f64::consts::TAU), (2.0, -7.0)] {
             let mut builder = Builder::default();
             let arc = entity(json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0},
                 "radius": radius, "start_angle": 0.0, "end_angle": sweep}));
@@ -2356,13 +2417,18 @@ mod tests {
 
     #[test]
     fn nonpositive_circles_are_refused() {
-        for radius in [0.0, -1.0] {
-            let mut builder = Builder::default();
-            let circle =
-                entity(json!({"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": radius}));
-            assert!(builder.entity(&circle, &mut Report::default()).is_err());
-            assert!(builder.curves.is_empty());
-        }
+        // A circle of no radius is left out like a line of no length; a negative one is broken.
+        let mut builder = Builder::default();
+        let mut flat =
+            entity(json!({"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": 0.0}));
+        flat["id"] = json!("flat");
+        assert!(builder.entity(&flat, &mut Report::default()).is_ok());
+        assert!(builder.curves.is_empty());
+        let mut builder = Builder::default();
+        let broken =
+            entity(json!({"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": -1.0}));
+        assert!(builder.entity(&broken, &mut Report::default()).is_err());
+        assert!(builder.curves.is_empty());
     }
 
     #[test]
@@ -2497,9 +2563,48 @@ mod tests {
             assert_eq!(short["b"], neighbor["a"]);
         }
         let point = line([1.0, 1.0], [1.0, 1.0]);
-        assert!(Builder::default()
-            .entity(&point, &mut Report::default())
-            .is_err());
+        let mut builder = Builder::default();
+        assert!(builder.entity(&point, &mut Report::default()).is_ok());
+        assert!(builder.curves.is_empty());
+    }
+
+    #[test]
+    fn a_zero_length_profile_line_is_left_out_with_its_point_and_cannot_be_picked() {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut zero = line([2.0, 3.0], [2.0, 3.0]);
+        zero["id"] = json!("flat");
+        builder.entity(&zero, &mut report).unwrap();
+        // The line has no curve, and the point it sat on is still there.
+        assert!(builder.curves.is_empty());
+        assert_eq!(builder.positions.len(), 2);
+        assert_eq!(builder.positions[1], [2.0, 3.0]);
+        builder.left_out("sketch \"Base\"", &mut report);
+        let losses: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(
+            losses[0].starts_with("1 sketch curve") && losses[0].contains("\"flat\""),
+            "{losses:?}"
+        );
+        // A profile that picks it stops there, saying why.
+        let mapped = Mapped {
+            feature: 1,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0; 3],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            points: Vec::new(),
+            point_displacement: 0.0,
+            shapes: builder.shapes.clone(),
+        };
+        assert!(mapped.curve("flat").is_none());
+        let why = mapped
+            .boundaries(vec![vec!["flat".to_owned()]])
+            .unwrap_err();
+        assert!(
+            why.contains("\"flat\"") && why.contains("cannot be picked"),
+            "{why}"
+        );
     }
 
     #[test]

@@ -441,14 +441,17 @@ curves retain a named refusal; older targets keep the original geometry. Equal t
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
-map on straight edges when the source's final body still has the chamfer's face: the face order
-that puts it there, between that face's own boundary edges along the input edge, is taken. On a
-full circle between such a plane and cylinder, the order is taken that puts both of the
-chamfer's edges on circles of the source's final body. A selection on several
+map on straight edges when the body the source records right after the step still has the
+chamfer's face (the final body, where the step's states are not recorded): the face order that
+puts it there, between that face's own boundary edges along the input edge, is taken. That face
+is looked for at the middle of the edge and a quarter of it either way, since another blend may
+meet the edge at its middle. On a full circle between such a plane and cylinder, the order is
+taken that puts both of the chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A body that lost the
+chamfer's face, or shows it both ways round, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets lack a proven
+cutting it elsewhere either way round are refused, saying which body was looked at. Variable fillets lack a proven
 chain direction. Final-body edge selections never stand in for input geometry.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its

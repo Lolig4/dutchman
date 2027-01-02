@@ -102,8 +102,8 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = sketch.feature;
     let placed = axis(construction.get("axis"), sketch.normal, sketch.origin)?;
-    let axis =
-        sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
+    let axis = sketch_line(construction.get("axis"), &sketch_id, sketch)?
+        .unwrap_or_else(|| placed.clone());
     let extent = construction.get("extent");
     if extent.is_some_and(|extent| {
         ["termination", "first", "second"].iter().any(|key| {
@@ -404,20 +404,42 @@ fn selected_curves<'a>(selection: &'a Value, ids: &mut BTreeSet<&'a str>) {
 }
 
 /// The axis as a line of the profile's own sketch, when the source chose one.
-fn sketch_line(axis: Option<&Value>, sketch_id: &str, sketch: &Mapped) -> Option<Value> {
-    let reference = axis?.get("reference")?;
-    if reference.get("kind").and_then(Value::as_str) != Some("sketch_curves") {
-        return None;
-    }
-    let value = reference.get("value")?;
-    if value.get("sketch").and_then(Value::as_str) != Some(sketch_id) {
-        return None;
-    }
-    let [entity] = value.get("curves")?.as_array()?.as_slice() else {
-        return None;
+fn sketch_line(
+    axis: Option<&Value>,
+    sketch_id: &str,
+    sketch: &Mapped,
+) -> Result<Option<Value>, String> {
+    let Some(reference) = axis.and_then(|axis| axis.get("reference")) else {
+        return Ok(None);
     };
-    let curve = sketch.curve(entity.as_str()?)?;
-    (curve.kind == "line").then(|| json!({"type": "sketch_line", "curve": curve.id}))
+    if reference.get("kind").and_then(Value::as_str) != Some("sketch_curves") {
+        return Ok(None);
+    }
+    let Some(value) = reference.get("value") else {
+        return Ok(None);
+    };
+    if value.get("sketch").and_then(Value::as_str) != Some(sketch_id) {
+        return Ok(None);
+    }
+    let [entity] = value
+        .get("curves")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return Ok(None);
+    };
+    let Some(entity) = entity.as_str() else {
+        return Ok(None);
+    };
+    // The sketch left a line of zero length out: it cannot be the axis.
+    if let Some(why) = sketch.cannot_pick(entity) {
+        return Err(format!("its axis picks it: {why}"));
+    }
+    let Some(curve) = sketch.curve(entity) else {
+        return Ok(None);
+    };
+    Ok((curve.kind == "line").then(|| json!({"type": "sketch_line", "curve": curve.id})))
 }
 
 /// The axis as a SolidCraft line in model space, which must lie in the sketch plane.
@@ -525,6 +547,31 @@ mod tests {
 
     fn angle(a: f64) -> Value {
         json!({"kind": "angle", "angle": a})
+    }
+
+    #[test]
+    fn an_axis_the_sketch_left_out_for_its_zero_length_is_refused() {
+        let mut shapes = std::collections::BTreeMap::new();
+        shapes.insert("flat".to_owned(), super::super::sketch::Shape::Collapsed(1));
+        let sketch = Mapped {
+            feature: 1,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0; 3],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            points: Vec::new(),
+            point_displacement: 0.0,
+            shapes,
+        };
+        let axis = json!({"reference": {"kind": "sketch_curves",
+            "value": {"sketch": "s", "curves": ["flat"]}}});
+        let why = sketch_line(Some(&axis), "s", &sketch).unwrap_err();
+        assert!(why.contains("its axis picks it"), "{why}");
+        assert!(why.contains("\"flat\""), "{why}");
+        // An axis the sketch does not carry at all stays unproven rather than refused.
+        let missing = json!({"reference": {"kind": "sketch_curves",
+            "value": {"sketch": "s", "curves": ["gone"]}}});
+        assert_eq!(sketch_line(Some(&missing), "s", &sketch), Ok(None));
     }
 
     #[test]

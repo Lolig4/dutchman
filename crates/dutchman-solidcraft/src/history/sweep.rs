@@ -322,11 +322,11 @@ pub(super) fn curves(
                 "a whole-sketch {what} with several curves has no resolved traversal order"
             ));
         }
-        let curve = entity
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| mapped.curve(id))
-            .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))?;
+        let id = entity.get("id").and_then(Value::as_str);
+        let curve = id.and_then(|id| mapped.curve(id)).ok_or_else(|| {
+            id.and_then(|id| mapped.cannot_pick(id))
+                .unwrap_or_else(|| format!("its {what} uses a curve the sketch does not carry"))
+        })?;
         return Ok((
             mapped.feature,
             curve.ids().into_iter().map(Value::from).collect(),
@@ -375,11 +375,14 @@ pub(super) fn curves(
         .ok_or_else(|| format!("its {what} is malformed"))?
         .iter()
         .map(|entity| {
-            entity
-                .as_str()
-                .and_then(|entity| mapped.curve(entity))
+            let id = entity.as_str();
+            id.and_then(|entity| mapped.curve(entity))
                 .map(|curve| curve.ids())
-                .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))
+                .ok_or_else(|| {
+                    id.and_then(|id| mapped.cannot_pick(id)).unwrap_or_else(|| {
+                        format!("its {what} uses a curve the sketch does not carry")
+                    })
+                })
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((

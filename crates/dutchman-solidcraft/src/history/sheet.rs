@@ -339,9 +339,11 @@ fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<
         if !seen.insert(id) {
             return Err("its profile repeats sketch curves".to_owned());
         }
-        let curve = sketch
-            .curve(id)
-            .ok_or("its profile uses a curve the sketch does not carry")?;
+        let curve = sketch.curve(id).ok_or_else(|| {
+            sketch
+                .cannot_pick(id)
+                .unwrap_or_else(|| "its profile uses a curve the sketch does not carry".to_owned())
+        })?;
         let pieces = if curve.pieces.is_empty() {
             std::slice::from_ref(curve)
         } else {

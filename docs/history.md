@@ -385,14 +385,17 @@ other ends, another length, another kind of curve or another direction. Equal tw
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
-map on straight edges when the source's final body still has the chamfer's face: the face order
-that puts it there, between that face's own boundary edges along the input edge, is taken. On a
-full circle between such a plane and cylinder, the order is taken that puts both of the
-chamfer's edges on circles of the source's final body. A selection on several
+map on straight edges when the body the source records right after the step still has the
+chamfer's face (the final body, where the step's states are not recorded): the face order that
+puts it there, between that face's own boundary edges along the input edge, is taken. That face
+is looked for at the middle of the edge and a quarter of it either way, since another blend may
+meet the edge at its middle. On a full circle between such a plane and cylinder, the order is
+taken that puts both of the chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A body that lost the
+chamfer's face, or shows it both ways round, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
+cutting it elsewhere either way round are refused, saying which body was looked at. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
@@ -642,7 +645,11 @@ Additional coordinate, intersection, tangency, curvature, symmetry, and repeated
 relations carry across. Static sketch patterns retain point and radius associations;
 driving count or span parameters are not supported yet. Constraints that cannot carry
 across are counted in a `Degraded` sketch loss with a specific reason; they never by
-themselves flatten a sketch whose solved geometry maps.
+themselves flatten a sketch whose solved geometry maps. A sketch curve of no size (a line
+whose ends are one point, or a circle or arc of no radius or no sweep) no longer stops the
+sketch: it is left out, its points stay, constraints on its ends use the point where it
+sits, constraints that name the curve itself are dropped and counted, and a profile, path
+or axis that picks it is refused there with a reason.
 
 FreeCAD numeric spreadsheet cells and supported formulas become parameters, with aliases
 or names such as `Sheet_A1`. Qualified object properties bind to their resolved parameters;

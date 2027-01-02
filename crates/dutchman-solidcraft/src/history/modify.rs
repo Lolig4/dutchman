@@ -1657,9 +1657,11 @@ fn tool_curves<'c>(
     };
     let mut out = Vec::new();
     for entity in &picked {
-        let curve = mapped
-            .curve(entity)
-            .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))?;
+        let curve = mapped.curve(entity).ok_or_else(|| {
+            mapped
+                .cannot_pick(entity)
+                .unwrap_or_else(|| format!("its {what} uses a curve the sketch does not carry"))
+        })?;
         if !curve.pieces.is_empty() {
             return Err(format!(
                 "a {what} of a curve written in pieces is not supported yet"
