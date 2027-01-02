@@ -117,20 +117,20 @@ pub(super) fn project(
                             "a splitting face selection in this form is not supported yet".into(),
                         );
                     }
-                    Some("faces") => match historical(Some(payload(tool)), feature, plan) {
-                        Ok(faces) => json!({"kind":"faces","value":faces}),
-                        // Only the witness plane is known: cut where the source recorded it.
-                        Err(reason) => match witness_plane(payload(tool)) {
-                            Some(plane) => plane,
-                            None if reason == "its input topology is missing" => {
-                                return Err(
+                    Some("faces") => {
+                        match historical(Some(payload(tool)), feature, plan) {
+                            Ok(faces) => json!({"kind":"faces","value":faces}),
+                            // Only the witness plane is known: cut where the source recorded it.
+                            Err(reason) => match witness_plane(payload(tool)) {
+                                Some(plane) => plane,
+                                None if reason == "its input topology is missing" => return Err(
                                     "a splitting face selection in this form is not supported yet"
                                         .into(),
-                                )
-                            }
-                            None => return Err(reason),
-                        },
-                    },
+                                ),
+                                None => return Err(reason),
+                            },
+                        }
+                    }
                     Some("sketch") if label == "split_face" => {
                         json!({"kind":"path","value":tool})
                     }
@@ -412,7 +412,11 @@ pub(super) fn historical(
 }
 /// A split works on every face its picks resolve to, so its targets may name several, and a
 /// pick's native name beside its resolved face is only provenance.
-fn historical_split(selection: Option<&Value>, feature: &str, plan: &Plan) -> Result<Value, String> {
+fn historical_split(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
     historical_selection(selection, feature, plan, true)
 }
 fn historical_selection(
@@ -760,17 +764,25 @@ fn named_with_resolved_native(
                 if kind(entity) != Some(expected) {
                     return Err("its selection resolves to another topology kind".into());
                 }
-                ids.push(payload(entity).as_str().ok_or("its body identity is missing")?);
+                ids.push(
+                    payload(entity)
+                        .as_str()
+                        .ok_or("its body identity is missing")?,
+                );
             }
             ids
         } else {
             if target.as_object().is_none_or(|v| v.len() != 2) || kind(target) != Some(expected) {
                 return Err("its selection does not name bodies".into());
             }
-            vec![payload(target).as_str().ok_or("its body identity is missing")?]
+            vec![payload(target)
+                .as_str()
+                .ok_or("its body identity is missing")?]
         };
         for id in ids {
-            let id = (!id.is_empty()).then_some(id).ok_or("its body identity is missing")?;
+            let id = (!id.is_empty())
+                .then_some(id)
+                .ok_or("its body identity is missing")?;
             if !seen.insert(id) {
                 return Err("its body selection repeats a body".into());
             }

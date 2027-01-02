@@ -427,8 +427,8 @@ curvature-continuous and weighted fillets that stop the history carry the Degrad
 A fillet or chamfer whose rule names faces ("all edges of these faces") blends the edges around
 them. Where the source does not state whether the blend runs on along tangent edges, the body
 stored right after the feature answers it: every tangent edge that goes on from those faces and
-is still there means only the edges of the faces are blended, and one that is gone means the
-blend ran on along the chain and took it too. A tangent edge taken while another is left, no
+is still there, or goes on shorter to the same far end, means only the edges of the faces are
+blended, and one that is gone means the blend ran on along the chain and took it too. A tangent edge taken while another is left, no
 state stored right after the feature, or a state that still holds an edge the blend takes, keeps
 the history stopped there with `reason` naming the open tangent chain. A rule that picks edges
 directly and does not state whether it extends past them is read the same way.

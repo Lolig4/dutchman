@@ -588,7 +588,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
-    // A blend whose edge selection names faces does not always state whether it ran on past
+    // A blend whose edges are given by a rule does not always state whether it ran on past
     // them: the body stored right after the blend says which edges it took.
     plan.blend_results = plan
         .order
@@ -598,8 +598,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             plan.features
                 .get(*id)
                 .and_then(|feature| feature.pointer("/definition/operation"))
-                .and_then(kind)
-                .is_some_and(|kind| matches!(kind, "fillet" | "chamfer"))
+                .is_some_and(face_edges::by_rule)
         })
         .filter_map(|id| Some((id.clone(), outputs_index.result_edges(id)?)))
         .collect();
@@ -1938,14 +1937,21 @@ impl Rows {
         if let Some(fields) = operation.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("projection_reason".into(), json!(reason));
         }
+        // An image builds no geometry: the writer carries it beside the history, which goes on.
+        let image = operation.pointer("/value/kind").and_then(Value::as_str) == Some("f3d:Canvas");
         set_operation(&mut row, operation);
         self.unprojected += 1;
+        let then = if image {
+            "it builds no geometry, so the history goes on"
+        } else {
+            "the history stops here"
+        };
         report.push_coded(
             Severity::Degraded,
             &header.name,
             CODE_FEATURE,
             format!(
-                "the {label} feature is not projected from the design layer yet: {reason}; the history stops here"
+                "the {label} feature is not projected from the design layer yet: {reason}; {then}"
             ),
         );
         self.features.push(row);

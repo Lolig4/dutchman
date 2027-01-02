@@ -3872,8 +3872,9 @@ fn spatial_relations_without_a_neutral_form_are_counted_once_and_keep_the_sketch
     }]);
     wire["design"]["spatial_sketch_entities"] = json!([
         {"id":entity(1),"sketch":sketch,"roles":[],"native_options":{},"source_settings":{},
-         "definition":{"kind":"free","value":{"kind":"line","value":{
-            "start":{"x":0.0,"y":0.0,"z":0.0},"end":{"x":30.0,"y":0.0,"z":0.0}}}}},
+         "definition":{"kind":"free","value":{"kind":"bounded","value":{"carrier":{"kind":"line",
+            "origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":1.0,"y":0.0,"z":0.0}},
+            "range":[0.0,30.0]}}}},
         {"id":entity(2),"sketch":sketch,"roles":[],"native_options":{},"source_settings":{},
          "definition":{"kind":"free","value":{"kind":"point","value":{
             "x":30.0,"y":0.0,"z":0.0}}}}
@@ -3887,7 +3888,7 @@ fn spatial_relations_without_a_neutral_form_are_counted_once_and_keep_the_sketch
          "source_settings":{},"relation":{"kind":"native","value":{
             "kind":"f3d:Linear Dimension","operands":[operand(1)],"values":[]}}},
         {"id":"test:design:sketch-constraint#3","sketch":sketch,
-         "native_options":{"f3d:native_state":{"kind":"bool","value":true}},
+         "native_options":{"f3d:native_state":{"kind":"integer","value":{"kind":"literal","value":128}}},
          "source_settings":{},"relation":{"kind":"distance","value":{
             "a":operand(1),"b":operand(2),"along":{"kind":"horizontal"},
             "value":{"kind":"parameter","value":"test:design:parameter#1"}}}}
@@ -3908,10 +3909,10 @@ fn spatial_relations_without_a_neutral_form_are_counted_once_and_keep_the_sketch
         "2 of 3 constraints not carried (distance: its source options are not read [#3], \
          native \"f3d:Linear Dimension\": not supported yet [#2]); its solved geometry is exact"
     );
-    // The sketch and the relation it can carry stay in the design layer.
+    // The sketch and the relation it can carry reach the model.
     let written = crate::ir_wire::to_value(&ir).unwrap();
-    assert_eq!(written["design"]["spatial_sketches"][0]["id"], sketch);
-    let kept = written["design"]["spatial_sketch_constraints"]
+    assert_eq!(written["model"]["spatial_sketches"][0]["id"], sketch);
+    let kept = written["model"]["spatial_sketch_constraints"]
         .as_array()
         .unwrap();
     assert_eq!(kept.len(), 1, "{kept:?}");

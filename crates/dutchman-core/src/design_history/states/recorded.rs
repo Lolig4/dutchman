@@ -511,9 +511,8 @@ impl StateIndex<'_> {
 
     /// The bodies the base feature `feature` moves, each with the new one that is in its place.
     pub fn moves(&self, feature: &str) -> Vec<(String, String)> {
-        let stored = |row: &&Feature| {
-            matches!(row.definition.operation, FeatureOperation::Stored { .. })
-        };
+        let stored =
+            |row: &&Feature| matches!(row.definition.operation, FeatureOperation::Stored { .. });
         let mut rows = self.ir.design.features.iter();
         let Some(recorded) = rows
             .find(|row| row.id.as_str() == feature)

@@ -1228,20 +1228,26 @@ fn input_topology_in(
     Some(state)
 }
 
-/// The edge ids of the state stored just after `feature`. Sampling their geometry is not needed:
-/// the blend takes every edge it runs on along, and leaves the ones it does not.
+/// The edges of the state stored just after `feature`, with their geometry: one the feature ran
+/// out into goes on shorter under another id.
 fn result_edges_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
     let place = index.outputs.places.get(feature)?;
     let evaluation = index.evaluations.at(place.scope, &place.after)?;
     let state = index.resolve(evaluation)?;
-    let edges = &state.state.records().edges;
-    if edges.len() > most_sampled(index.ir.design.features.len()) {
+    let most = most_sampled(index.ir.design.features.len());
+    let records = state.state.records();
+    if records.edges.len() > most || records.faces.len() > most || records.bodies.len() > most {
         return None;
     }
+    let sampled = state
+        .sampled_input
+        .get_or_init(|| sample_input(&state, most))
+        .as_ref()?;
     Some(json!({
         "id": format!("{feature}:design-result"),
         "output_of": feature,
-        "edges": edges.iter().map(|edge| edge.id.as_str()).collect::<Vec<_>>(),
+        "edges": sampled.get("edges")?,
+        "edge_geometry": sampled.get("edge_geometry")?,
     }))
 }
 

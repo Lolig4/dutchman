@@ -964,3 +964,27 @@ fn a_step_without_the_state_just_before_it_is_not_recorded() {
     assert_eq!(recorded(&ir, 3), None);
     assert_eq!(recorded(&ir, 2), None);
 }
+
+#[test]
+fn a_body_holds_the_curve_one_of_its_surfaces_is_swept_from() {
+    let (model, _) = fixture("generated_unit_cube.f3d");
+    let mut geometry = serde_json::to_value(&model.ir.geometry).unwrap();
+    let body = geometry["bodies"][0]["id"].as_str().unwrap().to_owned();
+    let surface = geometry["surfaces"][0]["id"].clone();
+    let mut curve = geometry["curves"][0].clone();
+    curve["id"] = json!("synthetic:swept:curve#0");
+    geometry["curves"].as_array_mut().unwrap().push(curve);
+    geometry["surfaces"][0]["geometry"] = json!({"kind": "procedural", "value": {"construction": "synthetic:swept:procedural-surface#0"}});
+    geometry["procedural_surfaces"] = json!([{"id": "synthetic:swept:procedural-surface#0", "surface": surface,
+        "definition": {"kind": "extrusion", "directrix": "synthetic:swept:curve#0",
+            "parameter_interval": [0.0, 1.0], "direction": {"x": 0.0, "y": 0.0, "z": 5.0}},
+        "record_bounds": [null, null, null, null]}]);
+    let records = serde_json::from_value(geometry).unwrap();
+    let held = super::holders(&records);
+    for id in [
+        "synthetic:swept:procedural-surface#0",
+        "synthetic:swept:curve#0",
+    ] {
+        assert_eq!(held.get(id), Some(&Some(body.as_str())), "{id}");
+    }
+}

@@ -745,25 +745,29 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
             "fragment boundary has fragments with missing ends={missing_ends}"
         ));
     }
-    let curves = geometries
-        .iter()
+    // A curve of a kind not read here stops only what needs it: a piece of it, and a piece whose
+    // ends are not stated, as it may cut that one.
+    let (mut curves, mut unread) = (BTreeMap::new(), BTreeMap::new());
+    for (id, geometry) in geometries {
         // Sketch points have no span and cannot split a profile carrier. A point
         // named by a boundary still fails the carrier lookup below.
-        .filter(|(_, g)| text(g, "kind") != Some("point"))
-        .map(|(id, g)| {
-            Curve::read(g)
-                .map(|c| (id.clone(), c))
-                .map_err(|e| format!("entity {id}: {e}"))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+        if text(geometry, "kind") == Some("point") {
+            continue;
+        }
+        match Curve::read(geometry) {
+            Ok(curve) => drop(curves.insert(id.clone(), curve)),
+            Err(why) => drop(unread.insert(id.as_str(), format!("entity {id}: {why}"))),
+        }
+    }
     let mut uses = Vec::new();
     let mut spans: Vec<(Curve, Curve)> = Vec::new();
     let mut duplicates = 0;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
-        let c = *curves
-            .get(id)
-            .ok_or_else(|| format!("fragment carrier {id} is not stated"))?;
+        let c = *curves.get(id).ok_or_else(|| {
+            let why = unread.get(id).cloned();
+            why.unwrap_or_else(|| format!("fragment carrier {id} is not stated"))
+        })?;
         let (mut a, mut b) = c.bounds();
         if let Some(f) = edge.get("fragment") {
             let k = f
@@ -780,6 +784,9 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
             if let Some(ends) = f.get("ends") {
                 (a, b) = stated_span(c, ends)?;
             } else {
+                if let Some(why) = unread.values().next() {
+                    return Err(why.clone());
+                }
                 let mut cuts = Vec::new();
                 for (other, d) in &curves {
                     if other == id || c.same_carrier(*d) {
@@ -1206,6 +1213,30 @@ mod tests {
         );
         assert_eq!(ring(&boundary, &curves).unwrap(), expected);
         assert!(ring(&json!([{"entity":"p"}]), &curves).is_err());
+    }
+    #[test]
+    fn a_curve_of_an_unread_kind_stops_only_pieces_it_may_cut() {
+        let line = |a: [f64; 2], b: [f64; 2]| json!({"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}});
+        let mut curves = BTreeMap::from([
+            ("base".to_owned(), line([0., 0.], [8., 0.])),
+            ("side".to_owned(), line([4., 0.], [0., 3.])),
+            ("back".to_owned(), line([0., 3.], [0., 0.])),
+        ]);
+        let boundary = |fragment: Value| {
+            json!([{"entity":"base","fragment":fragment,"reversed":false},
+                {"entity":"side","reversed":false}, {"entity":"back","reversed":false}])
+        };
+        let stated =
+            boundary(json!({"index":0,"count":2,"ends":[{"u":0.,"v":0.},{"u":4.,"v":0.}]}));
+        let counted = boundary(json!({"index":0,"count":2}));
+        let expected = ring(&stated, &curves).unwrap();
+        assert_eq!(ring(&counted, &curves).unwrap(), expected);
+        curves.insert("free".into(), json!({"kind":"nurbs"}));
+        assert_eq!(ring(&stated, &curves).unwrap(), expected);
+        for refused in [counted, json!([{"entity":"free","reversed":false}])] {
+            let why = ring(&refused, &curves).unwrap_err();
+            assert!(why.contains("intersections with nurbs"), "{why}");
+        }
     }
     #[test]
     fn overlapping_circles_prove_lens_and_crescent() {

@@ -275,9 +275,15 @@ fn a_split_target_may_resolve_to_several_bodies() {
             "native":{"codec":"f3d","value":{"kind":"integers","value":[12]}},
             "resolved":bodies}]}})
     };
-    let bodies = |ids: &[&str]| json!(ids.iter().map(|id| json!({"kind":"body","value":id})).collect::<Vec<_>>());
+    let bodies = |ids: &[&str]| {
+        json!(ids
+            .iter()
+            .map(|id| json!({"kind":"body","value":id}))
+            .collect::<Vec<_>>())
+    };
     let tool = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"face","value":"test:model:face#1"}}]}});
+        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"face","value":"test:model:face#1"}]}]}});
     let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
         "targets":targets(bodies(&["test:model:body#4","test:model:body#3","test:model:body#1"])),
         "tools":{"kind":"geometry","tools":tool,"extend":{"kind":"extended"}},
@@ -364,7 +370,8 @@ fn a_split_target_that_states_its_doubt_is_still_refused() {
                 "candidates":[{"kind":"body","value":"test:model:body#1"},
                     {"kind":"body","value":"test:model:body#3"}]}}]}},
         "tools":{"kind":"geometry","tools":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
-            {"target":{"kind":"face","value":"test:model:face#1"}}]}},
+            {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"face","value":"test:model:face#1"}]}]}},
             "extend":{"kind":"extended"}},
         "kept":{"kind":"all","value":{"form":"bodies"}}},
         "native_options":{},"source_settings":{}}});
@@ -389,7 +396,8 @@ fn a_face_split_target_may_resolve_to_several_faces() {
             "resolved":[{"kind":"face","value":"test:model:face#1"},
                 {"kind":"face","value":"test:model:face#2"}]}])),
         "tools":{"kind":"geometry","tools":picks(json!([
-            {"target":{"kind":"face","value":"test:model:face#1"}}])),
+            {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"face","value":"test:model:face#1"}]}])),
             "extend":{"kind":"extended"}},
         "kept":{"kind":"all","value":{"form":"faces"}},
         "method":{"kind":"intersect"}},

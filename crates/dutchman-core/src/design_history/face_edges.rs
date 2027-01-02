@@ -1,10 +1,11 @@
 //! A blend selection that names faces and means every edge around them.
 use super::json::{kind, payload, text};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SMOOTH: f64 = 1e-6;
+/// How far apart, in millimeters, two places may be and still be the same.
+const NEAR: f64 = 1e-6;
 /// The most edges of a stored state a selection is read against.
 const LIMIT: usize = 10_000;
 
@@ -106,6 +107,20 @@ pub(super) fn stated(
     }))
 }
 
+/// Whether `operation` is a blend with edges given by a rule that states no result.
+pub(super) fn by_rule(operation: &Value) -> bool {
+    let sets = ["sets", "groups"].map(|key| payload(operation).get(key).and_then(Value::as_array));
+    matches!(kind(operation), Some("fillet" | "chamfer"))
+        && sets.into_iter().flatten().flatten().any(|set| {
+            let picks = set.pointer("/edges/picks");
+            picks.and_then(kind) == Some("rule")
+                && picks
+                    .and_then(|picks| picks.pointer("/value/resolved"))
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+        })
+}
+
 /// The one state `feature` starts from, where the projection stored exactly one.
 pub(super) fn input_state<'a>(feature: &str, topologies: &'a [Value]) -> Option<&'a Value> {
     let mut inputs = topologies.iter().filter(|state| {
@@ -130,8 +145,9 @@ pub(super) fn runs_on_from(
     if neighbours.is_empty() {
         return Some(None);
     }
+    let after = after?;
     let held: BTreeSet<&str> = after
-        .and_then(|state| state.get("edges"))
+        .get("edges")
         .and_then(Value::as_array)
         .filter(|held| held.len() <= LIMIT)?
         .iter()
@@ -141,15 +157,60 @@ pub(super) fn runs_on_from(
     if !edges.iter().all(|edge| !held.contains(edge)) {
         return None;
     }
-    let taken = neighbours
-        .iter()
-        .filter(|edge| !held.contains(*edge))
-        .count();
+    let mut taken = 0;
+    for (sample, end) in &neighbours {
+        let edge = text(sample, "edge")?;
+        if !held.contains(edge) && !shortened(sample, end, before, after)? {
+            taken += 1;
+        }
+    }
     match taken {
         0 => Some(Some(false)),
         taken if taken == neighbours.len() => Some(Some(true)),
         _ => None,
     }
+}
+
+/// Whether the state `after` the blend holds what is left of the edge `sample` from its end
+/// `far` on, under a new id, as the blend ran out into it: an edge of its kind that ends there
+/// in its direction. `None` where the direction of an edge that ends there is not known.
+fn shortened(sample: &Value, far: &str, before: &Value, after: &Value) -> Option<bool> {
+    let known: BTreeSet<&str> = samples(before)
+        .filter_map(|sample| text(sample, "edge"))
+        .collect();
+    let at = xyz(sample.get(far)?)?;
+    let along = tangent_at(sample, far)?;
+    let sampled: BTreeSet<&str> = samples(after)
+        .filter_map(|left| text(left, "edge"))
+        .collect();
+    // One whose course is not known may be it.
+    let listed = after.get("edges").and_then(Value::as_array)?;
+    let mut open = listed
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|edge| !known.contains(edge) && !sampled.contains(edge));
+    for left in samples(after) {
+        if text(left, "edge").is_none_or(|edge| known.contains(edge)) {
+            continue;
+        }
+        for end in ["start", "end"] {
+            let there = left.get(end).and_then(xyz).is_some_and(|there| {
+                let apart = there.iter().zip(&at).map(|(a, b)| (a - b) * (a - b));
+                apart.sum::<f64>().sqrt() <= NEAR
+            });
+            match tangent_at(left, end) {
+                _ if !there => {}
+                Some(other) if parallel(along, other) => {
+                    if text(left, "curve_kind") == text(sample, "curve_kind") {
+                        return Some(true);
+                    }
+                }
+                Some(_) => {}
+                None => open = true,
+            }
+        }
+    }
+    (!open).then_some(false)
 }
 
 /// The reading two parts of one selection prove, where they prove the same one.
@@ -214,37 +275,44 @@ fn edges_around<'a>(face: &str, state: &'a Value) -> Result<Vec<&'a str>, String
     Ok(edges)
 }
 
-/// The edges of `state` outside `edges` that go on tangent from an end of one of them: a blend
-/// that extends past `edges` runs on along those. `None` where an edge ends at no stated vertex
-/// or states no tangent, so what goes on from `edges` cannot be told.
-fn tangent_neighbours<'a>(edges: &[&str], state: &'a Value) -> Option<Vec<&'a str>> {
+/// The edges of `state` outside `edges` that go on tangent from an end of one of them, each with
+/// its other end: a blend that extends past `edges` runs on along those. `None` where an edge
+/// ends at no stated vertex or states no tangent, so what goes on from `edges` cannot be told.
+fn tangent_neighbours<'a>(
+    edges: &[&str],
+    state: &'a Value,
+) -> Option<Vec<(&'a Value, &'static str)>> {
     let held: BTreeSet<&str> = edges.iter().copied().collect();
     let ends = |sample: &Value| {
-        ["start", "end"].map(|at| {
+        [("start", "end"), ("end", "start")].map(|(at, far)| {
             let vertex = sample
                 .pointer(&format!("/ends_vertices/{at}"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            (vertex, tangent_at(sample, at))
+            (vertex, tangent_at(sample, at), far)
         })
     };
     let (inside, outside): (Vec<&Value>, Vec<&Value>) = samples(state)
         .partition(|sample| text(sample, "edge").is_some_and(|edge| held.contains(edge)));
-    let mut at_vertex: BTreeMap<String, Vec<(&str, Option<[f64; 3]>)>> = BTreeMap::new();
+    type Beside<'a> = Vec<(&'a Value, Option<[f64; 3]>, &'static str)>;
+    let mut at_vertex: BTreeMap<String, Beside> = BTreeMap::new();
     for sample in outside {
-        let edge = text(sample, "edge")?;
-        for (vertex, along) in ends(sample) {
+        for (vertex, along, far) in ends(sample) {
             // An edge that ends at no stated vertex may end at any.
-            at_vertex.entry(vertex?).or_default().push((edge, along));
+            let beside = at_vertex.entry(vertex?).or_default();
+            beside.push((sample, along, far));
         }
     }
-    let mut found: Vec<&str> = Vec::new();
+    let mut found: Vec<(&Value, &str)> = Vec::new();
     for sample in inside {
-        for (vertex, along) in ends(sample) {
+        for (vertex, along, _) in ends(sample) {
             let along = along?;
-            for (edge, other) in at_vertex.get(&vertex?).into_iter().flatten() {
-                if parallel(along, (*other)?) && !found.contains(edge) {
-                    found.push(edge);
+            for (other, direction, far) in at_vertex.get(&vertex?).into_iter().flatten() {
+                let again = found
+                    .iter()
+                    .any(|(known, _)| known["edge"] == other["edge"]);
+                if parallel(along, (*direction)?) && !again {
+                    found.push((other, far));
                 }
             }
         }
@@ -260,34 +328,79 @@ fn parallel(one: [f64; 3], other: [f64; 3]) -> bool {
     cross.iter().map(|value| value * value).sum::<f64>().sqrt() <= SMOOTH
 }
 
-/// The unit direction of a line or a circle at one of its ends.
+fn xyz(value: &Value) -> Option<[f64; 3]> {
+    Some([
+        value.get("x")?.as_f64()?,
+        value.get("y")?.as_f64()?,
+        value.get("z")?.as_f64()?,
+    ])
+}
+
+/// The unit direction of a line, a circle or a spline that runs its whole length, at one of its
+/// ends; which way along it is open.
 fn tangent_at(sample: &Value, at: &str) -> Option<[f64; 3]> {
-    let xyz = |value: &Value| {
-        Some([
-            value.get("x")?.as_f64()?,
-            value.get("y")?.as_f64()?,
-            value.get("z")?.as_f64()?,
-        ])
+    let carrier = || {
+        let curve = sample.pointer("/carrier/curve")?;
+        let inner = payload(curve);
+        Some(if inner.is_null() { curve } else { inner })
     };
     let along = match text(sample, "curve_kind")? {
         "line" => xyz(sample.get("tangent")?)?,
         "circle" => {
-            let circle = payload(sample.pointer("/carrier/curve")?);
-            let circle = if circle.is_null() {
-                sample.pointer("/carrier/curve")?
-            } else {
-                circle
-            };
+            let circle = carrier()?;
             let [a, b, c] = xyz(circle.get("axis").or_else(|| circle.get("normal"))?)?;
             let [ox, oy, oz] = xyz(circle.get("center")?)?;
             let [px, py, pz] = xyz(sample.get(at)?)?;
             let [x, y, z] = [px - ox, py - oy, pz - oz];
             [b * z - c * y, c * x - a * z, a * y - b * x]
         }
+        "nurbs" => spline_end(
+            carrier()?,
+            sample.pointer("/carrier/range")?,
+            sample.get(at)?,
+        )?,
         _ => return None,
     };
     let length = along.iter().map(|value| value * value).sum::<f64>().sqrt();
     (length > 0.0).then(|| along.map(|value| value / length))
+}
+
+/// The direction a spline leaves its end `at` in: towards the next pole. `None` unless the edge
+/// has the whole spline and that ends in its outermost poles.
+fn spline_end(curve: &Value, range: &Value, at: &Value) -> Option<[f64; 3]> {
+    let degree = usize::try_from(curve.get("degree")?.as_u64()?).ok()?;
+    let values =
+        |list: &Value| -> Option<Vec<f64>> { list.as_array()?.iter().map(Value::as_f64).collect() };
+    let knots = values(curve.get("knots")?)?;
+    let (first, last) = (*knots.first()?, *knots.last()?);
+    let clamped = curve.get("periodic").and_then(Value::as_bool) != Some(true)
+        && knots.iter().take_while(|knot| **knot == first).count() > degree
+        && knots.iter().rev().take_while(|knot| **knot == last).count() > degree;
+    let mut range = values(range)?;
+    range.sort_by(f64::total_cmp);
+    let whole = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (last - first);
+    if !clamped || !matches!(range.as_slice(), [a, b] if whole(*a, first) && whole(*b, last)) {
+        return None;
+    }
+    let poles = curve.pointer("/poles/points")?.as_array()?;
+    let mut poles: Vec<[f64; 3]> = poles
+        .iter()
+        .map(|pole| xyz(pole.get("point").unwrap_or(pole)))
+        .collect::<Option<_>>()?;
+    let at = xyz(at)?;
+    let apart = |[a, b, c]: [f64; 3], [x, y, z]: [f64; 3]| [x - a, y - b, z - c];
+    let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if length(apart(*poles.last()?, at)) < length(apart(*poles.first()?, at)) {
+        poles.reverse();
+    }
+    let end = *poles.first()?;
+    if length(apart(end, at)) > NEAR {
+        return None;
+    }
+    poles
+        .into_iter()
+        .map(|pole| apart(end, pole))
+        .find(|way| length(*way) > NEAR)
 }
 
 #[cfg(test)]
@@ -315,6 +428,8 @@ mod tests {
             let [x, y, z] = if at == 0 { spur } else { [0., 0., 1.] };
             rows.push(json!({"edge": format!("spur{at}"), "curve_kind": "line",
                 "tangent": {"x": x, "y": y, "z": z}, "faces": [format!("side{at}")],
+                "start": point(*from),
+                "end": {"x": from[0] + 5. * x, "y": from[1] + 5. * y, "z": 5. * z},
                 "ends_vertices": {"start": format!("v{at}"), "end": format!("w{at}")}}));
         }
         json!({"input_of": "blend", "faces": ["top"], "edge_geometry": rows})
@@ -442,6 +557,45 @@ mod tests {
                 .1,
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_tangent_edge_that_only_got_shorter_was_not_taken() {
+        let smooth = state([-1., 0., 0.]);
+        let rim = ["rim0", "rim1", "rim2", "rim3"];
+        let spur = samples(&smooth)
+            .find(|sample| sample["edge"] == "spur0")
+            .unwrap();
+        // The blend ran out into the spur: what is left of it has another id.
+        let mut left = spur.clone();
+        left["edge"] = json!("left");
+        left["start"]["x"] = json!(spur["start"]["x"].as_f64().unwrap() - 0.5);
+        let mut body = after(&["rim0", "rim1", "rim2", "rim3", "spur0"]);
+        body["edges"].as_array_mut().unwrap().push(json!("left"));
+        let runs_on = |body: &Value| runs_on_from(&rim, &smooth, Some(body));
+        // Where the new edge runs is not known.
+        assert_eq!(runs_on(&body), None);
+        body["edge_geometry"] = json!([left]);
+        assert_eq!(runs_on(&body), Some(Some(false)));
+        // An edge that leaves the far end another way is not the rest of it.
+        left["tangent"] = json!({"x": 0., "y": 0., "z": 1.});
+        body["edge_geometry"] = json!([left]);
+        assert_eq!(runs_on(&body), Some(Some(true)));
+    }
+
+    #[test]
+    fn a_whole_spline_leaves_its_ends_towards_the_next_poles() {
+        let point = |x: f64, y: f64| json!({"x": x, "y": y, "z": 0.});
+        let mut sample = json!({"edge": "arch", "curve_kind": "nurbs", "start": point(4., 0.),
+            "end": point(0., 0.), "carrier": {"range": [0., 1.], "curve": {"kind": "nurbs",
+                "degree": 2, "periodic": false, "knots": [0., 0., 0., 1., 1., 1.],
+                "poles": {"kind": "non_rational",
+                    "points": [point(0., 0.), point(0., 3.), point(4., 0.)]}}}});
+        assert_eq!(tangent_at(&sample, "end"), Some([0., 1., 0.]));
+        assert_eq!(tangent_at(&sample, "start"), Some([-0.8, 0.6, 0.]));
+        // A part of it ends between its poles.
+        sample["carrier"]["range"] = json!([0., 0.5]);
+        assert_eq!(tangent_at(&sample, "end"), None);
     }
 
     #[test]

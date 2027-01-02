@@ -14,12 +14,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
-use cadmpeg_ir::queries::state_view::ResolvedState;
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
-use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+use cadmpeg_ir::geometry::{
+    procedural_surfaces::ProceduralSurfaceDefinition, SolvedSurfaceGeometry,
+};
+use cadmpeg_ir::queries::state_view::ResolvedState;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
@@ -348,7 +350,8 @@ impl Shapes {
         let entities = next.iter().map(|shape| shape.edges.len() * 8).max();
         let bytes = crate::parallel::part_peak_bytes(entities.unwrap_or(0) as u64, 1);
         let workers = crate::parallel::workers(MEASURING, next.len(), bytes);
-        let found = crate::parallel::prepare_ordered(&next, workers, |shape| Ok::<_, ()>(of(shape)));
+        let found =
+            crate::parallel::prepare_ordered(&next, workers, |shape| Ok::<_, ()>(of(shape)));
         for (shape, found) in next.iter().zip(found) {
             self.measured.push(found.unwrap_or_else(|| of(shape)));
         }
@@ -1097,6 +1100,12 @@ pub(super) fn holders(records: &Topology) -> Holders<'_> {
     for surface in &records.surfaces {
         if let Some(made) = surface.geometry.procedural_construction() {
             hold(&mut held, made.as_str(), surface.id.as_str());
+        }
+    }
+    // The curve a surface is swept from bounds no face, and the surface cannot be read without it.
+    for made in &records.procedural_surfaces {
+        if let ProceduralSurfaceDefinition::Extrusion(swept) = made.definition() {
+            hold(&mut held, swept.directrix().as_str(), made.id.as_str());
         }
     }
     for curve in &records.curves {
