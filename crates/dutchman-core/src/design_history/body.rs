@@ -34,7 +34,7 @@ pub(super) fn project(
                 // Splitting input faces only partitions them, so a selection the mapper
                 // cannot use is handed on: the mapper leaves the step out with its reason.
                 let targets = if label == "split_face" {
-                    historical(row.get("targets"), feature, plan)
+                    historical_split(row.get("targets"), feature, plan)
                         .unwrap_or_else(|_| json!({"kind":"unresolved"}))
                 } else if row
                     .pointer("/targets/picks/value")
@@ -49,7 +49,7 @@ pub(super) fn project(
                     // body proof. It must not be guessed from the final geometry.
                     json!({"kind":"native"})
                 } else {
-                    let bodies = selection(row.get("targets"))?;
+                    let bodies = split_targets(row.get("targets"))?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
                         state.get("input_of").and_then(Value::as_str) == Some(feature)
                             && bodies.iter().all(|id| {
@@ -68,24 +68,33 @@ pub(super) fn project(
                     .get("tool")
                     .ok_or("its splitting tool is not resolved")?;
                 let tool = match kind(tool) {
-                    Some("plane") => {
-                        let id = tool
-                            .pointer("/value/plane")
-                            .and_then(Value::as_str)
-                            .ok_or("its splitting datum identity is missing")?;
-                        let datum = plan
-                            .features
-                            .get(id)
-                            .ok_or("its splitting datum is missing")?;
-                        if datum
-                            .pointer("/definition/operation/kind")
-                            .and_then(Value::as_str)
-                            != Some("datum")
-                        {
-                            return Err("its splitting feature is not a datum plane".into());
+                    Some("plane") => match tool.pointer("/value/plane") {
+                        Some(Value::String(id)) => {
+                            let datum = plan
+                                .features
+                                .get(id)
+                                .ok_or("its splitting datum is missing")?;
+                            if datum
+                                .pointer("/definition/operation/kind")
+                                .and_then(Value::as_str)
+                                != Some("datum")
+                            {
+                                return Err("its splitting feature is not a datum plane".into());
+                            }
+                            tool.clone()
                         }
-                        tool.clone()
-                    }
+                        Some(plane) => {
+                            let placed = || "its splitting plane is not placed";
+                            let origin = vector(plane.get("origin").ok_or_else(placed)?)
+                                .ok_or_else(placed)?;
+                            let normal = vector(plane.get("normal").ok_or_else(placed)?)
+                                .filter(|normal| normal.iter().any(|n| *n != 0.0))
+                                .ok_or_else(placed)?;
+                            json!({"kind":"plane","value":{"plane":
+                                {"origin":xyz(origin),"normal":xyz(normal)}}})
+                        }
+                        None => return Err("its splitting datum identity is missing".into()),
+                    },
                     Some("body") => {
                         json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
                     }
@@ -108,13 +117,20 @@ pub(super) fn project(
                             "a splitting face selection in this form is not supported yet".into(),
                         );
                     }
-                    Some("faces") => {
-                        json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
-                            if reason == "its input topology is missing" {
-                                "a splitting face selection in this form is not supported yet".to_owned()
-                            } else { reason }
-                        })?})
-                    }
+                    Some("faces") => match historical(Some(payload(tool)), feature, plan) {
+                        Ok(faces) => json!({"kind":"faces","value":faces}),
+                        // Only the witness plane is known: cut where the source recorded it.
+                        Err(reason) => match witness_plane(payload(tool)) {
+                            Some(plane) => plane,
+                            None if reason == "its input topology is missing" => {
+                                return Err(
+                                    "a splitting face selection in this form is not supported yet"
+                                        .into(),
+                                )
+                            }
+                            None => return Err(reason),
+                        },
+                    },
                     Some("sketch") if label == "split_face" => {
                         json!({"kind":"path","value":tool})
                     }
@@ -340,6 +356,35 @@ pub(super) fn project(
     dependencies.dedup();
     Ok((row, dependencies))
 }
+/// The plane a splitting tool states only as a witness: one native pick whose surface is a
+/// plane, naming no face. `None` for any other selection.
+fn witness_plane(selection: &Value) -> Option<Value> {
+    super::ops::refuse_stated(selection, &["at", "picks"], &[]).ok()?;
+    if selection.pointer("/at/kind")?.as_str()? != "input"
+        || selection.pointer("/picks/kind")?.as_str()? != "named"
+    {
+        return None;
+    }
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    super::ops::refuse_stated(pick, &["target", "native", "witness"], &[]).ok()?;
+    if kind(pick.get("target")?) != Some("native") || pick.get("resolved").is_some() {
+        return None;
+    }
+    let witness = pick.get("witness")?;
+    super::ops::refuse_stated(witness, &["surface"], &[]).ok()?;
+    let surface = witness
+        .get("surface")
+        .filter(|surface| kind(surface) == Some("plane"))?;
+    let origin = vector(surface.get("origin")?)?;
+    let normal = vector(surface.get("normal")?)?;
+    if normal == [0.0; 3] || !origin.iter().chain(&normal).all(|n| n.is_finite()) {
+        return None;
+    }
+    Some(json!({"kind":"plane","value":{"plane":{"origin":xyz(origin),"normal":xyz(normal)}}}))
+}
+
 /// Whether the selection names faces of its input state, none of which the source resolved.
 fn unpicked(selection: Option<&Value>) -> bool {
     selection.is_some_and(|value| {
@@ -363,6 +408,19 @@ pub(super) fn historical(
     feature: &str,
     plan: &Plan,
 ) -> Result<Value, String> {
+    historical_selection(selection, feature, plan, false)
+}
+/// A split works on every face its picks resolve to, so its targets may name several, and a
+/// pick's native name beside its resolved face is only provenance.
+fn historical_split(selection: Option<&Value>, feature: &str, plan: &Plan) -> Result<Value, String> {
+    historical_selection(selection, feature, plan, true)
+}
+fn historical_selection(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+    split: bool,
+) -> Result<Value, String> {
     let mut states = plan
         .input_topologies
         .iter()
@@ -374,8 +432,9 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        split,
         super::json::state_input_after(state),
+        split,
     )?;
     let held = state
         .get("faces")
@@ -599,14 +658,20 @@ pub(super) fn input_bodies(
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     named(value, "body")
 }
+/// A split's targets: one pick may resolve to several bodies, and every one is a target. A
+/// native name beside a resolved body is only provenance.
+fn split_targets(value: Option<&Value>) -> Result<Vec<String>, String> {
+    named_with_resolved_native(value, "body", true, None, true)
+}
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
-    named_with_resolved_native(value, expected, false, None)
+    named_with_resolved_native(value, expected, false, None, false)
 }
 fn named_with_resolved_native(
     value: Option<&Value>,
     expected: &str,
     allow_native: bool,
     input_after: Option<&str>,
+    several: bool,
 ) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
     if value.as_object().is_none_or(|fields| {
@@ -635,7 +700,7 @@ fn named_with_resolved_native(
             if let Some(resolved) = pick
                 .get("resolved")
                 .and_then(Value::as_array)
-                .filter(|rows| rows.len() == 1)
+                .filter(|rows| several || rows.len() == 1)
             {
                 for target in resolved
                     .iter()
@@ -683,30 +748,34 @@ fn named_with_resolved_native(
                 "a native {expected} reference is not supported yet"
             ));
         }
-        let id = if let Some(resolved) = pick.get("resolved") {
-            let [resolved] = resolved
+        let ids: Vec<&str> = if let Some(resolved) = pick.get("resolved") {
+            let resolved = resolved
                 .as_array()
-                .map(Vec::as_slice)
-                .ok_or("its selection identities are malformed")?
-            else {
+                .ok_or("its selection identities are malformed")?;
+            if resolved.is_empty() || (!several && resolved.len() != 1) {
                 return Err("its selection must resolve to one identity per pick".into());
-            };
-            if kind(resolved) != Some(expected) {
-                return Err("its selection resolves to another topology kind".into());
             }
-            payload(resolved).as_str()
+            let mut ids = Vec::new();
+            for entity in resolved {
+                if kind(entity) != Some(expected) {
+                    return Err("its selection resolves to another topology kind".into());
+                }
+                ids.push(payload(entity).as_str().ok_or("its body identity is missing")?);
+            }
+            ids
         } else {
             if target.as_object().is_none_or(|v| v.len() != 2) || kind(target) != Some(expected) {
                 return Err("its selection does not name bodies".into());
             }
-            payload(target).as_str()
+            vec![payload(target).as_str().ok_or("its body identity is missing")?]
+        };
+        for id in ids {
+            let id = (!id.is_empty()).then_some(id).ok_or("its body identity is missing")?;
+            if !seen.insert(id) {
+                return Err("its body selection repeats a body".into());
+            }
+            out.push(id.to_owned());
         }
-        .filter(|id| !id.is_empty())
-        .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
-            return Err("its body selection repeats a body".into());
-        }
-        out.push(id.to_owned());
     }
     Ok(out)
 }
@@ -736,10 +805,13 @@ pub(super) fn topology_target(target: &Value, expected: &str) -> bool {
 fn selection_kind(pick: &Value) -> Option<&Value> {
     match pick.get("resolved") {
         Some(value) => {
-            let [entity] = value.as_array()?.as_slice() else {
-                return None;
-            };
-            entity.get("kind")
+            // A split target may resolve to several entities: they are all one kind.
+            let entities = value.as_array()?;
+            let first = entities.first()?.get("kind")?;
+            entities
+                .iter()
+                .all(|entity| entity.get("kind") == Some(first))
+                .then_some(first)
         }
         None => pick.pointer("/target/kind"),
     }
@@ -1149,7 +1221,7 @@ fn combine_selection(
             Vec::new(),
         ));
     }
-    let bodies = named_with_resolved_native(Some(value), "body", true, None)
+    let bodies = named_with_resolved_native(Some(value), "body", true, None, false)
         .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     // The state stored before the step holds the body under the same identity: that names it
     // whichever steps made and changed it since. A body of another component is in no state of

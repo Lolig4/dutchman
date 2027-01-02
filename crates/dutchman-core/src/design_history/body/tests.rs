@@ -260,6 +260,151 @@ fn a_body_split_keeps_every_piece_by_faces_or_by_sketch_curves() {
 }
 
 #[test]
+fn a_split_target_may_resolve_to_several_bodies() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1","test:model:body#3","test:model:body#4"],
+        "faces":["test:model:face#1","test:model:face#2"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let targets = |bodies: Value| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[12]}},
+            "resolved":bodies}]}})
+    };
+    let bodies = |ids: &[&str]| json!(ids.iter().map(|id| json!({"kind":"body","value":id})).collect::<Vec<_>>());
+    let tool = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"face","value":"test:model:face#1"}}]}});
+    let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":targets(bodies(&["test:model:body#4","test:model:body#3","test:model:body#1"])),
+        "tools":{"kind":"geometry","tools":tool,"extend":{"kind":"extended"}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
+        "native_options":{},"source_settings":{}}});
+    assert_eq!(normalize(&operation).unwrap()["kind"], "split_body");
+    let (row, dependencies) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert!(dependencies.is_empty());
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"historical","value":{"state":"input",
+            "bodies":["test:model:body#4","test:model:body#3","test:model:body#1"]}})
+    );
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"faces","value":{"kind":"historical","value":{"state":"input",
+            "faces":["test:model:face#1"],"native":"design input faces"}}})
+    );
+    // A repeated body is no target list, and another topology kind is no body.
+    let repeated = targets(json!([{"kind":"body","value":"test:model:body#1"},
+        {"kind":"body","value":"test:model:body#1"}]));
+    let mut operation = operation.clone();
+    operation["value"]["mode"]["targets"] = repeated;
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("repeats a body"));
+    let mut mixed = targets(bodies(&["test:model:body#1"]));
+    mixed["picks"]["value"].as_array_mut().unwrap().push(json!({
+        "target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"face","value":"test:model:face#1"}]}));
+    let mut operation = operation.clone();
+    operation["value"]["mode"]["targets"] = mixed;
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("another topology kind"));
+}
+
+#[test]
+fn a_splitting_tool_known_only_by_its_witness_cuts_at_that_plane() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let tool = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[9]}},
+        "witness":{"curves":[],"surface":{"kind":"plane","origin":{"x":1,"y":2,"z":3},
+            "normal":{"x":0.6,"y":0,"z":0.8},"u_axis":{"x":0.8,"y":0,"z":-0.6}}}}]}});
+    let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+        "tools":{"kind":"geometry","tools":tool,"extend":{"kind":"extended"}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
+        "native_options":{},"source_settings":{}}});
+    assert_eq!(normalize(&operation).unwrap()["kind"], "split_body");
+    let (row, _) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"plane","value":{"plane":{"origin":{"x":1.0,"y":2.0,"z":3.0},
+            "normal":{"x":0.6,"y":0.0,"z":0.8}}}})
+    );
+}
+
+#[test]
+fn a_split_target_that_states_its_doubt_is_still_refused() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1","test:model:body#3"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    // The reader could not decide whether one record means one body or the other: its
+    // candidates are no target list, they are readings of one pick.
+    let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}],
+            "resolution":{"kind":"unresolved","reason":"multiple_candidates",
+                "candidates":[{"kind":"body","value":"test:model:body#1"},
+                    {"kind":"body","value":"test:model:body#3"}]}}]}},
+        "tools":{"kind":"geometry","tools":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"face","value":"test:model:face#1"}}]}},
+            "extend":{"kind":"extended"}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
+        "native_options":{},"source_settings":{}}});
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("resolution"));
+}
+
+#[test]
+fn a_face_split_target_may_resolve_to_several_faces() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1"],
+        "faces":["test:model:face#1","test:model:face#2"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let picks = |rows: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows}});
+    let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":picks(json!([{"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"face","value":"test:model:face#1"},
+                {"kind":"face","value":"test:model:face#2"}]}])),
+        "tools":{"kind":"geometry","tools":picks(json!([
+            {"target":{"kind":"face","value":"test:model:face#1"}}])),
+            "extend":{"kind":"extended"}},
+        "kept":{"kind":"all","value":{"form":"faces"}},
+        "method":{"kind":"intersect"}},
+        "native_options":{},"source_settings":{}}});
+    assert_eq!(normalize(&operation).unwrap()["kind"], "split_face");
+    let (row, _) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"historical","value":{"state":"input",
+            "faces":["test:model:face#1","test:model:face#2"],
+            "native":"design input faces"}})
+    );
+}
+
+#[test]
 fn removed_bodies_are_bodies_of_the_input_state() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
