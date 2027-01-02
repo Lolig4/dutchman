@@ -35,6 +35,29 @@ pieces would change the lofted surface";
 const SEVERAL_LOOPS: &str = "a loft section that takes several loops of its sketch is not mapped \
 yet: whether the inner loops are holes in the lofted shape is not known";
 
+/// Why a loft through sections of several holes each needs a recorded body: SolidCraft pairs the
+/// holes of its sections by their places, and the source does not say how it pairs them.
+const PAIRING: &str = "a loft through sections with several holes each is not mapped without a \
+recorded body: which hole goes with which is not known";
+
+/// How many holes the regions of a section have together.
+fn holes(section: &Value) -> usize {
+    let regions = section
+        .pointer("/value/regions")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    regions
+        .iter()
+        .filter_map(|region| {
+            region
+                .get("holes")
+                .or_else(|| region.get("hole_boundaries"))
+        })
+        .filter_map(Value::as_array)
+        .map(Vec::len)
+        .sum()
+}
+
 /// How many of its sketch's loops a section selects, when it selects whole loops by kind
 /// (the whole sketch, or a list of its profiles). Other selections name their regions.
 fn loops_selected(section: &Value, ctx: &Context) -> usize {
@@ -219,6 +242,18 @@ pub(crate) fn map(
         if reference.get("kind").and_then(Value::as_str) == Some("native") {
             return Err("its loft section is a native profile: cadmpeg has not supplied a resolved boundary or point; this profile is not supported yet".to_owned());
         }
+        // SolidCraft lofts a section with its holes, and says so where the sections' holes do not
+        // match in number. Its surface loft has walls around the outline only.
+        let holes = holes(reference);
+        if holes > 0 && surface {
+            return Err("surface lofts through regions with holes are not mapped yet".to_owned());
+        }
+        if holes > 1
+            && super::captured_centers(feature, ctx).is_none()
+            && super::infer::measured_result(feature, ctx).is_none()
+        {
+            return Err(PAIRING.to_owned());
+        }
         let (sketch_id, profiles) =
             if reference.get("kind").and_then(Value::as_str) == Some("historical_faces") {
                 super::face_profile::map(
@@ -298,7 +333,10 @@ pub(crate) fn map(
 mod tests {
     use std::collections::BTreeMap;
 
+    use serde_json::{json, Value};
+
     use super::super::sketch::{Curve, Mapped, Shape};
+    use super::Context;
 
     fn curve(id: &str, pieces: Vec<Curve>) -> Curve {
         Curve {
@@ -328,9 +366,114 @@ mod tests {
         }
     }
 
+    /// A sketch of rectangles, each a profile of its own: name, lower and upper corner.
+    fn rect_sketch(
+        sketch_id: &str,
+        feature_id: u64,
+        z: f64,
+        rects: &[(&str, [f64; 2], [f64; 2])],
+    ) -> (Value, Vec<Value>, Mapped) {
+        let mut profiles = Vec::new();
+        let mut entities = Vec::new();
+        let mut shapes = BTreeMap::new();
+        let mut curve_num = 1u64;
+        for (prefix, lo, hi) in rects {
+            let pts = [
+                [lo[0], lo[1]],
+                [hi[0], lo[1]],
+                [hi[0], hi[1]],
+                [lo[0], hi[1]],
+            ];
+            let mut members = Vec::new();
+            for i in 0..4 {
+                let a = pts[i];
+                let b = pts[(i + 1) % 4];
+                let eid = format!("{sketch_id}:{prefix}-{i}");
+                let cid = format!("l{curve_num}");
+                curve_num += 1;
+                entities.push(json!({
+                    "id": eid,
+                    "sketch": sketch_id,
+                    "geometry": {"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}
+                }));
+                members.push(json!({"entity": eid, "reversed": false}));
+                shapes.insert(
+                    eid,
+                    Shape::Curve(Curve {
+                        pieces: Vec::new(),
+                        index: (curve_num - 2) as usize,
+                        id: cid,
+                        kind: "line",
+                        start: Some(0),
+                        end: Some(1),
+                        center: None,
+                    }),
+                );
+            }
+            profiles.push(Value::Array(members));
+        }
+        let row = json!({
+            "id": sketch_id,
+            "placement": {"frame": {
+                "origin": {"x": 0.0, "y": 0.0, "z": z},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+            }},
+            "profiles": profiles,
+        });
+        let mapped = Mapped {
+            feature: feature_id,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, z],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            point_displacement: 0.0,
+            points: Vec::new(),
+            shapes,
+        };
+        (row, entities, mapped)
+    }
+
+    #[test]
+    fn a_section_keeps_its_holes_and_several_need_a_recorded_body() {
+        let outline = ("o", [-15.0, -10.0], [15.0, 10.0]);
+        let hole = |name, x: f64| (name, [x - 2.0, -2.0], [x + 2.0, 2.0]);
+        let rects = [outline, hole("i", -6.0), hole("j", 6.0)];
+        let (s1, mut entities, m1) = rect_sketch("s1", 1, 0.0, &rects);
+        let (s2, more, m2) = rect_sketch("s2", 2, 25.0, &rects);
+        entities.extend(more);
+        let model = json!({"sketches": [s1, s2], "sketch_entities": entities});
+        let run = |holes: &[u64], solid: bool| {
+            let mut ctx = Context::new(&model);
+            ctx.sketches.insert("s1".to_owned(), m1.clone());
+            ctx.sketches.insert("s2".to_owned(), m2.clone());
+            ctx.next_id = 3;
+            let feature = json!({"id": "f", "name": "Loft"});
+            let section = |sketch: &str| {
+                json!({"kind": "profile", "value": {"kind": "sketch_regions", "value": {"sketch": sketch,
+                    "regions": [{"kind": "loops", "outer": 0, "holes": holes}]}}})
+            };
+            let definition = json!({"solid": solid, "op": "new_body",
+                "sections": [section("s1"), section("s2")]});
+            super::map(&feature, &definition, &mut ctx, &mut Vec::new())
+        };
+        let ring = run(&[1], true).unwrap();
+        for section in ring["sections"].as_array().unwrap() {
+            assert_eq!(section["profiles"]["type"], "whole_boundaries");
+            assert_eq!(
+                section["profiles"]["profiles"][0]["holes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+        assert!(run(&[1], false).unwrap_err().contains("surface"));
+        assert!(run(&[1, 2], true).unwrap_err().contains("which hole"));
+    }
+
     #[test]
     fn whole_sections_count_loops_missing_from_the_profile_table() {
-        use serde_json::json;
         let mut entities = Vec::new();
         for offset in [0.0, 3.0] {
             let points = [

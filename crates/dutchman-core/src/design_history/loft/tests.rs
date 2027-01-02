@@ -238,7 +238,8 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
         ["form"];
     *form = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
         {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[],"holes":[[]]}}}}]}});
-    assert!(operand(&doc).unwrap_err().contains("regions with holes"));
+    // The holes of a region are left to the writer, which knows how the sections pair up.
+    assert!(operand(&doc).is_ok());
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"sketch","value":"test:design:sketch#1"},"context":{}}]}});
     assert!(operand(&doc).unwrap_err().contains("selection contexts"));

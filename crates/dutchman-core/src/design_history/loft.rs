@@ -186,30 +186,12 @@ impl Selections<'_> {
                 let owner = text(payload(target), "sketch").ok_or("a loft region has no sketch")?;
                 self.sketch(owner)?;
                 if picks.iter().any(|p| {
-                    p.pointer("/target/value/region/holes")
-                        .and_then(Value::as_array)
-                        .is_none_or(|holes| !holes.is_empty())
-                }) {
-                    return Err("loft regions with holes are not supported yet".into());
-                }
-                if picks.iter().any(|p| {
                     p.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region")
                         || p.pointer("/target/value/sketch").and_then(Value::as_str) != Some(owner)
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
                 let selected = self.projected.selected(selection, owner);
-                // One stated boundary can turn out to be an outline with holes in it.
-                if selected
-                    .pointer("/value/regions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| r.get("holes").or_else(|| r.get("hole_boundaries")))
-                    .any(|holes| holes.as_array().is_some_and(|holes| !holes.is_empty()))
-                {
-                    return Err("loft regions with holes are not supported yet".into());
-                }
                 return Ok(super::sketch::whole_loops_as_profiles(selected));
             }
             if !path && kind(target) == Some("native") && picks.len() == 1 {
