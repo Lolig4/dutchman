@@ -2413,18 +2413,34 @@ pub(crate) fn prove(
                     if pending.angle_chamfer && !square(input, edge, edges, square_faces(b)) {
                         return Err(unsquare(pending, input, edge, edges));
                     }
-                    let hits = bodies
-                        .iter()
-                        .flat_map(|(_, edges)| edges)
-                        .filter(|other| {
-                            if straight(other) {
-                                on_segment(edge.mid, (other.start, other.end))
-                            } else {
-                                near(edge.mid, other.mid)
-                            }
-                        })
-                        .count();
-                    if hits != 1 {
+                    if through(edge.mid, bodies) != 1 {
+                        return Err(INPUT_MANY.to_owned());
+                    }
+                    chosen.push((b, e));
+                    picks.push(edge.mid);
+                }
+                continue;
+            }
+        }
+        if !input.straight
+            && !pending.path
+            && !pending.trimmed
+            && !pending.angle_chamfer
+            && pending.unequal.is_none()
+        {
+            if let Some(chain) = arc_chain(input, bodies)? {
+                for (b, e) in chain {
+                    let edge = bodies
+                        .get(b)
+                        .and_then(|(_, edges)| edges.get(e))
+                        .ok_or(INPUT)?;
+                    if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                        return Err(
+                            "its rebuilt edge path exceeds the blend limit or repeats an edge"
+                                .to_owned(),
+                        );
+                    }
+                    if through(edge.mid, bodies) != 1 {
                         return Err(INPUT_MANY.to_owned());
                     }
                     chosen.push((b, e));
@@ -2473,9 +2489,8 @@ pub(crate) fn prove(
         let resized = pending.trimmed
             && input.straight
             && straight(edge)
-            && (on_segment(edge.start, input.ends) && on_segment(edge.end, input.ends)
-                || on_segment(input.ends.0, (edge.start, edge.end))
-                    && on_segment(input.ends.1, (edge.start, edge.end)));
+            && (within((edge.start, edge.end), input.ends)
+                || within(input.ends, (edge.start, edge.end)));
         // Its ends and its curve are proven then; its length differs by what the ends slid.
         let slid = !pending.path && slid(input, edge, edges);
         if !resized && !slid {
@@ -2943,6 +2958,106 @@ fn straight_chain(
         }) {
             return Err(INPUT_MANY.to_owned());
         }
+    }
+    Ok(chains.pop())
+}
+
+/// How many rebuilt edges pass through `point`, the middle of one of them.
+fn through(point: V3, bodies: &ReplayedBodies) -> usize {
+    bodies
+        .iter()
+        .flat_map(|(_, edges)| edges)
+        .filter(|other| {
+            if straight(other) {
+                on_segment(point, (other.start, other.end))
+            } else {
+                near(point, other.mid)
+            }
+        })
+        .count()
+}
+
+/// The edges one circular input edge is in pieces as: SolidCraft ends an edge at the seam of the
+/// round wall beside it, where the source's edge runs on. As [`straight_chain`], only a whole
+/// partition without gaps or overlaps on exactly one body is taken.
+fn arc_chain(
+    input: &Input,
+    bodies: &ReplayedBodies,
+) -> Result<Option<Vec<(usize, usize)>>, String> {
+    // Of the input edges, only circular arcs are as long as the circle through their points.
+    let Some((center, normal)) = arc_length(input.point, input.ends, input.tangent)
+        .filter(|length| same_length(*length, input.length))
+        .and_then(|_| circle_through(input.point, input.ends))
+    else {
+        return Ok(None);
+    };
+    let (Some(x), tau) = (unit(sub(input.ends.0, center)), std::f64::consts::TAU) else {
+        return Err(INPUT_SOURCE.to_owned());
+    };
+    let y = unit(cross(normal, x)).ok_or(INPUT_SOURCE)?;
+    let circle = Circle {
+        center,
+        radius: distance(input.point, center),
+        normal,
+        x,
+        y,
+    };
+    let slack = TOLERANCE / circle.radius;
+    // How far round from the first end a point of the circle lies, in the direction the edge runs.
+    let back = circle
+        .angle(input.point)
+        .zip(circle.angle(input.ends.1))
+        .ok_or(INPUT_SOURCE)
+        .map(|(middle, end)| middle.rem_euclid(tau) > end.rem_euclid(tau))?;
+    let round = |point: V3| {
+        let angle = circle.angle(point)?;
+        let angle = if back { -angle } else { angle }.rem_euclid(tau);
+        Some(if tau - angle <= slack { 0.0 } else { angle })
+    };
+    let whole = round(input.ends.1).ok_or(INPUT_SOURCE)?;
+    let mut chains = Vec::new();
+    for (b, (_, edges)) in bodies.iter().enumerate() {
+        let mut pieces = Vec::new();
+        for (e, edge) in edges.iter().enumerate() {
+            if straight(edge) || near(edge.start, edge.end) {
+                continue;
+            }
+            let (Some(start), Some(mid), Some(end)) =
+                (round(edge.start), round(edge.mid), round(edge.end))
+            else {
+                continue;
+            };
+            let (from, to) = (start.min(end), start.max(end));
+            let least = distance(edge.start, edge.mid) + distance(edge.mid, edge.end);
+            if to <= whole + slack
+                && from < mid
+                && mid < to
+                && edge.length + TOLERANCE >= least
+                && edge.length <= circle.radius * (to - from) + TOLERANCE
+                && (edge.circle.is_none() || circle.interval(edge).is_some())
+            {
+                pieces.push((from, to, e));
+            }
+        }
+        if pieces.len() < 2 {
+            continue;
+        }
+        if pieces.len() > LIMIT {
+            return Err(INPUT_MANY.to_owned());
+        }
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut covered = 0.0;
+        let complete = pieces.iter().all(|(from, to, _)| {
+            let joined = (from - covered).abs() <= slack;
+            covered = *to;
+            joined
+        });
+        if complete && (covered - whole).abs() <= slack {
+            chains.push(pieces.into_iter().map(|(_, _, e)| (b, e)).collect());
+        }
+    }
+    if chains.len() > 1 {
+        return Err(INPUT_MANY.to_owned());
     }
     Ok(chains.pop())
 }
@@ -4208,6 +4323,11 @@ fn on_segment_tolerant(point: V3, (a, b): Segment) -> bool {
     near(point, add(a, scale(direction, t)))
 }
 
+/// Whether `part` runs inside `whole`. An end both share may lie a rounding error past it.
+fn within(part: Segment, whole: Segment) -> bool {
+    on_segment_tolerant(part.0, whole) && on_segment_tolerant(part.1, whole)
+}
+
 fn on_segment(point: V3, (a, b): Segment) -> bool {
     let direction = sub(b, a);
     let length2 = dot(direction, direction);
@@ -4830,6 +4950,12 @@ mod tests {
         let mut trimmed = pending.clone();
         trimmed.trimmed = true;
         assert_eq!(super::prove(&trimmed, &shortened, &[]).unwrap().len(), 2);
+        // The end no earlier group took may come back a rounding error past where it was.
+        let mut flush = shortened.clone();
+        flush[1].1[0].start[2] = -1e-12;
+        flush[1].1[0].length = 9.0 + 1e-12;
+        flush[1].1[0].mid[2] = 4.5;
+        assert_eq!(super::prove(&trimmed, &flush, &[]).unwrap().len(), 2);
         // A concave round before it can also run an edge on past its ends, on one line.
         let run_on = |from: f64, to: f64| {
             let mut bodies = shortened.clone();
@@ -7703,6 +7829,42 @@ mod tests {
             &arcs[0],
             &arcs
         ));
+    }
+
+    #[test]
+    fn an_arc_the_seam_of_its_round_wall_cuts_is_found_in_its_pieces() {
+        let point = |angle: f64| [3.0 * angle.cos(), 3.0 * angle.sin(), 0.0];
+        let arc = |from: f64, to: f64| crate::verify::ReplayedEdge {
+            mid: point(f64::midpoint(from, to)),
+            // As long as the two chords SolidCraft draws it with.
+            length: 12.0 * ((to - from) / 4.0).sin().abs(),
+            circle: None,
+            ..line(point(from), point(to))
+        };
+        let seam = line(point(0.0), [3.0, 0.0, 5.0]);
+        for (from, to) in [(-1.0, 1.0), (1.0, -1.0), (-2.5, 2.5)] {
+            let mut input = recorded_as(&arc(from, to), false);
+            input.point = [3.0, 0.0, 0.0];
+            input.tangent = [0.0, 1.0, 0.0];
+            input.length = 3.0 * f64::abs(to - from);
+            let pending = proof(vec![input]);
+            let found = |edges: Vec<crate::verify::ReplayedEdge>| {
+                super::prove(&pending, &vec![("A".to_owned(), edges)], &[])
+            };
+            let (first, second) = (arc(from, 0.0), arc(to, 0.0));
+            let pieces = [first.clone(), seam.clone(), second.clone()];
+            assert_eq!(
+                found(pieces.to_vec()).unwrap()[0].points,
+                [first.mid, second.mid],
+                "{from} to {to}"
+            );
+            // Not with a part missing, an overlap, or the same pieces on another body.
+            assert!(found(vec![first.clone(), seam.clone()]).is_err());
+            let over = arc(to, from / 10.0);
+            assert!(found(vec![first, over, seam.clone()]).is_err());
+            let twice = ["A", "B"].map(|name| (name.to_owned(), pieces.to_vec()));
+            assert!(super::prove(&pending, &twice.to_vec(), &[]).is_err());
+        }
     }
 
     fn arc_edge() -> crate::verify::ReplayedEdge {
