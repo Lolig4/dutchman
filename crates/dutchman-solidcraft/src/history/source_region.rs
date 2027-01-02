@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::crossing::Piece;
 use super::region_points;
-use super::sketch::{dot, number, Mapped, P2, V3};
+use super::sketch::{dot, Mapped, P2, V3};
 use super::Context;
 
 /// The field of a candidate feature that names the sketch and the regions found on it.
@@ -193,17 +193,12 @@ fn found(
 /// The regions of `sketch` over which the recorded bodies show the extrude `reading` took or
 /// added material. This needs no outline: each region of the sketch is asked for itself.
 fn by_material(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) -> Option<Found> {
-    let definition = super::operation(reading);
-    // Where the extrude begins, from the sketch's plane along its normal.
-    let start = definition.get("start");
-    let lift = match start
-        .and_then(|start| start.get("kind"))
-        .and_then(Value::as_str)
-    {
-        None | Some("profile_plane") => 0.0,
-        Some("offset_profile_plane") => start.and_then(|start| number(start.get("offset")))?,
-        Some(_) => return None,
-    };
+    // Where the extrude begins and ends is counted from the plane of this sketch.
+    let mut definition = super::operation(reading).clone();
+    definition.as_object_mut()?.insert(
+        "profile".to_owned(),
+        json!({"kind": "planar", "value": {"kind": "sketch_regions", "value": {"sketch": sketch}}}),
+    );
     let into = ctx.sketches.get(sketch)?;
     let row = written
         .iter()
@@ -218,16 +213,9 @@ fn by_material(reading: &Value, sketch: &str, ctx: &Context, written: &[Value]) 
         .unzip();
     let pieces = pieces.concat();
     let points = region_points::every(&pieces)?;
-    let world: Vec<V3> = points
-        .iter()
-        .map(|&[u, v]| {
-            let mut normal = into.normal.into_iter();
-            into.world([u, v])
-                .map(|at| at + lift * normal.next().unwrap_or(0.0))
-        })
-        .collect();
+    let world: Vec<V3> = points.iter().map(|&at| into.world(at)).collect();
     let changed =
-        super::recovered_profile::changed_over(reading, definition, ctx, into.normal, &world)
+        super::recovered_profile::changed_over(reading, &definition, ctx, into.normal, &world)
             .ok()?;
     let picked: Vec<P2> = points
         .into_iter()
@@ -645,6 +633,18 @@ mod tests {
         before: Vec<Value>,
         after: Vec<Value>,
     ) -> Option<Vec<P2>> {
+        let start = (FLAT, json!({"kind": "profile_plane"}));
+        by_bodies_from(start, op, more, before, after)
+    }
+
+    /// The same for a sketch in another plane and an extrude that starts elsewhere.
+    fn by_bodies_from(
+        (plane, start): (Frame, Value),
+        op: &str,
+        more: &[Value],
+        before: Vec<Value>,
+        after: Vec<Value>,
+    ) -> Option<Vec<P2>> {
         let mut entities = vec![
             line("a", [0.0, 0.0], [10.0, 0.0]),
             line("b", [10.0, 0.0], [10.0, 10.0]),
@@ -652,7 +652,7 @@ mod tests {
             line("d", [0.0, 10.0], [0.0, 0.0]),
         ];
         entities.extend_from_slice(more);
-        let (row, mapped) = drawn(1, FLAT, &entities);
+        let (row, mapped) = drawn(1, plane, &entities);
         let bodies: Vec<Value> = before
             .into_iter()
             .map(|mut body| {
@@ -669,7 +669,7 @@ mod tests {
         let mut ctx = Context::new(&model);
         ctx.sketches.insert("s".to_owned(), mapped);
         let reading = json!({"id": "x", "definition": {"kind": "operation", "value": {
-            "kind": "extrude", "value": {"op": op, "start": {"kind": "profile_plane"},
+            "kind": "extrude", "value": {"op": op, "start": start,
             "direction": {"kind": "profile_normal"},
             "extent": {"kind": "one_sided",
                 "side": {"termination": {"kind": "blind", "length": 4.0}}}}}}});
@@ -721,8 +721,24 @@ mod tests {
         let ends = [[[0.0, 0.0], [3.0, 10.0]], [[7.0, 0.0], [10.0, 10.0]]];
         let cut = by_bodies("cut", &across, vec![whole.clone()], vec![middle.clone()]).unwrap();
         assert!(one_in_each(&cut, &ends), "{cut:?}");
-        let joined = by_bodies("join", &across, vec![middle], vec![whole.clone()]).unwrap();
+        let joined = by_bodies("join", &across, vec![middle.clone()], vec![whole.clone()]).unwrap();
         assert!(one_in_each(&joined, &ends), "{joined:?}");
+        // The sketch lies below the body, and the extrude starts above it.
+        let below = ([0.0, 0.0, -2.5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let plane = json!({"origin": {"x": 9.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let bodies = || (vec![whole.clone()], vec![middle.clone()]);
+        for start in [
+            json!({"kind": "offset_profile_plane", "offset": 2.5}),
+            json!({"kind": "from_plane", "plane": plane}),
+        ] {
+            let (before, after) = bodies();
+            let cut = by_bodies_from((below, start), "cut", &across, before, after).unwrap();
+            assert!(one_in_each(&cut, &ends), "{cut:?}");
+        }
+        let (before, after) = bodies();
+        let low = (below, json!({"kind": "profile_plane"}));
+        assert!(by_bodies_from(low, "cut", &across, before, after).is_none());
         // The region around a part that stays, and not the part.
         let post = [
             line("e", [4.0, 4.0], [6.0, 4.0]),
