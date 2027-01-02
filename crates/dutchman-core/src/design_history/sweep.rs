@@ -660,7 +660,8 @@ fn extent_row(extent: &Value) -> Result<Value, String> {
     let mut row = serde_json::Map::new();
     for (source, target) in [("along", "along_fraction"), ("against", "against_fraction")] {
         if let Some(value) = extent.get(source) {
-            row.insert(target.into(), json!(number(value)?));
+            // A share of more than all of the path ends where the path ends.
+            row.insert(target.into(), json!(number(value)?.min(1.0)));
         }
     }
     Ok(Value::Object(row))
