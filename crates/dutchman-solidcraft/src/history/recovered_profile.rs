@@ -127,6 +127,7 @@ impl Face<'_> {
     /// Whether both faces lie on one surface with their material on the same side: what is
     /// left of a face that a feature split keeps its surface under a new identity.
     fn continues(&self, other: &Face) -> bool {
+        let reversed = |row: &Value| row.get("sense").and_then(Value::as_str) == Some("reversed");
         match (self.plane, other.plane, self.cylinder, other.cylinder) {
             (Some((n, o)), Some((m, p)), _, _) => {
                 norm(sub(n, m)) <= ANGLE && dot(sub(o, p), n).abs() <= NEAR
@@ -136,12 +137,13 @@ impl Face<'_> {
                     return false;
                 };
                 let off = sub(o, p);
-                let reversed =
-                    |row: &Value| row.get("sense").and_then(Value::as_str) == Some("reversed");
                 norm(cross(a, b)) <= ANGLE
                     && (r - s).abs() <= NEAR
                     && norm(sub(off, scale(b, dot(off, b)))) <= NEAR
                     && reversed(self.row) == reversed(other.row)
+            }
+            (None, None, None, None) => {
+                self.recorded == other.recorded && reversed(self.row) == reversed(other.row)
             }
             _ => false,
         }
@@ -305,6 +307,14 @@ fn start_height(feature: &Value, definition: &Value, ctx: &Context) -> Option<f6
     distance_to_end(feature, definition, &end, ctx)
 }
 
+/// A point of `plane` where it is square to `normal`.
+fn parallel_plane(plane: &Value, normal: V3) -> Option<V3> {
+    let across = unit(v3(plane.get("normal"))?)?;
+    (norm(cross(across, normal)) <= ANGLE)
+        .then(|| v3(plane.get("origin")))
+        .flatten()
+}
+
 /// How far the plane or plane face that `termination` names lies from the profile plane, along
 /// the travel of the first side. `None` unless it is square to the travel.
 fn distance_to_end(
@@ -318,14 +328,7 @@ fn distance_to_end(
     let end = match termination.get("kind").and_then(Value::as_str)? {
         "to_face" => super::faces::square_end(ctx, feature, termination.get("face"), normal)?,
         "to_shape" => super::faces::square_end(ctx, feature, termination.get("target"), normal)?,
-        "to_plane" => {
-            let plane = termination.get("plane")?;
-            let across = unit(v3(plane.get("normal"))?)?;
-            if norm(cross(across, normal)) > ANGLE {
-                return None;
-            }
-            v3(plane.get("origin"))?
-        }
+        "to_plane" => parallel_plane(termination.get("plane")?, normal)?,
         _ => return None,
     };
     let offset = termination
@@ -1788,14 +1791,15 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     let length = span.total;
     let own = |why: &str| format!("{WHY}: {why}");
     // Boundaries of every face of both bodies.
+    // One that is not read is left without edges: it only matters on a face that changed.
     let after_edges: Vec<Vec<Edge>> = faces
         .iter()
-        .map(|face| tables.boundary(face.row))
-        .collect::<Result<_, _>>()?;
+        .map(|face| tables.boundary(face.row).unwrap_or_default())
+        .collect();
     let before_edges: Vec<Vec<Edge>> = before_faces
         .iter()
-        .map(|face| before.boundary(face.row))
-        .collect::<Result<_, _>>()?;
+        .map(|face| before.boundary(face.row).unwrap_or_default())
+        .collect();
     let held = before.face_slots();
     let kept = tables.face_slots();
     let mut changed: Vec<(&Face, &[Edge], Change)> = Vec::new();
@@ -1823,20 +1827,26 @@ fn from_changes(given: &Given<'_, '_>) -> Result<(Vec<Candidate>, Vec<Option<Red
     if changed.is_empty() {
         return Err(own("the feature changes no face of the body, so its recorded bodies show nothing of its profile"));
     }
-    if changed
-        .iter()
-        .any(|(face, ..)| face.plane.is_none() && face.cylinder.is_none())
-    {
+    if let Some((face, ..)) = changed.iter().find(|(_, edges, _)| edges.is_empty()) {
+        tables.boundary(face.row).and(before.boundary(face.row))?;
+    }
+    // What is left of a face that was there may have any surface: it is a round the feature
+    // passes, or one it took away. Only what the feature made is a wall or an end of it.
+    if changed.iter().any(|(face, _, change)| {
+        *change == Change::Added
+            && face.plane.is_none()
+            && face.cylinder.is_none()
+            && face.swept.is_none()
+            && !before_faces.iter().any(|old| face.continues(old))
+    }) {
         return Err(own(
-            "a face the feature changes is neither a plane nor a cylinder",
+            "a face the feature makes is neither a plane nor a cylinder nor swept straight",
         ));
     }
     // The axes every changed face runs along or is square to.
     let mut axes: Vec<V3> = Vec::new();
     for (face, ..) in &changed {
-        if let Some(axis) = face.cylinder {
-            axes.push(axis);
-        }
+        axes.extend(face.cylinder.or(face.swept));
     }
     let normals: Vec<V3> = changed
         .iter()
@@ -4245,23 +4255,15 @@ pub(super) fn volume(body: &Value) -> Option<Recorded> {
 
 /// Whether every edge of `b` is an edge of `a` moved by `by`, and the counts agree.
 fn congruent(a: &[Edge], b: &[Edge], by: V3) -> bool {
-    let close = |p: V3, q: V3| norm(sub(add(p, by), q)) <= NEAR;
-    let ends = |p: (V3, V3), q: (V3, V3)| {
-        (close(p.0, q.0) && close(p.1, q.1)) || (close(p.0, q.1) && close(p.1, q.0))
-    };
-    let shape = Edge::ends;
-    let same_kind = |p: &Edge, q: &Edge| match (p, q) {
-        (Edge::Line { .. }, Edge::Line { .. }) => true,
-        (Edge::Circle { radius: r, .. }, Edge::Circle { radius: s, .. })
-        | (Edge::Arc { radius: r, .. }, Edge::Arc { radius: s, .. }) => (r - s).abs() <= NEAR,
-        _ => false,
+    let same = |p: &Edge, q: &Edge| match (p, q) {
+        // Each end face stores its own fit of one curve.
+        (Edge::Free(p), Edge::Free(q)) => p.same(q) || p.beside(q),
+        _ => same_edge(p, q),
     };
     a.len() == b.len()
         && a.iter().all(|p| {
-            b.iter()
-                .filter(|q| same_kind(p, q) && ends(shape(p), shape(q)))
-                .count()
-                == 1
+            let p = p.clone().moved(by);
+            b.iter().filter(|q| same(&p, q)).count() == 1
         })
 }
 
@@ -4509,6 +4511,40 @@ pub(in crate::history) mod tests {
         // The rest of the ellipse between the same ends is another edge.
         let rest = elliptical(axis, u, 1.4, 0.3 + TAU, (ends.1, ends.0));
         assert!(!same_edge(&edge, &only_edge(&rest).unwrap()));
+    }
+
+    #[test]
+    fn end_faces_are_compared_along_ellipses_and_free_curves() {
+        let (axis, u, by) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 4.0]);
+        let ends = (ellipse_point(axis, u, 0.3), ellipse_point(axis, u, 1.4));
+        let arc = only_edge(&elliptical(axis, u, 0.3, 1.4, ends)).unwrap();
+        let free = |poles: &[V3], knots: Value, range: [f64; 2]| {
+            let point = |[x, y, z]: &V3| json!({"x": x, "y": y, "z": z});
+            let points: Vec<Value> = poles.iter().map(point).collect();
+            let curve = json!({"degree": 2, "knots": knots, "poles": {"points": points}});
+            Edge::Free(free::Curve::read(&curve, range).unwrap())
+        };
+        let (a, b, c) = ([0.0, 0.0, 0.0], [5.0, 8.0, 0.0], [10.0, 0.0, 0.0]);
+        let whole = free(&[a, b, c], json!([0, 0, 0, 1, 1, 1]), [0.0, 1.0]);
+        // The same arch with a knot in its middle, run from the other end.
+        let split = [c, [7.5, 4.0, 0.0], [2.5, 4.0, 0.0], a];
+        let split = free(&split, json!([0, 0, 0, 1, 2, 2, 2]), [0.0, 2.0]);
+        let lower = free(
+            &[a, [5.0, 7.9, 0.0], c],
+            json!([0, 0, 0, 1, 1, 1]),
+            [0.0, 1.0],
+        );
+        let up = |edge: &Edge| edge.clone().moved(by);
+        assert!(congruent(
+            &[arc.clone(), whole.clone()],
+            &[up(&split), up(&arc)],
+            by
+        ));
+        assert!(!congruent(
+            &[arc.clone(), whole],
+            &[up(&lower), up(&arc)],
+            by
+        ));
     }
 
     #[test]
@@ -6263,12 +6299,25 @@ pub(in crate::history) mod tests {
     }
 
     /// Maps the cut `depth` deep that turns `before` into `after`.
-    fn cut_between(mut before: Value, mut after: Value, depth: f64) -> Result<Value, String> {
+    fn cut_between(before: Value, after: Value, depth: f64) -> Result<Value, String> {
+        chosen_cut_between(None, before, after, depth)
+    }
+
+    fn chosen_cut_between(
+        choice: Option<u64>,
+        mut before: Value,
+        mut after: Value,
+        depth: f64,
+    ) -> Result<Value, String> {
         before["consumed_by"] = json!("cut");
         after["produced_by"] = json!("cut");
         let model = json!({"history_bodies": [before, after]});
         let mut ctx = Context::testing(&model);
-        map(&json!({"id": "cut"}), &blind(depth, "cut"), &mut ctx)?;
+        let mut feature = json!({"id": "cut"});
+        if let Some(choice) = choice {
+            feature["recovered_choice"] = json!(choice);
+        }
+        map(&feature, &blind(depth, "cut"), &mut ctx)?;
         Ok(ctx.extra.remove(0))
     }
 
@@ -6396,6 +6445,45 @@ pub(in crate::history) mod tests {
                 "side {side}"
             );
         }
+    }
+
+    #[test]
+    fn a_round_face_or_unread_edge_beside_a_cut_does_not_hide_its_profile() {
+        let bodies = || [chamfered(Some([2.0, 2.0]), 3), chamfered(None, 3)];
+        let slanted = |row: &Value| {
+            let normal = v3(row.pointer("/geometry/value/normal")).unwrap();
+            normal[0].abs() > 0.1 && normal[2].abs() > 0.1
+        };
+        // The slanted face as a round: both bodies have it, and the cut only passes it.
+        let [before, after] = bodies().map(|mut body| {
+            let surfaces = body["topology"]["surfaces"].as_array_mut().unwrap();
+            let row = surfaces.iter_mut().find(|row| slanted(row)).unwrap();
+            row["geometry"]["value"] = json!({"kind": "torus", "center": xyz([9.0, 0.0, 0.0]),
+                "axis": xyz([0.0, 1.0, 0.0]), "major_radius": 9.0, "minor_radius": 1.0});
+            body
+        });
+        // The round is no plane that bounds the cut, so two profiles are left to the replay.
+        let why = cut_between(before.clone(), after.clone(), 2.0).unwrap_err();
+        assert!(why.contains("2 profiles fit them"), "{why}");
+        let sketch = chosen_cut_between(Some(0), before, after, 2.0).unwrap();
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
+        // An edge of the far end that is not read stops nothing either.
+        let unread = |mut body: Value, far: f64| {
+            let curves = body["topology"]["curves"].as_array_mut().unwrap();
+            let row = curves.iter_mut().find(|row| {
+                let line = &row["geometry"]["value"];
+                let (at, way) = (
+                    v3(line.get("origin")).unwrap(),
+                    v3(line.get("direction")).unwrap(),
+                );
+                at[0] == far && way[0].abs() < 1e-9
+            });
+            row.unwrap()["geometry"]["value"] = json!({"kind": "unknown"});
+            body
+        };
+        let [before, after] = bodies();
+        let sketch = cut_between(unread(before, 0.0), unread(after, 0.0), 2.0).unwrap();
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
     }
 
     #[test]

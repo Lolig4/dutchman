@@ -232,6 +232,37 @@ impl Curve {
             .then_some(height)
     }
 
+    /// Whether both run along one another from end to end, however each is stored.
+    pub(super) fn beside(&self, other: &Self) -> bool {
+        // The lines through the points of a curve pass beside it: by no more than the points
+        // of each pair of lines lie beside the line over both.
+        let off = |p: V3, a: V3, b: V3| {
+            let way = sub(b, a);
+            let size = dot(way, way);
+            let share = if size > 0.0 {
+                (dot(sub(p, a), way) / size).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            norm(sub(p, add(a, scale(way, share))))
+        };
+        let bow = |curve: &Self| {
+            let threes = curve.along.windows(3);
+            threes.fold(0.0, |most: f64, three| match three {
+                [a, p, b] => most.max(off(*p, *a, *b)),
+                _ => most,
+            })
+        };
+        let reach = NEAR + bow(self).max(bow(other));
+        let covers = |one: &Self, two: &Self| {
+            one.along.iter().all(|p| {
+                let mut lines = two.along.windows(2);
+                lines.any(|line| matches!(line, [a, b] if off(*p, *a, *b) <= reach))
+            })
+        };
+        covers(self, other) && covers(other, self)
+    }
+
     /// Whether both are one curve, whichever way each runs.
     pub(super) fn same(&self, other: &Self) -> bool {
         let near = |(a, b): (&V3, &V3)| norm(sub(*a, *b)) <= NEAR;
