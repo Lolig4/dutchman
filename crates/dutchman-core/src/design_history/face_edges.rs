@@ -1,9 +1,25 @@
 //! A blend selection that names faces and means every edge around them.
 use super::json::{kind, payload, text};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 const SMOOTH: f64 = 1e-6;
+/// The most edges of a stored state a selection is read against.
+const LIMIT: usize = 10_000;
+
+const UNSTATED: &str = "its edge selection does not state whether it extends past the edges of its faces, and a tangent edge may go on from them";
+const MIXED: &str = "its edge selection blends some of its edges on along their tangent chain and others only where they are, which one blend cannot state yet";
+
+/// A selection whose faces stand for the edges around them.
+pub(super) struct Stated {
+    pub(super) selection: Value,
+    /// Whether the blend runs on from those edges along the tangent edges that go on from
+    /// them, as the state stored after it shows: `Some(true)` where it took every one,
+    /// `Some(false)` where every one is still there, `None` where both readings select the
+    /// same edges or the source states the propagation itself.
+    pub(super) runs_on: Option<bool>,
+}
 
 /// `selection` with the faces its rule terms name replaced by the edges around them, read from
 /// the state the feature starts from. `None` where no such term stands in it, or where the
@@ -12,7 +28,8 @@ pub(super) fn stated(
     selection: &Value,
     feature: &str,
     topologies: &[Value],
-) -> Result<Option<Value>, String> {
+    after: Option<&Value>,
+) -> Result<Option<Stated>, String> {
     if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("rule")
         || selection
             .pointer("/picks/value/resolved")
@@ -38,13 +55,10 @@ pub(super) fn stated(
             "its edge selection names faces of a pinned state, whose edges are not read yet".into(),
         );
     }
-    let mut inputs = topologies.iter().filter(|state| {
-        text(state, "input_of") == Some(feature) && state.get("selection_at").is_none()
-    });
-    let (Some(state), None) = (inputs.next(), inputs.next()) else {
-        return Err("its edge selection names faces, and its historical input topology is missing or ambiguous".into());
-    };
-    let mut open = Vec::new();
+    let state = input_state(feature, topologies).ok_or(
+        "its edge selection names faces, and its historical input topology is missing or ambiguous",
+    )?;
+    let mut runs_on = None;
     for term in terms.iter_mut().filter(|term| around(term)) {
         let seeds = term
             .get("seeds")
@@ -70,16 +84,80 @@ pub(super) fn stated(
         fields.insert("rule".into(), json!({"kind": "explicit"}));
         fields.insert("seeds".into(), json!(seeds));
         if fields.get("propagation").is_none_or(Value::is_null) {
+            // Where the source does not state whether the blend runs on along tangent edges,
+            // the edges it takes are the whole chain only if each of them goes on from them
+            // already; otherwise the state stored after the blend says which of them it took.
             fields.insert("propagation".into(), json!({"kind": "off"}));
-            open.extend(edges);
+            let Some(proven) = runs_on_from(&edges, state, after) else {
+                return Err(UNSTATED.into());
+            };
+            runs_on = agree(runs_on, proven)?;
+            if proven == Some(true) {
+                fields.insert(
+                    "propagation".into(),
+                    json!({"kind": "connected", "value": {}}),
+                );
+            }
         }
     }
-    // The blend runs on along tangent edges. Where the source does not state whether it
-    // does, the edges must be the whole chain already.
-    if !open.is_empty() && !closed_under_tangency(&open, state) {
-        return Err("its edge selection does not state whether it extends past the edges of its faces, and a tangent edge may go on from them".into());
+    Ok(Some(Stated {
+        selection: read,
+        runs_on,
+    }))
+}
+
+/// The one state `feature` starts from, where the projection stored exactly one.
+pub(super) fn input_state<'a>(feature: &str, topologies: &'a [Value]) -> Option<&'a Value> {
+    let mut inputs = topologies.iter().filter(|state| {
+        text(state, "input_of") == Some(feature) && state.get("selection_at").is_none()
+    });
+    match (inputs.next(), inputs.next()) {
+        (Some(state), None) => Some(state),
+        _ => None,
     }
-    Ok(Some(read))
+}
+
+/// Whether the blend of `edges` runs on along the tangent edges that go on from them, as the
+/// state stored after it shows: those are gone where it took them, and still there, possibly
+/// shortened, where it did not. `None` where the recorded states cannot tell, `Some(None)` where
+/// no tangent edge goes on from them, so both readings select the same edges.
+pub(super) fn runs_on_from(
+    edges: &[&str],
+    before: &Value,
+    after: Option<&Value>,
+) -> Option<Option<bool>> {
+    let neighbours = tangent_neighbours(edges, before)?;
+    if neighbours.is_empty() {
+        return Some(None);
+    }
+    let held: BTreeSet<&str> = after
+        .and_then(|state| state.get("edges"))
+        .and_then(Value::as_array)
+        .filter(|held| held.len() <= LIMIT)?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    // A state that still holds an edge the blend takes is not the state this blend left.
+    if !edges.iter().all(|edge| !held.contains(edge)) {
+        return None;
+    }
+    let taken = neighbours
+        .iter()
+        .filter(|edge| !held.contains(*edge))
+        .count();
+    match taken {
+        0 => Some(Some(false)),
+        taken if taken == neighbours.len() => Some(Some(true)),
+        _ => None,
+    }
+}
+
+/// The reading two parts of one selection prove, where they prove the same one.
+pub(super) fn agree(one: Option<bool>, other: Option<bool>) -> Result<Option<bool>, String> {
+    match (one, other) {
+        (Some(one), Some(other)) if one != other => Err(MIXED.into()),
+        (one, other) => Ok(one.or(other)),
+    }
 }
 
 /// The one face of `state` a seed names.
@@ -136,8 +214,10 @@ fn edges_around<'a>(face: &str, state: &'a Value) -> Result<Vec<&'a str>, String
     Ok(edges)
 }
 
-/// Whether no edge outside `edges` goes on tangent from the end of one of them.
-fn closed_under_tangency(edges: &[&str], state: &Value) -> bool {
+/// The edges of `state` outside `edges` that go on tangent from an end of one of them: a blend
+/// that extends past `edges` runs on along those. `None` where an edge ends at no stated vertex
+/// or states no tangent, so what goes on from `edges` cannot be told.
+fn tangent_neighbours<'a>(edges: &[&str], state: &'a Value) -> Option<Vec<&'a str>> {
     let held: BTreeSet<&str> = edges.iter().copied().collect();
     let ends = |sample: &Value| {
         ["start", "end"].map(|at| {
@@ -150,27 +230,34 @@ fn closed_under_tangency(edges: &[&str], state: &Value) -> bool {
     };
     let (inside, outside): (Vec<&Value>, Vec<&Value>) = samples(state)
         .partition(|sample| text(sample, "edge").is_some_and(|edge| held.contains(edge)));
-    let mut at_vertex: std::collections::BTreeMap<String, Vec<Option<[f64; 3]>>> =
-        std::collections::BTreeMap::new();
+    let mut at_vertex: BTreeMap<String, Vec<(&str, Option<[f64; 3]>)>> = BTreeMap::new();
     for sample in outside {
+        let edge = text(sample, "edge")?;
         for (vertex, along) in ends(sample) {
             // An edge that ends at no stated vertex may end at any.
-            let Some(vertex) = vertex else { return false };
-            at_vertex.entry(vertex).or_default().push(along);
+            at_vertex.entry(vertex?).or_default().push((edge, along));
         }
     }
-    inside.into_iter().flat_map(ends).all(|(vertex, along)| {
-        let Some(vertex) = vertex else { return false };
-        at_vertex.get(&vertex).is_none_or(|beside| {
-            beside.iter().all(|other| match (along, other) {
-                (Some([a, b, c]), Some([x, y, z])) => {
-                    let cross = [b * z - c * y, c * x - a * z, a * y - b * x];
-                    cross.iter().map(|value| value * value).sum::<f64>().sqrt() > SMOOTH
+    let mut found: Vec<&str> = Vec::new();
+    for sample in inside {
+        for (vertex, along) in ends(sample) {
+            let along = along?;
+            for (edge, other) in at_vertex.get(&vertex?).into_iter().flatten() {
+                if parallel(along, (*other)?) && !found.contains(edge) {
+                    found.push(edge);
                 }
-                _ => false,
-            })
-        })
-    })
+            }
+        }
+    }
+    Some(found)
+}
+
+/// Whether two unit directions lie on one line, so one edge goes on into the other.
+fn parallel(one: [f64; 3], other: [f64; 3]) -> bool {
+    let [a, b, c] = one;
+    let [x, y, z] = other;
+    let cross = [b * z - c * y, c * x - a * z, a * y - b * x];
+    cross.iter().map(|value| value * value).sum::<f64>().sqrt() <= SMOOTH
 }
 
 /// The unit direction of a line or a circle at one of its ends.
@@ -243,36 +330,125 @@ mod tests {
             "value": {"terms": [term], "excluded": []}}})
     }
 
-    fn edges(selection: &Value, state: &Value) -> Result<Vec<String>, String> {
-        let read = stated(selection, "blend", std::slice::from_ref(state))?.unwrap();
-        let seeds = read.pointer("/picks/value/terms/0/seeds").unwrap();
-        Ok(seeds
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|seed| seed["target"]["value"].as_str().unwrap().to_owned())
-            .collect())
+    /// The edges the read selection names, and whether the blend runs on from them.
+    fn edges(
+        selection: &Value,
+        state: &Value,
+        after: Option<&Value>,
+    ) -> Result<(Vec<String>, Option<bool>), String> {
+        let read = stated(selection, "blend", std::slice::from_ref(state), after)?.unwrap();
+        let seeds = read
+            .selection
+            .pointer("/picks/value/terms/0/seeds")
+            .unwrap();
+        Ok((
+            seeds
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|seed| seed["target"]["value"].as_str().unwrap().to_owned())
+                .collect(),
+            read.runs_on,
+        ))
     }
 
     #[test]
     fn a_face_stands_for_the_edges_around_it() {
         let rim = ["rim0", "rim1", "rim2", "rim3"];
-        assert_eq!(edges(&selection(None), &state([0., 0., 1.])).unwrap(), rim);
+        assert_eq!(
+            edges(&selection(None), &state([0., 0., 1.]), None).unwrap(),
+            (
+                rim.iter()
+                    .map(|edge| (*edge).to_owned())
+                    .collect::<Vec<_>>(),
+                None
+            )
+        );
         // A tangent spur leaves open whether the blend runs on along it.
         let smooth = state([-1., 0., 0.]);
-        assert!(edges(&selection(None), &smooth)
+        assert!(edges(&selection(None), &smooth, None)
             .unwrap_err()
             .contains("tangent"));
         // Unless the source states it.
         let chain = json!({"kind": "connected", "value": {}});
-        assert_eq!(edges(&selection(Some(chain)), &smooth).unwrap(), rim);
+        assert_eq!(
+            edges(&selection(Some(chain)), &smooth, None).unwrap().0,
+            rim
+        );
+    }
+
+    /// The state stored after a blend: the edges it took are gone, the ones it left are here.
+    fn after(gone: &[&str]) -> Value {
+        let held: Vec<&str> = [
+            "rim0", "rim1", "rim2", "rim3", "spur0", "spur1", "spur2", "spur3",
+        ]
+        .into_iter()
+        .filter(|edge| !gone.contains(edge))
+        .collect();
+        json!({"id": "blend:design-result", "output_of": "blend", "edges": held})
+    }
+
+    /// The square face whose rim goes on into a tangent spur at the first and the third corner.
+    fn two_spurs() -> Value {
+        let mut state = state([-1., 0., 0.]);
+        for row in state["edge_geometry"].as_array_mut().unwrap() {
+            if row["edge"] == json!("spur2") {
+                row["tangent"] = json!({"x": -1., "y": 0., "z": 0.});
+            }
+        }
+        state
+    }
+
+    #[test]
+    fn the_stored_body_tells_whether_the_blend_ran_on_past_the_faces() {
+        let smooth = state([-1., 0., 0.]);
+        let rim = ["rim0", "rim1", "rim2", "rim3"];
+        // Every tangent edge that goes on from the rim is still there: it blends only the rim.
+        let listed = after(&rim);
+        assert_eq!(
+            edges(&selection(None), &smooth, Some(&listed)).unwrap().1,
+            Some(false)
+        );
+        // The blend took it too: it ran on along the tangent chain.
+        let chained = after(&["rim0", "rim1", "rim2", "rim3", "spur0"]);
+        assert_eq!(
+            edges(&selection(None), &smooth, Some(&chained)).unwrap().1,
+            Some(true)
+        );
+        // A state that still holds an edge the blend takes is not the one this blend left.
+        assert!(
+            edges(&selection(None), &smooth, Some(&after(&["rim0", "spur0"])))
+                .unwrap_err()
+                .contains("tangent")
+        );
+        // One tangent edge taken and one left leaves both readings open.
+        let mixed = after(&["rim0", "rim1", "rim2", "rim3", "spur0"]);
+        assert!(edges(&selection(None), &two_spurs(), Some(&mixed))
+            .unwrap_err()
+            .contains("tangent"));
+        // Both taken is the chain again.
+        let chained = after(&["rim0", "rim1", "rim2", "rim3", "spur0", "spur2"]);
+        assert_eq!(
+            edges(&selection(None), &two_spurs(), Some(&chained))
+                .unwrap()
+                .1,
+            Some(true)
+        );
+        // Both left is the listed reading.
+        let listed = after(&rim);
+        assert_eq!(
+            edges(&selection(None), &two_spurs(), Some(&listed))
+                .unwrap()
+                .1,
+            Some(false)
+        );
     }
 
     #[test]
     fn a_face_the_input_does_not_hold_names_no_edges() {
         let mut state = state([0., 0., 1.]);
         state["faces"] = json!([]);
-        assert!(edges(&selection(None), &state)
+        assert!(edges(&selection(None), &state, None)
             .unwrap_err()
             .contains("not proven"));
     }
@@ -290,7 +466,7 @@ mod tests {
             std::slice::from_ref(&state),
         );
         let read = read.pointer("/value/sets/0/edges").unwrap();
-        assert_eq!(edges(read, &state).unwrap().len(), 4);
+        assert_eq!(edges(read, &state, None).unwrap().0.len(), 4);
     }
 
     #[test]

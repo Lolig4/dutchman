@@ -424,6 +424,15 @@ set records that cannot be read or that disagree and do not pair with the groups
 curvature-continuous and weighted fillets that stop the history carry the Degraded loss
 `history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
 
+A fillet or chamfer whose rule names faces ("all edges of these faces") blends the edges around
+them. Where the source does not state whether the blend runs on along tangent edges, the body
+stored right after the feature answers it: every tangent edge that goes on from those faces and
+is still there means only the edges of the faces are blended, and one that is gone means the
+blend ran on along the chain and took it too. A tangent edge taken while another is left, no
+state stored right after the feature, or a state that still holds an edge the blend takes, keeps
+the history stopped there with `reason` naming the open tangent chain. A rule that picks edges
+directly and does not state whether it extends past them is read the same way.
+
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
 result before that geometry is removed. A wire owned by an earlier mapped sketch resolves

@@ -588,6 +588,21 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    // A blend whose edge selection names faces does not always state whether it ran on past
+    // them: the body stored right after the blend says which edges it took.
+    plan.blend_results = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .and_then(kind)
+                .is_some_and(|kind| matches!(kind, "fillet" | "chamfer"))
+        })
+        .filter_map(|id| Some((id.clone(), outputs_index.result_edges(id)?)))
+        .collect();
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
         // An explicit tool result names this feature's result independently of the
@@ -873,6 +888,9 @@ struct Plan {
     /// Delete Faces whose states before and after are stored.
     recorded_deletes: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
+    /// The edges of the state stored just after each blend, by feature id: the edges the blend
+    /// did not take prove whether it ran on past the edges its selection names.
+    blend_results: BTreeMap<String, Value>,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
     /// How many bodies the source saves that are not proven to be a solid or a sheet, where
@@ -1044,6 +1062,7 @@ impl Plan {
             recorded_deletes: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
+            blend_results: BTreeMap::new(),
             final_body_count: None,
             saved_general_count: 0,
             split_out: false,

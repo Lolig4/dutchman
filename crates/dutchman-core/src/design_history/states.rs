@@ -870,6 +870,12 @@ impl<'a> StateIndex<'a> {
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
     }
+    /// The edges of the state stored just after `feature`, by id: the body the feature left
+    /// keeps every edge it did not take, which tells a blend whether it ran on past the edges
+    /// its selection names. `None` where the design layer stores no state there.
+    pub(super) fn result_edges(&self, feature: &str) -> Option<Value> {
+        result_edges_in(self, feature)
+    }
     /// The one face of the state `feature` starts from that lies on `surface`; none where no
     /// face does, or several do.
     pub(super) fn input_face_on(
@@ -1220,6 +1226,23 @@ fn input_topology_in(
         fields.insert("input_after".to_owned(), json!(previous.as_str()));
     }
     Some(state)
+}
+
+/// The edge ids of the state stored just after `feature`. Sampling their geometry is not needed:
+/// the blend takes every edge it runs on along, and leaves the ones it does not.
+fn result_edges_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
+    let place = index.outputs.places.get(feature)?;
+    let evaluation = index.evaluations.at(place.scope, &place.after)?;
+    let state = index.resolve(evaluation)?;
+    let edges = &state.state.records().edges;
+    if edges.len() > most_sampled(index.ir.design.features.len()) {
+        return None;
+    }
+    Some(json!({
+        "id": format!("{feature}:design-result"),
+        "output_of": feature,
+        "edges": edges.iter().map(|edge| edge.id.as_str()).collect::<Vec<_>>(),
+    }))
 }
 
 /// Geometry sampling depends only on the resolved state, not the requesting feature.

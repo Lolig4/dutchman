@@ -70,6 +70,7 @@ pub(super) fn project(
             payload(operation),
             feature,
             &plan.input_topologies,
+            plan.blend_results.get(feature),
             plan.unevaluated_blends.contains(feature),
             binder,
         ),
@@ -1857,6 +1858,7 @@ fn blend(
     operation: &Value,
     feature: &str,
     topologies: &[Value],
+    after: Option<&Value>,
     unevaluated: bool,
     binder: &Binder<'_>,
 ) -> Projection {
@@ -1987,7 +1989,15 @@ fn blend(
                 map.insert("flip_direction".to_owned(), flip);
             }
         }
-        return blend(kind, &normalized, feature, topologies, unevaluated, binder);
+        return blend(
+            kind,
+            &normalized,
+            feature,
+            topologies,
+            after,
+            unevaluated,
+            binder,
+        );
     }
     refuse_blend_stated(
         kind,
@@ -2025,11 +2035,16 @@ fn blend(
             .then(|| carrier_edges(edges))
             .flatten()
             .transpose()?;
-        let edges = match carried {
-            Some(edges) => edges,
-            None => blend_edges(edges, feature, topologies)?,
+        let (edges, runs_on) = match carried {
+            Some(edges) => (edges, None),
+            None => blend_edges(edges, feature, topologies, after)?,
         };
         row.insert("edges".to_owned(), edges);
+        // The state stored after the blend keeps every tangent edge that goes on from these:
+        // the blend takes only the edges its selection names.
+        if runs_on == Some(false) {
+            row.insert("tangent_chain".to_owned(), json!(false));
+        }
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
             .get(key)
@@ -2168,14 +2183,19 @@ fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
         .flatten()
 }
 
-/// The picks a blend selection states, in source order. A rule's cached result is used when
-/// it is stated. Without one, only seeds of an explicit rule with propagation off are the
-/// edges themselves; a rule whose result the source does not state is refused by name. A pick
-/// that is an alias of another in the same selection adds no edge; one that did not resolve
-/// is refused.
-fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
+/// The picks a blend selection states, in source order, and whether the blend takes only them.
+/// A rule's cached result is used when it is stated. Without one, only seeds of an explicit rule
+/// are the edges themselves: a rule whose result the source does not state is refused by name,
+/// unless the state stored after the blend proves whether it ran on from them. A pick that is an
+/// alias of another in the same selection adds no edge; one that did not resolve is refused.
+fn blend_picks<'a>(
+    selection: &'a Value,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> Result<(Vec<&'a Value>, Option<bool>), String> {
     const EMPTY: &str = "its input edge selection is empty or exceeds the blend limit";
     let value = selection.pointer("/picks/value");
+    let mut runs_on = None;
     let listed = if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
         let stated = value
             .and_then(|rule| rule.get("resolved"))
@@ -2183,7 +2203,11 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
             .filter(|picks| !picks.is_empty());
         match stated {
             Some(picks) => picks.iter().collect(),
-            None => rule_seeds(value)?,
+            None => {
+                let (seeds, proven) = rule_seeds(value, before, after)?;
+                runs_on = proven;
+                seeds
+            }
         }
     } else {
         value
@@ -2218,11 +2242,16 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
     if picks.is_empty() {
         return Err(EMPTY.to_owned());
     }
-    Ok(picks)
+    Ok((picks, runs_on))
 }
 
 /// The seeds of a rule that states no result, where they are the whole selection.
-fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
+fn rule_seeds<'a>(
+    rule: Option<&'a Value>,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> Result<(Vec<&'a Value>, Option<bool>), String> {
+    const UNSTATED: &str = "its edge selection does not state whether it extends past its picks, which is not supported yet";
     let terms = rule
         .and_then(|rule| rule.get("terms"))
         .and_then(Value::as_array)
@@ -2236,6 +2265,7 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
         return Err("its edge selection removes edges by a rule whose result is not stated, which is not supported yet".to_owned());
     }
     let mut seeds = Vec::new();
+    let mut runs_on = None;
     for term in terms {
         if term.pointer("/rule/kind").and_then(Value::as_str) != Some("explicit") {
             return Err("its edge selection is a rule (edges of faces, loops, or other) whose result is not stated, which is not supported yet".to_owned());
@@ -2249,7 +2279,19 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
                 return Err("its edge selection continues past its picks only where it cannot end otherwise, which is not supported yet".to_owned())
             }
             _ => {
-                return Err("its edge selection does not state whether it extends past its picks, which is not supported yet".to_owned())
+                // Where the source does not state whether the blend runs on from the picks,
+                // the state stored after it says which edges it took.
+                let edges = term
+                    .get("seeds")
+                    .and_then(Value::as_array)
+                    .and_then(|seeds| picked_edges(seeds));
+                let proven = match (edges, before) {
+                    (Some(edges), Some(before)) => {
+                        super::face_edges::runs_on_from(&edges, before, after)
+                    }
+                    _ => None,
+                };
+                runs_on = super::face_edges::agree(runs_on, proven.ok_or_else(|| UNSTATED.to_owned())?)?;
             }
         }
         seeds.extend(
@@ -2258,7 +2300,20 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
                 .ok_or("its input edge selection is empty or exceeds the blend limit")?,
         );
     }
-    Ok(seeds)
+    Ok((seeds, runs_on))
+}
+
+/// The edges a term's seeds name, where every one of them is a whole edge.
+fn picked_edges(seeds: &[Value]) -> Option<Vec<&str>> {
+    seeds
+        .iter()
+        .map(|seed| {
+            let target = seed.get("target")?;
+            (kind(target) == Some("edge"))
+                .then(|| payload(target).as_str())
+                .flatten()
+        })
+        .collect()
 }
 
 /// Whether a connected propagation is the tangent chain SolidCraft runs a blend on along: one
@@ -2285,14 +2340,21 @@ fn connected_by_tangency(propagation: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
+/// The edges a blend group states, and whether it takes only them (`Some(false)`), as the state
+/// stored after the blend shows where the source does not state it.
+fn blend_edges(
+    selection: &Value,
+    feature: &str,
+    topologies: &[Value],
+    after: Option<&Value>,
+) -> Result<(Value, Option<bool>), String> {
     // An explicitly unread operand is a known blend with an unresolved pick.
     // Keep its dimensions and kind so the writer can explain the refusal.
     if selection == &json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}) {
-        return Ok(json!({"kind":"unresolved"}));
+        return Ok((json!({"kind":"unresolved"}), None));
     }
     if kind(selection) == Some("historical") {
-        return Ok(selection.clone());
+        return Ok((selection.clone(), None));
     }
     if !matches!(
         selection.pointer("/at/kind").and_then(Value::as_str),
@@ -2303,12 +2365,20 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let read = super::face_edges::stated(selection, feature, topologies)?;
-    let selection = read.as_ref().unwrap_or(selection);
-    let picks = blend_picks(selection)?;
+    let read = super::face_edges::stated(selection, feature, topologies, after)?;
+    let (selection, named_runs_on) = match &read {
+        Some(read) => (&read.selection, read.runs_on),
+        None => (selection, None),
+    };
+    let (picks, picked_runs_on) = blend_picks(
+        selection,
+        super::face_edges::input_state(feature, topologies),
+        after,
+    )?;
+    let runs_on = super::face_edges::agree(named_runs_on, picked_runs_on)?;
     if selection.pointer("/at/kind").and_then(Value::as_str) == Some("input") {
         if let Some(edges) = super::native_picks::generated_edges(&picks) {
-            return Ok(json!({"kind":"generated","value":{"edges":edges}}));
+            return Ok((json!({"kind":"generated","value":{"edges":edges}}), runs_on));
         }
     }
     let matches_input = |state: &&Value| {
@@ -2349,7 +2419,10 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             })
             .collect();
         if let Some(edges) = bounded {
-            return Ok(json!({"kind":"faces_edge","value":{"edges":edges}}));
+            return Ok((
+                json!({"kind":"faces_edge","value":{"edges":edges}}),
+                runs_on,
+            ));
         }
     }
     if input.is_none() && selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
@@ -2377,9 +2450,10 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     let mut edges = edges?;
     let mut seen = std::collections::HashSet::new();
     edges.retain(|id| seen.insert(*id));
-    Ok(
+    Ok((
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
-    )
+        runs_on,
+    ))
 }
 
 /// With no stored input state, a picked id names an edge of the final body only, so it cannot
@@ -2776,7 +2850,7 @@ mod blend_tests {
                 "inventor:nmx:synthetic:sketch-entity:point:role:18"}}});
         let selection =
             |pick: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-        let mapped = blend_edges(&selection(pick.clone()), "blend", &[]).unwrap();
+        let (mapped, _) = blend_edges(&selection(pick.clone()), "blend", &[], None).unwrap();
         assert_eq!(mapped["kind"], "generated");
         assert_eq!(mapped["value"]["edges"][0]["feature"], "producer");
         for (pointer, value) in [
@@ -2790,15 +2864,15 @@ mod blend_tests {
         ] {
             let mut bad = pick.clone();
             *bad.pointer_mut(pointer).unwrap() = value;
-            assert!(blend_edges(&selection(bad), "blend", &[]).is_err());
+            assert!(blend_edges(&selection(bad), "blend", &[], None).is_err());
         }
         for field in ["context", "domain", "witness", "resolved"] {
             let mut bad = pick.clone();
             bad[field] = json!({});
-            assert!(blend_edges(&selection(bad), "blend", &[]).is_err());
+            assert!(blend_edges(&selection(bad), "blend", &[], None).is_err());
         }
         let mixed = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick,{"target":{"kind":"native"}}]}});
-        assert!(blend_edges(&mixed, "blend", &[]).is_err());
+        assert!(blend_edges(&mixed, "blend", &[], None).is_err());
     }
 
     #[test]
@@ -2813,6 +2887,7 @@ mod blend_tests {
                 &operation,
                 "f",
                 &[],
+                None,
                 false,
                 &Binder::new(&Value::Null),
             )
@@ -2839,6 +2914,7 @@ mod blend_tests {
             &operation,
             "f",
             &[],
+            None,
             false,
             &Binder::new(&Value::Null),
         )
@@ -2851,9 +2927,9 @@ mod blend_tests {
         );
         let mut native = operation["sets"][0]["edges"].clone();
         native["native"] = json!(["unresolved source selection"]);
-        assert!(blend_edges(&native, "f", &[]).is_err());
+        assert!(blend_edges(&native, "f", &[], None).is_err());
         let current = json!({"at":{"kind":"current"},"picks":{"kind":"unread"}});
-        assert!(blend_edges(&current, "f", &[]).is_err());
+        assert!(blend_edges(&current, "f", &[], None).is_err());
     }
 
     #[test]
@@ -3195,24 +3271,24 @@ mod blend_tests {
         let mut state = json!({"id":"before","input_of":"blend","edges":["e"]});
         for geometry in [Value::Null, json!([])] {
             state["edge_geometry"] = geometry;
-            let projected = blend_edges(&selection, "blend", &[state.clone()]).unwrap();
+            let (projected, _) = blend_edges(&selection, "blend", &[state.clone()], None).unwrap();
             assert_eq!(projected["kind"], "faces_edge");
             assert_eq!(projected["value"]["edges"], json!([bounded["value"]]));
         }
         assert!(
-            blend_edges(&selection, "blend", &[state.clone(), state.clone()])
+            blend_edges(&selection, "blend", &[state.clone(), state.clone()], None)
                 .unwrap_err()
                 .contains("ambiguous")
         );
         // Stored samples remain authoritative when available.
         state["edge_geometry"] = json!([{"edge":"e"}]);
-        assert!(blend_edges(&selection, "blend", &[state]).is_err());
+        assert!(blend_edges(&selection, "blend", &[state], None).is_err());
         let mut pinned = selection.clone();
         pinned["at"] = json!({"kind":"pinned","value":"earlier"});
-        assert!(blend_edges(&pinned, "blend", &[]).is_err());
+        assert!(blend_edges(&pinned, "blend", &[], None).is_err());
         let mut scoped = selection;
         scoped["picks"]["value"][0]["domain"] = json!({});
-        assert!(blend_edges(&scoped, "blend", &[]).is_err());
+        assert!(blend_edges(&scoped, "blend", &[], None).is_err());
     }
 
     #[test]
@@ -3228,8 +3304,10 @@ mod blend_tests {
             }
             term
         };
-        let read =
-            |selection: &Value| blend_edges(selection, "blend", std::slice::from_ref(&state));
+        let read = |selection: &Value| {
+            blend_edges(selection, "blend", std::slice::from_ref(&state), None)
+                .map(|(edges, _)| edges)
+        };
         // Accepted: explicit seeds with propagation off are the edges.
         let off = rule(
             term(json!({"kind":"explicit"}), Some(json!({"kind":"off"}))),
@@ -3339,6 +3417,52 @@ mod blend_tests {
     }
 
     #[test]
+    fn the_stored_body_tells_whether_a_pick_runs_on_along_its_tangent_chain() {
+        // Two straight edges that go on into one another from one vertex: a blend of the first
+        // takes the second too where it runs on along tangent edges.
+        let line = |id: &str, from: f64, to: f64, start: &str, end: &str| {
+            json!({"edge": id, "curve_kind": "line",
+                "start": {"x": from, "y": 0., "z": 0.}, "end": {"x": to, "y": 0., "z": 0.},
+                "interior": {"x": (from + to) / 2., "y": 0., "z": 0.},
+                "tangent": {"x": 1., "y": 0., "z": 0.},
+                "ends_vertices": {"start": start, "end": end}})
+        };
+        let state = json!({"id": "before", "input_of": "blend", "edges": ["a", "b"],
+            "edge_geometry": [line("a", 0., 5., "v", "w"), line("b", 5., 10., "w", "x")]});
+        let after = |edges: Value| json!({"id": "blend:design-result", "output_of": "blend", "edges": edges});
+        let operation = json!({"groups": [{
+            "edges": {"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+                "terms":[{"rule":{"kind":"explicit"},
+                    "seeds":[{"target":{"kind":"edge","value":"a"}}]}],
+                "excluded":[]}}},
+            "radius": {"kind":"constant","radius":{"kind":"literal","value":1.0}}}]});
+        let read = |stored: Option<&Value>| {
+            blend(
+                "fillet",
+                &operation,
+                "blend",
+                std::slice::from_ref(&state),
+                stored,
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .map(|(row, _)| row["value"]["groups"][0].clone())
+        };
+        // The tangent edge is still there: the blend takes only the edge its selection names.
+        assert_eq!(
+            read(Some(&after(json!(["b"])))).unwrap()["tangent_chain"],
+            false
+        );
+        // It is gone: the blend ran on along the chain, which SolidCraft does by default.
+        assert!(read(Some(&after(json!([]))))
+            .unwrap()
+            .get("tangent_chain")
+            .is_none());
+        // With nothing stored after it, whether the blend ran on stays open.
+        assert!(read(None).unwrap_err().contains("whether it extends"));
+    }
+
+    #[test]
     fn native_blend_picks_prove_input_edges_and_rule_results() {
         let sample = json!({"edge":"input-edge","start":{"x":0.,"y":0.,"z":0.},"end":{"x":2.,"y":0.,"z":0.},"interior":{"x":1.,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.},"curve_kind":"line"});
         let witness = json!({"point":sample["interior"],"endpoints":[sample["start"],sample["end"]],"direction":sample["tangent"],"curves":[{"kind":"line","value":{}}]});
@@ -3346,8 +3470,15 @@ mod blend_tests {
         let mut pick = json!({"target":{"kind":"native"},"resolved":[{"kind":"edge","value":"input-edge"}],"witness":witness});
         let selection =
             |pick: &Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-        let check =
-            |pick: &Value| blend_edges(&selection(pick), "blend", std::slice::from_ref(&state));
+        let check = |pick: &Value| {
+            blend_edges(
+                &selection(pick),
+                "blend",
+                std::slice::from_ref(&state),
+                None,
+            )
+            .map(|(edges, _)| edges)
+        };
         assert_eq!(
             check(&pick).unwrap()["value"]["edges"],
             json!(["input-edge"])
@@ -3359,7 +3490,9 @@ mod blend_tests {
         );
         let rule = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[{"seeds":[{"target":{"kind":"native"}}]}],"excluded":[],"resolved":[pick]}}});
         assert_eq!(
-            blend_edges(&rule, "blend", std::slice::from_ref(&state)).unwrap()["value"]["edges"],
+            blend_edges(&rule, "blend", std::slice::from_ref(&state), None)
+                .unwrap()
+                .0["value"]["edges"],
             json!(["input-edge"])
         );
         for field in ["point", "direction", "endpoints", "curves"] {
@@ -3394,6 +3527,7 @@ mod blend_tests {
                 &operation,
                 "blend",
                 std::slice::from_ref(&state),
+                None,
                 false,
                 &Binder::new(&Value::Null),
             )
@@ -3423,6 +3557,7 @@ mod blend_tests {
             &operation,
             "blend",
             std::slice::from_ref(&state),
+            None,
             false,
             &Binder::new(&Value::Null),
         )
@@ -3434,6 +3569,7 @@ mod blend_tests {
                 &operation,
                 "blend",
                 std::slice::from_ref(&state),
+                None,
                 false,
                 &Binder::new(&Value::Null),
             )
@@ -3452,6 +3588,7 @@ mod blend_tests {
                 &legacy,
                 "blend",
                 std::slice::from_ref(&state),
+                None,
                 false,
                 &Binder::new(&Value::Null),
             )
@@ -3467,6 +3604,7 @@ mod blend_tests {
                 &nested,
                 "blend",
                 std::slice::from_ref(&state),
+                None,
                 false,
                 &Binder::new(&Value::Null),
             )
@@ -3479,6 +3617,7 @@ mod blend_tests {
             &legacy,
             "blend",
             std::slice::from_ref(&state),
+            None,
             false,
             &Binder::new(&Value::Null),
         )
@@ -3501,6 +3640,7 @@ mod blend_tests {
                     &operation,
                     "blend",
                     std::slice::from_ref(&state),
+                    None,
                     false,
                     &Binder::new(&Value::Null),
                 )
@@ -3522,14 +3662,15 @@ mod blend_tests {
     fn named_blend_edges_resolve_even_with_informative_native_text() {
         let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
         let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
-        let expected = blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap();
+        let expected =
+            blend_edges(&selection, "blend", std::slice::from_ref(&state), None).unwrap();
         selection["native"] = json!("synthetic source annotation");
         assert_eq!(
-            blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap(),
+            blend_edges(&selection, "blend", std::slice::from_ref(&state), None).unwrap(),
             expected
         );
         selection["picks"]["value"][0]["target"]["value"] = json!("missing");
-        assert!(blend_edges(&selection, "blend", &[state])
+        assert!(blend_edges(&selection, "blend", &[state], None)
             .unwrap_err()
             .contains("not in"));
     }
@@ -3538,21 +3679,25 @@ mod blend_tests {
     fn named_blend_edges_use_only_the_features_own_input_state() {
         let selection = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": {"kind": "edge", "value": "edge"}}]}});
         let state = json!({"id": "input", "input_of": "blend", "edges": ["edge"]});
-        let mapped = blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap();
+        let (mapped, _) =
+            blend_edges(&selection, "blend", std::slice::from_ref(&state), None).unwrap();
         assert_eq!(mapped["value"]["state"], "input");
         assert_eq!(mapped["value"]["edges"], json!(["edge"]));
         assert!(
-            blend_edges(&selection, "other", std::slice::from_ref(&state))
+            blend_edges(&selection, "other", std::slice::from_ref(&state), None)
                 .unwrap_err()
                 .contains("missing")
         );
-        assert!(blend_edges(&selection, "blend", &[state.clone(), state])
-            .unwrap_err()
-            .contains("ambiguous"));
+        assert!(
+            blend_edges(&selection, "blend", &[state.clone(), state], None)
+                .unwrap_err()
+                .contains("ambiguous")
+        );
         assert!(blend_edges(
             &selection,
             "blend",
-            &[json!({"id": "input", "input_of": "blend", "edges": []})]
+            &[json!({"id": "input", "input_of": "blend", "edges": []})],
+            None
         )
         .unwrap_err()
         .contains("not in"));
@@ -3590,6 +3735,7 @@ mod blend_tests {
                         &json!({"groups":[group]}),
                         "blend",
                         &[],
+                        None,
                         false,
                         &binder,
                     );
@@ -3641,6 +3787,7 @@ mod blend_tests {
                 &operation,
                 "blend",
                 &[],
+                None,
                 false,
                 &Binder::new(&Value::Null),
             )
@@ -3659,6 +3806,7 @@ mod blend_tests {
                 &missing,
                 "blend",
                 &[],
+                None,
                 false,
                 &Binder::new(&Value::Null)
             )
@@ -3671,6 +3819,7 @@ mod blend_tests {
                 &setback,
                 "blend",
                 &[],
+                None,
                 false,
                 &Binder::new(&Value::Null)
             )
@@ -3687,6 +3836,7 @@ mod blend_tests {
                 &bound,
                 "blend",
                 &[],
+                None,
                 false,
                 &Binder::new(&Value::Null)
             )
@@ -4473,6 +4623,7 @@ mod chamfer_reference_tests {
                 &operation,
                 "test:design:feature#1",
                 &[],
+                None,
                 false,
                 &binder,
             )
@@ -4600,6 +4751,7 @@ mod base_mesh_tests {
                 &operation,
                 "blend",
                 std::slice::from_ref(&state),
+                None,
                 false,
                 &Binder::new(&Value::Null),
             )
@@ -4611,10 +4763,10 @@ mod base_mesh_tests {
         }
         let mut missing = state.clone();
         missing["edges"] = json!(["synthetic:cube:edge#final"]);
-        assert!(blend_edges(&selection, "blend", &[missing])
+        assert!(blend_edges(&selection, "blend", &[missing], None)
             .unwrap_err()
             .contains("no resolved input edge or witness"));
-        assert!(blend_edges(&selection, "blend", &[]).is_err());
+        assert!(blend_edges(&selection, "blend", &[], None).is_err());
     }
 }
 

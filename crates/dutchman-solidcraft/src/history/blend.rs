@@ -392,8 +392,15 @@ pub(super) fn map(
                 fields.insert("dutchman_curvature".to_owned(), json!(curvature));
                 fields.insert("dutchman_set_index".to_owned(), json!(index));
             }
+            // The design layer states the same where the source's own sets do not but the
+            // body stored after the blend proves it takes only the edges it names.
             if let (Some(false), Some(fields)) = (chain, group.as_object_mut()) {
                 fields.insert(LISTED.to_owned(), json!(true));
+            }
+            if group.get("tangent_chain").and_then(Value::as_bool) == Some(false) {
+                if let Some(fields) = group.as_object_mut() {
+                    fields.insert(LISTED.to_owned(), json!(true));
+                }
             }
             group
         })
@@ -503,7 +510,14 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
             return Err("its edge group is malformed".to_owned());
         };
         for (key, value) in fields {
-            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+            if ![
+                "edges",
+                "radius",
+                "spec",
+                "tangency_weight",
+                "tangent_chain",
+            ]
+            .contains(&key.as_str())
                 && stated(value)
             {
                 return Err(what(key));
@@ -6379,6 +6393,29 @@ mod tests {
             "fillet",
             groups,
             sets,
+            Some(crate::SolidCraftVersion::V0_30_0),
+        )
+        .unwrap_err();
+        assert!(error.contains("0.40 or newer"), "{error}");
+    }
+
+    #[test]
+    fn a_design_group_that_takes_only_its_listed_edges_keeps_the_tangent_chain_off() {
+        // The design layer states this where the body stored after the blend proves the source
+        // blended only the edges its selection names.
+        let mut listed = rounded(&["a"], 2.0);
+        listed["tangent_chain"] = json!(false);
+        let (main, extra) = blend("fillet", json!([listed.clone()]), json!({}), None).unwrap();
+        assert_eq!(main["tangent_chain"], false);
+        assert!(extra.is_empty());
+        // A group that does not state it keeps SolidCraft's tangent chain.
+        let (main, _) = blend("fillet", json!([rounded(&["a"], 2.0)]), json!({}), None).unwrap();
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+        // Blending only the listed edges needs a target that can.
+        let error = blend(
+            "fillet",
+            json!([listed]),
+            json!({}),
             Some(crate::SolidCraftVersion::V0_30_0),
         )
         .unwrap_err();
