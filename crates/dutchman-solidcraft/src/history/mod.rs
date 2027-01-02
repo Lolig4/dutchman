@@ -2448,7 +2448,12 @@ fn empty_sketch_reason(mapped: &Value) -> Option<String> {
         .pointer("/sketch/links")
         .and_then(Value::as_array)
         .is_none_or(Vec::is_empty);
-    let empty = points_empty && curves_empty && text_empty;
+    // The curves of a 3D sketch are its wires.
+    let wires_empty = mapped
+        .pointer("/sketch/wires")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let empty = points_empty && curves_empty && text_empty && wires_empty;
     empty.then(|| "Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet".to_owned())
 }
 
@@ -6739,6 +6744,17 @@ mod unread_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_3d_sketch_with_wires_is_no_empty_placeholder() {
+        let sketch = |wires: Value| {
+            json!({"type":"sketch","sketch":{
+                "points":[{"id":"origin","pos":[0.0, 0.0],"fixed":true}],
+                "curves":[],"constraints":[],"view":{"three_d":true},"wires":wires}})
+        };
+        assert!(empty_sketch_reason(&sketch(json!([{"id":"w1"}]))).is_none());
+        assert!(empty_sketch_reason(&sketch(json!([]))).is_some());
+    }
+
     #[test]
     fn a_refused_fillet_stops_the_history_there_and_keeps_everything_before_it() {
         let outcome = |name: &str, kind: &str| FeatureOutcome {
